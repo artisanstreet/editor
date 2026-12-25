@@ -6,7 +6,6 @@ publish = false
 version.workspace = true
 
 [lib]
-test = false
 doctest = false
 
 [dependencies]
@@ -25,6 +24,7 @@ tracing.workspace = true
 url.workspace = true
 ropey.workspace = true
 base64.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }
 tempfile.workspace = true
 sse-core.workspace = true
 tokio-util.workspace = true
@@ -32,25 +32,56 @@ reqwest = { workspace = true, features = ["json", "stream", "zstd"] }
 diagnostics.workspace = true
 thiserror.workspace = true
 getrandom.workspace = true
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "=0.13.0"
+sha2.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))'.dependencies]
+axum.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 keyring = { version = "=3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Location", "MediaQueryList", "Screen", "Storage", "Window", "console"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController", "AbortSignal", "AuthenticatorAssertionResponse", "AuthenticatorAttestationResponse",
+    "AuthenticatorResponse", "AuthenticatorSelectionCriteria", "Blob", "BlobPropertyBag", "BroadcastChannel",
+    "MessageEvent", "Credential", "CredentialCreationOptions",
+    "CredentialRequestOptions", "CredentialsContainer", "Document", "DomException", "Element",
+    "HtmlAnchorElement", "HtmlElement", "Location", "MediaQueryList", "Navigator",
+    "PublicKeyCredential", "PublicKeyCredentialCreationOptions", "PublicKeyCredentialDescriptor",
+    "PublicKeyCredentialParameters", "PublicKeyCredentialRequestOptions", "PublicKeyCredentialRpEntity",
+    "PublicKeyCredentialType", "PublicKeyCredentialUserEntity", "Screen", "Storage", "UserVerificationRequirement",
+    "Url", "Window", "console",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-video-toolbox = { version = "=0.3.2", default-features = false, features = ["std", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openh264 = "=0.9.10"
+
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com"] }
 
 [dev-dependencies]
 axum.workspace = true
 divan.workspace = true
-test-support = { workspace = true, features = ["tokio", "http", "net", "editor-core"] }
+forge-desktop.workspace = true
+test-support = { workspace = true, features = ["tokio", "http", "net", "editor-core", "desktop"] }
 
 [[test]]
 name = "keychain"

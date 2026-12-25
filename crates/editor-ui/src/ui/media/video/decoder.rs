@@ -1,6 +1,8 @@
 mod audio;
+mod tool;
 
 use self::audio::AudioTrack;
+use self::tool::Tool;
 use super::{DecodedFrame, Frames, MediaFetcher, MediaProvider, MediaSource, load_image_bytes};
 use crate::ui::media::source::{Download, MediaFailure, MediaLoadError, media_permit, received};
 use serde::Deserialize;
@@ -27,6 +29,8 @@ const INPUT: [&str; 8] = [
 pub(super) enum Error {
     #[error("load the video")]
     Load(#[from] MediaLoadError),
+    #[error("prepare the video decoder")]
+    Tools(#[from] tool::PrepareError),
     #[error("prepare the video input")]
     Input(#[source] std::io::Error),
     #[error("prepare the video input task")]
@@ -98,8 +102,22 @@ struct SideData {
     rotation: Option<i32>,
 }
 
+pub(super) struct Input {
+    file: NamedTempFile,
+    programs: Arc<tool::Programs>,
+}
+
+impl Input {
+    pub(super) fn new(file: NamedTempFile) -> Result<Self, Error> {
+        Ok(Self {
+            file,
+            programs: tool::Programs::shared()?,
+        })
+    }
+}
+
 pub(super) struct Clip {
-    pub file: NamedTempFile,
+    pub input: Input,
     pub audio: Option<AudioTrack>,
     pub width: u16,
     pub height: u16,
@@ -112,19 +130,19 @@ impl Clip {
     }
 }
 
-fn command(name: &str, file: &NamedTempFile) -> Result<Command, Error> {
-    let mut cmd = Command::new(name);
+fn command(tool: Tool, input: &Input) -> Result<Command, Error> {
+    let mut cmd = Command::new(input.programs.program(tool));
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     cmd.args(INPUT)
-        .stdin(Stdio::from(file.reopen().map_err(Error::Input)?))
+        .stdin(Stdio::from(input.file.reopen().map_err(Error::Input)?))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     Ok(cmd)
 }
 
-fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
+fn metadata(data: &[u8], file: Input) -> Result<Clip, Error> {
     let probe: Probe = serde_json::from_slice(data).map_err(Error::Metadata)?;
     let mut picture = None;
     let mut audio = None;
@@ -158,7 +176,7 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
     };
     let duration = probe.format.duration()?.filter(|d| !d.is_zero());
     Ok(Clip {
-        file,
+        input: file,
         audio: audio
             .map(|track| track.duration().map(AudioTrack::new))
             .transpose()?,
@@ -168,15 +186,14 @@ fn metadata(data: &[u8], file: NamedTempFile) -> Result<Clip, Error> {
     })
 }
 
-async fn input_file(source: &MediaSource, provider: MediaProvider) -> Result<NamedTempFile, Error> {
+async fn input_file(source: &MediaSource, provider: MediaProvider) -> Result<Input, Error> {
     use tokio::io::AsyncWriteExt as _;
     let (file, output) = tokio::task::spawn_blocking(|| {
-        let file = NamedTempFile::new()?;
-        let output = file.reopen()?;
-        Ok((file, output))
+        let file = NamedTempFile::new().map_err(Error::Input)?;
+        let output = file.reopen().map_err(Error::Input)?;
+        Ok::<_, Error>((Input::new(file)?, output))
     })
-    .await?
-    .map_err(Error::Input)?;
+    .await??;
     let mut destination = tokio::fs::File::from_std(output);
     match provider.download(source) {
         Download::Url(url) => {
@@ -231,7 +248,7 @@ pub(super) async fn prepare(
     frames: Arc<Frames>,
 ) -> Result<(), Error> {
     let file = input_file(&source, provider).await?;
-    let output = command("ffprobe", &file)?
+    let output = command(Tool::Ffprobe, &file)?
         .args([
             "-show_entries",
             "stream=codec_type,width,height,duration:stream_side_data=rotation:format=duration",
@@ -265,7 +282,7 @@ pub(super) async fn decode(
     if mode == Mode::Play
         && let Some(audio) = &clip.audio
     {
-        audio.prepare(&clip.file).await;
+        audio.prepare(&clip.input).await;
     }
     let mut origin = read_frames(&clip, start, mode, &frames).await?;
     if mode == Mode::Play && !start.is_zero() && origin.is_none() {
@@ -287,7 +304,7 @@ async fn read_frames(
     mode: Mode,
     frames: &Frames,
 ) -> Result<Option<Instant>, Error> {
-    let mut cmd = command("ffmpeg", &clip.file)?;
+    let mut cmd = command(Tool::Ffmpeg, &clip.input)?;
     if !start.is_zero() {
         cmd.arg("-ss").arg(start.as_secs_f64().to_string());
     }

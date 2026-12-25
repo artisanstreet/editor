@@ -19,7 +19,7 @@ use test_support::editor::rows::{
     service_parts, services, source_ids,
 };
 use test_support::editor::ui::{mount, mounted, node_with_key, painted_texts, ui_app};
-use test_support::items::{self, assistant_reply, read_tool, user_message};
+use test_support::items::{self, assistant_reply, user_message};
 use test_support::wait::wait_until;
 
 fn source(id: u64, text: &str) -> SelectionSource {
@@ -106,7 +106,10 @@ fn mounted_fresh_work_rows_enter_in_admission_order_across_factory_rebuilds() {
                         id.clone(),
                         thread.clone(),
                         u64::try_from(index).unwrap() + 1,
-                        read_tool("src/main.rs"),
+                        artisan_api::ItemKind::Notice {
+                            kind: artisan_api::NoticeKind::Info,
+                            text: "The session was compacted.".into(),
+                        },
                     )
                 });
                 let row = Row::WorkEntry {
@@ -313,6 +316,7 @@ fn exercise_mounted_live_reveal(stored_saved: bool) {
                     if host == &config.id && thread_id == &thread && actual == &target);
                 conversation.core_event(core, &event, false);
             });
+            conversation.finish_events(core);
             delivered
         });
     };
@@ -607,7 +611,9 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
             key,
             "reply",
             &engine,
-            editor_aqua::conversation::presentation::BodyText::Borrowed("replacement"),
+            editor_aqua::conversation::presentation::BodyText::Settled(
+                editor_aqua::conversation::presentation::BodySource::Text("replacement"),
+            ),
             2,
         )
         .unwrap();
@@ -945,7 +951,7 @@ fn markdown_edits_keep_equal_heatmap_state_and_changed_models_reset_it() {
                 MarkdownRender {
                     key: key.clone(),
                     id: "item",
-                    source,
+                    source: editor_aqua::conversation::presentation::BodySource::Text(source),
                     theme,
                     tone: BodyTone::Foreground,
                     order: &[0],
@@ -955,6 +961,7 @@ fn markdown_edits_keep_equal_heatmap_state_and_changed_models_reset_it() {
                     on_color: Rc::new(|_| {}),
                     reference_scope: None,
                     heatmap: &services,
+                    images: &[],
                 },
                 || {
                     next += 1;
@@ -1094,6 +1101,7 @@ fn running_inline_reply_without_live_stream_realizes_from_its_text() {
             delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         delivered
     });
     let index = conversation
@@ -1170,6 +1178,7 @@ fn stored_reply_that_is_still_loading_does_not_request_reveal_frames() {
             delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         delivered
     });
     let index = conversation

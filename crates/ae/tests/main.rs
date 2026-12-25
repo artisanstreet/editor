@@ -6,7 +6,10 @@ mod account_pairing;
 mod ae;
 #[path = "detached_service.rs"]
 mod detached_service;
+mod engine;
 #[path = "install.rs"]
 mod install;
+#[path = "report.rs"]
+mod report;
 #[path = "status.rs"]
 mod status;

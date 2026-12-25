@@ -53,6 +53,7 @@ fn pump(forge: &mut StubbedHost, conversation: &mut Conversation) {
     forge
         .core
         .drain_with(|core, event| conversation.core_event(core, &event, true));
+    conversation.finish_events(&forge.core);
     conversation.drain(&mut forge.core);
 }
 

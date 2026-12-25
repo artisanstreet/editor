@@ -1,4 +1,5 @@
 use super::Engines;
+use crate::wsl::Host;
 use crate::{Customisation, Launch};
 use artisan_api::{EngineId, McpServer, SignInState, UsageLimits};
 use std::time::Duration;
@@ -15,8 +16,11 @@ pub(super) const USAGE_TTL: Duration = Duration::from_mins(5);
 impl Engines {
     pub async fn refresh(&self, engine: EngineId) {
         let engines = self.clone();
-        if let Err(error) =
-            tokio::task::spawn_blocking(move || engines.reconcile_install(engine)).await
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            engines.reconcile_install(engine);
+            engines.reconcile_pool(engine);
+        })
+        .await
         {
             tracing::warn!(%engine, %error, "reconciling an engine's install");
         }
@@ -28,7 +32,22 @@ impl Engines {
             tracing::info!(%engine, error = diagnostics::chain(&error), "couldn't list models");
         }
         self.refresh_usage(engine, true).await;
-        self.refresh_pooled(engine).await;
+        self.check_pooled(engine, true).await;
+    }
+
+    fn usage_readers(&self, host: Host) -> impl Iterator<Item = EngineId> {
+        EngineId::ALL.into_iter().filter(move |engine| {
+            crate::has_usage_reader(*engine)
+                && self.binary(*engine).is_some()
+                && !self.slot(*engine).sign_in.signed_out_claude_on_wsl(host)
+        })
+    }
+
+    fn usage_deadline(&self, host: Host) -> Option<tokio::time::Instant> {
+        self.usage_readers(host)
+            .map(|engine| self.inner.usage.due_at(engine))
+            .chain(self.pooled_usage_due_at(host))
+            .min()
     }
 
     async fn keep_usage_fresh(&self) {
@@ -58,17 +77,10 @@ impl Engines {
                 )))
             })
             .collect();
+        let host = Host::current();
         let mut changes = self.subscribe();
         loop {
-            let reading: Vec<EngineId> = EngineId::ALL
-                .into_iter()
-                .filter(|engine| crate::has_usage_reader(*engine) && self.binary(*engine).is_some())
-                .collect();
-            let next = reading
-                .iter()
-                .map(|engine| self.inner.usage.due_at(*engine))
-                .chain(self.pooled_usage_due_at())
-                .min();
+            let next = self.usage_deadline(host);
             tokio::select! {
                 () = until(next) => {}
                 change = changes.recv() => match change {
@@ -79,12 +91,12 @@ impl Engines {
                 },
             }
             let now = tokio::time::Instant::now();
-            for engine in reading {
+            for engine in self.usage_readers(host) {
                 if self.inner.usage.due_at(engine) <= now {
                     self.refresh_usage(engine, false).await;
                 }
             }
-            self.refresh_due_pooled_usage(now).await;
+            self.refresh_due_pooled_usage(host, now).await;
         }
     }
 
@@ -111,7 +123,7 @@ impl Engines {
             let now = tokio::time::Instant::now();
             for engine in EngineId::ALL {
                 if self.claim_due_discovery_retry(engine, now)
-                    && let Err(error) = self.refresh_models(engine).await
+                    && let Err(error) = self.retry_models(engine, Host::current()).await
                 {
                     tracing::info!(%engine, error = diagnostics::chain(&error), "retried model discovery failed");
                 }

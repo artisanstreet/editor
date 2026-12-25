@@ -170,12 +170,8 @@ impl Video {
                         .build(),
                 )
                 .build(),
-            Playback::Consent | Playback::Failed(_) => {
-                let label = if let Playback::Failed(message) = &session.playback {
-                    format!("{message} · Retry")
-                } else {
-                    "Load remote video".to_owned()
-                };
+            Playback::Failed(message) => {
+                let label = format!("{message}. Retry");
                 stage
                     .child(
                         Button::text(self.key.clone(), *theme, ButtonTone::Neutral, label)

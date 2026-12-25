@@ -497,7 +497,10 @@ impl Entry {
             Page::Engines => self.engines(core, theme, width),
             Page::Accounts => self.accounts(core, theme, width),
             Page::Features => self.features(core, theme),
+            #[cfg(not(target_arch = "wasm32"))]
             Page::Speech => self.speech(core, theme),
+            #[cfg(target_arch = "wasm32")]
+            Page::Speech => unreachable!("invariant: setup in the browser skips Speech"),
             Page::Defaults => self.personalize(core, theme),
             Page::SignIn | Page::Start | Page::Workspace => {
                 unreachable!("invariant: setup screens are shown only within the wizard")

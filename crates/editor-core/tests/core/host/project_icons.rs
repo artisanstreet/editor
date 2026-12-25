@@ -1,7 +1,7 @@
 use aqua::images::ImageAssets;
 use artisan_api::{BlobHash, BlobRef, Project, ProjectId};
 use axum::http::StatusCode;
-use editor_core::{BlobImage, CoreEvent, HostEvent};
+use editor_core::{BlobImage, CoreEvent, HostChange, HostEvent};
 use std::time::Duration;
 use test_support::clock::ManualClock;
 use test_support::editor::core::StubbedHost;
@@ -177,7 +177,7 @@ fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -
             if matches!(
                 event,
                 CoreEvent::Host {
-                    event: HostEvent::ImagesChanged,
+                    event: HostEvent::Changed(HostChange::Icons),
                     ..
                 }
             ) {
@@ -247,8 +247,11 @@ fn every_requested_project_gets_an_icon_read_even_when_the_first_batch_is_busy()
             .respond(None::<BlobRef>);
     }
     forge.settle("every project resolved its icon", |core, id| {
-        projects
-            .iter()
-            .all(|project| core.host(id).unwrap().project_icon_checked(project))
+        projects.iter().all(|project| {
+            core.host(id)
+                .unwrap()
+                .project_icon_standing(project)
+                .answered()
+        })
     });
 }

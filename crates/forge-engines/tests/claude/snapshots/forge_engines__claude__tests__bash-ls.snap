@@ -19,8 +19,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -57,8 +59,10 @@ expression: "(events, outcome)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -69,8 +73,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "notes.txt",
+                        text: Full(
+                            Inline(
+                                "notes.txt",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use forge_browser::{Broker, BrowserMcp, Peers};
-use forge_computer::ComputerMcp;
+use forge_computer::{ComputerMcp, Computers};
 use forge_mcp::{ArtisanMcp, ToolSet};
 use forge_runs::Hub;
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ pub(crate) async fn start(
     hub: &Hub,
     machines: forge_mcp::machines::Machines,
     browsers: &Broker,
+    computers: Computers,
     shutdown: CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<(), StartGatewayError> {
@@ -33,11 +34,15 @@ pub(crate) async fn start(
         .await
         .map_err(StartGatewayError::Bind)?;
     let address = listener.local_addr().map_err(StartGatewayError::Address)?;
-    let computer = ComputerMcp::for_host(hub);
-    hub.set_gateway(format!("http://{address}/mcp/"), computer.is_some());
+    hub.set_gateway(format!("http://{address}/mcp/"));
     machines.follow_all(hub).await;
     let peers = Peers::new(machines.clone(), browsers.clone());
     tasks.spawn(peers.clone().keep_looking(shutdown.clone()));
+    tasks.spawn(
+        computers
+            .clone()
+            .keep_offering(hub.clone(), shutdown.clone()),
+    );
     let artisan = Served {
         hub: hub.clone(),
         set: ArtisanMcp::new(hub.clone(), machines),
@@ -59,19 +64,17 @@ pub(crate) async fn start(
                 set: BrowserMcp::new(hub.clone(), peers),
             }),
     );
-    if let Some(set) = computer {
-        app = app.merge(
-            Router::new()
-                .route(
-                    "/mcp/computer/{token}",
-                    post(serve::<ComputerMcp>).get(no_stream).delete(no_stream),
-                )
-                .with_state(Served {
-                    hub: hub.clone(),
-                    set,
-                }),
-        );
-    }
+    app = app.merge(
+        Router::new()
+            .route(
+                &format!("/mcp/{}/{{token}}", forge_engines::COMPUTER_MCP),
+                post(serve::<ComputerMcp>).get(no_stream).delete(no_stream),
+            )
+            .with_state(Served {
+                hub: hub.clone(),
+                set: ComputerMcp::new(hub.clone(), computers),
+            }),
+    );
     tasks.spawn(async move {
         if let Err(error) = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown.cancelled_owned())

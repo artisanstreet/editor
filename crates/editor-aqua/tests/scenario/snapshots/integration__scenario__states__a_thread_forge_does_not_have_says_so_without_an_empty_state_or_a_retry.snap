@@ -24,13 +24,11 @@ Group "Artisan Editor" [focused]
           Label "Greeting"
   Button "Test" [collapsed]
     Label "Test"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
   Label "This thread isn't on this Forge."
   ComboBox "No model" [collapsed]
     Label "No model"
+  Button "Attach files"
   ScrollView
-    TextInput "Message"
+    MultilineTextInput "Message"
   Group "Composer actions"
     Button "Send message" [disabled]

@@ -80,8 +80,14 @@ fn embed_notices() -> Result<(), Box<dyn Error>> {
             "notices/editor.txt",
             "notices/ae.txt",
             "notices/forge.txt",
+            "notices/desktop.txt",
+            "notices/computer.txt",
+            "notices/cua-MIT.txt",
+            "notices/cua-driver-THIRD-PARTY.md",
             "notices/aws-lc-LICENSE.txt",
             "notices/fff-MIT.txt",
+            "notices/ffmpeg-LGPL-2.1.txt",
+            "notices/dav1d-BSD.txt",
         ]
         .map(|file| root.join(file)),
     );

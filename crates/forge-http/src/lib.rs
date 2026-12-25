@@ -15,7 +15,10 @@ mod forwarded;
 mod gateway;
 mod generation;
 mod handshakes;
+mod memories;
 mod punch;
+mod push;
+mod query;
 mod relay;
 mod repository;
 mod routes;
@@ -28,6 +31,7 @@ pub mod upgrade;
 
 use artisan_api::EngineId;
 use artisan_api::Timestamp;
+use desktop_service::platform::Platform as _;
 use forge_engines::Engines;
 use forge_runs::Hub;
 use forge_store::Store;
@@ -49,7 +53,7 @@ const PAIR_CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
     pub data_dir: PathBuf,
-    pub listen: SocketAddr,
+    pub listen: artisan_paths::ForgeListen,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -59,7 +63,10 @@ pub struct PairInvite {
     pub expires_at: Timestamp,
 }
 
-const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+pub const STOP_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+const STOP_GRACE: std::time::Duration = STOP_TIME
+    .checked_div(3)
+    .expect("invariant: a third of the stop time");
 
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -187,12 +194,10 @@ pub enum StartError {
     Identity(Box<IdentityError>),
     #[error("configure TLS with Forge's identity")]
     Tls(#[source] Box<artisan_api::tls::TlsConfigError>),
-    #[error("listen on {address}")]
-    Bind {
-        address: SocketAddr,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error(transparent)]
+    Bind(#[from] artisan_paths::BindError),
+    #[error("serve on Forge's listener")]
+    Listener(#[source] std::io::Error),
     #[error("read the address Forge listens on")]
     LocalAddr(#[source] std::io::Error),
     #[error(transparent)]
@@ -334,12 +339,9 @@ async fn start_mode(
     let drain = CancellationToken::new();
     let tasks = TaskTracker::new();
     let engines = Engines::new(&config.data_dir);
-    let bind = |source| StartError::Bind {
-        address: config.listen,
-        source,
-    };
+    let bind = || TcpListener::from_std(config.listen.bind()?).map_err(StartError::Listener);
     let (hub, control, inherited) = if let Some(registry) = &registry {
-        let listener = TcpListener::bind(config.listen).await.map_err(bind)?;
+        let listener = bind()?;
         let (generation, control) = generation::prepare(
             registry,
             listener.local_addr().map_err(StartError::LocalAddr)?,
@@ -367,13 +369,8 @@ async fn start_mode(
                 "collect unreferenced text sources"
             );
         }
-        if registry.is_none()
-            && let Err(error) = store.gc_blobs().await
-        {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "collect unreferenced blobs"
-            );
+        if registry.is_none() {
+            collect_blobs(&store).await;
         }
         if let HeldLock::Data { exclusive } = &lock {
             forge_runs::sweep_leftovers(&config.data_dir, &store, exclusive).await;
@@ -381,7 +378,7 @@ async fn start_mode(
         reconcile_startup(&hub).await?;
         let listener = match inherited {
             Some(listener) => listener,
-            None => TcpListener::bind(config.listen).await.map_err(bind)?,
+            None => bind()?,
         };
         let address = listener.local_addr().map_err(StartError::LocalAddr)?;
         let public = public.unwrap_or(address);
@@ -490,6 +487,13 @@ async fn start_services(
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<axum::Router, StartError> {
+    let machines = account_service::machines(data_dir);
+    let desktop = Arc::new(desktop::place::Desktop::start());
+    let computers = desktop::computer::computers(
+        &desktop,
+        desktop_service::platform::Current::connector(),
+        machines.clone(),
+    );
     let routes_app = routes::App {
         hub: hub.clone(),
         forge_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -502,6 +506,8 @@ async fn start_services(
         browsers: browsers.clone(),
         updates: Arc::new(update::Updates::new(update::Detached)),
         settled: Arc::default(),
+        desktop,
+        computers: computers.clone(),
     };
     tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
@@ -510,14 +516,7 @@ async fn start_services(
         data_dir.to_path_buf(),
         core,
     ));
-    gateway::start(
-        hub,
-        account_service::machines(data_dir),
-        &browsers,
-        shutdown.clone(),
-        tasks,
-    )
-    .await?;
+    gateway::start(hub, machines, &browsers, computers, shutdown.clone(), tasks).await?;
     tasks.spawn({
         let generation = hub.generation().cloned();
         let drain = drain.clone();
@@ -543,19 +542,7 @@ async fn start_services(
             }
         }
     });
-    if let Some(control) = control {
-        generation::start(hub, control, shutdown, drain, tasks);
-    }
-    if hub.generation().is_none() {
-        tasks.spawn(account_service::run(
-            data_dir.to_path_buf(),
-            routes_app,
-            shutdown.clone(),
-            tasks.clone(),
-        ));
-    } else {
-        generation::start_primary_services(data_dir.to_path_buf(), routes_app, shutdown, tasks);
-    }
+    generation::start(data_dir.to_path_buf(), routes_app, control, drain);
     let watching = hub.mcp().watch_server_changes();
     let stop = shutdown.clone();
     tasks.spawn(async move {
@@ -817,6 +804,20 @@ impl Drop for Server {
     }
 }
 
+async fn collect_blobs(store: &Store) {
+    match store.gc_blobs().await {
+        Ok(forge_store::BlobCollection::Removed(_)) => {}
+        Ok(forge_store::BlobCollection::Awaits { kept }) => tracing::info!(
+            ?kept,
+            "unused images stay until the images of the kept databases are listed"
+        ),
+        Err(error) => tracing::warn!(
+            error = diagnostics::chain(&error),
+            "collect unreferenced blobs"
+        ),
+    }
+}
+
 async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationToken) {
     loop {
         if let Err(error) = hub.remove_inactive_threads().await {
@@ -831,12 +832,16 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
                 "collect unreferenced text sources"
             );
         }
-        if let Err(error) = store.gc_blobs().await {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "collect unreferenced blobs"
-            );
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            listed = store.list_kept_images() => if let Err(error) = listed {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "list the images the kept databases use"
+                );
+            }
         }
+        collect_blobs(&store).await;
         if let Err(error) = store.gc_resource_snapshots().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),

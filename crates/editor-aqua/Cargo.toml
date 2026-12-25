@@ -67,6 +67,7 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "io-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-tracy = { workspace = true, optional = true }
+url.workspace = true
 tracy-client = { workspace = true, optional = true }
 tempfile.workspace = true
 tokio-util.workspace = true
@@ -74,7 +75,7 @@ image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ti
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net"] }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
@@ -82,13 +83,19 @@ artisan-updates.workspace = true
 artisan-folders = { workspace = true, features = ["desktop"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+base64.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "file_chooser"] }
-url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
@@ -111,7 +118,12 @@ windows-registry = "0.6"
 [target.'cfg(windows)'.dev-dependencies]
 aqua-ime-tsf = { workspace = true, features = ["double"] }
 
-[dev-dependencies]
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+aqua = { workspace = true, features = ["testing"] }
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["ClipboardEventInit", "DataTransferItem", "DataTransferItemList"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aqua-a11y-uia = { workspace = true }
 axum.workspace = true
 aqua-media = { workspace = true }
@@ -120,7 +132,8 @@ base64.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 editor-aqua = { path = ".", features = ["test-support"] }
-test-support = { workspace = true, features = ["shell", "net", "tokio", "http"] }
+test-support = { workspace = true, features = ["desktop", "shell", "net", "tokio", "http"] }
+forge-desktop.workspace = true
 divan.workspace = true
 
 [[bench]]
@@ -130,6 +143,10 @@ harness = false
 [build-dependencies]
 artisan-payload.workspace = true
 embed-resource = "=3.0.11"
+
+[[test]]
+name = "browser"
+path = "tests/shell/application/listener.rs"
 
 [[test]]
 name = "integration"

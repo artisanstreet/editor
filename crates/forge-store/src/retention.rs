@@ -138,6 +138,7 @@ impl Tx<'_> {
         let Some(thread) = read::thread(self, id)? else {
             return Ok(None);
         };
+        crate::entries::remove_thread(self, id)?;
         for statement in REMOVE
             .split(';')
             .map(str::trim)
@@ -198,7 +199,11 @@ fn families(candidates: &HashMap<ThreadId, Candidate>) -> Vec<Vec<ThreadId>> {
     }
     let mut removable: Vec<Vec<ThreadId>> = members
         .into_values()
-        .filter(|family| family.iter().all(|id| candidates[id].inactive))
+        .filter(|family| {
+            family
+                .iter()
+                .all(|id| !id.is_daemon() && candidates[id].inactive)
+        })
         .collect();
     for family in &mut removable {
         family.sort();

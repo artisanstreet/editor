@@ -79,6 +79,76 @@ impl TextContent {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, from = "ToolBodyForm")]
+pub enum ToolBody {
+    Full(TextContent),
+    Elided { shown: String, bytes: u64 },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ToolBodyForm {
+    Inline(String),
+    Stored(ContentRef),
+    Elided { shown: String, bytes: u64 },
+}
+
+impl From<ToolBodyForm> for ToolBody {
+    fn from(form: ToolBodyForm) -> Self {
+        match form {
+            ToolBodyForm::Inline(text) => Self::Full(TextContent::Inline(text)),
+            ToolBodyForm::Stored(source) => Self::Full(TextContent::Stored(source)),
+            ToolBodyForm::Elided { shown, bytes } => Self::Elided { shown, bytes },
+        }
+    }
+}
+impl From<TextContent> for ToolBody {
+    fn from(text: TextContent) -> Self {
+        Self::Full(text)
+    }
+}
+impl From<String> for ToolBody {
+    fn from(text: String) -> Self {
+        Self::Full(text.into())
+    }
+}
+impl From<&str> for ToolBody {
+    fn from(text: &str) -> Self {
+        Self::Full(text.into())
+    }
+}
+impl ToolBody {
+    pub fn shown(&self) -> Option<&str> {
+        match self {
+            Self::Full(text) => text.inline(),
+            Self::Elided { shown, .. } => Some(shown),
+        }
+    }
+    pub const fn full(&self) -> Option<&TextContent> {
+        match self {
+            Self::Full(text) => Some(text),
+            Self::Elided { .. } => None,
+        }
+    }
+    pub const fn byte_len(&self) -> u64 {
+        match self {
+            Self::Full(text) => text.byte_len(),
+            Self::Elided { bytes, .. } => *bytes,
+        }
+    }
+    pub(crate) fn elide_to(&self, shown: &str) -> Self {
+        match self {
+            Self::Elided { .. } => self.clone(),
+            Self::Full(TextContent::Inline(text)) if text == shown => self.clone(),
+            Self::Full(text) => Self::Elided {
+                shown: shown.to_owned(),
+                bytes: text.byte_len(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentQuery {

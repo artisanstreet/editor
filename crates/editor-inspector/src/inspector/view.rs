@@ -28,12 +28,33 @@ const PULSE_MS: u32 = 1_600;
 const PULSE_FLOOR: f32 = 0.4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentTarget {
+    WithinThread(artisan_api::ItemId),
+    Thread(artisan_api::ThreadId),
+    ThreadElsewhere {
+        host: editor_core::HostId,
+        thread: artisan_api::ThreadId,
+    },
+}
+
+impl AgentTarget {
+    #[must_use]
+    pub fn of(agent: &artisan_api::InspectorAgent) -> Self {
+        match (&agent.thread, &agent.machine) {
+            (None, _) => Self::WithinThread(agent.id.clone()),
+            (Some(thread), None) => Self::Thread(thread.clone()),
+            (Some(thread), Some(machine)) => Self::ThreadElsewhere {
+                host: editor_core::HostId(machine.id.clone()),
+                thread: thread.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorAction {
     Retry,
-    OpenAgent {
-        id: artisan_api::ItemId,
-        thread: Option<artisan_api::ThreadId>,
-    },
+    OpenAgent(AgentTarget),
     OpenPlan,
     OpenStep(artisan_api::ContentRef),
 }
@@ -356,8 +377,7 @@ fn agent_row(
                 .build(),
         )
         .build();
-    let id = agent.id.clone();
-    let thread = agent.thread.clone();
+    let target = AgentTarget::of(agent);
     RowItem::new(
         format!("inspector-agent-{}", agent.id),
         theme,
@@ -369,10 +389,7 @@ fn agent_row(
     .body(body)
     .trailing(status_dot(color, pulse))
     .on_activate(move || {
-        action(InspectorAction::OpenAgent {
-            id: id.clone(),
-            thread: thread.clone(),
-        });
+        action(InspectorAction::OpenAgent(target.clone()));
     })
     .hint(move || render_agent_card(&card, &theme))
     .build()

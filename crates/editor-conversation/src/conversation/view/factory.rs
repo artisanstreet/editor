@@ -26,7 +26,7 @@ mod requests;
 mod source_fields;
 mod stored_rows;
 pub(crate) use self::bubbles::message_author;
-use self::bubbles::{authored, media_width, truncate, user_bubble};
+use self::bubbles::{authored, truncate, user_bubble};
 use self::stored_rows::plain_block;
 
 type HeldByRow = (
@@ -279,7 +279,8 @@ pub struct RowFactory {
     work: WorkResources,
     engine: Rc<RefCell<Option<editor_ui::markdown::MarkdownEngine>>>,
     projection_versions: HashMap<BodyKey, u64>,
-    shape_counts: HashMap<BodyKey, usize>,
+    loaded: HashMap<BodyKey, crate::conversation::presentation::LoadedBody>,
+    arrivals: HashMap<(BodyKey, usize), usize>,
     pending_projections: RefCell<Vec<(BodyKey, crate::conversation::projection::BodyProjection)>>,
     pending_live: RefCell<Vec<(crate::conversation::live::LiveBinding, usize)>>,
     observations: Option<super::transcript::TranscriptObservations>,

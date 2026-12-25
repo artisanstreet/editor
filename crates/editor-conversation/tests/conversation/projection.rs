@@ -102,7 +102,17 @@ fn shaped_bodies_report_their_leaf_count() {
     assert_eq!(projections.leaf_count(&key), None);
     expand(&mut projections, "one\n\ntwo");
     assert_eq!(projections.leaf_count(&key), Some(2));
-    assert!(projections.shaped(&key));
+    assert!(projections.shape_of(&key).is_some());
+}
+
+#[test]
+fn a_parked_thread_is_not_charged_for_the_index_of_its_formatted_text() {
+    let mut projections = Projections::default();
+    expand(&mut projections, "- one");
+    let short = projections.resident_bytes();
+    let formatted = "- **one** and `two`\n- three\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n";
+    expand(&mut projections, &formatted.repeat(4_000));
+    assert_eq!(projections.resident_bytes(), short);
 }
 
 #[test]

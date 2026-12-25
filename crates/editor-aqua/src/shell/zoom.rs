@@ -2,6 +2,7 @@ use aqua_core::{InputEvent, Modifiers, Point};
 use editor_ui::preferences::ZoomStep;
 
 const WHEEL_STEP: f32 = 8.0;
+const PINCH_STEP: f32 = 1.08;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
@@ -44,12 +45,39 @@ impl ZoomWheel {
                 self.hold(Modifiers::NONE);
                 Gesture::Pass
             }
-            InputEvent::Scroll { at, delta }
-                if self.held.contains(Modifiers::CONTROL) && !content_zooms(*at) =>
-            {
-                self.turn(delta.y)
+            InputEvent::Scroll { at, delta, .. } => {
+                if self.held.contains(Modifiers::CONTROL) && !content_zooms(*at) {
+                    self.turn(delta.logical().y)
+                } else {
+                    Gesture::Pass
+                }
             }
-            InputEvent::Scroll { .. }
+            InputEvent::Gesture {
+                at,
+                phase,
+                gesture: aqua_core::Gesture::Magnify { ratio },
+            } => {
+                if *phase != aqua_core::Phase::Changed {
+                    self.turned = 0.0;
+                }
+                if content_zooms(*at) {
+                    self.turned = 0.0;
+                    return Gesture::Pass;
+                }
+                match phase {
+                    aqua_core::Phase::Began | aqua_core::Phase::Changed
+                        if ratio.is_finite() && *ratio > 0.0 =>
+                    {
+                        self.turn(-ratio.ln() * WHEEL_STEP / PINCH_STEP.ln())
+                    }
+                    aqua_core::Phase::Began
+                    | aqua_core::Phase::Changed
+                    | aqua_core::Phase::Ended
+                    | aqua_core::Phase::Cancelled => Gesture::Hold,
+                }
+            }
+            InputEvent::PointerLeft
+            | InputEvent::Gesture { .. }
             | InputEvent::Focused(true)
             | InputEvent::PointerMove(_)
             | InputEvent::PointerDown(..)

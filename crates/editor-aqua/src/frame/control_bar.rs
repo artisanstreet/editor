@@ -21,6 +21,7 @@ const STATUS_INSET: f32 = Space::S12.px();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Threads,
+    Home,
     New,
     Marketplace,
     Computers,
@@ -30,6 +31,7 @@ pub enum Control {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
+    pub daemon: bool,
     pub window_height: f32,
     pub bottom: f32,
 }
@@ -64,7 +66,8 @@ pub fn selected(control: Control, screen: &Screen, list: ListPage) -> bool {
         Screen::Computers | Screen::RemoteDesktop { .. } => Some(Control::Computers),
         Screen::Usage => Some(Control::Usage),
         Screen::Settings(_) => Some(Control::Settings),
-        Screen::Home | Screen::Thread { .. } => None,
+        Screen::Home => Some(Control::Home),
+        Screen::Thread { .. } => None,
     };
     match (screen, list) {
         (Screen::Settings(_), _) | (_, ListPage::Docked | ListPage::Hidden) => {
@@ -78,6 +81,7 @@ impl Control {
     const fn label(self) -> &'static str {
         match self {
             Self::Threads => "Threads",
+            Self::Home => "Home",
             Self::New => "New thread",
             Self::Marketplace => "Marketplace",
             Self::Computers => "Computers",
@@ -98,7 +102,7 @@ impl Control {
                 | Screen::RemoteDesktop { .. }
                 | Screen::Usage => Event::Toggle,
             },
-            Self::New => Event::Navigate(Command::New),
+            Self::New | Self::Home => Event::Navigate(Command::New),
             Self::Marketplace => Event::Navigate(Command::Marketplace),
             Self::Computers => Event::Navigate(Command::Computers),
             Self::Usage => Event::Navigate(Command::Usage),
@@ -120,6 +124,7 @@ impl Control {
             Self::Settings => {
                 IconSize::Lg.glyph(AssetId::TABLER_SETTINGS, color.to_reference_paint())
             }
+            Self::Home => destination(Glyph::Home, color.to_reference_paint(), edge),
             Self::New => destination(Glyph::Pen, color.to_reference_paint(), edge),
             Self::Marketplace => destination(Glyph::Bag, color.to_reference_paint(), edge),
             Self::Computers => destination(Glyph::Laptop, color.to_reference_paint(), edge),
@@ -211,6 +216,14 @@ pub(crate) fn view(
             .children(
                 items
                     .into_iter()
+                    .filter(|item| !(place.daemon && *item == Control::Computers))
+                    .map(|item| {
+                        if place.daemon && item == Control::New {
+                            Control::Home
+                        } else {
+                            item
+                        }
+                    })
                     .map(|item| button(theme, item, screen, list, emit)),
             )
             .build()

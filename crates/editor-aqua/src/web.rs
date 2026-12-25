@@ -1,6 +1,6 @@
-use crate::core::{ConnectionStatus, Core, EditorFiles, EntryGate};
+use crate::core::{Core, EditorFiles, EntryGate};
 use crate::gallery::GalleryViews;
-use crate::shell::application::ShellApplication;
+use crate::shell::application::{ShellApplication, browser_startup::Presentation};
 use crate::shell::host::{ShellResources, WINDOW_NAME};
 use crate::shell::root::RootViews;
 use aqua::web::BrowserApp;
@@ -28,8 +28,17 @@ fn requested(flag: &str) -> bool {
     }
 }
 
+mod sign_in_return;
+
 #[wasm_bindgen]
-pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
+#[expect(
+    clippy::future_not_send,
+    reason = "Editor startup awaits WebGPU and DOM objects on the window thread"
+)]
+pub async fn start(canvas: HtmlCanvasElement, module: Option<web_sys::Url>) -> Result<(), JsValue> {
+    if let Some(returned) = sign_in_return::Returned::here()? {
+        return returned.hand_over(&canvas).await;
+    }
     let files = EditorFiles {
         dir: "browser".into(),
     };
@@ -39,7 +48,13 @@ pub async fn start(canvas: HtmlCanvasElement) -> Result<(), JsValue> {
         let wake = Arc::clone(&wake);
         move || wake.notify_one()
     }));
-    let mut surface = std::pin::pin!(aqua::web::prepare(canvas.clone()));
+    let target = canvas.clone();
+    let mut surface = std::pin::pin!(async move {
+        match module {
+            Some(entry) => aqua::web::prepare_with_worker(target, &entry).await,
+            None => aqua::web::prepare(target).await,
+        }
+    });
     let prepared = loop {
         tokio::select! {
             biased;
@@ -73,24 +88,23 @@ pub(crate) fn finish_startup(canvas: &HtmlCanvasElement, core: &Core, ui: &aqua:
     if core.account().browser_session_pending() {
         return false;
     }
-    let state = match core.entry_gate() {
-        EntryGate::Restoring => return false,
-        EntryGate::SignedOut => "fallback",
-        EntryGate::Ready { .. } | EntryGate::Local => {
-            match core.active_host().map(|host| &host.status) {
-                Some(ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. }) => {
-                    return false;
-                }
-                Some(ConnectionStatus::Live)
-                    if ui.find_debug_selector(crate::frame::seam::SHEET).is_some() =>
-                {
-                    "live"
-                }
-                Some(ConnectionStatus::Live) => return false,
-                None if core.opening_forge() => return false,
-                Some(ConnectionStatus::Offline { .. }) | None => "fallback",
-            }
-        }
+    let presentation = match core.entry_gate() {
+        EntryGate::Restoring => Presentation::Wait,
+        EntryGate::SignedOut => Presentation::Fallback,
+        EntryGate::Ready { .. } | EntryGate::Local => match core.active_host() {
+            Some(host) => Presentation::for_computer(
+                &host.status,
+                host.has_cached_workspace(),
+                ui.find_debug_selector(crate::frame::seam::SHEET).is_some(),
+            ),
+            None if core.opening_forge() => Presentation::Wait,
+            None => Presentation::Fallback,
+        },
+    };
+    let state = match presentation {
+        Presentation::Wait => return false,
+        Presentation::Workspace => "live",
+        Presentation::Fallback => "fallback",
     };
     if let Err(error) = canvas.set_attribute("data-startup-ready", state) {
         web_sys::console::error_1(&error);

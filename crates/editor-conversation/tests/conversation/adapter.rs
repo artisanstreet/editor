@@ -72,6 +72,7 @@ fn a_finished_tool_settles_while_its_turn_is_still_thinking() {
             streamed |= matches!(&event, CoreEvent::Host { event: HostEvent::Live { target: actual, .. }, .. } if actual == &target);
             conversation.core_event(core, &event, false);
         });
+        conversation.finish_events(&core);
         streamed
     });
 

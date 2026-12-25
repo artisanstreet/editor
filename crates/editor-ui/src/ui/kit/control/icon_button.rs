@@ -3,7 +3,7 @@ use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::surface::{Surface, Underlay};
-use crate::ui::kit::tokens::{IconSize, Radius, concentric};
+use crate::ui::kit::tokens::{IconSize, Inset, Radius, concentric};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::CursorIcon;
 use aqua_ui::element::{Element, Key};
@@ -12,7 +12,7 @@ use aqua_ui::tree::ActionEvent;
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 
-pub(crate) const CORNER_INSET: f32 = 2.0;
+pub(crate) const CORNER_INSET: f32 = Inset::Edge.px() - crate::ui::media_frame::EDGE;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum IconButtonSize {

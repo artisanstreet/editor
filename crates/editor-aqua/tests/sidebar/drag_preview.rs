@@ -63,6 +63,7 @@ fn preview_tracks_offset_without_blocking_hit_testing_and_closes_on_drag_end() {
             title: "Thread".into(),
         }),
         pointer: PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(80.0, 30.0),

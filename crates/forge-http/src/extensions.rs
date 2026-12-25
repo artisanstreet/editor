@@ -35,7 +35,7 @@ pub(crate) struct MarketplaceQuery {
 
 pub(crate) async fn marketplace_search(
     State(app): State<App>,
-    axum::extract::Query(query): axum::extract::Query<MarketplaceQuery>,
+    crate::query::Query(query): crate::query::Query<MarketplaceQuery>,
 ) -> Result<Json<Vec<artisan_api::Listing>>> {
     Ok(Json(
         app.hub.extensions().marketplace_search(&query.q).await?,
@@ -73,7 +73,7 @@ pub(crate) async fn mcp_sign_in_finish(
     Ok(Json(
         app.hub
             .mcp()
-            .sign_in_finish(&finish.state, &finish.code)
+            .sign_in_finish(&finish.state, &finish.code, &finish.issuer)
             .await?,
     ))
 }

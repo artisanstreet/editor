@@ -16,8 +16,6 @@ type Result<T, E = StorageError> = std::result::Result<T, E>;
 
 operation_error!(TextSearchError(StorageError), "search message text for a {query_chars}-character query", query_chars: usize);
 
-const SCAN_ROWS: usize = 60_000;
-const SCAN_BYTES: usize = 32 * 1024 * 1024;
 const TRIGRAM_CHARS: usize = 3;
 const DEFAULT_HITS: u32 = 30;
 const MAX_HITS: u32 = 100;
@@ -67,32 +65,23 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
     }
     let limit = query.limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS) as usize;
     let candidate = memchr::memmem::Finder::new(wanted.as_bytes());
-    let scan_rows = i64::try_from(SCAN_ROWS).expect("invariant: the scan bound fits in i64");
-    let (step, mut rows, values) = match indexed_phrase(&wanted) {
-        Some(phrase) => (
+    let phrase = indexed_phrase(&wanted);
+    let (step, mut rows) = match &phrase {
+        Some(_) => (
             "search/messages_indexed.sql",
             conn.prepare_cached(include_str!("sql/search/messages_indexed.sql"))
                 .at("search/messages_indexed.sql")?,
-            vec![
-                rusqlite::types::Value::Text(phrase),
-                rusqlite::types::Value::Integer(scan_rows),
-            ],
         ),
         None => (
             "search/messages_scan.sql",
             conn.prepare_cached(include_str!("sql/search/messages_scan.sql"))
                 .at("search/messages_scan.sql")?,
-            vec![rusqlite::types::Value::Integer(scan_rows)],
         ),
     };
     let mut per_thread: HashMap<ThreadId, usize> = HashMap::new();
     let mut hits = Vec::new();
-    let mut scanned_bytes = 0;
-    let mut scan = rows.query(rusqlite::params_from_iter(values)).at(step)?;
+    let mut scan = rows.query(rusqlite::params_from_iter(phrase)).at(step)?;
     while let Some(row) = scan.next().at(step)? {
-        if scanned_bytes >= SCAN_BYTES {
-            break;
-        }
         let thread_id = ThreadId::from(row.get::<_, String>(0).at(step)?);
         if per_thread.get(&thread_id).copied().unwrap_or(0) >= HITS_PER_THREAD {
             continue;
@@ -103,7 +92,6 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
             .as_bytes()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        scanned_bytes += folded.len();
         if candidate.find(folded).is_none() {
             continue;
         }

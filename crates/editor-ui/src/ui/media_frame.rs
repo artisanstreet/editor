@@ -19,7 +19,8 @@ use super::{
 
 const FRAME: Surface = Surface::Media(MediaKind::Frame);
 const THUMB: Surface = Surface::Media(MediaKind::Thumb);
-const EDGE: f32 = 1.0;
+pub(crate) const EDGE: f32 = 1.0;
+const ATTACHMENT_PX: f32 = 72.0;
 const PHOTO_RADIUS: f32 = 8.0;
 
 pub(crate) fn rounded_clip(width: f32, height: f32, radius: f32) -> ClipPath {
@@ -55,7 +56,7 @@ enum FrameSize {
     Attachment,
     SentAttachment { width: f32 },
     Transcript { aspect: f32, width: f32 },
-    Message { aspect: f32 },
+    Message { aspect: f32, width: f32 },
 }
 
 impl FrameSize {
@@ -227,9 +228,10 @@ impl MediaFrame {
         clippy::large_types_passed_by_value,
         reason = "the media frame stores this theme copy and paints from it when built"
     )]
-    pub fn message_image(theme: ArtisanTheme, aspect: f32, content: Element) -> Self {
+    pub fn message_image(theme: ArtisanTheme, aspect: f32, width: f32, content: Element) -> Self {
         Self {
             size: FrameSize::Message {
+                width: width.clamp(1.0, MESSAGE_WIDTH),
                 aspect: if aspect.is_finite() && aspect > 0.0 {
                     aspect
                 } else {
@@ -347,6 +349,10 @@ impl MediaFrame {
         self
     }
 
+    pub(crate) fn thumb_roundness() -> f32 {
+        THUMB.radius_px() / ATTACHMENT_PX
+    }
+
     pub(crate) fn thumb_inner_radius() -> f32 {
         concentric(THUMB.radius_px(), EDGE)
     }
@@ -458,14 +464,14 @@ impl MediaFrame {
     const fn dimensions(&self) -> (f32, f32) {
         match self.size {
             FrameSize::Aspect { aspect, width } => (width, width / aspect),
-            FrameSize::Attachment => (72.0, 72.0),
+            FrameSize::Attachment => (ATTACHMENT_PX, ATTACHMENT_PX),
             FrameSize::SentAttachment { width } => (width, width),
             FrameSize::Transcript { aspect, width } => {
                 let width = width.min(576.0).min(480.0 * aspect);
                 (width, width / aspect)
             }
-            FrameSize::Message { aspect } => {
-                let width = MESSAGE_WIDTH.min(320.0 * aspect);
+            FrameSize::Message { aspect, width } => {
+                let width = width.min(320.0 * aspect);
                 (width, width / aspect)
             }
         }

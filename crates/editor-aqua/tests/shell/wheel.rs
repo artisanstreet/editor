@@ -15,11 +15,10 @@ fn offset(app: &aqua::UiApp) -> f32 {
 
 fn notch(lines: f32) -> InputEvent {
     InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(50.0, 50.0),
-        delta: ScrollDelta {
-            x: 0.0,
-            y: lines * 16.0,
-        },
+        delta: ScrollDelta::Lines { x: 0.0, y: lines },
     }
 }
 
@@ -133,8 +132,10 @@ fn a_precise_scroll_tracks_the_gesture_and_stops_with_it() {
     for _ in 0..16 {
         let previous = offset(&app);
         let precise = InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: Point::new(50.0, 50.0),
-            delta: ScrollDelta { x: 0.0, y: -7.5 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: -7.5 },
         };
         glides.offer(&app, &precise, now);
         glides.advance(&mut app, now);
@@ -165,8 +166,10 @@ fn a_horizontal_gesture_still_cancels_the_glide() {
     glides.offer(&app, &notch(-3.0), start);
     assert!(glides.active());
     let sideways = InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(50.0, 50.0),
-        delta: ScrollDelta { x: 12.0, y: -7.5 },
+        delta: ScrollDelta::Pixels { x: 12.0, y: -7.5 },
     };
     assert_eq!(glides.offer(&app, &sideways, start), None);
     assert!(!glides.active());
@@ -290,6 +293,15 @@ fn repainting_a_keyed_loader_advances_it_without_touching_its_ancestors() {
 
 #[test]
 fn scrolling_a_select_tracks_the_option_under_a_stationary_pointer() {
+    scroll_past_pointer(editor_ui::select::SCROLLER);
+}
+
+#[test]
+fn a_stationary_pointer_tracks_the_new_project_for_the_sidebar_hint_after_scrolling() {
+    scroll_past_pointer("daemon-projects");
+}
+
+fn scroll_past_pointer(scroller: &'static str) {
     use aqua_core::{PointerEvent, PointerKind};
     use aqua_ui::element::{Container, Scroll};
     use editor_ui::kit::{Row, RowItem, Surface as Material};
@@ -323,13 +335,14 @@ fn scrolling_a_select_tracks_the_option_under_a_stationary_pointer() {
             .height(200.0)
             .child(rows.build())
             .build()
-            .with_key(editor_ui::select::SCROLLER)
+            .with_key(scroller)
     })
     .unwrap();
     app.build_frame().unwrap();
     let mut glides = WheelGlides::default();
     let at = Point::new(50.0, 50.0);
     let pointer = InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,
@@ -386,8 +399,10 @@ fn wheel_zoom_keeps_the_surrounding_transcript_still() {
     let mut glides = WheelGlides::default();
     assert_eq!(glides.offer(&app, &notch(1.0), Instant::ZERO), None);
     let outside = InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(50.0, 150.0),
-        delta: ScrollDelta { x: 0.0, y: 16.0 },
+        delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
     };
     assert_eq!(
         glides.offer(&app, &outside, Instant::ZERO),

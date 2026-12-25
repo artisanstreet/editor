@@ -1,4 +1,6 @@
+use artisan_account::relay_client::RelayClose;
 use artisan_api::{ApiError, ErrorCode, Failure};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum NewClientError {
@@ -17,9 +19,35 @@ pub enum NewClientError {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ComputerName(String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgeName {
+    Unnamed,
+    On(Arc<ComputerName>),
+}
+
+impl ForgeName {
+    #[must_use]
+    pub(crate) fn on(computer: &str) -> Self {
+        Self::On(Arc::new(ComputerName(computer.to_owned())))
+    }
+}
+
+impl std::fmt::Display for ForgeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unnamed => f.write_str("Forge"),
+            Self::On(computer) => write!(f, "Forge on {}", computer.0),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{method} {path}")]
 pub struct CallError {
+    pub forge: ForgeName,
     pub method: reqwest::Method,
     pub path: String,
     #[source]
@@ -143,8 +171,12 @@ pub enum CopyContentError {
 #[derive(Debug, thiserror::Error)]
 pub enum ExportContentError {
     #[cfg(target_arch = "wasm32")]
-    #[error("the browser cannot export directly to {path}")]
-    BrowserPath { path: std::path::PathBuf },
+    #[error("download the export as {name}")]
+    Download {
+        name: String,
+        #[source]
+        source: crate::core::browser_download::DownloadError,
+    },
     #[error("export destination {path} has no parent directory")]
     NoParent { path: std::path::PathBuf },
     #[error("create a temporary file beside {path}")]
@@ -187,6 +219,8 @@ pub enum ExportContentError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayClientError {
+    #[error("prepare the pinned Forge identity")]
+    Prepare(#[source] artisan_account::relay_client::ConnectRelayError),
     #[error("connect to the Forge")]
     Connect(
         #[source]
@@ -194,6 +228,20 @@ pub enum RelayClientError {
     ),
     #[error("the Relay dial task stopped")]
     Task(#[source] tokio::task::JoinError),
+}
+
+impl RelayClientError {
+    #[must_use]
+    pub fn relay_close(&self) -> Option<RelayClose> {
+        match self {
+            Self::Prepare(error) => error.relay_close(),
+            Self::Connect(unreached) => unreached
+                .failures
+                .iter()
+                .find_map(|failed| failed.error().relay_close()),
+            Self::Task(_) => None,
+        }
+    }
 }
 
 impl CallError {
@@ -217,6 +265,17 @@ impl CallError {
     #[must_use]
     pub fn fault(&self) -> ForgeFault {
         self.failure.fault()
+    }
+
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        self.fault().sentence(&self.forge)
+    }
+
+    #[must_use]
+    pub(crate) fn lost_the_connection(&self) -> bool {
+        self.went_unanswered()
+            || matches!(*self.failure, CallFailure::Read(ReadBodyError::Chunk(_)))
     }
 
     #[must_use]
@@ -256,9 +315,30 @@ pub enum ForgeFault {
     Unreadable,
     TooLarge,
     Failed,
+    Removed,
+    OverQuota,
 }
 
 impl ForgeFault {
+    #[must_use]
+    pub(crate) const fn of_close(close: RelayClose) -> Option<Self> {
+        match close {
+            RelayClose::Revoked | RelayClose::Forbidden => Some(Self::Removed),
+            RelayClose::OverQuota => Some(Self::OverQuota),
+            RelayClose::Replaced
+            | RelayClose::Unauthenticated
+            | RelayClose::Protocol
+            | RelayClose::SendFailed
+            | RelayClose::RoomFull
+            | RelayClose::Other { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn of_relay(close: Option<RelayClose>) -> Self {
+        close.and_then(Self::of_close).unwrap_or(Self::Unreachable)
+    }
+
     #[must_use]
     pub(crate) const fn of(failure: &Failure) -> Self {
         match failure {
@@ -291,20 +371,22 @@ impl ForgeFault {
     }
 
     #[must_use]
-    pub(crate) const fn sentence(self) -> &'static str {
+    pub(crate) fn sentence(self, forge: &ForgeName) -> String {
         match self {
-            Self::Unrecognised => "Forge didn't recognise it.",
-            Self::Unreachable => "Forge couldn't be reached.",
-            Self::Unresponsive => "Forge is running but didn't answer in time.",
-            Self::Unauthorized => "Forge didn't accept this Editor's credential.",
-            Self::Incompatible(Outdated::Forge) => "Forge is older than this Editor.",
-            Self::Incompatible(Outdated::Editor) => "This Editor is older than Forge.",
+            Self::Unrecognised => format!("{forge} didn't recognise it."),
+            Self::Unreachable => format!("{forge} couldn't be reached."),
+            Self::Unresponsive => format!("{forge} is running but didn't answer in time."),
+            Self::Unauthorized => format!("{forge} didn't accept this Editor's credential."),
+            Self::Incompatible(Outdated::Forge) => format!("{forge} is older than this Editor."),
+            Self::Incompatible(Outdated::Editor) => format!("This Editor is older than {forge}."),
             Self::Incompatible(Outdated::Unclear) => {
-                "Forge and this Editor speak different versions."
+                format!("{forge} and this Editor speak different versions.")
             }
-            Self::Unreadable => "Forge's answer couldn't be read.",
-            Self::TooLarge => "It's too large to bring over from Forge.",
-            Self::Failed => "Forge ran into a problem.",
+            Self::Unreadable => format!("The answer from {forge} couldn't be read."),
+            Self::TooLarge => format!("It's too large to bring over from {forge}."),
+            Self::Failed => format!("{forge} ran into a problem."),
+            Self::Removed => "This computer was removed from your account.".to_owned(),
+            Self::OverQuota => "Your account has used all of this month's remote data.".to_owned(),
         }
     }
 }
@@ -320,9 +402,8 @@ impl CallFailure {
             }
             Self::Relay(error) => match &*error.failure {
                 Relay::Refused(error) => ForgeFault::of(&error.failure),
-                Relay::Closed | Relay::Open(_) | Relay::Exchange(_) | Relay::TimedOut => {
-                    ForgeFault::Unreachable
-                }
+                Relay::Open(_) | Relay::Exchange(_) => ForgeFault::of_relay(error.relay_close()),
+                Relay::Closed | Relay::TimedOut => ForgeFault::Unreachable,
                 Relay::TooLarge { .. } => ForgeFault::TooLarge,
                 Relay::Decode(_) | Relay::Bytes(_) => ForgeFault::Unreadable,
             },

@@ -1,0 +1,21 @@
+{
+  "name": "@artisanstreet/editor-worker",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.13.0",
+  "scripts": {
+    "typecheck": "tsrs --noEmit",
+    "test": "vp test run",
+    "build": "vp build"
+  },
+  "dependencies": {
+    "effect": "3.22.4"
+  },
+  "devDependencies": {
+    "tsrs": "0.20.0-ts7.1.0-beta",
+    "typescript": "7.1.0-beta",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
+    "vite-plus": "1.4.0",
+    "vitest": "5.0.5"
+  }
+}

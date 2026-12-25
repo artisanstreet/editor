@@ -4,6 +4,7 @@ pub use source::ImageTarget;
 
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use crate::retained::KeptImages;
 use crate::writer::InputFailure;
 use crate::{Inner, SendRejected, Store};
 use artisan_api::{BlobHash, BlobRef};
@@ -104,6 +105,12 @@ operation_error!(PutBlobError(BlobFailure), "store a blob of {bytes} bytes", byt
 operation_error!(PutImageError(BlobFailure), "store an image of {bytes} bytes", bytes: usize);
 operation_error!(PutImageFileError(BlobFailure), "store image from {path:?}", path: PathBuf);
 operation_error!(InputImagesError(InputFailure), "find the files of {count} input images", count: usize);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlobCollection {
+    Removed(usize),
+    Awaits { kept: Vec<PathBuf> },
+}
+
 operation_error!(CollectBlobsError(BlobFailure), "collect unreferenced blobs");
 
 const WEBP_QUALITY: f32 = 85.0;
@@ -392,7 +399,7 @@ impl Store {
         path(&self.inner.blob_dir, hash).filter(|path| path.is_file())
     }
 
-    pub async fn gc_blobs(&self) -> Result<usize, CollectBlobsError> {
+    pub async fn gc_blobs(&self) -> Result<BlobCollection, CollectBlobsError> {
         self.collect_blobs()
             .await
             .map_err(|cause| CollectBlobsError {
@@ -400,7 +407,17 @@ impl Store {
             })
     }
 
-    async fn collect_blobs(&self) -> Result<usize> {
+    async fn collect_blobs(&self) -> Result<BlobCollection> {
+        let inner = std::sync::Arc::clone(&self.inner);
+        let kept =
+            tokio::task::spawn_blocking(move || crate::retained::kept_images(&inner.database))
+                .await
+                .map_err(StorageError::Task)?
+                .map_err(BlobFailure::KeptImages)?;
+        let kept = match kept {
+            KeptImages::Listed(kept) => kept,
+            KeptImages::Unlisted(kept) => return Ok(BlobCollection::Awaits { kept }),
+        };
         let inner = std::sync::Arc::clone(&self.inner);
         let (seen, candidates) = tokio::task::spawn_blocking(move || {
             let (seen, mut referenced) = inner.with_reader(|conn| {
@@ -408,21 +425,22 @@ impl Store {
                 let seen = crate::read::max_seq(&snapshot)?;
                 Ok::<_, BlobFailure>((seen, referenced_since(&snapshot, 0)?))
             })?;
-            referenced.extend(
-                crate::retained::kept_images(&inner.database).map_err(BlobFailure::KeptImages)?,
-            );
+            referenced.extend(kept);
             Ok::<_, BlobFailure>((seen, unreferenced(&inner.blob_dir, &referenced)?))
         })
         .await
         .map_err(StorageError::Task)??;
         if candidates.is_empty() {
-            return Ok(0);
+            return Ok(BlobCollection::Removed(0));
         }
         let inner = std::sync::Arc::clone(&self.inner);
         self.write(move |tx| {
             let referenced = referenced_since(tx, seen)?;
             let _generation = inner.lock_blobs()?;
-            Ok(remove_unreferenced(candidates, &referenced))
+            Ok(BlobCollection::Removed(remove_unreferenced(
+                candidates,
+                &referenced,
+            )))
         })
         .await
     }

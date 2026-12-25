@@ -155,7 +155,7 @@ fn the_wheel_zooms_about_the_cursor_and_drags_pan_only_where_the_picture_overflo
     let act = |preview: &mut Preview, action| preview.dispatch(7, action, &core, now, false);
     let wheel = |delta: f32| Action::Zoom {
         at: point(2.0, 2.0),
-        delta,
+        factor: wheel_zoom(delta),
         viewport,
     };
 
@@ -677,6 +677,7 @@ fn image_bounds(app: &mut aqua::UiApp) -> Vec<aqua_core::Rect> {
 
 fn pointer(x: f32, buttons: u8) -> aqua_core::PointerEvent {
     aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position: aqua_core::Point::new(x, 300.0),
@@ -718,8 +719,10 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
         app.build_frame().unwrap();
     };
     let wheel = |y| InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(300.0, 300.0),
-        delta: ScrollDelta { x: 0.0, y },
+        delta: ScrollDelta::Pixels { x: 0.0, y },
     };
     let drag = |app: &mut aqua::UiApp, preview: &mut Preview, from: f32, to: f32| {
         input(

@@ -1,4 +1,4 @@
-use artisan_api::Secret;
+use artisan_api::{CallbackIssuer, Secret};
 use base64::Engine as _;
 use reqwest::{StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BODY: usize = 256 * 1024;
 const MAX_REDIRECTS: usize = 5;
+const CLIENT_DOCUMENT: &str = "https://api.artisan.st/.well-known/mcp-client.json";
 const MAX_EXPIRES_IN_SECONDS: u64 = 10 * 365 * 24 * 60 * 60;
 
 #[derive(Clone, Debug)]
@@ -347,13 +348,141 @@ pub enum Probe {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredDiscovery", into = "StoredDiscovery")]
 pub struct Discovery {
     issuer: SecureUrl,
     resource: SecureUrl,
     authorization_endpoint: SecureUrl,
     token_endpoint: SecureUrl,
-    registration_endpoint: Option<SecureUrl>,
+    enrollment: Enrollment,
+    callback_issuer: CallbackPolicy,
     scope: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Enrollment {
+    Registration(SecureUrl),
+    ClientDocument,
+    Unsupported,
+}
+
+impl Enrollment {
+    fn of(registration_endpoint: Option<SecureUrl>, client_documents: bool) -> Self {
+        match (registration_endpoint, client_documents) {
+            (Some(endpoint), _) => Self::Registration(endpoint),
+            (None, true) => Self::ClientDocument,
+            (None, false) => Self::Unsupported,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallbackPolicy {
+    NamesIssuer,
+    MayOmitIssuer,
+}
+
+impl CallbackPolicy {
+    const fn of(names_issuer: bool) -> Self {
+        if names_issuer {
+            Self::NamesIssuer
+        } else {
+            Self::MayOmitIssuer
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredDiscovery {
+    issuer: SecureUrl,
+    resource: SecureUrl,
+    authorization_endpoint: SecureUrl,
+    token_endpoint: SecureUrl,
+    registration_endpoint: Option<SecureUrl>,
+    #[serde(default)]
+    client_documents: bool,
+    #[serde(default)]
+    callback_names_issuer: bool,
+    scope: Option<String>,
+}
+
+impl From<StoredDiscovery> for Discovery {
+    fn from(stored: StoredDiscovery) -> Self {
+        Self {
+            issuer: stored.issuer,
+            resource: stored.resource,
+            authorization_endpoint: stored.authorization_endpoint,
+            token_endpoint: stored.token_endpoint,
+            enrollment: Enrollment::of(stored.registration_endpoint, stored.client_documents),
+            callback_issuer: CallbackPolicy::of(stored.callback_names_issuer),
+            scope: stored.scope,
+        }
+    }
+}
+
+impl From<Discovery> for StoredDiscovery {
+    fn from(discovery: Discovery) -> Self {
+        let (registration_endpoint, client_documents) = match discovery.enrollment {
+            Enrollment::Registration(endpoint) => (Some(endpoint), false),
+            Enrollment::ClientDocument => (None, true),
+            Enrollment::Unsupported => (None, false),
+        };
+        Self {
+            issuer: discovery.issuer,
+            resource: discovery.resource,
+            authorization_endpoint: discovery.authorization_endpoint,
+            token_endpoint: discovery.token_endpoint,
+            registration_endpoint,
+            client_documents,
+            callback_names_issuer: match discovery.callback_issuer {
+                CallbackPolicy::NamesIssuer => true,
+                CallbackPolicy::MayOmitIssuer => false,
+            },
+            scope: discovery.scope,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CallbackIssuerError {
+    #[error(
+        "the browser came back from {claimed}, not from {issuer}, which MCP server {server} signs in with"
+    )]
+    Foreign {
+        server: String,
+        issuer: SecureUrl,
+        claimed: ShownUrl,
+    },
+    #[error(
+        "the browser came back without naming {issuer}, which MCP server {server} signs in with"
+    )]
+    Missing { server: String, issuer: SecureUrl },
+}
+
+impl Discovery {
+    pub fn check_callback(
+        &self,
+        server: &str,
+        issuer: &CallbackIssuer,
+    ) -> Result<(), CallbackIssuerError> {
+        match (issuer, self.callback_issuer) {
+            (CallbackIssuer::Named(claimed), _) if !same_issuer(claimed, &self.issuer) => {
+                Err(CallbackIssuerError::Foreign {
+                    server: server.to_owned(),
+                    issuer: self.issuer.clone(),
+                    claimed: ShownUrl::text(claimed),
+                })
+            }
+            (CallbackIssuer::Absent, CallbackPolicy::NamesIssuer) => {
+                Err(CallbackIssuerError::Missing {
+                    server: server.to_owned(),
+                    issuer: self.issuer.clone(),
+                })
+            }
+            (CallbackIssuer::Named(_) | CallbackIssuer::Unreported, _)
+            | (CallbackIssuer::Absent, CallbackPolicy::MayOmitIssuer) => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -821,6 +950,10 @@ struct AuthorizationMetadata {
     token_endpoint: String,
     registration_endpoint: Option<String>,
     code_challenge_methods_supported: Option<Vec<String>>,
+    #[serde(default)]
+    client_id_metadata_document_supported: bool,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 async fn discover(
@@ -934,13 +1067,14 @@ fn build_discovery(
             issuer,
         });
     }
-    let authorization_endpoint = same_origin_endpoint(
-        server,
-        &issuer,
-        "authorization_endpoint",
-        &metadata.authorization_endpoint,
-        allow_loopback,
-    )?;
+    let authorization_endpoint =
+        SecureUrl::parse_for(&metadata.authorization_endpoint, allow_loopback).map_err(
+            |source| DiscoveryError::Endpoint {
+                server: server.to_owned(),
+                field: "authorization_endpoint",
+                source,
+            },
+        )?;
     let token_endpoint = same_origin_endpoint(
         server,
         &issuer,
@@ -969,7 +1103,13 @@ fn build_discovery(
         resource,
         authorization_endpoint,
         token_endpoint,
-        registration_endpoint,
+        enrollment: Enrollment::of(
+            registration_endpoint,
+            metadata.client_id_metadata_document_supported,
+        ),
+        callback_issuer: CallbackPolicy::of(
+            metadata.authorization_response_iss_parameter_supported,
+        ),
         scope,
     })
 }
@@ -1145,14 +1285,24 @@ pub async fn register(
     discovery: &Discovery,
     redirect_uri: &str,
 ) -> Result<Client, RegistrationError> {
-    let endpoint =
-        discovery
-            .registration_endpoint
-            .as_ref()
-            .ok_or_else(|| RegistrationError::Unsupported {
+    let endpoint = match &discovery.enrollment {
+        Enrollment::Registration(endpoint) => endpoint,
+        Enrollment::ClientDocument => {
+            return Ok(Client {
+                id: CLIENT_DOCUMENT.to_owned(),
+                secret: None,
+                redirect_uri: redirect_uri.to_owned(),
+                issuer: discovery.issuer.clone(),
+                resource: discovery.resource.clone(),
+            });
+        }
+        Enrollment::Unsupported => {
+            return Err(RegistrationError::Unsupported {
                 server: server.to_owned(),
                 issuer: discovery.issuer.clone(),
-            })?;
+            });
+        }
+    };
     let body = json!({
         "client_name": "Artisan",
         "redirect_uris": [redirect_uri],

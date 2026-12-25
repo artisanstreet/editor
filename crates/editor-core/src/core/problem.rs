@@ -30,7 +30,7 @@ impl Problem {
 
     #[must_use]
     pub fn calling_forge(headline: &str, error: &CallError) -> Self {
-        Self::caused_by(format!("{headline} {}", error.fault().sentence()), error)
+        Self::caused_by(format!("{headline} {}", error.sentence()), error)
     }
 
     #[must_use]

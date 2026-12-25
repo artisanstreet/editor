@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct DialogHosts {
+    pub(super) activity: super::activity::Activity,
     pub(super) browser_pairing: crate::settings::view::PairingDialog,
     pub(super) settings: Option<crate::ui::dialog::DialogHost>,
     pub(super) settings_panel: Option<Element>,
@@ -79,6 +80,7 @@ pub(super) struct ScrollState {
 pub(super) struct Menus {
     pub(super) color_menu: Option<crate::ui::color_copy_menu::ColorCopyMenuHost>,
     pub(super) selection_menu: Option<(aqua_core::Point, String)>,
+    pub(super) touch_selection: Cell<bool>,
     pub(super) color_scope: Option<crate::conversation::presentation::PresentationScope>,
     pub(super) color_effects: Rc<RefCell<VecDeque<crate::ui::color_copy_menu::ColorCopyEffect>>>,
 }
@@ -86,7 +88,8 @@ pub(super) struct Menus {
 #[derive(Default)]
 pub(super) struct BrowserResolver {
     pub(super) browser: Option<ResolvedBrowser>,
-    pub(super) browser_task: Option<(Option<String>, BrowserLookup)>,
+    pub(super) browser_task: Option<BrowserLookup>,
+    pub(super) window_active: bool,
 }
 
 #[derive(Default)]
@@ -113,6 +116,7 @@ impl DialogHosts {
     }
 
     pub(super) fn dispose(&mut self, ui: &mut UiApp) {
+        self.activity.close(ui);
         self.browser_pairing.dispose(ui);
         if let Some(dialog) = self.settings.take() {
             dialog.dispose(ui);

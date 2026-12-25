@@ -38,7 +38,9 @@ impl RootViews {
         ui: &mut UiApp,
         at: aqua_core::Point,
         delta_y: f32,
+        now: aqua::Instant,
     ) {
+        use crate::conversation::controller::ScrollAction;
         let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
             .and_then(|node| ui.tree().visual_rect(node))
             .filter(|clip| clip.contains(at))
@@ -64,7 +66,10 @@ impl RootViews {
             return;
         }
         self.take_scroll_request(conversation);
-        self.scroll.scroll_request = None;
+        self.settle_hold(conversation, ui, now);
+        self.scroll
+            .scroll_request
+            .take_if(|request| *request != ScrollAction::Hold);
         self.scroll.smooth_scroll.cancel();
         if !toward_end {
             if edge.is_some_and(|viewport| viewport.distance_from_end <= 0.5) {
@@ -189,6 +194,11 @@ impl RootViews {
         self.offer_wheel(ui, input, now)
     }
 
+    fn note_settings_pane(&mut self) {
+        let turned = self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown;
+        self.noted.note(Cause::SettingsPane, turned);
+    }
+
     fn offer_wheel(
         &mut self,
         ui: &mut UiApp,
@@ -261,7 +271,7 @@ impl RootViews {
         window: AquaWindowId,
         input: &InputEvent,
         consumed: bool,
-    ) -> bool {
+    ) {
         if matches!(input, InputEvent::PointerMove(_))
             && let Some(menu) = crate::shell::wheel::keyed_node(ui, editor_ui::select::SCROLLER)
             && editor_ui::kit::live::settle_within(ui, menu)
@@ -276,17 +286,15 @@ impl RootViews {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_input");
             self.navigation_views.navigation_invalidated.set(true);
         }
-        if let InputEvent::Scroll { at, delta } = input
+        if let InputEvent::Scroll { at, delta, .. } = input
             && self.media_views.image_preview.is_none()
-            && delta.y != 0.0
+            && delta.logical().y != 0.0
         {
+            let delta = delta.logical();
             if Self::reduced(ui) || delta.x != 0.0 {
-                self.scroll.wheel.refresh_select_hover(ui);
+                self.scroll.wheel.refresh_hover(ui);
             }
-            self.scroll_transcript(shell, ui, *at, delta.y);
-        }
-        if let Some(dialog) = &self.dialogs.palette_dialog {
-            dialog.sync(ui);
+            self.scroll_transcript(shell, ui, *at, delta.y, ctx.now());
         }
         if self.scroll.wheel.active() || self.transcript.observations.has_deferred_scroll() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
@@ -295,34 +303,32 @@ impl RootViews {
             let _tm = crate::shell::application::Tm::new("input.views.palette");
             self.dispatch_palette(shell, ui)
         };
-        let conversation = {
+        {
             let _tm = crate::shell::application::Tm::new("input.views.conversation");
-            self.dispatch_conversation(shell, ui, ctx, window)
-        };
+            self.dispatch_conversation(shell, ui, ctx, window);
+        }
         let sidebar = {
             let _tm = crate::shell::application::Tm::new("input.views.sidebar");
             self.sync_sidebar(shell, ui, ctx, window)
         };
-        let palette_changed = self.noted.note(Cause::PaletteInput, palette)
-            | self.noted.note(Cause::ConversationInput, conversation)
-            | self.noted.note(Cause::SidebarInput, sidebar);
-        self.dialogs.browser_pairing.sync(ui);
-        if let Some(dialog) = &self.dialogs.settings {
-            dialog.sync(ui);
+        self.noted.note(Cause::PaletteInput, palette);
+        self.noted.note(Cause::SidebarActions, sidebar);
+        let failures = Self::dispatch_failures(shell, ui, ctx);
+        self.noted.note(Cause::ActionFailures, failures);
+        if self.dialogs.activity.sync(ui) {
+            self.noted.note(Cause::ActivityDialog, true);
+            return;
         }
         if self.dialogs.settings_dismissed.replace(false) {
             shell.core.close_settings();
-            return true;
+            return;
         }
-        let pane_changed = self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown;
-        if pane_changed {
-            return true;
-        }
+        self.note_settings_pane();
         if consumed || self.media_views.image_preview.is_some() {
-            return palette_changed;
+            return;
         }
         let InputEvent::KeyDown(event) = input else {
-            return palette_changed;
+            return;
         };
         let modifiers = event.modifiers;
         let command = modifiers.contains(aqua_core::Modifiers::CONTROL)
@@ -333,16 +339,17 @@ impl RootViews {
             && matches!(event.key, aqua_core::Key::Char('q' | 'Q'))
         {
             ctx.quit();
-            return false;
+            return;
         }
         if command
             && !modifiers.contains(aqua_core::Modifiers::ALT)
             && let Some(step) = zoom_key(event.key, modifiers.contains(aqua_core::Modifiers::SHIFT))
         {
-            return shell.zoom(step);
+            shell.zoom(step);
+            return;
         }
         if shell.entry.workspace().is_none() {
-            return palette_changed;
+            return;
         }
         if modifiers.is_empty()
             && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
@@ -351,47 +358,65 @@ impl RootViews {
                 .navigation
                 .close(shell.core.clock().now(), Self::reduced(ui))
         {
-            self.navigation_views.navigation_invalidated.set(true);
+            self.noted.note(Cause::Navigation, true);
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-            return true;
+            return;
         }
         if modifiers == aqua_core::Modifiers::ALT
             && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Left)
         {
             shell.go_back();
-            return true;
+            return;
         }
         if !command || modifiers.contains(aqua_core::Modifiers::SHIFT) {
-            return palette_changed;
+            return;
         }
         let alt = modifiers.contains(aqua_core::Modifiers::ALT);
         match event.key {
             aqua_core::Key::Char('b' | 'B') if alt => {
                 if let Some(workspace) = shell.entry.workspace_mut() {
                     workspace.side_panel = workspace.side_panel.toggled();
-                    return true;
+                    self.noted.note(Cause::SidePanel, true);
                 }
             }
             aqua_core::Key::Char('b' | 'B') if !alt => {
                 (self.sidebar_views.sidebar.emit())(crate::frame::sidebar::Event::Toggle);
                 ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
-                return true;
             }
             aqua_core::Key::Char(',') if !alt => {
                 shell.open_settings();
-                return true;
             }
             aqua_core::Key::Char('n' | 'N') if !alt => {
                 shell.new_thread();
-                return true;
             }
             aqua_core::Key::Char('k' | 'K') if !alt => {
                 shell.open_palette(ctx, window);
-                return true;
+                self.noted.note(Cause::PaletteInput, true);
             }
             aqua_core::Key::Char(_) | aqua_core::Key::Named(_) => {}
         }
-        palette_changed
+    }
+
+    fn dispatch_failures(shell: &mut Shell, ui: &mut UiApp, ctx: &mut AppCtx<'_>) -> bool {
+        use crate::shell::action_failure::{CopySubject, Effect};
+        let shown = shell.failures.failure().is_some();
+        match shell.failures.drain(ui) {
+            Some(Effect::CopyUrl(url)) => {
+                if let Err(error) = ctx.clipboard().set_text(url) {
+                    shell.failures.copy(CopySubject::Link, &error);
+                }
+                true
+            }
+            Some(Effect::KeepDrafts) => {
+                let unkept = shell
+                    .entry
+                    .workspace_mut()
+                    .and_then(crate::shell::workspace::Workspace::keep_unkept_drafts);
+                shell.failures.retried_drafts(unkept);
+                true
+            }
+            None => shown && shell.failures.failure().is_none(),
+        }
     }
 
     pub(super) fn wake_views(
@@ -400,51 +425,35 @@ impl RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) {
         self.sync_context(shell, ui, ctx, window);
         if self.work_clock.is_none() {
             let now = shell.core.clock().now();
             self.tick_work_clock(shell, ctx, window, now);
         }
         let cache_expired = self.tick_cache_expiry(shell, ctx, window);
-        let cache_expired = self.noted.note(Cause::CacheExpiry, cache_expired);
+        self.noted.note(Cause::CacheExpiry, cache_expired);
         if self.sync_navigation(ui, ctx, window, shell.core.clock().now()) {
             crate::core::diagnostics::rebuild_stats::record_event("inv_nav_a");
             self.navigation_views.navigation_invalidated.set(true);
         }
-        let palette_changed = self.dispatch_palette(shell, ui)
-            | self.dispatch_conversation(shell, ui, ctx, window)
-            | self.sync_sidebar(shell, ui, ctx, window);
+        let palette = self.dispatch_palette(shell, ui);
+        self.noted.note(Cause::PaletteInput, palette);
+        self.dispatch_conversation(shell, ui, ctx, window);
+        let sidebar = self.sync_sidebar(shell, ui, ctx, window);
+        self.noted.note(Cause::SidebarActions, sidebar);
         if let Some(workspace) = shell.entry.workspace_mut() {
-            shell.failures.offer_drafts(workspace.unkept_drafts());
+            let offered = shell.failures.offer_drafts(workspace.unkept_drafts());
+            self.noted.note(Cause::ActionFailures, offered);
         }
-        let link_changed = match shell.failures.drain(ui) {
-            Some(crate::shell::action_failure::Effect::CopyUrl(url)) => {
-                if let Err(error) = ctx.clipboard().set_text(url) {
-                    shell
-                        .failures
-                        .copy(crate::shell::action_failure::CopySubject::Link, &error);
-                }
-                true
-            }
-            Some(crate::shell::action_failure::Effect::KeepDrafts) => {
-                let unkept = shell
-                    .entry
-                    .workspace_mut()
-                    .and_then(crate::shell::workspace::Workspace::keep_unkept_drafts);
-                shell.failures.retried_drafts(unkept);
-                true
-            }
-            None => false,
-        };
+        let failures = Self::dispatch_failures(shell, ui, ctx);
+        self.noted.note(Cause::ActionFailures, failures);
+        let closed = self.dialogs.activity.sync(ui);
+        self.noted.note(Cause::ActivityDialog, closed);
         if self.dialogs.settings_dismissed.replace(false) {
             shell.core.close_settings();
-            true
         } else {
-            palette_changed
-                | link_changed
-                | cache_expired
-                | (self.dialogs.settings_pane.get() != self.dialogs.settings_pane_shown)
+            self.note_settings_pane();
         }
     }
 }

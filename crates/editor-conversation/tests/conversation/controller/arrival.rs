@@ -32,6 +32,7 @@ fn a_watched_reply_stays_new_for_two_seconds_of_the_conversation_clock() {
     let reply = reply(&thread);
 
     conversation.host_event(&core, &HostEvent::Item(Arc::clone(&reply)), true);
+    conversation.finish_events(&core);
 
     let fresh = |conversation: &Conversation| {
         conversation
@@ -76,6 +77,7 @@ fn a_sent_message_arrives_once_when_it_first_shows_and_not_again_when_forge_echo
     forge.settle_send(attempt, editor_core::SendSettlement::Accepted);
     let shown_at = conversation.clock().now();
     core.drain_with(|core, event| conversation.core_event(core, &event, true));
+    conversation.finish_events(&core);
     let arrived = |conversation: &Conversation| {
         conversation
             .view
@@ -118,6 +120,7 @@ fn a_sent_message_arrives_once_when_it_first_shows_and_not_again_when_forge_echo
         },
     });
     conversation.host_event(&core, &HostEvent::Item(echoed), true);
+    conversation.finish_events(&core);
     assert_eq!(
         arrived(&conversation),
         Some(shown_at),

@@ -23,11 +23,13 @@ fn main() -> ExitCode {
         "claude-background-agent" => claude::background_agent(),
         "claude-background-shell" => claude::background_shell(),
         "claude-long-turn" => claude::long_turn(),
+        "claude-dies-woken" => claude::dies_woken(),
         "claude-side-fork" => claude::side_fork(),
         "opencode-title" => opencode::serve(opencode::Mode::Title),
         "opencode-clear-goal" => opencode::serve(opencode::Mode::ClearGoal),
         "opencode-compaction" => opencode::serve(opencode::Mode::compaction()),
         "opencode-cancellation" => opencode::serve(opencode::Mode::cancellation()),
+        "opencode-background" => opencode::serve(opencode::Mode::Background),
         "opencode-oversized-output" => opencode::serve(opencode::Mode::OversizedOutput),
         "hold" => hold(),
         unknown => {
@@ -94,6 +96,13 @@ fn append(path: &Path, text: &str) {
         .open(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .expect("the fake engine appends to its logs");
+}
+
+fn wait_at_gate(variable: &str) {
+    let gate = std::env::var_os(variable).expect("the scenario names its gate");
+    File::open(gate)
+        .and_then(|gate| gate.lock_shared())
+        .expect("the test opens the gate");
 }
 
 fn alive(name: &str) -> File {

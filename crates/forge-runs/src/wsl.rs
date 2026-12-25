@@ -1,7 +1,7 @@
+use forge_engines::wsl::Host;
 use std::process::{Command, ExitStatus};
 use std::sync::LazyLock;
 
-const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const NAME_VARIABLE: &str = "WSL_DISTRO_NAME";
 
 static MACHINE: LazyLock<Machine> = LazyLock::new(Machine::detect);
@@ -30,17 +30,20 @@ impl Machine {
     }
 
     fn detect() -> Self {
-        let inside_wsl = cfg!(target_os = "linux")
-            && std::fs::read_to_string(KERNEL_RELEASE)
-                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
-        if !inside_wsl {
-            return Self::Native;
+        match Host::current() {
+            Host::Native => Self::Native,
+            Host::Wsl => Self::Wsl {
+                distribution: Self::distribution(),
+            },
         }
+    }
+
+    fn distribution() -> Option<String> {
         let inherited = std::env::var(NAME_VARIABLE)
             .into_iter()
             .map(|name| name.trim().to_owned())
             .find(|name| !name.is_empty());
-        let distribution = match inherited.map_or_else(ask_wsl, Ok) {
+        match inherited.map_or_else(ask_wsl, Ok) {
             Ok(name) => Some(name),
             Err(error) => {
                 tracing::warn!(
@@ -49,8 +52,7 @@ impl Machine {
                 );
                 None
             }
-        };
-        Self::Wsl { distribution }
+        }
     }
 }
 

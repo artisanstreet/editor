@@ -37,22 +37,6 @@ pub(crate) struct Prepared {
     pub(crate) levels: usize,
     pub(crate) tree: std::sync::Arc<Tree>,
 }
-impl Prepared {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::{retained_optional, retained_vec};
-        size_of::<Self>()
-            + size_of::<Tree>()
-            + retained_optional(self.unit.as_ref())
-            + retained_vec(&self.tree.nodes)
-            + self
-                .tree
-                .nodes
-                .iter()
-                .map(|node| node.name.capacity() + retained_vec(&node.children))
-                .sum::<usize>()
-    }
-}
-
 pub(crate) fn prepare(value: &serde_json::Value) -> Result<Prepared, String> {
     let spec = HierarchySpec::deserialize(value).map_err(|error| error.to_string())?;
     let tree = Tree::from_spec(&spec.root);

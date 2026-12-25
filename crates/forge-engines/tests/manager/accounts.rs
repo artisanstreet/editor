@@ -42,7 +42,7 @@ async fn a_failed_usage_read_is_retried_a_minute_later_without_waking_in_between
     refreshing.abort();
 }
 
-fn opencode_that_cannot_list_models() -> (tempfile::TempDir, Engines) {
+fn opencode_catalog() -> (tempfile::TempDir, Engines) {
     let directory = tempfile::tempdir().unwrap();
     let layout = Layout::new(directory.path());
     let engine = EngineId::OpenCode;
@@ -55,6 +55,52 @@ fn opencode_that_cannot_list_models() -> (tempfile::TempDir, Engines) {
     install::switch(&layout, engine, "1.0.0").unwrap();
     let engines = Engines::new(directory.path());
     (directory, engines)
+}
+
+#[tokio::test]
+async fn a_cold_opencode_catalog_still_offers_the_configured_local_models() {
+    let (directory, engines) = opencode_catalog();
+    let engine = EngineId::OpenCode;
+    let layout = Layout::new(directory.path());
+    let binary = layout
+        .version_dir(engine, "1.0.0")
+        .join(host_spec(engine).artifact.unwrap().entry);
+    std::fs::write(&binary,
+        r#"#!/bin/sh
+case "$*" in
+ "api --standalone model.list" | "api --standalone integration.list") printf '{"data":[]}\n' ;;
+ "models --standalone") printf 'lmstudio/team/local-v2\nollama/code:latest\nlmstudio/team/local-v2\n/partial\nno model\nopencode/flint-v1.1-free\n' ;;
+ *) exit 1 ;;
+esac
+"#,
+    ).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cache = layout.home(engine).join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("models-dev.json"),
+        r#"{"contexts":{},"names":{"opencode/flint-v1.1-free":"Flint 1.1 Free"}}"#,
+    )
+    .unwrap();
+    engines.refresh_models(engine).await.unwrap();
+    let status = engines.status(engine);
+    let ids: Vec<_> = status
+        .models
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "lmstudio/team/local-v2",
+            "ollama/code:latest",
+            "opencode/flint-v1.1-free"
+        ]
+    );
+    assert_eq!(status.models[0].group.as_deref(), Some("lmstudio"));
+    assert_eq!(status.models[0].name, "team/local v2");
+    assert_eq!(status.models[2].name, "Flint 1.1 Free");
+    assert!(!status.models[0].supports_images);
 }
 
 async fn next_discovery_attempt(
@@ -80,7 +126,7 @@ async fn next_discovery_attempt(
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_model_discovery_keeps_retrying_and_backs_off() {
-    let (_directory, engines) = opencode_that_cannot_list_models();
+    let (_directory, engines) = opencode_catalog();
     let mut changes = engines.subscribe();
     let retrier = engines.clone();
     let retrying = tokio::spawn(async move { retrier.keep_models_discovered().await });
@@ -114,7 +160,17 @@ fn claude_that_switches_accounts_on_login() -> (tempfile::TempDir, Engines, std:
         &binary,
         r#"#!/bin/sh
 case "$*" in
- "auth status") printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$PWD/account")" ;;
+ "auth status")
+   if [ -s "$PWD/account" ]; then
+     printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$PWD/account")"
+   else
+     printf '{"loggedIn":false}\n'
+     exit 1
+   fi ;;
+ "-p --input-format stream-json"*)
+   read -r request
+   printf x >> "$PWD/command-starts"
+   printf '%s\n' '{"type":"control_response","response":{"request_id":"artisan-commands","response":{"commands":[{"name":"/restore"}]}}}' ;;
  "auth login") cp "$PWD/next-account" "$PWD/account"; cp "$PWD/next-percentage" "$PWD/percentage" ;;
  "-p /usage"*) printf '{"result":"Current week (all models): %s%% used \302\267 resets Oct 13, 9:59pm (UTC)"}\n' "$(cat "$PWD/percentage")" ;;
  *) exit 1 ;;
@@ -128,6 +184,115 @@ esac
     install::switch(&layout, engine, "1.0.0").unwrap();
     let engines = Engines::new(directory.path());
     (directory, engines, home)
+}
+
+#[tokio::test]
+async fn signed_out_wsl_retries_wait_for_models_before_starting_claude_for_commands() {
+    let (directory, mut engines, home) = claude_that_switches_accounts_on_login();
+    std::sync::Arc::get_mut(&mut engines.inner).unwrap().http = reqwest::Client::builder()
+        .unix_socket(directory.path().join("offline"))
+        .build()
+        .unwrap();
+    let engine = EngineId::Claude;
+    let starts = home.join("command-starts");
+    std::fs::remove_file(home.join("account")).unwrap();
+    assert_eq!(engines.check_sign_in(engine).await, SignInState::SignedOut);
+
+    engines.refresh_models(engine).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"x");
+    engines.retry_models(engine, Host::Wsl).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"x");
+
+    let cache = home.join(".claude/cache/model-catalog");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("served-cc.json"),
+        r#"{"catalog":{"surface":"cc","config":{"id":"cc","models":[{"id":"recovered"}]}}}"#,
+    )
+    .unwrap();
+    let models = engines.retry_models(engine, Host::Wsl).await.unwrap();
+    assert_eq!(models[0].id, "recovered");
+    assert!(
+        engines
+            .commands(engine)
+            .iter()
+            .any(|command| command.name == "restore")
+    );
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xx");
+
+    std::fs::remove_file(cache.join("served-cc.json")).unwrap();
+    engines
+        .retry_models(engine, Host::Native)
+        .await
+        .unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xxx");
+    std::fs::write(home.join("account"), "back@example.test").unwrap();
+    assert!(matches!(
+        engines.check_sign_in(engine).await,
+        SignInState::SignedIn { .. }
+    ));
+    engines.retry_models(engine, Host::Wsl).await.unwrap_err();
+    assert_eq!(std::fs::read(&starts).unwrap(), b"xxxx");
+}
+
+#[tokio::test]
+async fn a_signed_out_claude_account_stops_waking_wsl_and_resumes_after_sign_in() {
+    let (_directory, engines, home) = claude_that_switches_accounts_on_login();
+    let engine = EngineId::Claude;
+    std::fs::remove_file(home.join("account")).unwrap();
+    assert_eq!(engines.check_sign_in(engine).await, SignInState::SignedOut);
+    engines.inner.usage.unreadable(engine);
+    assert!(engines.usage_deadline(Host::Native).is_some());
+    assert_eq!(engines.usage_deadline(Host::Wsl), None);
+
+    std::fs::write(home.join("account"), "back@example.test").unwrap();
+    assert!(matches!(
+        engines.check_sign_in(engine).await,
+        SignInState::SignedIn { .. }
+    ));
+    assert!(engines.usage_deadline(Host::Wsl).is_some());
+    let limits = engines.refresh_usage(engine, true).await.unwrap();
+    assert_eq!(limits.windows[0].used_percent, 34.0);
+}
+
+#[tokio::test]
+async fn an_active_primary_account_does_not_restart_usage_probes_for_a_signed_out_wsl_account() {
+    let (directory, original, primary) = claude_that_switches_accounts_on_login();
+    drop(original);
+    let engine = EngineId::Claude;
+    let folder = Layout::new(directory.path()).pooled_accounts(engine);
+    let (id, home) = crate::pool::create(engine, &folder, &primary).unwrap();
+    std::fs::write(home.join("percentage"), "61").unwrap();
+    let engines = Engines::new(directory.path());
+    let binary = engines.binary(engine).unwrap();
+    let pooled = engines.pooled_accounts(engine).pop().unwrap();
+    assert_eq!(pooled.id, id);
+    engines.check_sign_in(engine).await;
+    pooled.sign_in.check(&binary).await;
+    assert_eq!(pooled.sign_in.state(), SignInState::SignedOut);
+    assert!(engines.usage_deadline(Host::Wsl).is_some());
+    assert_eq!(engines.pooled_usage_due_at(Host::Wsl), None);
+    engines
+        .refresh_due_pooled_usage(
+            Host::Wsl,
+            tokio::time::Instant::now() + Duration::from_mins(1),
+        )
+        .await;
+    assert!(pooled.usage.cached(engine).is_none());
+
+    std::fs::write(home.join("account"), "active@example.test").unwrap();
+    pooled.sign_in.check(&binary).await;
+    assert!(engines.pooled_usage_due_at(Host::Wsl).is_some());
+    engines
+        .refresh_due_pooled_usage(
+            Host::Wsl,
+            tokio::time::Instant::now() + Duration::from_mins(1),
+        )
+        .await;
+    assert_eq!(
+        pooled.usage.cached(engine).unwrap().windows[0].used_percent,
+        61.0
+    );
 }
 
 #[tokio::test]

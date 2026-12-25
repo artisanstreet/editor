@@ -6,7 +6,23 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 const SKILLS_SH: &str = "skills.sh";
-pub const SKILLS_SH_URL: &str = "https://skills.sh";
+const SKILLS_SH_URL: &str = "https://skills.sh";
+const ARCHIVES_URL: &str = "https://codeload.github.com";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marketplace {
+    pub search: String,
+    pub archives: String,
+}
+
+impl Default for Marketplace {
+    fn default() -> Self {
+        Self {
+            search: SKILLS_SH_URL.to_owned(),
+            archives: ARCHIVES_URL.to_owned(),
+        }
+    }
+}
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const UNPACK_LIMITS: Limits = Limits {
@@ -131,6 +147,7 @@ pub enum FetchSkillError {
 
 pub async fn fetch_skill(
     http: &reqwest::Client,
+    archives: &str,
     id: &str,
     scratch: &Path,
 ) -> Result<PathBuf, FetchSkillError> {
@@ -143,7 +160,7 @@ pub async fn fetch_skill(
         .filter(|(owner, repo, skill)| valid_part(owner) && valid_part(repo) && valid_part(skill))
         .ok_or_else(|| FetchSkillError::NotListing { id: id.to_owned() })?;
     let repository = format!("{owner}/{repo}");
-    let url = format!("https://codeload.github.com/{repository}/tar.gz/HEAD");
+    let url = format!("{archives}/{repository}/tar.gz/HEAD");
     let response = http
         .get(&url)
         .send()

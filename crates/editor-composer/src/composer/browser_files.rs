@@ -1,6 +1,6 @@
 use super::{
     encode,
-    file_upload::{MAX_FILE_BYTES, PickRefusal, PickedFile},
+    file_upload::{Intake, PickRefusal, PickedFile},
 };
 use editor_core::delivery::{Delivery, DeliverySender};
 use std::num::NonZeroUsize;
@@ -60,6 +60,10 @@ impl BrowserFiles {
         move || input.click()
     }
 
+    pub(crate) fn read(&self, files: Vec<File>) {
+        spawn_local(read_each(files, self.picked.sender()));
+    }
+
     pub(crate) fn wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
         self.picked.wake_mailbox()
     }
@@ -86,9 +90,8 @@ async fn read_each(files: Vec<File>, sender: DeliverySender<PickedFile>) {
 async fn read(file: &File) -> PickedFile {
     let name = file.name();
     let bytes = whole_bytes(file.size());
-    let image = file.type_().starts_with("image/");
-    let oversized = bytes > MAX_FILE_BYTES as u64;
-    if oversized && !image {
+    let intake = Intake::of(&file.type_(), bytes);
+    if intake == Intake::TooLarge {
         return PickedFile::Refused {
             name,
             reason: PickRefusal::TooLarge { bytes },
@@ -105,7 +108,7 @@ async fn read(file: &File) -> PickedFile {
             };
         }
     };
-    if image {
+    if matches!(intake, Intake::Picture | Intake::OversizedPicture) {
         match encode::clipboard(&contents) {
             Ok(image) => return PickedFile::Image { name, image },
             Err(error) => {
@@ -113,13 +116,15 @@ async fn read(file: &File) -> PickedFile {
             }
         }
     }
-    if oversized {
-        PickedFile::Refused {
+    match intake.undecoded() {
+        Intake::File => PickedFile::File { name, contents },
+        Intake::TooLarge => PickedFile::Refused {
             name,
             reason: PickRefusal::TooLarge { bytes },
+        },
+        Intake::Picture | Intake::OversizedPicture => {
+            unreachable!("invariant: an undecoded file is attached or refused")
         }
-    } else {
-        PickedFile::File { name, contents }
     }
 }
 

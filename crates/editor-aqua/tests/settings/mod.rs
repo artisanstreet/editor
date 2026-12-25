@@ -586,6 +586,7 @@ fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
     let field = field.expect("the form has a field");
     let bounds = app.tree().visual_rect(field).unwrap();
     let press = |buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + 200.0, bounds.y + bounds.h / 2.0),
@@ -1092,7 +1093,7 @@ fn a_failed_forge_setting_names_the_setting_and_its_cause_and_tries_again() {
     let texts = test_support::editor::ui::painted_texts(&app);
     assert!(
         texts.iter().any(|text| text
-            == "Couldn't save “Suggest the next message” on Desk. Forge ran into a problem."),
+            == "Couldn't save “Suggest the next message”. Forge on Desk ran into a problem."),
         "{texts:?}"
     );
     assert!(

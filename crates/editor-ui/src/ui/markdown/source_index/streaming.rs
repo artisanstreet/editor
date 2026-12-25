@@ -3,9 +3,9 @@ use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
-type Events = Vec<(Event<'static>, Range<usize>)>;
+type Events<'a> = Vec<(Event<'a>, Range<usize>)>;
 
-pub(super) fn stable(source: &str, mut events: Events) -> Option<Events> {
+pub(super) fn stable<'a>(source: &str, mut events: Events<'a>) -> Option<Events<'a>> {
     if let Some((Event::Start(Tag::CodeBlock(kind)), _)) = events.first() {
         if let CodeBlockKind::Fenced(_) = kind {
             if !source.contains('\n') {
@@ -54,7 +54,7 @@ pub(super) fn stable(source: &str, mut events: Events) -> Option<Events> {
     visible.then_some(events)
 }
 
-fn pending_table(source: &str, events: &Events) -> bool {
+fn pending_table(source: &str, events: &Events<'_>) -> bool {
     if !source.starts_with('|')
         || events
             .iter()
@@ -69,7 +69,7 @@ fn pending_table(source: &str, events: &Events) -> bool {
     })
 }
 
-fn stable_end(source: &str, events: &Events) -> usize {
+fn stable_end(source: &str, events: &Events<'_>) -> usize {
     let mut end = source.len();
     for (event, range) in events {
         let Event::Text(text) = event else { continue };

@@ -15,6 +15,8 @@ pub enum SettingKind {
     Bool,
     SystemSwitch,
     ModelCustomizations,
+    RemoteDesktops,
+    Daemon,
     Choice { values: &'static [Option<u32>] },
     Options { values: &'static [&'static str] },
     Text { hint: &'static str },
@@ -46,6 +48,18 @@ pub enum SettingValueError {
     NotAnOption {
         key: &'static str,
         values: &'static [&'static str],
+    },
+    #[error("{key} takes remote desktop preferences")]
+    RemoteDesktops {
+        key: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{key} takes an assistant profile")]
+    Daemon {
+        key: &'static str,
+        #[source]
+        source: crate::daemon::InvalidProfile,
     },
     #[error("{key} takes a model customization set")]
     ModelCustomizations {
@@ -125,6 +139,12 @@ impl SettingDecl {
             SettingKind::SubagentLimit => serde_json::from_value::<SubagentLimit>(value.clone())
                 .map(drop)
                 .map_err(|source| SettingValueError::InvalidSubagentLimit { key, source }),
+            SettingKind::RemoteDesktops => crate::desktop::Preferences::deserialize(value)
+                .map(drop)
+                .map_err(|source| SettingValueError::RemoteDesktops { key, source }),
+            SettingKind::Daemon => crate::daemon::Profile::read(Some(value))
+                .map(drop)
+                .map_err(|source| SettingValueError::Daemon { key, source }),
             SettingKind::ModelCustomizations => crate::model_customizations(value)
                 .map(|_| ())
                 .map_err(|source| SettingValueError::ModelCustomizations { key, source }),
@@ -162,6 +182,8 @@ pub type SubagentLimit = Option<std::num::NonZeroU32>;
 pub const SUBAGENT_LIMIT_KEY: &str = "subagent_limit";
 
 pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
+
+pub const CURATED_MODELS_KEY: &str = "curated_models";
 
 pub const SHOW_ALL_MODELS_KEY: &str = "show_all_models";
 
@@ -255,6 +277,24 @@ const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
 }
 
 pub const SETTINGS: &[SettingDecl] = &[
+    SettingDecl {
+        key: crate::daemon::ENABLED,
+        owner: SettingOwner::Forge,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Daemon",
+        description: "One assistant, one conversation per project and a briefing on Home. Your existing threads stay available.",
+        needs_approval: true,
+    },
+    SettingDecl {
+        key: crate::daemon::PROFILE,
+        owner: SettingOwner::Forge,
+        kind: SettingKind::Daemon,
+        default: "{}",
+        label: "Assistant",
+        description: "Configure the shared voice, initiative and models in Daemon settings.",
+        needs_approval: true,
+    },
     engine_setting(crate::EngineId::Claude),
     engine_setting(crate::EngineId::Codex),
     engine_setting(crate::EngineId::OpenCode),
@@ -269,7 +309,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "true",
         label: "Hide bad model options",
-        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible.",
+        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible. An explicit curated_models value takes priority.",
         needs_approval: false,
     },
     SettingDecl {
@@ -356,21 +396,12 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: true,
     },
     SettingDecl {
-        key: "computer_use",
-        owner: SettingOwner::Forge,
-        kind: SettingKind::Bool,
-        default: "false",
-        label: "Computer use",
-        description: "Let agents capture and control the configured agent display. A virtual monitor still shares your keyboard and cursor; your input pauses automation. Moving your windows, launching apps and accessing the shared clipboard require approval.",
-        needs_approval: true,
-    },
-    SettingDecl {
-        key: "curated_models",
+        key: CURATED_MODELS_KEY,
         owner: SettingOwner::Editor,
         kind: SettingKind::SystemSwitch,
         default: "null",
         label: "Curated models",
-        description: "Only show recommended models and model options.",
+        description: "Turn on to show recommended models and options, or off to show all. Set to null to resume the separate show_all_models and hide_bad_model_options choices. Reads reflect the switch in Settings.",
         needs_approval: false,
     },
     SettingDecl {
@@ -379,7 +410,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "false",
         label: "Show all models",
-        description: "List every Claude and ChatGPT model in the model picker, not only the latest of each class.",
+        description: "List every Claude and ChatGPT model in the picker. An explicit curated_models value takes priority.",
         needs_approval: false,
     },
     SettingDecl {
@@ -392,12 +423,30 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
+        key: "daemon_groove",
+        owner: SettingOwner::Editor,
+        kind: SettingKind::Bool,
+        default: "false",
+        label: "Groove",
+        description: "Move the assistant to audio playing on this computer.",
+        needs_approval: true,
+    },
+    SettingDecl {
         key: "cache_warnings",
         owner: SettingOwner::Editor,
         kind: SettingKind::Bool,
         default: "true",
         label: "Token cache warnings",
         description: "Warn above a thread when its token cache has expired and the next message may cost more.",
+        needs_approval: false,
+    },
+    SettingDecl {
+        key: crate::desktop::SETTINGS_KEY,
+        owner: SettingOwner::Editor,
+        kind: SettingKind::RemoteDesktops,
+        default: "{}",
+        label: "Remote Desktops",
+        description: "Picture quality, bandwidth, display size and keyboard shortcuts for all remote desktops.",
         needs_approval: false,
     },
     SettingDecl {
@@ -504,17 +553,6 @@ pub const SETTINGS: &[SettingDecl] = &[
         needs_approval: false,
     },
     SettingDecl {
-        key: "browser",
-        owner: SettingOwner::Editor,
-        kind: SettingKind::Text {
-            hint: "the name of an installed browser, such as \"Helium\" or \"Google Chrome\"; empty for the system default",
-        },
-        default: "\"\"",
-        label: "Browser",
-        description: "The browser \"Search with\" opens for selected text; empty uses the system default browser.",
-        needs_approval: false,
-    },
-    SettingDecl {
         key: "font_set",
         owner: SettingOwner::Editor,
         kind: SettingKind::Options {
@@ -542,31 +580,16 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Options {
             values: &[
                 "none",
-                "bridal_procession",
-                "stalheim",
-                "dresden_by_moonlight",
-                "shipwreck",
-                "sognefjord_winter",
-                "labrofossen",
-                "grindelwald",
-                "nordkapp",
-                "lighthouse",
-                "dying_forest",
-                "moonlight",
-                "wanderer",
-                "monk_by_the_sea",
-                "sea_of_ice",
-                "ninth_wave",
-                "tyssedal",
-                "sorfjorden",
-                "great_wave",
-                "tetons",
-                "cathedral_rock",
+                "cherry_blossom",
+                "swallows",
+                "koi",
+                "heron",
+                "jellyfish",
             ],
         },
         default: "\"none\"",
-        label: "Displayed artwork",
-        description: "A public-domain painting or photograph pressed faintly into the conversation panel as an engraved dot texture; \"none\" leaves the panel plain.",
+        label: "Artwork",
+        description: "Show a grayscale watercolor along the edges of the conversation panel.",
         needs_approval: false,
     },
     SettingDecl {
@@ -624,6 +647,8 @@ pub fn choice_values(key: &str) -> &'static [Option<u32>] {
             SettingKind::Bool
             | SettingKind::SubagentLimit
             | SettingKind::SystemSwitch
+            | SettingKind::RemoteDesktops
+            | SettingKind::Daemon
             | SettingKind::ModelCustomizations
             | SettingKind::Options { .. }
             | SettingKind::Text { .. },
@@ -635,6 +660,11 @@ pub fn choice_values(key: &str) -> &'static [Option<u32>] {
 #[must_use]
 pub fn setting_decl(key: &str) -> Option<&'static SettingDecl> {
     SETTINGS.iter().find(|decl| decl.key == key)
+}
+
+#[must_use]
+pub fn superseded_setting(key: &str) -> Option<&'static str> {
+    (key == "dark_mode").then_some("theme")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

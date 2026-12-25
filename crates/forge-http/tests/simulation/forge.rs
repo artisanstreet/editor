@@ -162,7 +162,7 @@ impl Forge {
             .block_on(forge_http::start_in(
                 forge_http::ServeConfig {
                     data_dir: self.data.clone(),
-                    listen: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+                    listen: "127.0.0.1:0".parse().expect("a valid address"),
                 },
                 forge_store::Environment {
                     connections: self.disk.connections(),

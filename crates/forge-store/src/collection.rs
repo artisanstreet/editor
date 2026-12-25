@@ -653,7 +653,8 @@ pub(crate) fn normalize_item(
         } => {
             normalize(conn, changes, |_, change, ids| {
                 Ok(Metrics {
-                    authored: change.diff.as_ref().map_or(0, |text| dependency(text, ids)),
+                    authored: crate::content::stored_diff(change)
+                        .map_or(0, |text| dependency(text, ids)),
                     structural: 0,
                 })
             })?;

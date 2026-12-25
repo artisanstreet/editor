@@ -4,8 +4,26 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 pub const DIRECT_PORT: u16 = 47_910;
+pub const FALLBACK_DIRECT_PORT: u16 = 27_910;
 const MAX_ENDPOINTS: usize = 16;
 const SCAN_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectPort {
+    Primary,
+    Fallback,
+}
+
+impl DirectPort {
+    #[must_use]
+    pub const fn number(self) -> u16 {
+        match self {
+            Self::Primary => DIRECT_PORT,
+            Self::Fallback => FALLBACK_DIRECT_PORT,
+        }
+    }
+}
 
 const VIRTUAL_LINKS: [&str; 12] = [
     "docker",

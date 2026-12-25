@@ -21,7 +21,6 @@ pub enum Icon {
     Close,
     Sun,
     Moon,
-    Selector,
     Logout,
     Download,
     ArrowLeft,
@@ -39,6 +38,15 @@ pub enum Icon {
     Spinner,
     Microphone,
     Check,
+    Brain,
+    Eye,
+    Copy,
+    Photo,
+    Menu,
+    ZoomIn,
+    ZoomOut,
+    ShieldLock,
+    Exchange,
 }
 
 impl Icon {
@@ -56,7 +64,6 @@ impl Icon {
             Self::Close => (AssetId::TABLER_X, 1.8),
             Self::Sun => (AssetId::TABLER_SUN, 1.8),
             Self::Moon => (AssetId::TABLER_MOON, 1.8),
-            Self::Selector => (AssetId::TABLER_SELECTOR, 2.0),
             Self::Logout => (AssetId::TABLER_LOGOUT, 1.9),
             Self::Download => (AssetId::TABLER_DOWNLOAD, 2.0),
             Self::ArrowLeft => (AssetId::TABLER_ARROW_LEFT, 2.0),
@@ -74,6 +81,15 @@ impl Icon {
             Self::Spinner => (AssetId::TABLER_LOADER_2, 2.2),
             Self::Microphone => (AssetId::TABLER_MICROPHONE, 1.8),
             Self::Check => (AssetId::TABLER_CHECK, 2.2),
+            Self::Brain => (AssetId::TABLER_BRAIN, 1.8),
+            Self::Eye => (AssetId::TABLER_EYE, 1.8),
+            Self::Copy => (AssetId::TABLER_COPY, 1.8),
+            Self::Photo => (AssetId::TABLER_PHOTO, 1.8),
+            Self::Menu => (AssetId::TABLER_MENU_2, 1.8),
+            Self::ZoomIn => (AssetId::TABLER_ZOOM_IN, 1.8),
+            Self::ZoomOut => (AssetId::TABLER_ZOOM_OUT, 1.8),
+            Self::ShieldLock => (AssetId::TABLER_SHIELD_LOCK, 1.8),
+            Self::Exchange => (AssetId::TABLER_ARROWS_HORIZONTAL, 1.8),
         }
     }
 

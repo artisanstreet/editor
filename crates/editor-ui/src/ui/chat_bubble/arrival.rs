@@ -51,7 +51,7 @@ impl MessageArrival {
     fn height_change(self, position: SegmentPosition) -> f32 {
         match position {
             SegmentPosition::Single => HEIGHT_CHANGE * self.remaining_growth,
-            SegmentPosition::Head | SegmentPosition::Body | SegmentPosition::Tail => 0.0,
+            SegmentPosition::Stacked(_) => 0.0,
         }
     }
 }

@@ -1,8 +1,6 @@
 use super::super::presenter::MarkdownPresenter;
-use super::super::{
-    Block, IndexedLeafContent, MarkdownEngine, MessageMarks, NoFenceTokenMemo, Span,
-};
-use super::ProjectedDocument;
+use super::super::{Block, IndexedLeafContent, MarkdownEngine, ShapedSource, Span};
+use super::{MessageMarks, NormalLeaf, ProjectedDocument};
 use artisan_mentions::{MentionKind, MessageVocabulary};
 use std::sync::Arc;
 
@@ -44,14 +42,31 @@ fn vocabulary() -> Arc<MessageVocabulary> {
     ))
 }
 
-fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>, Vec<u64>) {
-    let engine = MarkdownEngine::new();
-    let marks = MessageMarks::new(source, vocabulary);
-    let projected =
-        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
-            .expect("projected message");
-    let contents = projected
-        .leaves
+fn message(source: &str, vocabulary: &Arc<MessageVocabulary>, images: usize) -> ProjectedDocument {
+    let command = artisan_mentions::leading_command(source).and_then(|range| source.get(range));
+    ProjectedDocument {
+        shape: Arc::new(ShapedSource::new(source, command).expect("shaped message")),
+        marks: Some(MessageMarks::new(Arc::clone(vocabulary), images)),
+        streaming: false,
+    }
+}
+
+fn normal_leaves(document: &ProjectedDocument) -> Vec<NormalLeaf> {
+    (0..document.len())
+        .map(|row| document.normalize(row).expect("a normal leaf"))
+        .collect()
+}
+
+fn first_paragraph(document: &ProjectedDocument) -> Vec<Span> {
+    let leaf = document.normalize(0).expect("a normal leaf");
+    let Some(IndexedLeafContent::Block(Block::Paragraph { spans, .. })) = leaf.content else {
+        panic!("a paragraph");
+    };
+    spans
+}
+
+fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> Vec<Vec<Piece>> {
+    normal_leaves(&message(source, vocabulary, 0))
         .iter()
         .map(|leaf| {
             let mut found = Vec::new();
@@ -60,7 +75,7 @@ fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>
                     Block::Paragraph { spans, .. } | Block::Heading { spans, .. },
                 ) => pieces(spans, &mut found),
                 IndexedLeafContent::Block(Block::Code(fence)) => {
-                    found.push(Piece::Code(fence.source.clone()));
+                    found.push(Piece::Code(fence.source.to_string()));
                 }
                 IndexedLeafContent::TableRow { cells, .. } => {
                     for cell in cells {
@@ -71,13 +86,11 @@ fn leaves(source: &str, vocabulary: &Arc<MessageVocabulary>) -> (Vec<Vec<Piece>>
             }
             found
         })
-        .collect();
-    let signatures = projected.leaves.iter().map(|leaf| leaf.signature).collect();
-    (contents, signatures)
+        .collect()
 }
 
 fn projected(source: &str) -> Vec<Vec<Piece>> {
-    leaves(source, &vocabulary()).0
+    leaves(source, &vocabulary())
 }
 
 fn plain(text: &str) -> Piece {
@@ -208,8 +221,8 @@ fn a_prepared_message_gains_and_loses_its_chip_with_the_vocabulary() {
     let source = "ask @Sidebar lag";
     let known = vocabulary();
     let unknown = Arc::new(MessageVocabulary::default());
-    let (with, signed) = leaves(source, &known);
-    let (without, unsigned) = leaves(source, &unknown);
+    let with = leaves(source, &known);
+    let without = leaves(source, &unknown);
     assert_eq!(
         with,
         [vec![
@@ -218,21 +231,20 @@ fn a_prepared_message_gains_and_loses_its_chip_with_the_vocabulary() {
         ]]
     );
     assert_eq!(without, [vec![plain("ask @Sidebar lag")]]);
-    assert_ne!(signed, unsigned);
 
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip");
     let chipped = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &unknown)
+        .prepare_message(&engine, source, &unknown, 0)
         .expect("prepared without the chip");
     assert!(!presenter.projected_leaf_is_current(0, &chipped));
     let plain_leaf = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip again");
     assert!(!presenter.projected_leaf_is_current(0, &plain_leaf));
 }
@@ -261,20 +273,9 @@ fn a_mention_inside_inline_html_stays_literal_but_one_after_it_is_marked() {
 #[test]
 fn a_bare_url_inside_a_title_stays_a_link() {
     assert!(!marked("open @Read https://example.com now"));
-    let engine = MarkdownEngine::new();
     let source = "open @Read https://example.com now";
-    let marks = MessageMarks::new(source, &vocabulary());
-    let projected =
-        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
-            .expect("projected message");
-    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = projected.leaves[0]
-        .content
-        .as_ref()
-        .expect("a complete message")
-    else {
-        panic!("a paragraph");
-    };
-    let flat = super::super::inline::flatten_inline_with_swatches(spans);
+    let spans = first_paragraph(&message(source, &vocabulary(), 0));
+    let flat = super::super::inline::flatten_inline_with_swatches(&spans);
     assert_eq!(
         flat.links
             .iter()
@@ -324,8 +325,9 @@ fn a_quoted_mention_gains_and_loses_its_chip_with_the_vocabulary() {
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     presenter
-        .prepare_message(&engine, source, &known)
+        .prepare_message(&engine, source, &known, 0)
         .expect("prepared with the chip");
+    presenter.prepare_document().expect("a shown message");
     let unknown = Arc::new(MessageVocabulary::new(&["workflow"], &["Sidebar lag"]));
     assert_eq!(
         presenter.revise_mentions(&unknown).expect("revised"),
@@ -341,7 +343,7 @@ fn a_quoted_mention_gains_and_loses_its_chip_with_the_vocabulary() {
     );
     let chipped = presenter.projected_leaf_info(0).expect("leaf");
     presenter
-        .prepare_message(&engine, source, &unrelated)
+        .prepare_message(&engine, source, &unrelated, 0)
         .expect("kept");
     assert!(presenter.projected_leaf_is_current(0, &chipped));
 }
@@ -369,7 +371,7 @@ fn a_title_that_crosses_code_gives_way_to_the_mentions_inside_it() {
         &["review"],
         &["Read `log` then $review", "Read"],
     ));
-    let pieces = leaves(source, &titles).0;
+    let pieces = leaves(source, &titles);
     assert_eq!(
         pieces,
         [vec![
@@ -391,20 +393,9 @@ fn many_schemes_without_a_host_still_leave_the_mention_marked() {
 
 #[test]
 fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
-    let engine = MarkdownEngine::new();
     let source = "open http://_internal/path then $review";
-    let marks = MessageMarks::new(source, &vocabulary());
-    let projected =
-        ProjectedDocument::new(&engine, source, Some(&marks), false, &mut NoFenceTokenMemo)
-            .expect("projected message");
-    let IndexedLeafContent::Block(Block::Paragraph { spans, .. }) = projected.leaves[0]
-        .content
-        .as_ref()
-        .expect("a complete message")
-    else {
-        panic!("a paragraph");
-    };
-    let flat = super::super::inline::flatten_inline_with_swatches(spans);
+    let spans = first_paragraph(&message(source, &vocabulary(), 0));
+    let flat = super::super::inline::flatten_inline_with_swatches(&spans);
     assert_eq!(
         flat.links
             .iter()
@@ -414,4 +405,22 @@ fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
     );
     assert!(marked(source));
     assert!(!marked("open http://_internal/$review"));
+}
+
+#[test]
+fn a_sent_message_shows_its_pictures_in_place_and_copies_their_names() {
+    let source = "Make [Image 2] look like **[Image 1]**, not [Image 3] or `[Image 1]`";
+    let spans = first_paragraph(&message(source, &vocabulary(), 2));
+    let flat = super::super::inline::flatten_inline_with_swatches(&spans);
+    assert_eq!(
+        flat.source,
+        "Make \u{fffc} look like \u{fffc}, not [Image 3] or [Image 1]"
+    );
+    assert_eq!(
+        flat.image_slots
+            .iter()
+            .map(|(_, index)| *index)
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
 }

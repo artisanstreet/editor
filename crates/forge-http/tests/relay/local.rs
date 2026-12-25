@@ -23,7 +23,7 @@ async fn enrolled_forge() -> LocalForge {
         email: None,
     };
     std::fs::write(data.path().join("ast_account.json"), account.encode()).unwrap();
-    let core = stub_core(PeerCheck::Answers).await;
+    let core = stub_core(PeerCheck::Direct).await;
     let router = super::router(
         test_app(),
         data.path().to_owned(),
@@ -41,14 +41,24 @@ async fn enrolled_forge() -> LocalForge {
 }
 
 async fn connect(forge: &LocalForge, machine: &str) -> Result<RelayClient, String> {
+    connect_with_ticket(forge, machine, "rtk_stub").await
+}
+
+async fn connect_with_ticket(
+    forge: &LocalForge,
+    machine: &str,
+    ticket: &str,
+) -> Result<RelayClient, String> {
     Box::pin(RelayClient::connect(
         Carrier::Relay {
             base_url: format!("ws://{}", forge.address),
         },
         ACCOUNT,
         machine,
-        "rtk_unchecked_locally",
-        &ADMITTED_CLIENT,
+        artisan_account::relay_client::InitialTicket::Issued {
+            ticket,
+            cnf_secret: &ADMITTED_CLIENT,
+        },
         &b64u(&public_key(&FORGE_SECRET)),
         TicketIssuer::Person {
             core: CoreSessionClient::new(forge.core.url()).unwrap(),
@@ -77,6 +87,18 @@ async fn an_editor_on_the_same_machine_reaches_forge_without_the_hosted_relay() 
     let engines: serde_json::Value =
         serde_json::from_slice(&engines).expect("Forge answers /engines with JSON");
     assert!(engines.is_array(), "{engines:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_session_cannot_reuse_a_known_key_with_the_wrong_ticket() {
+    let forge = enrolled_forge().await;
+    let refused = Box::pin(connect_with_ticket(&forge, MACHINE, "rtk_wrong_ticket"))
+        .await
+        .expect_err("a session must present the ticket Core issued for its channel");
+    assert!(refused.contains("closed"), "{refused}");
+    Box::pin(connect(&forge, MACHINE))
+        .await
+        .expect("the matching ticket still opens a channel");
 }
 
 #[tokio::test(flavor = "multi_thread")]

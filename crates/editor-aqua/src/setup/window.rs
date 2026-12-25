@@ -6,8 +6,8 @@ use crate::ui::theme::ArtisanTheme;
 use aqua::images::ManagedUiApp;
 use aqua::mailbox::{Mailbox, Sender};
 use aqua::prelude::{
-    A11yNode, AquaWindowId, CursorIcon, DragRegions, FrameReason, InputEvent, Instant, NodeId,
-    ObservedWindowState, Scene, WindowEvent,
+    A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions, FrameReason, InputEvent,
+    Instant, NodeId, ObservedWindowState, Scene, WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame};
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId};
@@ -304,7 +304,7 @@ impl Application for SetupApplication {
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
         self.ui.a11y_nodes_for(id)
     }
-    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {

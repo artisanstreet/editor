@@ -1,20 +1,52 @@
-use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use super::{HostChange, HostCompletion, HostData, HostMessage, ThreadChange};
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{client::CallError, hosts::HostId};
-use artisan_api::{Thread, ThreadCursor, ThreadId, ThreadWindow, ThreadsQuery};
+use artisan_api::{Seq, Thread, ThreadCursor, ThreadId, ThreadWindow, ThreadsQuery};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
 
 const PAGE: u32 = 200;
 const RETAINED: usize = 5 * PAGE as usize;
-const CHANGES: usize = 600;
+const QUIET_FAILURES: u32 = 2;
+const FIRST_RETRY: Duration = Duration::from_millis(500);
+const LONGEST_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub enum ThreadPageDirection {
     Latest,
     Older,
     Newer,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::core) struct PageRetry {
+    archived: bool,
+    generation: u64,
+}
+
+#[derive(Debug)]
+struct Unanswered {
+    failures: u32,
+    problem: crate::core::Problem,
+}
+
+impl Unanswered {
+    const fn shown(&self) -> Option<&crate::core::Problem> {
+        if self.failures > QUIET_FAILURES {
+            Some(&self.problem)
+        } else {
+            None
+        }
+    }
+
+    fn delay(&self) -> Duration {
+        FIRST_RETRY
+            .saturating_mul(2_u32.saturating_pow(self.failures.saturating_sub(1)))
+            .min(LONGEST_RETRY)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -24,8 +56,16 @@ enum PageLoad {
     Loading {
         generation: u64,
         first: bool,
-        changed: HashSet<ThreadId>,
+        started_seq: Seq,
+        after: Option<Unanswered>,
         _task: AbortOnDropHandle<()>,
+    },
+    Retrying {
+        generation: u64,
+        first: bool,
+        direction: ThreadPageDirection,
+        after: Unanswered,
+        _wait: AbortOnDropHandle<()>,
     },
     Ready,
     Failed(crate::core::Problem),
@@ -132,6 +172,10 @@ impl ThreadPage {
         &self.ids
     }
     #[must_use]
+    pub(super) fn continuation(&self) -> Option<ThreadCursor> {
+        self.next.clone()
+    }
+    #[must_use]
     pub const fn has_older(&self) -> bool {
         self.next.is_some()
     }
@@ -141,13 +185,28 @@ impl ThreadPage {
     }
     #[must_use]
     pub const fn is_loading(&self) -> bool {
-        matches!(self.load, PageLoad::Loading { .. })
+        match &self.load {
+            PageLoad::Loading { .. } => true,
+            PageLoad::Retrying { after, .. } => after.shown().is_none(),
+            PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => false,
+        }
+    }
+    const fn loading_since(&self) -> Option<Seq> {
+        match self.load {
+            PageLoad::Loading { started_seq, .. } => Some(started_seq),
+            PageLoad::Unloaded
+            | PageLoad::Retrying { .. }
+            | PageLoad::Ready
+            | PageLoad::Failed(_) => None,
+        }
     }
     #[must_use]
     pub const fn is_loaded(&self) -> bool {
-        match self.load {
+        match &self.load {
             PageLoad::Unloaded => false,
-            PageLoad::Loading { first, .. } => !first,
+            PageLoad::Loading { first, .. } | PageLoad::Retrying { first, .. } => {
+                !*first || self.error().is_some()
+            }
             PageLoad::Ready | PageLoad::Failed(_) => true,
         }
     }
@@ -155,7 +214,11 @@ impl ThreadPage {
     pub const fn error(&self) -> Option<&crate::core::Problem> {
         match &self.load {
             PageLoad::Failed(error) => Some(error),
-            PageLoad::Unloaded | PageLoad::Loading { .. } | PageLoad::Ready => None,
+            PageLoad::Loading {
+                after: Some(after), ..
+            }
+            | PageLoad::Retrying { after, .. } => after.shown(),
+            PageLoad::Unloaded | PageLoad::Loading { after: None, .. } | PageLoad::Ready => None,
         }
     }
 }
@@ -172,10 +235,7 @@ impl ThreadUnavailable {
     pub fn problem(&self) -> crate::core::Problem {
         match self {
             Self::Failed(error) => crate::core::Problem::caused_by(
-                format!(
-                    "Couldn't load this thread. {}",
-                    error.source.fault().sentence()
-                ),
+                format!("Couldn't load this thread. {}", error.source.sentence()),
                 &**error,
             ),
             Self::Missing => crate::core::Problem::new("This thread isn't on this Forge."),
@@ -195,12 +255,18 @@ pub struct LoadThreadError {
     pub source: CallError,
 }
 
+#[derive(Debug)]
+#[must_use = "the thread can be released as soon as its last hold is dropped"]
+pub struct ThreadHold {
+    _alive: Rc<()>,
+}
+
 #[derive(Default)]
 pub(super) struct ThreadPages {
     pages: [ThreadPage; 2],
     direct: HashMap<ThreadId, (u64, AbortOnDropHandle<()>)>,
     queued: VecDeque<ThreadId>,
-    recent: VecDeque<ThreadId>,
+    held: HashMap<ThreadId, Weak<()>>,
     unavailable: HashMap<ThreadId, ThreadUnavailable>,
     removed: HashMap<ThreadId, u64>,
     generation: u64,
@@ -213,7 +279,10 @@ impl ThreadPages {
             .iter()
             .filter_map(|page| match page.load {
                 PageLoad::Loading { generation, .. } => Some(generation),
-                PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => None,
+                PageLoad::Unloaded
+                | PageLoad::Retrying { .. }
+                | PageLoad::Ready
+                | PageLoad::Failed(_) => None,
             })
             .chain(self.direct.values().map(|(generation, _)| *generation))
             .min();
@@ -278,6 +347,7 @@ impl HostData {
             .each_ref()
             .map(|page| page.window.wrapping_add(1));
         self.thread_pages = ThreadPages {
+            held: std::mem::take(&mut self.thread_pages.held),
             generation,
             ..ThreadPages::default()
         };
@@ -304,11 +374,63 @@ impl HostData {
         };
     }
     pub fn load_threads(&mut self, archived: bool, direction: ThreadPageDirection) {
-        let page = &mut self.thread_pages.pages[usize::from(archived)];
-        if page.is_loading() {
+        let page = &self.thread_pages.pages[usize::from(archived)];
+        if page.is_loading() && page.error().is_none() {
             return;
         }
-        let first_load = !page.is_loaded();
+        let first = !page.is_loaded();
+        self.start_thread_page(archived, direction, first, None);
+    }
+
+    pub(super) fn retry_thread_page(&mut self, retry: PageRetry) {
+        let PageRetry {
+            archived,
+            generation,
+        } = retry;
+        if !self.is_live() {
+            return;
+        }
+        let load = &mut self.thread_pages.pages[usize::from(archived)].load;
+        if !matches!(load, PageLoad::Retrying { generation: current, .. } if *current == generation)
+        {
+            return;
+        }
+        if let PageLoad::Retrying {
+            first,
+            direction,
+            after,
+            ..
+        } = std::mem::replace(load, PageLoad::Ready)
+        {
+            self.start_thread_page(archived, direction, first, Some(after));
+        }
+    }
+
+    pub(super) fn resume_thread_pages(&mut self) {
+        for archived in [false, true] {
+            let load = &mut self.thread_pages.pages[usize::from(archived)].load;
+            match load {
+                PageLoad::Loading { after, .. } => *after = None,
+                PageLoad::Retrying {
+                    first, direction, ..
+                } => {
+                    let (first, direction) = (*first, *direction);
+                    *load = PageLoad::Ready;
+                    self.start_thread_page(archived, direction, first, None);
+                }
+                PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => {}
+            }
+        }
+    }
+
+    fn start_thread_page(
+        &mut self,
+        archived: bool,
+        direction: ThreadPageDirection,
+        first: bool,
+        after: Option<Unanswered>,
+    ) {
+        let page = &self.thread_pages.pages[usize::from(archived)];
         let window = match direction {
             ThreadPageDirection::Latest => ThreadWindow::Latest,
             ThreadPageDirection::Older => {
@@ -349,7 +471,6 @@ impl HostData {
                 .offer(HostCompletion::ThreadPage {
                     archived,
                     direction,
-                    started_seq,
                     generation,
                     result,
                 })
@@ -357,28 +478,35 @@ impl HostData {
         });
         self.thread_pages.pages[usize::from(archived)].load = PageLoad::Loading {
             generation,
-            first: first_load,
-            changed: HashSet::new(),
+            first,
+            started_seq,
+            after,
             _task: AbortOnDropHandle::new(task),
         };
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Threads);
     }
     pub(super) fn finish_thread_page(
         &mut self,
         archived: bool,
         direction: ThreadPageDirection,
-        started_seq: artisan_api::Seq,
         generation: u64,
         result: Result<artisan_api::ThreadsPage, CallError>,
     ) -> bool {
         let page = &mut self.thread_pages.pages[usize::from(archived)];
-        let changed = match &mut page.load {
+        let (first, started_seq, failures) = match &page.load {
             PageLoad::Loading {
                 generation: current,
-                changed,
+                first,
+                started_seq,
+                after,
                 ..
-            } if *current == generation => std::mem::take(changed),
+            } if *current == generation => (
+                *first,
+                *started_seq,
+                after.as_ref().map_or(0, |after| after.failures),
+            ),
             PageLoad::Loading { .. }
+            | PageLoad::Retrying { .. }
             | PageLoad::Unloaded
             | PageLoad::Ready
             | PageLoad::Failed(_) => {
@@ -387,14 +515,52 @@ impl HostData {
         };
         match result {
             Err(error) => {
-                page.load = PageLoad::Failed(crate::core::Problem::calling_forge(
-                    "Couldn't load threads.",
-                    &error,
-                ));
+                let problem = crate::core::Problem::calling_forge("Couldn't load threads.", &error);
+                let failures = failures.saturating_add(1);
+                tracing::warn!(
+                    host = %self.id,
+                    archived,
+                    failures,
+                    error = %::diagnostics::chain(&error),
+                    "couldn't load a page of threads"
+                );
+                page.load = if error.lost_the_connection() {
+                    let after = Unanswered { failures, problem };
+                    let delay = after.delay();
+                    let sender = self.delivery.sender().map(HostMessage::completion);
+                    let wait = crate::core::runtime::runtime().spawn(async move {
+                        match artisan_runtime::sleep(delay).await {
+                            Ok(()) => {
+                                sender
+                                    .offer(HostCompletion::ThreadPageRetry(PageRetry {
+                                        archived,
+                                        generation,
+                                    }))
+                                    .await;
+                            }
+                            Err(error) => {
+                                tracing::error!(
+                                    archived,
+                                    error = %::diagnostics::chain(&error),
+                                    "waiting to load a page of threads again"
+                                );
+                            }
+                        }
+                    });
+                    PageLoad::Retrying {
+                        generation,
+                        first,
+                        direction,
+                        after,
+                        _wait: AbortOnDropHandle::new(wait),
+                    }
+                } else {
+                    PageLoad::Failed(problem)
+                };
             }
             Ok(result) => {
                 page.load = PageLoad::Ready;
-                self.merge_thread_page(archived, direction, started_seq, result, &changed);
+                self.merge_thread_page(archived, direction, started_seq, result);
             }
         }
         self.thread_pages.retire_removed();
@@ -405,9 +571,8 @@ impl HostData {
         &mut self,
         archived: bool,
         direction: ThreadPageDirection,
-        started_seq: artisan_api::Seq,
+        started_seq: Seq,
         result: artisan_api::ThreadsPage,
-        changed: &HashSet<ThreadId>,
     ) {
         let older = matches!(direction, ThreadPageDirection::Older);
         let newer = matches!(direction, ThreadPageDirection::Newer);
@@ -434,7 +599,7 @@ impl HostData {
                 continue;
             }
             self.expected.listed(&id);
-            self.accept_thread(thread);
+            self.adopt_thread(thread);
             if self
                 .threads
                 .get(&id)
@@ -444,31 +609,44 @@ impl HostData {
             }
         }
         for run in result.runs {
-            self.remember_run(run);
+            self.take_run(run);
         }
-        let page = &mut self.thread_pages.pages[index];
-        if page.at_latest {
-            let threads = &self.threads;
-            changed
-                .iter()
-                .filter(|id| {
-                    threads
-                        .get(*id)
-                        .is_some_and(|thread| listed_in(thread, archived))
-                })
-                .for_each(|id| page.insert(id, threads));
+        if self.thread_pages.pages[index].at_latest {
+            for id in self.changed_since(started_seq) {
+                if listed_in(&self.threads[&id], archived) {
+                    self.thread_pages.pages[index].insert(&id, &self.threads);
+                }
+            }
         }
-        page.window(older, &self.threads);
+        self.thread_pages.pages[index].window(older, &self.threads);
+    }
+
+    fn changed_since(&self, started_seq: Seq) -> BTreeSet<ThreadId> {
+        let ahead_of_the_forge = self
+            .thread_overlay
+            .kept()
+            .chain(self.expected.kept())
+            .chain(self.sends.kept())
+            .filter(|id| self.threads.contains_key(*id));
+        self.threads
+            .values()
+            .filter(|thread| thread.seq > started_seq)
+            .map(|thread| &thread.id)
+            .chain(ahead_of_the_forge)
+            .cloned()
+            .collect()
+    }
+
+    pub fn hold_thread(&mut self, id: &ThreadId) -> ThreadHold {
+        let held = self.thread_pages.held.entry(id.clone()).or_default();
+        let alive = held.upgrade().unwrap_or_default();
+        *held = Rc::downgrade(&alive);
+        ThreadHold { _alive: alive }
     }
 
     pub fn ensure_thread(&mut self, id: &ThreadId) {
         if self.thread_pages.deleted(id) {
             return;
-        }
-        self.thread_pages.recent.retain(|known| known != id);
-        self.thread_pages.recent.push_back(id.clone());
-        while self.thread_pages.recent.len() > 32 {
-            self.thread_pages.recent.pop_front();
         }
         if self.threads.contains_key(id) || self.thread_pages.direct.contains_key(id) {
             return;
@@ -476,9 +654,6 @@ impl HostData {
         self.thread_pages.unavailable.remove(id);
         self.thread_pages.queued.retain(|known| known != id);
         self.thread_pages.queued.push_back(id.clone());
-        while self.thread_pages.queued.len() > 32 {
-            self.thread_pages.queued.pop_front();
-        }
         self.pump_thread_lookups();
     }
     fn pump_thread_lookups(&mut self) {
@@ -507,29 +682,29 @@ impl HostData {
     }
     pub(super) fn finish_thread_lookup(
         &mut self,
-        id: ThreadId,
+        id: &ThreadId,
         generation: u64,
         result: Result<Thread, CallError>,
     ) -> bool {
         if self
             .thread_pages
             .direct
-            .get(&id)
+            .get(id)
             .is_none_or(|(current, _)| *current != generation)
         {
             return false;
         }
-        self.thread_pages.direct.remove(&id);
+        self.thread_pages.direct.remove(id);
         match result {
             Ok(thread) => {
                 let thread = self.thread_overlay.freshest(thread);
-                self.accept_thread(thread);
+                self.adopt_thread(thread);
             }
             Err(source) => {
                 let missing = matches!(
                     source.refused(),
                     Some(artisan_api::Failure::Thread(artisan_api::ThreadFailure::NotFound { thread }))
-                        if *thread == id
+                        if thread == id
                 );
                 let error = LoadThreadError {
                     host: self.id.clone(),
@@ -544,22 +719,22 @@ impl HostData {
                     "couldn't load a thread"
                 );
                 if missing {
-                    self.forget_thread(&id);
+                    self.forget_thread(id);
                     self.thread_pages
                         .unavailable
                         .insert(id.clone(), ThreadUnavailable::Missing);
-                } else if !self.threads.contains_key(&id) {
+                    self.pending_events.thread(id, ThreadChange::Presence);
+                } else if !self.threads.contains_key(id) {
                     self.thread_pages
                         .unavailable
                         .insert(id.clone(), ThreadUnavailable::Failed(Arc::new(error)));
+                    self.pending_events.thread(id, ThreadChange::Presence);
                 }
             }
         }
         self.thread_pages.retire_removed();
         self.prune_threads();
         self.pump_thread_lookups();
-        self.pending_events
-            .push(HostEvent::ThreadChanged { thread_id: id });
         true
     }
     pub(super) fn is_deleted(&self, id: &ThreadId) -> bool {
@@ -585,15 +760,25 @@ impl HostData {
         self.release_creation_edits(&id);
         accepted
     }
-    pub(super) fn remember_thread(&mut self, thread: Thread) -> bool {
+    fn adopt_thread(&mut self, thread: Thread) -> Accepted {
         let id = thread.id.clone();
-        let old = match self.accept_thread(thread) {
-            Accepted::Refused => return false,
-            Accepted::New => None,
-            Accepted::Replaced(old) => Some(*old),
-        };
-        self.place_thread(&id, old.as_ref());
-        true
+        let accepted = self.accept_thread(thread);
+        match &accepted {
+            Accepted::Refused => {}
+            Accepted::New => self.pending_events.thread(&id, ThreadChange::Presence),
+            Accepted::Replaced(old) => self
+                .pending_events
+                .thread_replaced(Some(old), &self.threads[&id]),
+        }
+        accepted
+    }
+    pub(super) fn remember_thread(&mut self, thread: Thread) {
+        let id = thread.id.clone();
+        match self.adopt_thread(thread) {
+            Accepted::Refused => {}
+            Accepted::New => self.place_thread(&id, None),
+            Accepted::Replaced(old) => self.place_thread(&id, Some(&old)),
+        }
     }
     pub(super) fn window_mark(&self, id: &ThreadId, page: usize) -> Option<WindowMark> {
         let listed = &self.thread_pages.pages[page];
@@ -620,16 +805,6 @@ impl HostData {
             .unwrap_or_else(|| panic!("invariant: thread {id} is placed right after it is stored"));
         let index = usize::from(thread.archived);
         let top_level = thread.parent_thread_id.is_none();
-        for page in &mut self.thread_pages.pages {
-            if let PageLoad::Loading { changed, .. } = &mut page.load {
-                changed.insert(id.clone());
-                if changed.len() > CHANGES {
-                    page.load = PageLoad::Failed(crate::core::Problem::new(
-                        "The thread list changed while it loaded. Try again.",
-                    ));
-                }
-            }
-        }
         let moved = old.is_some_and(|old| usize::from(old.archived) != index);
         if moved {
             self.thread_pages.pages[1 - index].remove(id, None, &self.threads);
@@ -647,9 +822,6 @@ impl HostData {
         let pages = &mut self.thread_pages;
         for page in &mut pages.pages {
             page.remove(id, None, &self.threads);
-            if let PageLoad::Loading { changed, .. } = &mut page.load {
-                changed.remove(id);
-            }
         }
         pages.direct.remove(id);
         pages.queued.retain(|known| known != id);
@@ -668,30 +840,21 @@ impl HostData {
     pub(super) fn drop_provisional(&mut self, id: &ThreadId) {
         for page in &mut self.thread_pages.pages {
             page.remove(id, None, &self.threads);
-            if let PageLoad::Loading { changed, .. } = &mut page.load {
-                changed.remove(id);
-            }
         }
         self.drop_edits(id);
         self.expected.listed(id);
         self.threads.remove(id);
     }
     pub(super) fn prune_threads(&mut self) {
+        self.thread_pages
+            .held
+            .retain(|_, hold| hold.strong_count() > 0);
         let mut keep: HashSet<ThreadId> = self
             .thread_pages
             .pages
             .iter()
-            .flat_map(|page| {
-                let changed = match &page.load {
-                    PageLoad::Loading { changed, .. } => Some(changed.iter()),
-                    PageLoad::Unloaded | PageLoad::Ready | PageLoad::Failed(_) => None,
-                };
-                page.ids
-                    .iter()
-                    .chain(changed.into_iter().flatten())
-                    .cloned()
-            })
-            .chain(self.thread_pages.recent.iter().cloned())
+            .flat_map(|page| page.ids.iter().cloned())
+            .chain(self.thread_pages.held.keys().cloned())
             .collect();
         keep.extend(
             self.threads
@@ -699,6 +862,15 @@ impl HostData {
                 .filter(|thread| inbox_worthy(thread))
                 .map(|thread| thread.id.clone()),
         );
+        if let Some(started_seq) = self
+            .thread_pages
+            .pages
+            .iter()
+            .filter_map(ThreadPage::loading_since)
+            .min()
+        {
+            keep.extend(self.changed_since(started_seq));
+        }
         keep.extend(self.observed.borrow().iter().cloned());
         keep.extend(self.thread_overlay.kept().cloned());
         keep.extend(self.expected.kept().cloned());
@@ -721,8 +893,9 @@ impl HostData {
             .retain(|id, run| self.threads.contains_key(id) || run.status().is_live());
         self.waiting
             .retain(|id, items| self.threads.contains_key(id) || !items.is_empty());
-        self.thread_pages
-            .unavailable
-            .retain(|id, _| self.thread_pages.recent.contains(id));
+        let observed = self.observed.borrow();
+        self.thread_pages.unavailable.retain(|id, _| {
+            self.thread_pages.held.contains_key(id) || observed.as_ref() == Some(id)
+        });
     }
 }

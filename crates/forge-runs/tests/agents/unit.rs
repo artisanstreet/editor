@@ -248,3 +248,74 @@ fn a_signed_out_harness_refuses_with_sign_in_first() {
     let error = resolve(&parent(), &request, &codex).unwrap_err();
     assert!(error.to_string().contains("isn't signed in"), "{error}");
 }
+
+#[test]
+fn changing_a_model_keeps_what_still_fits_and_replaces_what_does_not() {
+    let claude = status(
+        EngineId::Claude,
+        vec![model("opus", &["low", "high"]), model("haiku", &["low"])],
+        "opus",
+    );
+    let (kept, warnings) = reconfigure(
+        &parent(),
+        Permissions::Auto,
+        ConfigChange {
+            effort: Some("low".into()),
+            ..ConfigChange::default()
+        },
+        &claude,
+    )
+    .unwrap();
+    assert_eq!(kept.model.as_deref(), Some("opus"));
+    assert_eq!(kept.effort.as_deref(), Some("low"));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let (moved, warnings) = reconfigure(
+        &parent(),
+        Permissions::Auto,
+        ConfigChange {
+            model: Some("haiku".into()),
+            ..ConfigChange::default()
+        },
+        &claude,
+    )
+    .unwrap();
+    assert_eq!(moved.model.as_deref(), Some("haiku"));
+    assert_eq!(moved.effort.as_deref(), Some("low"));
+    assert_eq!(warnings, ["haiku has no effort high; using low."]);
+}
+
+#[test]
+fn access_changes_only_as_far_as_the_calling_thread_runs() {
+    let claude = status(EngineId::Claude, vec![model("opus", &["high"])], "opus");
+    let full = EngineConfig {
+        permissions: Permissions::Full,
+        ..parent()
+    };
+    let ask = |permissions| ConfigChange {
+        permissions: Some(permissions),
+        ..ConfigChange::default()
+    };
+    let access = |current: &EngineConfig, acting, change| {
+        let (config, warnings) = reconfigure(current, acting, change, &claude).unwrap();
+        (config.permissions, warnings.len())
+    };
+    assert_eq!(
+        access(&parent(), Permissions::Auto, ask(Permissions::Full)),
+        (Permissions::Auto, 1),
+        "a thread running in auto raised another thread to full"
+    );
+    assert_eq!(
+        access(&parent(), Permissions::Full, ask(Permissions::Full)),
+        (Permissions::Full, 0)
+    );
+    assert_eq!(
+        access(&full, Permissions::Auto, ask(Permissions::Auto)),
+        (Permissions::Auto, 0)
+    );
+    assert_eq!(
+        access(&full, Permissions::Auto, ConfigChange::default()),
+        (Permissions::Full, 0),
+        "an unrelated change lowered the thread's access"
+    );
+}

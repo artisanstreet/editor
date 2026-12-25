@@ -365,6 +365,24 @@ fn reply_costing(decoder: &mut ClaudeDecoder, id: &str, output: u64, session_cos
         .expect("a result reports usage")
 }
 
+#[tokio::test]
+async fn a_restarted_cli_only_charges_new_work_against_daemons_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resumed.jsonl");
+    let history = [
+        "x".repeat(90_000),
+        r#"{"type":"cost-state","sessionId":"resumed","totalCostUSD":1.25}"#.into(),
+        r#"{"type":"cost-state","sessionId":"resumed","totalCostUSD":1.5}"#.into(),
+        r#"{"type":"cost-state","sessionId":"other","totalCostUSD":7.0}"#.into(),
+    ];
+    std::fs::write(&path, history.join("\n")).unwrap();
+    let mut decoder = ClaudeDecoder::resume(&path, "resumed").await;
+    let usage = reply_costing(&mut decoder, "m1", 12, 1.75);
+    assert_eq!(usage.cost_usd, Some(0.25));
+    let mut reset = ClaudeDecoder::resume(&path, "resumed").await;
+    assert_eq!(reply_costing(&mut reset, "m2", 4, 0.5).cost_usd, Some(0.5));
+}
+
 #[test]
 fn a_woken_run_reports_only_what_it_cost() {
     let mut decoder = ClaudeDecoder::default();

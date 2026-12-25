@@ -1,5 +1,7 @@
 [env]
+CXXSTDLIB_x86_64-pc-windows-gnu = ""
 TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_CCACHE=OFF"
+CC_wasm32_unknown_unknown = { value = "scripts/wasm-cc", relative = true }
 
 [unstable]
 codegen-backend = true

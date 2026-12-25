@@ -3,6 +3,8 @@ use super::{
     choose_axis_config,
 };
 
+use crate::composer::model_hover::ModelTarget;
+
 impl ComposerOwner {
     pub fn dispatch_with_change(
         &self,
@@ -25,6 +27,7 @@ impl ComposerOwner {
         }
         let before = ComposerVisible::capture(&self.controller.borrow());
         let tooltip_before = self.tooltip.borrow().revision();
+        let options_before = self.model_hover.borrow().shown().cloned();
         let typed = matches!(
             action,
             ComposerAction::Editor(
@@ -40,6 +43,7 @@ impl ComposerOwner {
         } else {
             before != after || *self.last_visible.borrow() != after
         } || tooltip_before != self.tooltip.borrow().revision()
+            || options_before.as_ref() != self.model_hover.borrow().shown()
             || self.model_scroll.borrow().jumping();
         *self.last_visible.borrow_mut() = after;
         (effects, changed)
@@ -103,6 +107,42 @@ impl ComposerOwner {
                     && composer.draft_editable()
                 {
                     composer.add_paths(paths);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::ChooseFiles => {
+                if let Some(instance) = composer.host_instance()
+                    && composer.draft_editable()
+                {
+                    effects.push(ComposerEffect::ChooseFiles {
+                        instance,
+                        generation: composer.generation(),
+                    });
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::PickedPaths {
+                paths,
+                instance,
+                generation,
+            } => {
+                if composer.host_instance() == Some(instance) && composer.generation() == generation
+                {
+                    composer.attach_paths(host, paths);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ComposerAction::FilePickerFailed {
+                reason,
+                instance,
+                generation,
+            } => {
+                if composer.host_instance() == Some(instance) && composer.generation() == generation
+                {
+                    composer.notice = Some(editor_core::Problem::detailed(
+                        "Couldn't open the file picker.",
+                        reason,
+                    ));
                 }
             }
             ComposerAction::DroppedThread(thread) => {
@@ -239,6 +279,11 @@ impl ComposerOwner {
             }
             ComposerAction::ChooseModel { engine, id } => {
                 self.tooltip.borrow_mut().clear();
+                composer.picker.axis = None;
+                self.model_hover.borrow_mut().show(ModelTarget {
+                    engine,
+                    id: id.clone(),
+                });
                 let config = composer.choose_model(host, engine, &id);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
@@ -312,16 +357,29 @@ impl ComposerOwner {
                     }
                 }
             }
-            ComposerAction::ChooseAxis { axis, index } => {
-                if !composer.metadata_ready(host) || !composer.draft_editable() {
-                    return effects;
+            ComposerAction::HoverModel { target, hovered } => {
+                let mut hover = self.model_hover.borrow_mut();
+                if hovered {
+                    hover.enter(target, core.clock().now());
+                } else {
+                    hover.leave(&target);
                 }
-                if let Some(option) = axis_options(&composer, host, axis)
-                    .and_then(|options| options.into_iter().nth(index))
-                {
-                    self.tooltip.borrow_mut().clear();
-                    let host_id = host.id.clone();
-                    choose_axis_config(&mut composer, core, &host_id, option.apply);
+            }
+            ComposerAction::ShowModelOptions(target) => {
+                composer.picker.axis = None;
+                self.model_hover.borrow_mut().show(target);
+            }
+            ComposerAction::ChooseAxis {
+                target,
+                axis,
+                index,
+            } => {
+                self.tooltip.borrow_mut().clear();
+                composer.picker.axis = None;
+                let config = composer.choose_axis(host, &target, axis, index);
+                if let Some(config) = config {
+                    let (host_id, instance) = (host.id.clone(), host.instance());
+                    adopt_config(core, &composer, &host_id, instance, config);
                 }
             }
             ComposerAction::ChooseProject(id) => composer.choose_project(id),

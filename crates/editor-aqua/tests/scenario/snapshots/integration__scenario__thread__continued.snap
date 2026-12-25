@@ -30,9 +30,6 @@ Group "Artisan Editor"
         Label "Project"
       Label "/"
       Label "Parser"
-  Button "Minimize window"
-  Button "Maximize window"
-  Button "Close window"
   List
     ListItem
       Group "You"
@@ -45,7 +42,8 @@ Group "Artisan Editor"
   Label "Picked the parser refactor back up.\n\nReply finished"
   ComboBox "No model" [collapsed]
     Label "No model"
+  Button "Attach files"
   ScrollView
-    TextInput "Message" [focused]
+    MultilineTextInput "Message" [focused]
   Group "Composer actions"
     Button "Send message" [disabled]

@@ -18,7 +18,7 @@ impl RootViews {
         let pause_thread_motion = reduced || matches!(shell.core.screen(), Screen::Settings(_));
         let now = shell.core.clock().now();
         if let Some(deadline) = [
-            self.lost.deadline(now, reduced),
+            self.lost.deadline(reduced),
             self.departures.deadline(now),
             self.thread_loading.deadline(now, pause_thread_motion),
         ]
@@ -243,26 +243,5 @@ impl RootViews {
             ui.tree_mut().set_paint(node, paint);
         }
         !workspace.conversation.is_landing() && reveal < 1.0
-    }
-
-    pub(super) fn transcript_refreshable(&self, shell: &Shell, ui: &UiApp) -> bool {
-        self.media_views.image_preview.is_none()
-            && Self::preview_root(ui).is_none()
-            && self.menus.color_scope.is_none()
-            && self.transcript.rows.is_some()
-            && matches!(shell.core.workspace_screen(), Screen::Thread { .. })
-            && shell.entry.workspace().is_some_and(|workspace| {
-                self.workspace_key == Some(workspace.selections.key)
-                    && !workspace.conversation.rows.is_empty()
-                    && !workspace.conversation.is_landing()
-                    && workspace.conversation.host_is_current(&shell.core)
-                    && crate::shell::thread_navigation::latest_visible(
-                        &workspace.conversation,
-                        &shell.core,
-                        workspace.composer.is_some(),
-                    ) == crate::shell::wheel::keyed_node(ui, "jump-latest").is_some()
-                    && self.navigation_views.transcript_landing
-                        == Some(workspace.conversation.is_landing())
-            })
     }
 }

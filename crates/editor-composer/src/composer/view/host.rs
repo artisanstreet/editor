@@ -23,7 +23,7 @@ pub fn host_menu(
     viewport: aqua_core::Size,
     dispatch: &Dispatch,
 ) -> Element {
-    let surface = Surface::Picker(Picker::List);
+    let surface = Surface::Picker(Picker::Sheet);
     let muted = theme.colors.text_muted.to_reference_paint();
     let rows = hosts.iter().map(|host| {
         let chosen = &host.id == selected;
@@ -36,7 +36,7 @@ pub fn host_menu(
             surface,
             host.name.clone(),
         )
-        .leading(IconSize::Md.glyph(AssetId::TABLER_DEVICE_LAPTOP, muted))
+        .leading(IconSize::Md.glyph(host.glyph(), muted))
         .on_activate(move || dispatch(ComposerAction::ChooseHost(id.clone())));
         if let Some(detail) = host.reach.detail() {
             item = item.detail(detail);
@@ -75,7 +75,8 @@ pub(crate) fn host_tab(
     if hosts.len() < 2 {
         return None;
     }
-    let name = hosts.iter().find(|choice| &choice.id == host)?.name.clone();
+    let choice = hosts.iter().find(|choice| &choice.id == host)?;
+    let name = choice.name.clone();
     let open = controller.picker.menu == Some(Menu::Host);
     Some(
         Container::new()
@@ -87,7 +88,7 @@ pub(crate) fn host_tab(
             .child(
                 Trigger::new("composer-host", *theme, TriggerSize::Sm, name)
                     .lead(Lead::Avatar(IconSize::Md.glyph(
-                        AssetId::TABLER_DEVICE_LAPTOP,
+                        choice.glyph(),
                         theme.colors.text_muted.to_reference_paint(),
                     )))
                     .open(open)

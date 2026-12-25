@@ -3,10 +3,11 @@ pub use super::browser_view::PairingDialog;
 pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::microphone_menu;
+#[cfg(not(target_arch = "wasm32"))]
 pub use super::speech_view::speech_menu;
 use std::rc::Rc;
 
-use artisan_account::network::RelayQuota;
+use artisan_account::network::plan::{Allowance, RelayQuota};
 
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -43,9 +44,10 @@ use editor_ui::{
 
 #[derive(Clone, Debug)]
 pub enum ViewAction {
+    Daemon(super::daemon::Action),
     Navigate(Screen),
     SearchChanged,
-    ShowAllFound(SettingsPage, Option<&'static str>),
+    ShowAllFound(SettingsPage, Option<std::borrow::Cow<'static, str>>),
     EngineEdited,
     EnginePresentationChanged,
     EngineAction(artisan_api::EngineId, artisan_api::EngineCommand),
@@ -62,7 +64,7 @@ pub enum ViewAction {
     AccountEdited,
     AccountPresentationChanged,
     AccountRequestLink,
-    AccountProvider(editor_core::account::Provider),
+    AccountBrowser(editor_core::account::BrowserSignIn),
     AccountFinish,
     AccountDismiss,
     AccountRefresh,
@@ -93,12 +95,20 @@ pub enum ViewAction {
     McpCancel,
     McpEdited,
     McpPresentationChanged,
+    ModelOptions(super::model_options::Action),
+    MemoryOpen(super::memory::MemoryKey),
+    MemoryForget(super::memory::MemoryKey),
+    MemorySave,
+    MemoryCancel,
+    MemoryPresentationChanged,
+    ReloadMemories,
     McpSignIn(String),
     McpCancelSignIn(String),
     McpSignOut(String),
     PairBrowser(editor_core::HostInstance),
     DismissBrowserPairing(editor_core::HostInstance),
     RemoveBrowser(editor_core::HostInstance, artisan_api::BrowserId),
+    #[cfg(not(target_arch = "wasm32"))]
     DownloadSpeech(editor_speech::ModelId),
     #[cfg(not(target_arch = "wasm32"))]
     KeptSpeech(editor_speech::ModelId, KeptAction),
@@ -114,13 +124,16 @@ pub enum ViewAction {
     RetryPrompt,
     ResolvePrompt(artisan_api::ResolvePrompt),
     FontMenu(bool),
+    #[cfg(not(target_arch = "wasm32"))]
     SpeechMenu(bool),
     #[cfg(not(target_arch = "wasm32"))]
     MicrophoneMenu(bool),
     #[cfg(not(target_arch = "wasm32"))]
     ChooseMicrophone(editor_speech::input::Input),
+    #[cfg(not(target_arch = "wasm32"))]
     SetVoice(bool),
     SetSharing(&'static str, bool),
+    #[cfg(not(target_arch = "wasm32"))]
     Speak(editor_speech::Language),
     SetFont(&'static str),
     SetDarkMode(bool),
@@ -129,12 +142,15 @@ pub enum ViewAction {
     SetHideBadModelOptions(bool),
     SetCuratedModels(bool),
     SetHighContrast(bool),
+    MotionMenu(bool),
+    SetReducedMotion(Option<bool>),
     ZoomMenu(bool),
     SetZoom(u32),
     StreamingMenu(bool),
     SetStreaming(&'static str),
     ArtworkMenu(bool),
     SetArtwork(editor_core::DisplayedArtwork),
+    Desktop(super::desktops::Action),
     SetFrameRate(bool),
     SetVsync(bool),
     SetNotifications(bool),
@@ -161,7 +177,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::EngineEdited
             | ViewAction::AccountEdited
             | ViewAction::McpEdited
-            | ViewAction::AccountProvider(_)
+            | ViewAction::AccountBrowser(_)
             | ViewAction::OpenUrl(_)
             | ViewAction::ExportDiagnostics
             | ViewAction::CopyText(_)
@@ -176,6 +192,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         action,
         ViewAction::PromptPresentationChanged
             | ViewAction::McpPresentationChanged
+            | ViewAction::MemoryPresentationChanged
             | ViewAction::AccountPresentationChanged
             | ViewAction::EnginePresentationChanged
     ) {
@@ -196,14 +213,10 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
     match action {
         #[cfg(not(target_arch = "wasm32"))]
         ViewAction::KeptSpeech(id, action) => return controller.kept_model(id, action),
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::DownloadSpeech(id) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                controller.use_model(core, id);
-                return true;
-            }
-            #[cfg(target_arch = "wasm32")]
-            unreachable!("native model download {id:?} dispatched in a browser");
+            controller.use_model(core, id);
+            return true;
         }
         ViewAction::Navigate(screen) => {
             let cleared = controller.clear_search();
@@ -343,13 +356,22 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::McpRemove(server) => controller.remove_mcp(core, server),
         ViewAction::McpSave => controller.save_mcp(core),
         ViewAction::McpCancel => controller.cancel_mcp(),
+        ViewAction::ModelOptions(action) => {
+            return super::model_options::dispatch(controller, core, action);
+        }
+        ViewAction::MemoryOpen(key) => controller.open_memory(core, key),
+        ViewAction::MemoryForget(key) => controller.forget_memory(core, key),
+        ViewAction::MemorySave => controller.save_memory(core),
+        ViewAction::MemoryCancel => controller.memory.cancel(),
+        ViewAction::ReloadMemories => controller.reload_memories(core),
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
         | ViewAction::AccountEdited
-        | ViewAction::AccountProvider(_)
+        | ViewAction::AccountBrowser(_)
         | ViewAction::AccountPresentationChanged
         | ViewAction::McpEdited
         | ViewAction::McpPresentationChanged
+        | ViewAction::MemoryPresentationChanged
         | ViewAction::PromptChanged
         | ViewAction::PromptPresentationChanged
         | ViewAction::OpenUrl(_)
@@ -399,6 +421,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.choose_input(core, &input);
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::SetVoice(enabled) => {
             controller.set_editor_setting(core, "voice_enabled", enabled.into());
             return true;
@@ -407,7 +430,9 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, key, enabled.into());
             return true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::SpeechMenu(open) => controller.reported_menus.report(Menu::Speech, open),
+        #[cfg(not(target_arch = "wasm32"))]
         ViewAction::Speak(language) => {
             let preference = if controller.speech.predicted(core) == Some(language) {
                 "auto"
@@ -419,6 +444,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::StreamingMenu(open) => controller.reported_menus.report(Menu::Streaming, open),
         ViewAction::ArtworkMenu(open) => controller.reported_menus.report(Menu::Artwork, open),
+        ViewAction::MotionMenu(open) => controller.reported_menus.report(Menu::Motion, open),
         ViewAction::ZoomMenu(open) => controller.reported_menus.report(Menu::Zoom, open),
         ViewAction::SetFont(font) => controller.set_editor_setting(core, "font_set", font.into()),
         ViewAction::SetDarkMode(enabled) => {
@@ -438,10 +464,17 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             controller.set_editor_setting(core, "theme", choice.as_str().into());
         }
         ViewAction::SetCuratedModels(curated) => {
-            controller.set_editor_setting(core, "curated_models", curated.into());
+            controller.set_editor_setting(core, artisan_api::CURATED_MODELS_KEY, curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
             controller.set_editor_setting(core, "high_contrast", choice.into());
+        }
+        ViewAction::SetReducedMotion(choice) => {
+            controller.set_editor_setting(
+                core,
+                "reduced_motion",
+                choice.map_or(serde_json::Value::Null, Into::into),
+            );
         }
         ViewAction::SetZoom(percent) => {
             controller.set_editor_setting(core, artisan_api::ZOOM_KEY, percent.into());
@@ -452,6 +485,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetArtwork(artwork) => {
             controller.set_editor_setting(core, "displayed_artwork", artwork.key().into());
         }
+        ViewAction::Desktop(action) => controller.desktop_action(core, action),
         ViewAction::SetFrameRate(enabled) => {
             controller.set_editor_setting(core, "lower_refresh_rate", enabled.into());
         }
@@ -466,7 +500,15 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }
         ViewAction::SetRelayEnabled(enabled) => core.account_mut().set_relay_enabled(enabled),
         ViewAction::ReloadSettings => controller.reload_editor_settings(core),
+        ViewAction::Daemon(action) => {
+            super::daemon::dispatch(controller, core, action);
+            return true;
+        }
         ViewAction::SetHostSetting(host, instance, key, enabled) => {
+            if key == artisan_api::daemon::ENABLED {
+                super::daemon::set(controller, core, key, &enabled.into());
+                return true;
+            }
             controller.set_host_setting_for(core, host, instance, key, enabled.into());
         }
         ViewAction::RetryHostSetting(target) => controller.retry_setting(core, target),
@@ -566,14 +608,31 @@ pub fn build_with_account(
         controller,
         theme,
         content,
-        format!("settings-screen-{page:?}"),
+        if page == SettingsPage::Section(SettingsSection::ModelOptions)
+            && controller.model_options.is_some()
+        {
+            "settings-edit-model-option".to_owned()
+        } else {
+            format!("settings-screen-{page:?}")
+        },
         fit,
     )
 }
 
-const FORGE_PAGES: [(SettingsPage, &str); 5] = [
+const FORGE_PAGES: [(SettingsPage, &str); 10] = [
+    (SettingsPage::Experiments, "daemon mode"),
+    (
+        SettingsPage::Daemon,
+        "daemon personality proactivity initiative",
+    ),
+    (SettingsPage::DaemonModels, "harness routing fallback roles"),
+    (
+        SettingsPage::DaemonActivity,
+        "watches reminders workspace memory",
+    ),
     (SettingsPage::Threads, "conversations agents"),
     (SettingsPage::GlobalPrompt, "system instructions"),
+    (SettingsPage::Memory, "memories remember recall forget"),
     (
         SettingsPage::Section(SettingsSection::McpServers),
         "tools extensions",
@@ -593,9 +652,12 @@ const FOUND_ROWS: usize = 5;
 impl Scene<'_> {
     fn page(&self, page: SettingsPage) -> Element {
         let (theme, emit) = (self.theme, &self.emit);
-        let device_error = (page.parent() == SettingsPage::General)
-            .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
-            .flatten();
+        let device_error = matches!(
+            page.parent(),
+            SettingsPage::General | SettingsPage::RemoteDesktops
+        )
+        .then(|| device_settings_error(self.controller, self.core, theme, Rc::clone(emit)))
+        .flatten();
         let host_failures = self
             .core
             .active_host()
@@ -628,6 +690,9 @@ impl Scene<'_> {
             (SettingsPage::Account, "profile identity avatar"),
             (SettingsPage::About, "version"),
             (SettingsPage::Hosts, "machines forges"),
+            #[cfg(not(target_arch = "wasm32"))]
+            (SettingsPage::RemoteDesktops, "screen sharing"),
+            #[cfg(not(target_arch = "wasm32"))]
             (SettingsPage::Speech, "voice dictation"),
         ];
         let engines = self
@@ -649,6 +714,7 @@ impl Scene<'_> {
             .filter(|(page, _)| *page != SettingsPage::Hosts || !self.core.account().is_local())
             .chain(FORGE_PAGES)
             .chain(engines)
+            .filter(|(page, _)| page.available(self.core.daemon_enabled()))
             .map(|(page, keywords)| Page {
                 target: page,
                 keywords,
@@ -690,7 +756,7 @@ impl Scene<'_> {
                 || self
                     .controller
                     .expanded
-                    .contains(&(hit.page, hit.section.title));
+                    .contains(&(hit.page, hit.section.title.clone()));
             content = content.child(found_section(theme, hit, expanded, emit));
         }
         content
@@ -740,11 +806,22 @@ impl Scene<'_> {
                 super::account_view::page(controller, core, theme, self.account, emit)
             }
             SettingsPage::About => about(controller, theme, self.build_info, emit),
+            SettingsPage::RemoteDesktops => super::desktops::page(controller, core, theme, emit),
+            #[cfg(not(target_arch = "wasm32"))]
             SettingsPage::Speech => super::speech_view::page(controller, core, theme, emit),
+            #[cfg(target_arch = "wasm32")]
+            SettingsPage::Speech => {
+                unreachable!("invariant: the browser Editor offers no Speech settings")
+            }
             SettingsPage::Hosts => hosts(controller, theme, core, emit),
             SettingsPage::Section(_)
+            | SettingsPage::Daemon
+            | SettingsPage::DaemonModels
+            | SettingsPage::DaemonActivity
+            | SettingsPage::Experiments
             | SettingsPage::Threads
             | SettingsPage::GlobalPrompt
+            | SettingsPage::Memory
             | SettingsPage::Extensions
             | SettingsPage::Engine(_) => {
                 unreachable!("invariant: {page:?} is built by its Forge")
@@ -762,6 +839,17 @@ impl Scene<'_> {
             ..
         } = *self;
         match page {
+            SettingsPage::Experiments => vec![Section::rows(
+                "Experiments",
+                vec![super::daemon::experiment(host, theme, emit)],
+            )],
+            SettingsPage::Daemon => super::daemon::assistant(controller, host, core, theme, emit),
+            SettingsPage::DaemonModels => {
+                super::daemon::models(controller, host, core.clock().timestamp(), theme, emit)
+            }
+            SettingsPage::DaemonActivity => {
+                super::daemon::activity(controller, host, core, theme, emit)
+            }
             SettingsPage::Threads => vec![
                 thread_section(theme, host, ThreadSection::Automation, emit),
                 subagents(controller, theme, host, emit),
@@ -788,6 +876,10 @@ impl Scene<'_> {
                     ui::prompt_window(prompt_card(controller, core, theme, emit)),
                 ),
             ],
+            SettingsPage::Memory => super::memory_view::sections(controller, host, theme, emit),
+            SettingsPage::Section(S::ModelOptions) => {
+                super::model_options::sections(controller, host, theme, emit)
+            }
             SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
                 .into_iter()
                 .flat_map(|section| self.forge_sections(host, SettingsPage::Section(section)))
@@ -821,6 +913,7 @@ impl Scene<'_> {
             )
             | SettingsPage::Hosts
             | SettingsPage::About
+            | SettingsPage::RemoteDesktops
             | SettingsPage::Speech
             | SettingsPage::Account => unreachable!("invariant: {page:?} needs no Forge"),
         }
@@ -828,10 +921,21 @@ impl Scene<'_> {
 }
 
 fn needs_forge(page: SettingsPage) -> bool {
-    matches!(
-        page.parent(),
-        SettingsPage::Threads | SettingsPage::Extensions | SettingsPage::Engine(_)
-    )
+    matches!(page, SettingsPage::Section(SettingsSection::ModelOptions))
+        || matches!(
+            page.parent(),
+            SettingsPage::Experiments
+                | SettingsPage::Daemon
+                | SettingsPage::DaemonModels
+                | SettingsPage::DaemonActivity
+        )
+        || matches!(
+            page.parent(),
+            SettingsPage::Threads
+                | SettingsPage::Memory
+                | SettingsPage::Extensions
+                | SettingsPage::Engine(_)
+        )
 }
 
 fn outage_section(
@@ -924,7 +1028,7 @@ pub(super) fn section_view(theme: &ArtisanTheme, section: Section<Element>) -> E
     };
     let body = with_footer(body, section.footer);
     match section.title {
-        Some(title) => ui::section(theme, title, section.action, body),
+        Some(title) => ui::section(theme, &title, section.action, body),
         None => ui::bare_section(body),
     }
 }
@@ -953,7 +1057,7 @@ fn found_section(
                 .collect();
             if held_back {
                 let send = Rc::clone(emit);
-                let title = section.title;
+                let title = section.title.clone();
                 blocks.push(ui::row_of(
                     theme,
                     ui::button(
@@ -962,7 +1066,7 @@ fn found_section(
                         format!("Show all {total}"),
                         ButtonTone::Quiet,
                         false,
-                        move || send(ViewAction::ShowAllFound(page, title)),
+                        move || send(ViewAction::ShowAllFound(page, title.clone())),
                     ),
                     None,
                     false,
@@ -976,7 +1080,10 @@ fn found_section(
     let heading = ui::found_heading(
         theme,
         page.label(),
-        section.title.filter(|title| *title != page.label()),
+        section
+            .title
+            .as_deref()
+            .filter(|title| *title != page.label()),
         move || open(ViewAction::Navigate(Screen::Settings(page))),
     );
     ui::headed_section(heading, section.action, with_footer(body, section.footer))
@@ -1068,11 +1175,9 @@ fn host_setting_failures(
         let retry = Rc::clone(emit);
         let dismiss = Rc::clone(emit);
         let retried = target.clone();
-        let problem = failure.cause.problem(&format!(
-            "Couldn't save “{}” on {}.",
-            setting_label(target.key),
-            host.name,
-        ));
+        let problem = failure
+            .cause
+            .problem(&format!("Couldn't save “{}”.", setting_label(target.key)));
         let key = target.key;
         stack = stack.child(
             ui::problem(theme, format!("settings-error-{key}"), &problem)
@@ -1141,7 +1246,9 @@ const fn unavailable(outage: &editor_core::Outage) -> &'static str {
         | editor_core::Outage::WslStopped { .. }
         | editor_core::Outage::ForgeStopped { .. }
         | editor_core::Outage::ForgeStalled
-        | editor_core::Outage::MachineOffline { .. } => {
+        | editor_core::Outage::MachineOffline { .. }
+        | editor_core::Outage::MachineRemoved { .. }
+        | editor_core::Outage::OverQuota { .. } => {
             "Forge isn't reachable right now. This page comes back as soon as it reconnects."
         }
     }
@@ -1340,11 +1447,15 @@ fn relay_rows(
 }
 
 fn relay_usage(theme: &ArtisanTheme, quota: &RelayQuota) -> Element {
-    let amount = format!(
-        "{} of {}",
-        relay_bytes(quota.bytes_used),
-        relay_bytes(quota.bytes_limit),
-    );
+    let title = format!("Monthly quota on {}", quota.subscription.label());
+    let used = relay_bytes(quota.bytes_used);
+    let (amount, spoken) = match quota.allowance {
+        Allowance::Limited { bytes } => {
+            let amount = format!("{used} of {}", relay_bytes(bytes));
+            (amount.clone(), amount)
+        }
+        Allowance::Unlimited => (format!("{used} of ∞"), format!("{used}, unlimited")),
+    };
     let heading = Container::new()
         .spaced(Space::S24)
         .style(
@@ -1352,27 +1463,29 @@ fn relay_usage(theme: &ArtisanTheme, quota: &RelayQuota) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::SPACE_BETWEEN),
         )
-        .child(ui::label(theme, RELAY_USAGE_TITLE))
-        .child(ui::typed(theme, ui::DESC, Ink::Muted, amount))
+        .child(ui::label(theme, title.clone()))
+        .child(ui::typed(theme, ui::DESC, Ink::Muted, amount).aria_label(spoken))
         .build();
-    let bar = editor_ui::progress::bar(
-        theme,
-        f64::from(quota.used_percent()),
-        editor_ui::progress::HEIGHT,
-    )
-    .aria_label(RELAY_USAGE_TITLE);
-    ui::block(
-        ui::stack_gap(10.0)
-            .child(heading)
-            .child(Container::new().child(bar).build())
-            .build(),
-    )
+    let usage = ui::stack_gap(10.0).child(heading);
+    let usage = match quota.allowance.used_percent(quota.bytes_used) {
+        Some(percent) => {
+            let bar =
+                editor_ui::progress::bar(theme, f64::from(percent), editor_ui::progress::HEIGHT)
+                    .aria_label(title);
+            usage.child(Container::new().child(bar).build())
+        }
+        None => usage,
+    };
+    ui::block(usage.build())
 }
 
-fn relay_bytes(bytes: u64) -> String {
+pub fn relay_bytes(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * MIB;
-    let (unit, name) = if bytes >= GIB {
+    const TIB: u64 = 1024 * GIB;
+    let (unit, name) = if bytes >= TIB {
+        (TIB, "TB")
+    } else if bytes >= GIB {
         (GIB, "GB")
     } else {
         (MIB, "MB")
@@ -1407,7 +1520,11 @@ fn notifications(
         vec![Row::described(
             "Notify me",
             "",
-            "Uses your system's notifications to tell you when a thread finishes, needs attention or fails.",
+            if core.daemon_enabled() {
+                "Show system notifications for messages, questions and reminders. Adjust each project in Assistant."
+            } else {
+                "Uses your system's notifications to tell you when a thread finishes, needs attention or fails."
+            },
             Detail::Shown,
             Some(control),
         )],
@@ -2080,6 +2197,8 @@ fn artwork_entries(
     .collect()
 }
 
+const ARTWORK_WIDTH: f32 = 196.0;
+
 pub fn artwork_menu(
     controller: &SettingsController,
     core: &Core,
@@ -2092,7 +2211,7 @@ pub fn artwork_menu(
         Some(core.settings().preferences().displayed_artwork),
         artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
-        ui::CONTROL_WIDTH,
+        ARTWORK_WIDTH,
     )
     .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
     .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
@@ -2113,14 +2232,18 @@ fn artwork_row(
         artwork_entries(controller),
         Rc::clone(&controller.artwork_select),
     )
-    .label("Displayed artwork")
+    .label("Artwork")
     .on_change(move |artwork| change(ViewAction::SetArtwork(artwork)))
     .on_open_change(move |open| emit(ViewAction::ArtworkMenu(open)))
     .build();
     Row::setting(
-        "Displayed artwork",
-        "painting photograph picture engraving background",
-        ui::fixed(select),
+        "Artwork",
+        "painting picture watercolor cherry blossom tree swallows koi heron jellyfish background",
+        Container::new()
+            .width(ARTWORK_WIDTH)
+            .style(Style::new().flex_shrink(0.0))
+            .child(select)
+            .build(),
     )
 }
 
@@ -2132,7 +2255,7 @@ fn interface(
 ) -> Section<Element> {
     Section::rows(
         "Interface & Models",
-        Vec::from(interface_rows(controller, theme, core, Rc::clone(emit))),
+        interface_rows(controller, theme, core, Rc::clone(emit)),
     )
 }
 
@@ -2141,7 +2264,7 @@ fn interface_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 5] {
+) -> Vec<Row<Element>> {
     let preferences = core.settings().preferences();
     let notify = Rc::clone(&emit);
     let notifications = Switch::new(
@@ -2166,7 +2289,7 @@ fn interface_rows(
     let curated = Switch::new(
         "settings-switch-models",
         *theme,
-        !preferences.show_all_models.on() && preferences.hide_bad_model_options.on(),
+        preferences.curated_models(),
         "Curated models",
     )
     .on_change({
@@ -2175,16 +2298,41 @@ fn interface_rows(
     })
     .build();
     [
-        streaming_row(controller, theme, core, Rc::clone(&emit)),
-        artwork_row(controller, theme, core, emit),
-        Row::setting("System notifications", "notify alerts", notifications),
-        Row::setting(
-            "Token cache warnings",
-            "expired uncached banner cost",
-            cache_warnings,
-        ),
-        Row::setting("Curated models", "picker show all", curated),
+        (!core.daemon_enabled()).then(|| streaming_row(controller, theme, core, Rc::clone(&emit))),
+        Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
+        Some(Row::setting(
+            "System notifications",
+            "notify alerts",
+            notifications,
+        )),
+        (!core.daemon_enabled()).then(|| {
+            Row::setting(
+                "Token cache warnings",
+                "expired uncached banner cost",
+                cache_warnings,
+            )
+        }),
+        Some(Row::setting("Curated models", "picker show all", curated)),
+        Some(Row::setting(
+            "Model options",
+            "customize customizations rules picker labels reasoning speed visibility",
+            ui::button(
+                theme,
+                "model-options",
+                "Customize",
+                ButtonTone::Neutral,
+                false,
+                move || {
+                    emit(ViewAction::Navigate(Screen::Settings(
+                        SettingsPage::Section(SettingsSection::ModelOptions),
+                    )));
+                },
+            ),
+        )),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn font_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2221,6 +2369,32 @@ pub fn font_menu(
     .on_open_change(move |open| emit(ViewAction::FontMenu(open)))
 }
 
+fn motion_entries() -> Vec<SelectEntry<Option<bool>>> {
+    vec![
+        SelectEntry::item(None, "System"),
+        SelectEntry::item(Some(true), "On"),
+        SelectEntry::item(Some(false), "Off"),
+    ]
+}
+
+pub fn motion_menu(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: Rc<dyn Fn(ViewAction)>,
+) -> SelectMenu<Option<bool>> {
+    let change = Rc::clone(&emit);
+    SelectMenu::new(
+        *theme,
+        Some(core.settings().preferences().reduced_motion),
+        motion_entries(),
+        Rc::clone(&controller.motion_select),
+        ui::CONTROL_WIDTH,
+    )
+    .on_change(move |choice| change(ViewAction::SetReducedMotion(choice)))
+    .on_open_change(move |open| emit(ViewAction::MotionMenu(open)))
+}
+
 fn appearance(
     controller: &SettingsController,
     theme: &ArtisanTheme,
@@ -2238,7 +2412,7 @@ fn appearance_rows(
     theme: &ArtisanTheme,
     core: &Core,
     emit: Rc<dyn Fn(ViewAction)>,
-) -> [Row<Element>; 4] {
+) -> [Row<Element>; 5] {
     let preferences = core.settings().preferences();
     let send = Rc::clone(&emit);
     let appearance = SegmentedControl::new(
@@ -2277,6 +2451,19 @@ fn appearance_rows(
     )
     .on_change(move |enabled| contrast_emit(ViewAction::SetHighContrast(enabled)))
     .build();
+    let motion_send = Rc::clone(&emit);
+    let motion_open = Rc::clone(&emit);
+    let motion = Select::new(
+        "settings-reduce-motion",
+        *theme,
+        Some(preferences.reduced_motion),
+        motion_entries(),
+        Rc::clone(&controller.motion_select),
+    )
+    .label("Reduce motion")
+    .on_change(move |choice| motion_send(ViewAction::SetReducedMotion(choice)))
+    .on_open_change(move |open| motion_open(ViewAction::MotionMenu(open)))
+    .build();
     [
         Row::setting("Theme", "dark light color mode", appearance),
         Row::setting(
@@ -2295,6 +2482,11 @@ fn appearance_rows(
             )),
         ),
         Row::setting("Higher contrast", "borders accessibility", contrast),
+        Row::setting(
+            "Reduce motion",
+            "animation accessibility",
+            ui::fixed(motion),
+        ),
     ]
 }
 
@@ -2391,7 +2583,6 @@ type ShownPreferences = (
     u32,
     editor_core::Fonts,
     editor_core::Streaming,
-    editor_core::Browser,
 );
 
 fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
@@ -2410,7 +2601,6 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
         preferences.zoom_percent,
         preferences.fonts,
         preferences.streaming,
-        preferences.browser.clone(),
     )
 }
 
@@ -2610,6 +2800,7 @@ pub fn gear_menu(
             ));
             entries
         }
+        Gear::Memory(key) => super::memory_view::gear_entries(key),
         Gear::Skill(_) => vec![Entry::Item(MenuItem::new(
             ViewAction::Navigate(Screen::Marketplace),
             "Open Marketplace",
@@ -2658,6 +2849,7 @@ pub fn engine_version_menu(
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn setup_speech(
     controller: &SettingsController,
     core: &Core,
@@ -2679,7 +2871,7 @@ pub fn setup_appearance(
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Element> {
-    let [theme_row, font, scale, _] = appearance_rows(controller, theme, core, emit);
+    let [theme_row, font, scale, _, _] = appearance_rows(controller, theme, core, emit);
     [theme_row, font, scale]
         .into_iter()
         .flat_map(|row| row_view(theme, row, false))

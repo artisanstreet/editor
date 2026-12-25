@@ -1,9 +1,11 @@
 pub mod setup;
 use crate::core::{AccountPhase, Core, CoreEvent, EntryGate, Screen};
 
-use crate::core::AUTH_ORIGIN;
 use crate::shell::workspace::{NotificationEffects, Workspace};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+const EMAIL_FIELD: &str = "artisan-sign-in-email";
+const CODE_FIELD: &str = "artisan-sign-in-code";
 
 pub struct Entry {
     pub(crate) setup: setup::Setup,
@@ -116,13 +118,13 @@ impl Entry {
                     core.account_mut()
                         .finish_sign_in(SecondFactor::parse(&typed));
                 }
-                Event::Provider(provider) if !model::locked(&view) => {
+                Event::Browser(method) if !model::locked(&view) => {
                     self.sign_in.problem = None;
-                    if let Some(url) = core.account_mut().sign_in_with(provider, AUTH_ORIGIN) {
-                        effects.push(crate::shell::workspace::SettingsPlatformEffect::sign_in(
-                            url,
-                        ));
-                    }
+                    effects.extend(
+                        crate::shell::workspace::SettingsPlatformEffect::browser_sign_in(
+                            core, method,
+                        ),
+                    );
                 }
                 Event::Passkey if !model::locked(&view) => {
                     self.sign_in.problem = None;
@@ -153,7 +155,7 @@ impl Entry {
                 }
                 Event::SubmitEmail
                 | Event::SubmitCode
-                | Event::Provider(_)
+                | Event::Browser(_)
                 | Event::Passkey
                 | Event::Cancel => {}
             }
@@ -173,7 +175,7 @@ impl Entry {
         }
         let approved = matches!(
             core.account().phase(),
-            AccountPhase::EmailApproved { approval, rejected: None } if !approval.totp_required
+            AccountPhase::EmailApproved { approval, rejected: None } if !approval.challenge.needs_code()
         );
         if approved {
             core.account_mut().finish_sign_in(None);
@@ -191,6 +193,7 @@ impl Entry {
                 model::page_of(&view),
                 model::locked(&view),
                 slots,
+                model::instruction_of(&view),
                 core.clock().now(),
                 reduced,
             )
@@ -235,7 +238,7 @@ impl Entry {
         };
         use aqua_core::TextPurpose;
         let phase = if self.setup.previewing() {
-            &AccountPhase::SignedOut
+            &AccountPhase::SignedOut { ended: None }
         } else {
             core.account().phase()
         };
@@ -268,14 +271,14 @@ impl Entry {
         let email = editor(
             Rc::clone(&self.controller.sign_in.email),
             TextPurpose::Email,
-            "artisan-sign-in-email",
+            EMAIL_FIELD,
             "you@artisan.email",
             Event::SubmitEmail,
         );
         let code_field = editor(
             Rc::clone(&self.controller.sign_in.second_factor),
             TextPurpose::OneTimeCode,
-            "artisan-sign-in-code",
+            CODE_FIELD,
             "123456",
             Event::SubmitCode,
         );
@@ -306,6 +309,15 @@ impl Entry {
             return;
         }
         self.controller.sync_editors(ui);
+        for (key, editor) in [
+            (EMAIL_FIELD, &self.controller.sign_in.email),
+            (CODE_FIELD, &self.controller.sign_in.second_factor),
+        ] {
+            if let Some(node) = crate::shell::wheel::keyed_node(ui, key) {
+                crate::ui::text::mount::EditorController::from_shared(Rc::clone(editor), |_| {})
+                    .sync(ui.tree_mut(), node);
+            }
+        }
     }
 
     pub fn workspace(&self) -> Option<&Workspace> {
@@ -420,10 +432,23 @@ impl Entry {
         }
     }
 
-    pub(crate) fn finish_events(&mut self, core: &mut Core, ui: &mut aqua::UiApp) {
-        if let Some(workspace) = self.workspace_mut() {
-            workspace.finish_events(core, ui);
+    pub(crate) fn finish_events(
+        &mut self,
+        core: &mut Core,
+        ui: &mut aqua::UiApp,
+    ) -> Option<NotificationEffects> {
+        if self.setup.visible() {
+            if matches!(
+                self.setup.page,
+                setup::Page::Engines | setup::Page::Accounts
+            ) {
+                self.controller.finish_setup_events(core);
+            } else {
+                self.controller.finish_events(core);
+            }
         }
+        self.workspace_mut()
+            .and_then(|workspace| workspace.finish_events(core, ui))
     }
 
     pub fn handle_event(
@@ -433,12 +458,7 @@ impl Entry {
         window_active: bool,
         ui: &mut aqua::UiApp,
     ) -> Option<NotificationEffects> {
-        if matches!(
-            self.setup.page,
-            setup::Page::Engines | setup::Page::Accounts
-        ) {
-            self.controller.setup_event(core, event);
-        } else if self.setup.visible() {
+        if self.setup.visible() {
             self.controller.core_event(core, event);
         }
         let ready = core.entry_gate().open().then_some(core.entry_gate());
@@ -475,10 +495,11 @@ fn clear_account_problem(core: &mut Core) {
         AccountPhase::EmailApproved {
             rejected: Some(_), ..
         } => core.account_mut().clear_rejection(),
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
         | AccountPhase::Restoring
         | AccountPhase::Requesting
         | AccountPhase::Browser { .. }
+        | AccountPhase::DeviceApproval { .. }
         | AccountPhase::Passkey
         | AccountPhase::Pending { .. }
         | AccountPhase::EmailApproved { .. }

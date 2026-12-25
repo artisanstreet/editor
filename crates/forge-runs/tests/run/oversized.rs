@@ -102,8 +102,8 @@ async fn an_engine_that_names_items_and_threads_past_the_store_limits_still_fini
     assert!(title.ends_with('…'), "a shortened title says so: {title}");
     assert!(long_command().starts_with(title.trim_end_matches('…')));
     assert_eq!(
-        kept.inline(),
-        Some(long_command().as_str()),
+        kept.full(),
+        Some(&long_command().into()),
         "the row keeps the whole command"
     );
 
@@ -226,6 +226,7 @@ fn every_tool() -> Vec<ToolKind> {
         ToolKind::Workflow {
             name: Some(stuffed()),
             input: Some(stuffed().into()),
+            progress: None,
         },
         ToolKind::Other {
             name: stuffed(),

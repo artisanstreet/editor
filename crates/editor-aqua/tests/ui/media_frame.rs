@@ -202,6 +202,7 @@ fn visible_probe_does_not_intercept_nested_retry_activation() {
     app.build_frame().unwrap();
     assert_eq!(visible.get(), 1);
     let pointer = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(10.0, 10.0),
@@ -210,6 +211,7 @@ fn visible_probe_does_not_intercept_nested_retry_activation() {
     app.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
     app.handle_input(&InputEvent::PointerUp(
         PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             buttons: 0,
             ..pointer
         },

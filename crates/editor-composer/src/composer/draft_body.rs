@@ -1,3 +1,4 @@
+use super::image_marks;
 use artisan_api::{BlobHash, EngineConfig, ProjectId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -154,6 +155,29 @@ fn changed_span<'a>(base: &str, edited: &'a str) -> Edit<'a> {
     }
 }
 
+pub(super) fn move_positions<'a>(
+    base: &str,
+    next: &str,
+    positions: impl Iterator<Item = &'a mut Vec<image_marks::Position>>,
+) {
+    if base == next {
+        return;
+    }
+    let edit = changed_span(base, next);
+    for sites in positions {
+        sites.retain_mut(|site| {
+            if site.byte <= edit.start {
+                return true;
+            }
+            if site.byte < edit.end {
+                return false;
+            }
+            site.byte = site.byte - edit.end + edit.start + edit.replacement.len();
+            true
+        });
+    }
+}
+
 fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
     if let Some(text) = reconcile(base, local, remote) {
         return Some(text.to_owned());
@@ -179,14 +203,50 @@ fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
     )
 }
 
+struct NamedImages<'a>(Vec<&'a BlobHash>);
+
+impl<'a> NamedImages<'a> {
+    fn of(bodies: [&'a DraftBody; 3]) -> Self {
+        let mut names = Vec::new();
+        for hash in bodies.into_iter().flat_map(|body| &body.images) {
+            if !names.contains(&hash) {
+                names.push(hash);
+            }
+        }
+        Self(names)
+    }
+
+    fn marks(&self, images: &[BlobHash]) -> Vec<char> {
+        images
+            .iter()
+            .map(|image| {
+                let name = self
+                    .0
+                    .iter()
+                    .position(|hash| *hash == image)
+                    .expect("invariant: a merged draft only holds images of the merged bodies");
+                image_marks::mark(name as u64)
+            })
+            .collect()
+    }
+
+    fn draw(&self, body: &DraftBody) -> String {
+        let marks: Vec<_> = self.marks(&body.images).into_iter().map(Some).collect();
+        image_marks::drawn(&body.text, &marks)
+    }
+}
+
 impl DraftBody {
     pub(crate) fn merge(&self, local: &Self, remote: &Self) -> Option<Self> {
         if local.project != remote.project {
             return None;
         }
+        let images = merge_attachments(&self.images, &local.images, &remote.images)?;
+        let named = NamedImages::of([self, local, remote]);
+        let text = merge_text(&named.draw(self), &named.draw(local), &named.draw(remote))?;
         Some(Self {
-            text: merge_text(&self.text, &local.text, &remote.text)?,
-            images: merge_attachments(&self.images, &local.images, &remote.images)?,
+            text: image_marks::written(&text, &named.marks(&images)),
+            images,
             files: merge_attachments(&self.files, &local.files, &remote.files)?,
             config: reconcile(&self.config, &local.config, &remote.config)?.clone(),
             project: local.project.clone(),
@@ -211,10 +271,12 @@ impl DraftBody {
         }
     }
 
-    pub(crate) fn add_image(&mut self, hash: BlobHash) {
-        if !self.images.contains(&hash) {
-            self.images.push(hash);
+    pub(crate) fn add_image(&mut self, hash: BlobHash) -> usize {
+        if let Some(index) = self.images.iter().position(|existing| *existing == hash) {
+            return index;
         }
+        self.images.push(hash);
+        self.images.len() - 1
     }
 }
 
@@ -261,3 +323,7 @@ impl RemoteBody {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/composer/draft_body.rs"]
+mod tests;

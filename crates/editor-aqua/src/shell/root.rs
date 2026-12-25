@@ -1,6 +1,6 @@
 use self::open_thread::PendingStall;
 use crate::core::Screen;
-use crate::shell::refresh::Invalidation;
+use crate::shell::refresh::{Cause, Invalidation, Outcome, Section};
 use crate::shell::{
     application::{BuildError, SectionViews},
     host::Shell,
@@ -12,10 +12,10 @@ use aqua_ui::element::Element;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 mod account;
+mod activity;
 mod animation;
 mod build;
 mod computers;
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop;
 mod dispatch;
 mod frame;
@@ -25,12 +25,14 @@ mod menus;
 mod navigation;
 mod open_thread;
 mod owners;
+mod page;
 mod palette;
 #[cfg(feature = "qualification")]
 mod qualification;
 mod rail_refresh;
 mod read_watch;
 pub mod reveal;
+mod sections;
 mod sidebar;
 mod sources;
 mod thread_content;
@@ -106,7 +108,6 @@ struct AppMedia {
 type BrowserLookup = std::sync::mpsc::Receiver<crate::shell::browser::Found>;
 
 struct ResolvedBrowser {
-    preferred: Option<String>,
     browser: Option<crate::shell::browser::Browser>,
     icon: Option<aqua::images::ImageHandle>,
 }
@@ -127,7 +128,6 @@ struct ImagePreview {
 #[derive(Default)]
 pub struct RootViews {
     computers: computers::Grid,
-    #[cfg(not(target_arch = "wasm32"))]
     desktop: desktop::Desktop,
     noted: Invalidation,
     #[cfg(feature = "qualification")]
@@ -137,10 +137,8 @@ pub struct RootViews {
     retained_rows: Option<u64>,
     ui_now: aqua::Instant,
     sign_in_dirty: bool,
-    imprint: crate::frame::imprint::Imprint,
-    imprint_scale: f32,
-    imprint_dirty: bool,
     work_clock: Option<web_time::Instant>,
+    restart: crate::shell::restart_banner::Stack,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     cache_dismissals: crate::shell::cache_banner::Dismissals,
     cache_dismiss_requests: crate::shell::cache_banner::DismissRequests,
@@ -161,6 +159,7 @@ pub struct RootViews {
     menus: owners::Menus,
     browser_lookup: owners::BrowserResolver,
     navigation_views: owners::NavigationViews,
+    panel_slot: page::PanelSlot,
 }
 
 impl std::fmt::Debug for RootViews {
@@ -176,20 +175,24 @@ struct ResizeKey {
 }
 
 impl ResizeKey {
-    fn of(screen: &Screen, card_width: f32, window: layout::Size) -> Self {
+    fn of(screen: &Screen, card_width: f32, window: layout::Size, daemon: bool) -> Self {
         Self {
-            overview: overview_shown(screen, card_width),
+            overview: overview_shown(screen, card_width, daemon),
             size: [window.width.to_bits(), window.height.to_bits()],
         }
     }
 }
 
-fn overview_shown(screen: &Screen, card_width: f32) -> bool {
-    matches!(screen, Screen::Thread { .. }) && crate::frame::overview::fits(card_width)
+fn overview_shown(screen: &Screen, card_width: f32, daemon: bool) -> bool {
+    matches!(screen, Screen::Thread { thread, .. } if !daemon || thread.is_daemon())
+        && crate::frame::overview::fits(card_width)
 }
 
 impl RootViews {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(windows, feature = "capture"))]
+    pub(crate) fn note_staged(&mut self, change: crate::core::HostChange) {
+        self.noted.note(Cause::Host(change), true);
+    }
     fn desktop_input_allowed(&self, shell: &Shell) -> bool {
         !matches!(shell.core.screen(), Screen::Settings(_))
             && self.media_views.image_preview.is_none()
@@ -199,6 +202,19 @@ impl RootViews {
 }
 
 impl SectionViews for RootViews {
+    fn takes_touches(&self, ui: &UiApp, at: aqua_core::Point) -> bool {
+        self.desktop.takes_touches(ui, at)
+    }
+
+    fn hardware_key(
+        &mut self,
+        shell: &Shell,
+        ctx: &mut AppCtx<'_>,
+        key: aqua_core::HardwareKey,
+    ) -> bool {
+        self.desktop_input_allowed(shell) && self.desktop.hardware_key(ctx, key)
+    }
+
     fn control_bar(
         &self,
         shell: &Shell,
@@ -208,155 +224,14 @@ impl SectionViews for RootViews {
             .then(|| self.duo_controls(shell, place))
             .flatten()
     }
-    fn refresh_transcript(
+    fn refresh(
         &mut self,
         shell: &mut Shell,
         ui: &mut UiApp,
         window: &ObservedWindowState,
-    ) -> bool {
-        if !self.transcript_refreshable(shell, ui) {
-            crate::core::diagnostics::rebuild_stats::record_event("tf_not_refreshable");
-            return false;
-        }
-        let theme = shell.preferences.theme();
-        let swift = shell.preferences.streaming == crate::ui::preferences::StreamingMode::Swift;
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let app_media = Self::app_media(shell, window);
-        let Some(workspace) = shell.entry.workspace_mut() else {
-            return false;
-        };
-        let width = self.sidebar_views.sidebar.sheet_width(
-            crate::measure::narrow(window.inner_size.width),
-            shell.core.clock().now(),
-        );
-        let element = match self.thread_content(
-            workspace,
-            &shell.core,
-            ui,
-            &theme,
-            app_media,
-            thread_content::ContentPass {
-                width,
-                reduced_motion: reduced,
-                swift,
-                now: shell.core.clock().now(),
-                transcript_only: true,
-            },
-        ) {
-            Ok(element) => element,
-            Err(error) => {
-                tracing::warn!(%error, "could not build transcript");
-                return false;
-            }
-        };
-        let announcer = crate::conversation::announce::announcer(
-            &crate::conversation::announce::current(&workspace.conversation),
-        );
-        if let Err(error) =
-            ui.refresh_subtree(crate::conversation::announce::ANNOUNCER_KEY, announcer)
-        {
-            tracing::warn!(%error, "could not refresh the reply announcement");
-        }
-        match ui.refresh_subtree("conversation-transcript", element) {
-            Ok(refreshed) => {
-                if !refreshed {
-                    crate::core::diagnostics::rebuild_stats::record_event("tf_subtree_false");
-                }
-                refreshed
-            }
-            Err(error) => {
-                tracing::warn!(%error, "could not refresh transcript");
-                false
-            }
-        }
-    }
-
-    fn refresh_sidebar_frame(
-        &self,
-        shell: &Shell,
-        ui: &mut UiApp,
-        window: &ObservedWindowState,
-    ) -> bool {
-        let Some(workspace) = shell.entry.workspace() else {
-            return false;
-        };
-        if matches!(shell.core.screen(), Screen::Settings(_)) {
-            return false;
-        }
-        let theme = shell.preferences.theme();
-        let now = shell.core.clock().now();
-        let reduced = Self::reduced(ui);
-        let height = crate::shell::wheel::viewport_height(ui, crate::sidebar::view::ROOT_KEY)
-            .unwrap_or_else(|| (crate::measure::narrow(window.inner_size.height) - 260.0).max(0.0));
-        let tree = workspace
-            .sidebar
-            .host
-            .as_ref()
-            .and_then(|host| shell.core.host(host))
-            .map(|_| {
-                crate::frame::inbox::view(
-                    &workspace.sidebar,
-                    &workspace.titles,
-                    &shell.core,
-                    theme,
-                    self.sidebar_views.sidebar.thread_viewport(height),
-                    reduced,
-                    &self.tree_emit(workspace),
-                )
-            });
-        let (search, tree, overlay) = self.search_parts(
-            workspace,
-            &theme,
-            tree,
-            shell.core.account().is_local(),
-            now,
-        );
-        let account = self.account_snapshot(shell);
-        let element = crate::frame::view::sidebar_view(
-            &theme,
-            self.sidebar_model(&theme, search, tree, account.as_ref(), now),
-        );
-
-        [
-            (crate::frame::view::SIDEBAR, element),
-            (crate::frame::search::OVERLAY, overlay),
-        ]
-        .into_iter()
-        .all(|(key, element)| match ui.refresh_subtree(key, element) {
-            Ok(refreshed) => refreshed,
-            Err(error) => {
-                tracing::warn!(%error, key, "could not refresh sidebar frame");
-                false
-            }
-        })
-    }
-
-    fn refresh_sidebar(&self, shell: &Shell, ui: &mut UiApp, window: &ObservedWindowState) -> bool {
-        let Some(workspace) = shell.entry.workspace() else {
-            return false;
-        };
-        if matches!(shell.core.screen(), Screen::Settings(_)) {
-            return false;
-        }
-        let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
-        let height = crate::shell::wheel::viewport_height(ui, crate::sidebar::view::ROOT_KEY)
-            .unwrap_or_else(|| (crate::measure::narrow(window.inner_size.height) - 260.0).max(0.0));
-        let element = crate::frame::inbox::view(
-            &workspace.sidebar,
-            &workspace.titles,
-            &shell.core,
-            shell.preferences.theme(),
-            self.sidebar_views.sidebar.thread_viewport(height),
-            reduced,
-            &self.tree_emit(workspace),
-        );
-        match ui.refresh_subtree(crate::sidebar::view::ROOT_KEY, element) {
-            Ok(refreshed) => refreshed,
-            Err(error) => {
-                tracing::warn!(%error, "could not refresh sidebar");
-                false
-            }
-        }
+        section: Section,
+    ) -> Outcome {
+        self.refresh_section(shell, ui, window, section)
     }
 
     fn resize_needs_rebuild(&self, shell: &Shell, window: &ObservedWindowState) -> bool {
@@ -370,6 +245,7 @@ impl SectionViews for RootViews {
             && self.scroll.transcript_viewport.is_some()
             && self.media_views.image_preview.is_none()
             && self.dialogs.settings.is_none()
+            && matches!(self.dialogs.activity, activity::Activity::Closed)
             && self.dialogs.palette.is_none()
             && self.dialogs.palette_dialog.is_none()
             && self.menus.color_menu.is_none()
@@ -382,7 +258,12 @@ impl SectionViews for RootViews {
             .sidebar_views
             .sidebar
             .sheet_width(viewport.width, shell.core.clock().now());
-        let key = ResizeKey::of(shell.core.workspace_screen(), card_width, viewport);
+        let key = ResizeKey::of(
+            shell.core.workspace_screen(),
+            card_width,
+            viewport,
+            shell.core.daemon_enabled(),
+        );
         !(quiet && key == built)
     }
 
@@ -397,8 +278,10 @@ impl SectionViews for RootViews {
             || self.scroll.smooth_scroll.active()
     }
 
-    fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {
-        self.open_composer_image(shell, ui)
+    fn open_composer_images(&mut self, shell: &mut Shell, ui: &mut UiApp) -> Invalidation {
+        let mut causes = Invalidation::default();
+        causes.note(Cause::ImagePreview, self.open_composer_image(shell, ui));
+        causes
     }
 
     fn take_events(
@@ -407,24 +290,17 @@ impl SectionViews for RootViews {
         ui: &UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
-        let changed = self
-            .sidebar_views
-            .sidebar
-            .take_events(shell.core.clock().now(), Self::reduced(ui));
+    ) -> Invalidation {
+        let now = shell.core.clock().now();
+        self.take_sidebar_events(now, Self::reduced(ui));
         self.apply_account_effects(shell, ctx, window, Self::reduced(ui));
-        let pictured = self
-            .sidebar_views
-            .avatar
-            .drain(shell.images(), shell.core.clock().now());
-        self.schedule_sidebar(ctx, window, shell.core.clock().now());
-        let changed = changed | pictured | self.computers.dispatch(&mut shell.core);
-        #[cfg(not(target_arch = "wasm32"))]
-        let changed = changed | self.desktop.take_events(shell, ctx, window);
-        changed
-    }
-
-    fn take_invalidation(&mut self) -> Invalidation {
+        let pictured = self.sidebar_views.avatar.drain(shell.images(), now);
+        self.noted.note(Cause::Avatar, pictured);
+        self.schedule_sidebar(ctx, window, now);
+        let listed = self.computers.dispatch(&mut shell.core);
+        self.noted.note(Cause::PageActions, listed);
+        let desktop = self.desktop.take_events(shell, ctx, window);
+        self.noted.note(Cause::Desktop, desktop);
         std::mem::take(&mut self.noted)
     }
 
@@ -434,12 +310,15 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop.presenting() {
-            return false;
+    ) -> Invalidation {
+        let desktop = self.desktop.animate(ui, ctx, window);
+        self.noted.note(Cause::Desktop, desktop);
+        if self.desktop.shown(shell) {
+            return std::mem::take(&mut self.noted);
         }
-        self.step_animation(shell, ui, ctx, window) | self.confirm_landing(shell, ui, ctx, window)
+        self.step_animation(shell, ui, ctx, window);
+        self.confirm_landing(shell, ui, ctx, window);
+        std::mem::take(&mut self.noted)
     }
 
     fn reader_moved_transcript(&mut self) {
@@ -455,11 +334,29 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop_input_allowed(shell) && self.desktop.captures(input) {
+        if matches!(
+            input,
+            InputEvent::KeyDown(_)
+                | InputEvent::KeyUp(_)
+                | InputEvent::TextInput { .. }
+                | InputEvent::Ime(_)
+        ) && shell
+            .entry
+            .workspace()
+            .is_some_and(|workspace| workspace.settings.recording_shortcut())
+        {
+            return Some(true);
+        }
+        if self.desktop.dismiss(ui, input, now.as_secs_f64()) {
+            return Some(true);
+        }
+        if self.desktop_input_allowed(shell) && self.desktop.captures(ui, input) {
             return Some(true);
         }
         self.intercept_input(shell, ui, input, now)
+    }
+    fn touch_selected(&self) {
+        self.menus.touch_selection.set(true);
     }
     fn build(
         &mut self,
@@ -467,7 +364,6 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(view) = self.desktop.build(shell, window) {
             return Ok(view);
         }
@@ -481,8 +377,8 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop.presenting() {
+        self.desktop.mounted(shell, ui, ctx, window);
+        if self.desktop.shown(shell) {
             return;
         }
         self.after_mount(shell, ui, ctx, window);
@@ -495,8 +391,9 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
         frame: u64,
-    ) -> bool {
-        self.complete_frame(shell, ui, ctx, window, frame)
+    ) -> Invalidation {
+        self.complete_frame(shell, ui, ctx, window, frame);
+        std::mem::take(&mut self.noted)
     }
 
     fn input(
@@ -507,14 +404,31 @@ impl SectionViews for RootViews {
         window: AquaWindowId,
         input: &InputEvent,
         consumed: bool,
-    ) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop_input_allowed(shell)
-            && let Some(changed) = self.desktop.input(shell, ctx, input, consumed)
+    ) -> Invalidation {
+        if let InputEvent::KeyDown(key) = input
+            && let Some(workspace) = shell.entry.workspace_mut()
+            && workspace.settings.recording_shortcut()
         {
-            return changed;
+            if !key.repeat
+                && key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+                && key.modifiers.is_empty()
+            {
+                workspace.settings.record_shortcut(&mut shell.core, None);
+            } else if let Some(chord) = desktop::shortcut(input) {
+                workspace
+                    .settings
+                    .record_shortcut(&mut shell.core, Some(chord));
+            }
+            return Cause::SettingsActions.into();
         }
-        self.route_input(shell, ui, ctx, window, input, consumed)
+        if self.desktop_input_allowed(shell)
+            && let Some(changed) = self.desktop.input(shell, ui, ctx, window, input, consumed)
+        {
+            self.noted.note(Cause::Desktop, changed);
+            return std::mem::take(&mut self.noted);
+        }
+        self.route_input(shell, ui, ctx, window, input, consumed);
+        std::mem::take(&mut self.noted)
     }
 
     fn wake(
@@ -523,8 +437,9 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
-        self.wake_views(shell, ui, ctx, window)
+    ) -> Invalidation {
+        self.wake_views(shell, ui, ctx, window);
+        std::mem::take(&mut self.noted)
     }
 }
 
@@ -539,3 +454,7 @@ mod blob_tests;
 #[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
 #[path = "../../tests/shell/root/audio.rs"]
 mod audio_tests;
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "../../tests/shell/root/dialogs.rs"]
+mod dialog_tests;

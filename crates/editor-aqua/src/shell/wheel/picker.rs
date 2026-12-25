@@ -68,17 +68,18 @@ impl PickerPan {
             }
             InputEvent::PointerUp(pointer, _) => self.release(pointer.contact),
             InputEvent::PointerCancel { contact } => self.release(*contact),
-            InputEvent::Focused(false) => self.0 = None,
-            InputEvent::Scroll { at, delta } => {
+            InputEvent::Focused(false) | InputEvent::PointerLeft => self.0 = None,
+            InputEvent::Scroll { at, delta, .. } => {
                 if let Some(node) = behind_actions(ui, *at)
                     && let Some(WheelInput::Notch(y) | WheelInput::Precise(y)) =
-                        WheelInput::classify(delta.y)
+                        WheelInput::classify(*delta)
                 {
                     return scroll_by(ui, node, y);
                 }
             }
             InputEvent::PointerMove(_)
             | InputEvent::PointerDown(..)
+            | InputEvent::Gesture { .. }
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

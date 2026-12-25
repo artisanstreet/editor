@@ -1,6 +1,7 @@
 use super::fold::{Row, Slot};
 use super::presentation::BodyKey;
 use artisan_api::ItemId;
+use editor_ui::markdown::ShapedSource;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -71,8 +72,7 @@ impl ShapeSource<'_> {
 struct BodyShape {
     revision: ShapeRevision,
     message: bool,
-    signatures: Arc<[u64]>,
-    streaming: Option<editor_ui::markdown::ShapedSource>,
+    source: Arc<ShapedSource>,
 }
 
 #[derive(Default)]
@@ -101,29 +101,14 @@ impl Projections {
     pub(crate) fn resident_bytes(&self) -> usize {
         self.bodies.capacity() * size_of::<(BodyKey, BodyProjection)>()
             + self.shapes.capacity() * size_of::<(BodyKey, BodyShape)>()
-            + self
-                .shapes
-                .values()
-                .map(|shape| {
-                    size_of_val(&*shape.signatures)
-                        + shape
-                            .streaming
-                            .as_ref()
-                            .map_or(0, editor_ui::markdown::ShapedSource::resident_bytes)
-                })
-                .sum::<usize>()
     }
 
     pub(crate) fn leaf_count(&self, key: &BodyKey) -> Option<usize> {
         if let Some(shape) = self.shapes.get(key) {
-            return Some(shape.signatures.len());
+            return Some(shape.source.len());
         }
         let leaves = &self.bodies.get(key)?.leaves;
         (leaves.start == 0).then_some(leaves.end)
-    }
-
-    pub(crate) fn shaped(&self, key: &BodyKey) -> bool {
-        self.shapes.contains_key(key)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -139,53 +124,52 @@ impl Projections {
         true
     }
 
-    fn shape(&mut self, key: &BodyKey, source: &ShapeSource<'_>) -> Option<Arc<[u64]>> {
+    pub(crate) fn shape_of(&self, key: &BodyKey) -> Option<&Arc<ShapedSource>> {
+        self.shapes.get(key).map(|shape| &shape.source)
+    }
+
+    fn shape(&mut self, key: &BodyKey, source: &ShapeSource<'_>) -> Option<Arc<ShapedSource>> {
         if let Some(shape) = self
             .shapes
             .get(key)
             .filter(|shape| shape.revision == source.revision && shape.message == source.message)
         {
-            return Some(Arc::clone(&shape.signatures));
+            return Some(Arc::clone(&shape.source));
         }
         let previous = self.shapes.remove(key);
-        let appended = previous
-            .as_ref()
-            .filter(|shape| shape.streaming.is_some())
-            .and_then(|shape| source.appended_to(shape));
-        let streaming = previous.and_then(|shape| shape.streaming);
-        let shaped = match (streaming, appended) {
-            (Some(streaming), Some(appended)) => streaming.append(&appended),
-            (streaming, None | Some(_)) => {
-                let text = source.text();
-                let command = source
-                    .message
-                    .then(|| artisan_mentions::leading_command(&text))
-                    .flatten()
-                    .and_then(|range| text.get(range));
-                match streaming {
-                    Some(previous) => previous.extend(&text, command),
-                    None => editor_ui::markdown::ShapedSource::new(&text, command),
-                }
-            }
+        let known = previous.as_ref();
+        let shaped = if let Some((shape, appended)) =
+            known.and_then(|shape| Some((shape, source.appended_to(shape)?)))
+        {
+            shape.source.append(&appended)
+        } else {
+            let text = source.text();
+            let command = source
+                .message
+                .then(|| artisan_mentions::leading_command(&text))
+                .flatten()
+                .and_then(|range| text.get(range));
+            known.map_or_else(
+                || ShapedSource::new(&text, command),
+                |previous| previous.source.extend(&text, command),
+            )
         };
         let shaped = match shaped {
-            Ok(shaped) => shaped,
+            Ok(shaped) => Arc::new(shaped),
             Err(error) => {
                 tracing::warn!(item = %key.item, slot = ?key.slot, %error, "shape message body; showing it as one block");
                 return None;
             }
         };
-        let signatures = Arc::clone(shaped.signatures());
         self.shapes.insert(
             key.clone(),
             BodyShape {
                 revision: source.revision,
                 message: source.message,
-                signatures: Arc::clone(&signatures),
-                streaming: source.running.then_some(shaped),
+                source: Arc::clone(&shaped),
             },
         );
-        Some(signatures)
+        Some(shaped)
     }
 
     pub fn expand<'a>(
@@ -229,13 +213,11 @@ impl Projections {
                 source(id, *slot)
             };
             if let Some(source) = shape_source
-                && let Some(signatures) = self
-                    .shape(&key, &source)
-                    .filter(|signatures| !signatures.is_empty())
+                && let Some(shape) = self.shape(&key, &source).filter(|shape| !shape.is_empty())
             {
                 shaped.insert(key.clone());
-                let count = signatures.len();
-                for (block, signature) in signatures.iter().enumerate() {
+                let count = shape.len();
+                for (block, signature) in shape.signatures().iter().enumerate() {
                     result.push((
                         Row::Text {
                             id: id.clone(),

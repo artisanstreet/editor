@@ -85,6 +85,7 @@ impl MountedReveal {
         let mut row = row.borrow_mut();
         row.ready.set(false);
         row.settled_at.set(None);
+        owner.inline_leaf.replace(Some(prepared.lease));
         row.geometry = RevealGeometry::Inline(Box::new(OwnedGeometry {
             version,
             block,

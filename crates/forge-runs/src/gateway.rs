@@ -7,8 +7,6 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-pub const COMPUTER_USE_KEY: &str = "computer_use";
-
 const EDITOR_ANSWERS_WITHIN: Duration = Duration::from_secs(90);
 
 const NO_EDITOR: &str =
@@ -49,16 +47,6 @@ impl CallEditorError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
-    #[error("read whether computer use is on for the run of thread {thread}")]
-    Setting {
-        thread: ThreadId,
-        #[source]
-        source: forge_store::ReadSettingError,
-    },
-    #[error(
-        "the {COMPUTER_USE_KEY} setting is neither true nor false for the run of thread {thread}"
-    )]
-    NotOnOrOff { thread: ThreadId },
     #[error("make the gateway credential of thread {thread}")]
     Token {
         thread: ThreadId,
@@ -176,11 +164,16 @@ struct Credential {
     activity: Activity,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Offered {
+    browser: bool,
+    computer: bool,
+}
+
 #[derive(Debug, Default)]
 struct Routes {
     base: Option<String>,
-    computer: bool,
-    browser: bool,
+    offered: Offered,
     holders: HashMap<String, ThreadId>,
     credentials: HashMap<ThreadId, Credential>,
     next_pass: u64,
@@ -195,6 +188,14 @@ pub(crate) struct GatewayPass {
 }
 
 impl GatewayPass {
+    pub(crate) fn isolated(hub: Hub) -> Self {
+        Self {
+            hub,
+            held: None,
+            servers: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub(crate) fn servers(&self) -> &[(String, String)] {
         &self.servers
@@ -219,22 +220,21 @@ impl Gateway {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn set(&self, base: String, computer: bool) {
-        let mut routes = self.routes();
-        routes.base = Some(base);
-        routes.computer = computer;
+    fn set(&self, base: String) {
+        self.routes().base = Some(base);
     }
 
     fn offer_browser(&self, offered: bool) {
-        self.routes().browser = offered;
+        self.routes().offered.browser = offered;
     }
 
-    fn address(&self) -> Option<(String, bool, bool)> {
+    fn offer_computer(&self, offered: bool) {
+        self.routes().offered.computer = offered;
+    }
+
+    fn address(&self) -> Option<(String, Offered)> {
         let routes = self.routes();
-        routes
-            .base
-            .clone()
-            .map(|base| (base, routes.computer, routes.browser))
+        routes.base.clone().map(|base| (base, routes.offered))
     }
 
     fn caller(&self, token: &str) -> Result<(ThreadId, CancellationToken), GatewayRefusal> {
@@ -313,12 +313,16 @@ impl Gateway {
 }
 
 impl Hub {
-    pub fn set_gateway(&self, base: String, computer: bool) {
-        self.inner.gateway.set(base, computer);
+    pub fn set_gateway(&self, base: String) {
+        self.inner.gateway.set(base);
     }
 
     pub fn offer_browser(&self, offered: bool) {
         self.inner.gateway.offer_browser(offered);
+    }
+
+    pub fn offer_computer(&self, offered: bool) {
+        self.inner.gateway.offer_computer(offered);
     }
 
     pub fn gateway_caller(&self, token: &str) -> Result<GatewayCaller, GatewayRefusal> {
@@ -342,58 +346,25 @@ impl Hub {
         self.inner.gateway.revoke(thread);
     }
 
-    pub(crate) async fn gateway_pass(
-        &self,
-        thread: &ThreadId,
-    ) -> Result<GatewayPass, GatewayError> {
-        let Some((base, computer, browser)) = self.inner.gateway.address() else {
-            return Ok(GatewayPass {
-                hub: self.clone(),
-                held: None,
-                servers: Vec::new(),
-            });
+    pub(crate) fn gateway_pass(&self, thread: &ThreadId) -> Result<GatewayPass, GatewayError> {
+        let Some((base, offered)) = self.inner.gateway.address() else {
+            return Ok(GatewayPass::isolated(self.clone()));
         };
-        let computer = computer && self.computer_use_on(thread).await?;
         let (token, pass) = self.inner.gateway.admit(thread)?;
-        let mut servers = vec![(
-            forge_engines::ARTISAN_MCP.to_owned(),
-            format!("{base}{}/{}", forge_engines::ARTISAN_MCP, token.expose()),
-        )];
-        if computer {
-            servers.push((
-                forge_engines::COMPUTER_MCP.to_owned(),
-                format!("{base}{}/{}", forge_engines::COMPUTER_MCP, token.expose()),
-            ));
-        }
-        if browser {
-            servers.push((
-                forge_engines::BROWSER_MCP.to_owned(),
-                format!("{base}{}/{}", forge_engines::BROWSER_MCP, token.expose()),
-            ));
-        }
+        let servers = [
+            (forge_engines::ARTISAN_MCP, true),
+            (forge_engines::BROWSER_MCP, offered.browser),
+            (forge_engines::COMPUTER_MCP, offered.computer),
+        ]
+        .into_iter()
+        .filter(|(_, offered)| *offered)
+        .map(|(name, _)| (name.to_owned(), format!("{base}{name}/{}", token.expose())))
+        .collect();
         Ok(GatewayPass {
             hub: self.clone(),
             held: Some((thread.clone(), pass)),
             servers,
         })
-    }
-
-    async fn computer_use_on(&self, thread: &ThreadId) -> Result<bool, GatewayError> {
-        let value = self
-            .store()
-            .setting(COMPUTER_USE_KEY)
-            .await
-            .map_err(|source| GatewayError::Setting {
-                thread: thread.clone(),
-                source,
-            })?;
-        match value {
-            None => Ok(false),
-            Some(serde_json::Value::Bool(on)) => Ok(on),
-            Some(_) => Err(GatewayError::NotOnOrOff {
-                thread: thread.clone(),
-            }),
-        }
     }
 
     pub async fn call_editor(

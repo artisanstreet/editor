@@ -1,6 +1,9 @@
 use super::{CoreSessionClient, SessionToken, StubServer, authorized};
-use artisan_account::network::settings::{Change, Method, Outcome, Sessions};
-use axum::{http::HeaderMap, routing::post};
+use artisan_account::network::settings::{Change, Method, MethodState, Outcome, Sessions};
+use axum::{
+    http::HeaderMap,
+    routing::{get, post},
+};
 use serde_json::json;
 
 #[test]
@@ -68,5 +71,53 @@ async fn unlink_uses_the_current_session_and_includes_a_factor_only_when_require
             ),
             "removing a method should keep the user signed in"
         );
+    }
+}
+
+#[tokio::test]
+async fn adding_a_key_retires_email_and_keeps_the_last_usable_method() {
+    for (legacy, keys, linked, email, multiple) in [
+        (true, 0, "github", MethodState::EnableEmail, false),
+        (false, 0, "google", MethodState::Retired, false),
+        (false, 1, "email", MethodState::Retired, false),
+        (true, 1, "google", MethodState::Retired, true),
+        (false, 2, "", MethodState::Retired, true),
+    ] {
+        let timestamp = "2026-12-01T12:00:00Z";
+        let methods: Vec<_> = (!linked.is_empty())
+            .then(|| json!({"kind":linked, "created_at":timestamp}))
+            .into_iter()
+            .collect();
+        let passkeys: Vec<_> = (0..keys).map(|n| json!({
+            "id":format!("pky_{n}"), "name":format!("Device {n}"), "created_at":timestamp, "last_used_at":null
+        })).collect();
+        let router = axum::Router::new()
+            .route("/v1/account/profile", get(|| async { r#"{"phone":null}"# }))
+            .route(
+                "/v1/account/deletion",
+                get(|| async { r#"{"status":"none"}"# }),
+            )
+            .route("/v1/sessions", get(|| async { r#"{"sessions":[]}"# }))
+            .route(
+                "/v1/account/sign-in-methods",
+                get(move || async move {
+                    axum::Json(json!({"legacy_email":legacy, "methods":methods}))
+                }),
+            )
+            .route(
+                "/v1/account/passkeys",
+                get(move || async move { axum::Json(json!({"passkeys":passkeys})) }),
+            );
+        let server = StubServer::serve(router).await;
+        let client = CoreSessionClient::new(server.url()).unwrap();
+        let out = client
+            .account_change(&SessionToken::new("session".into()), Change::Reload)
+            .await
+            .unwrap();
+        let Outcome::Loaded(settings) = out else {
+            panic!("reloading sign-in methods must return the current settings");
+        };
+        assert_eq!(settings.method(Method::Email), email);
+        assert_eq!(settings.multiple_methods(), multiple);
     }
 }

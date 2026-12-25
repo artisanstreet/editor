@@ -21,6 +21,7 @@ fn refused(conversation: &Conversation, id: &ItemId, request: AnswerRequest) -> 
         item: id.clone(),
         request,
         result: Err(CallError {
+            forge: editor_core::client::ForgeName::Unnamed,
             method: "POST".parse().expect("POST is an HTTP method"),
             path: format!("/items/{id}/answer"),
             failure: Box::new(CallFailure::Inconsistent {
@@ -121,6 +122,7 @@ fn an_answer_forge_refuses_shows_forge_reason_on_the_card() {
             item: id.clone(),
             request,
             result: Err(CallError {
+                forge: editor_core::client::ForgeName::Unnamed,
                 method: "POST".parse().expect("POST is an HTTP method"),
                 path: format!("/items/{id}/answer"),
                 failure: Box::new(CallFailure::Answer(
@@ -164,6 +166,7 @@ fn land_asked(conversation: &mut Conversation, core: &mut Core) -> ItemId {
     enqueue(
         conversation,
         Completion::Page {
+            validated: None,
             origin: origin(conversation),
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -209,6 +212,7 @@ fn forge_item(conversation: &mut Conversation, core: &mut Core, item: Item) {
         },
         false,
     );
+    conversation.finish_events(core);
 }
 
 #[test]

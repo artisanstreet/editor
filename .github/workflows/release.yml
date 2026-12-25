@@ -125,17 +125,46 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       - &prepare
         uses: ./.github/actions/release-prepare
+      - name: Install the Linux desktop headers
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libva-dev libwayland-dev libxkbcommon-dev libx11-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxtst-dev
       - &nix
         uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
         if: matrix.os == 'windows'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Open the Mac signing certificate
+        if: matrix.os == 'macos'
+        env:
+          CERTIFICATE: ${{ secrets.ARTISAN_MAC_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.ARTISAN_MAC_CERTIFICATE_PASSWORD }}
+          ARTISAN_DESKTOP_REQUIREMENT: ${{ vars.ARTISAN_DESKTOP_REQUIREMENT }}
+        run: |
+          for needed in CERTIFICATE CERTIFICATE_PASSWORD ARTISAN_DESKTOP_REQUIREMENT; do
+            [[ -n "${!needed}" ]] || { echo "::error::$needed is not set, so people would have to allow remote desktop again after every update"; exit 1; }
+          done
+          python3 src/release.py open-certificate --keychain "$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
+          echo "ARTISAN_DESKTOP_REQUIREMENT=$ARTISAN_DESKTOP_REQUIREMENT" >> "$GITHUB_ENV"
+      - name: Build the remote desktop programs
+        run: |
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p desktop-service --features service --bin artisan-desktop-service
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge-desktop --no-default-features --features helper --bin artisan-desktop-helper
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
+          python3 src/release.py desktop --os ${{ matrix.os }} --binaries "target/$RELEASE_TARGET/release" --output desktop --version "$RELEASE_VERSION" --identity "${ARTISAN_MAC_IDENTITY:--}"
+          echo "ARTISAN_DESKTOP_PAYLOAD=$PWD/desktop/desktop.tar" >> "$GITHUB_ENV"
       - name: Build Forge and the ae that carries it
         run: |
+          forge="target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge
-          export ARTISAN_FORGE_PAYLOAD="$PWD/target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 src/release.py seal --program "$forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY"
+          fi
+          export ARTISAN_FORGE_PAYLOAD="$PWD/$forge"
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p ae
+          python3 src/release.py record --forge "$forge" --desktop desktop/desktop.tar --output programs --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - name: Check the version ae reports
         if: matrix.os != 'windows'
         run: |
@@ -143,8 +172,26 @@ jobs:
           [[ "$actual" == "ae $RELEASE_VERSION ($ARTISAN_COMMIT, $RELEASE_TARGET)" ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
+          name: release-hashes-${{ matrix.os }}
+          path: programs/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Close the Mac signing certificate
+        if: always() && matrix.os == 'macos'
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
           name: built-ae-${{ matrix.os }}
           path: target/${{ matrix.target }}/release/ae${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows'
+        with:
+          name: check-forge-windows
+          path: target/${{ matrix.target }}/release/forge.exe
           if-no-files-found: error
           retention-days: 1
       - &symbols
@@ -157,6 +204,62 @@ jobs:
             target/${{ matrix.target }}/release/*.pdb
           if-no-files-found: error
           retention-days: 90
+  decoder:
+    needs: select
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: windows
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - os: macos
+            runner: blacksmith-6vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: decoder
+        with:
+          path: |
+            video
+            video-source
+          key: decoder-${{ matrix.os }}-${{ matrix.runner }}-${{ hashFiles('src/release.py', '.github/workflows/release.yml') }}
+      - name: Install decoder build dependencies
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os != 'macos'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config nasm
+      - name: Install the Windows cross compiler
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'windows'
+        run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Set up the macOS decoder build
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'macos'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/decoder"
+          "$RUNNER_TEMP/decoder/bin/python" -m pip install meson==1.7.2 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/decoder/bin" >> "$GITHUB_PATH"
+          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          command -v pkg-config || brew install pkgconf
+      - name: Build FFmpeg and FFprobe from the pinned sources
+        if: steps.decoder.outputs.cache-hit != 'true'
+        run: python3 src/release.py decoder --os ${{ matrix.os }} --sources video-source --output video
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: video-${{ matrix.os }}
+          path: video/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'linux'
+        with:
+          name: release-video-source
+          path: video-source/
+          if-no-files-found: error
+          retention-days: 7
   programs-macos:
     needs: select
     if: github.run_attempt == '1'
@@ -178,7 +281,7 @@ jobs:
     env: *build-env
     steps: *program-steps
   editor:
-    needs: select
+    needs: [select, decoder]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -199,7 +302,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev
-      - name: Build the Editor
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: video-${{ matrix.os }}
+          path: video
+      - name: Build the Editor with video decoding
+        env:
+          ARTISAN_FFMPEG_PAYLOAD: ${{ github.workspace }}/video/ffmpeg${{ matrix.suffix }}
+          ARTISAN_FFPROBE_PAYLOAD: ${{ github.workspace }}/video/ffprobe${{ matrix.suffix }}
         run: ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -209,7 +319,7 @@ jobs:
           retention-days: 1
       - *symbols
   editor-macos:
-    needs: select
+    needs: [select, decoder]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -241,6 +351,7 @@ jobs:
           wait "$linux"
           wait "$windows"
           python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
+          python3 src/release.py package --binaries built/built-ae-windows --output dist --app ae --os windows --arch x86_64
           python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
           python3 src/release.py package --binaries built/built-editor-linux --output dist --app editor --os linux --arch x86_64
           python3 src/release.py package --binaries built/built-editor-windows --output dist --app editor --os windows --arch x86_64
@@ -257,16 +368,16 @@ jobs:
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 10
     env:
-      VERSION: ae ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
+      VERSION: ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
     steps:
       - *checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: built-*-windows
+          pattern: '{built-*,check-forge}-windows'
           path: built
       - name: Run the finished programs on Windows
         shell: pwsh
-        run: ./src/check_windows.ps1 -Ae built/built-ae-windows/ae.exe -Editor built/built-editor-windows/editor-aqua.exe -Version $env:VERSION
+        run: ./src/check_windows.ps1 -Ae built/built-ae-windows/ae.exe -Forge built/check-forge-windows/forge.exe -Editor built/built-editor-windows/editor-aqua.exe -Version $env:VERSION
   package-macos:
     needs: [select, programs-macos, editor-macos]
     if: github.run_attempt == '1'
@@ -353,6 +464,21 @@ jobs:
           ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
       - *release-cache
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          package_json_file: crates/editor-aqua/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.18
+          cache: pnpm
+          cache-dependency-path: crates/editor-aqua/pnpm-lock.yaml
+      - name: Build the service worker
+        working-directory: crates/editor-aqua
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
       - name: Prepare the browser build
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
@@ -368,6 +494,7 @@ jobs:
         run: |
           cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
           wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir web-bundle target/wasm32-unknown-unknown/web/editor_aqua.wasm
+          cp target/integration/editor-worker/sw.js web-bundle/
           python3 src/release.py web --bundle web-bundle --output web-release --version "$RELEASE_VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

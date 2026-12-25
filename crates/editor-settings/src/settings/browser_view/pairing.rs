@@ -37,12 +37,6 @@ impl PairingDialog {
         }
     }
 
-    pub fn sync(&self, app: &mut aqua::UiApp) {
-        if let Some((_, dialog)) = &self.mounted {
-            dialog.sync(app);
-        }
-    }
-
     pub fn mount(
         &mut self,
         app: &mut aqua::UiApp,

@@ -1,24 +1,26 @@
 use super::{ClaudeDecoder, EXIT_GRACE, InputGrace, counted_down};
 use crate::process::EngineProcess;
 pub(super) use crate::resident::{
-    Handover, Heard, Launched, Leaving, Pool, Stay, hand_over, settled_statuses,
+    Claim, Departure, Handover, Heard, Leaving, Opening, Pool, RECOVERY_PROMPT, Stay, Tenancy,
+    hand_over, outlasts, settled_statuses,
 };
 use crate::{EngineEvent, Lodging, Residency, ResidentNews};
-use artisan_api::{EngineId, Status, ThreadId};
+use artisan_api::{EngineId, ThreadId};
 use futures::future::BoxFuture;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 static POOL: LazyLock<Pool<Held>> = LazyLock::new(|| Pool::new(EngineId::Claude));
 
 pub(super) struct Held {
     pub(super) engine: EngineProcess,
     pub(super) decoder: ClaudeDecoder,
-    pub(super) launched: Launched,
+    pub(super) tenancy: Tenancy,
     pub(super) heard: Vec<EngineEvent>,
 }
 
-fn heard(decoder: &ClaudeDecoder) -> Heard {
+pub(super) fn heard(decoder: &ClaudeDecoder) -> Heard {
     Heard {
         turn_active: decoder.in_turn() || decoder.result_arrived(),
         background: decoder.background_running(),
@@ -43,7 +45,7 @@ pub(super) fn park(
     ));
 }
 
-pub(super) async fn claim(thread: &ThreadId) -> Option<Held> {
+pub(super) async fn claim(thread: &ThreadId) -> Claim<Held> {
     POOL.claim(thread).await
 }
 
@@ -77,7 +79,7 @@ async fn keep(
             claim = claims.recv() => match claim {
                 Some(reply) => {
                     held.engine.note("a new run takes over the parked session");
-                    hand_over(EngineId::Claude, reply, held);
+                    hand_over(EngineId::Claude, reply, Handover::Held(Box::new(held)));
                     return;
                 }
                 None => break Leaving::Released,
@@ -126,23 +128,25 @@ async fn keep(
             () = counted_down(&mut settle), if settle.is_some() => break Leaving::Settled,
         }
     };
-    if !POOL.forget(&thread, lodging) {
-        match (leaving, claims.recv().await) {
-            (Leaving::Settled, Some(reply)) => {
-                held.engine
-                    .note("a new run takes over the parked session as it settled");
-                hand_over(EngineId::Claude, reply, held);
-                return;
-            }
-            (Leaving::Exited | Leaving::Broken | Leaving::Released, Some(reply)) => {
-                if reply.send(Handover::Gone).is_err() {
-                    tracing::debug!(%thread, "the run that claimed the closing session stopped waiting");
-                }
-            }
-            (_, None) => {}
-        }
-    }
-    let settled = close(&thread, &mut held, leaving, grace.length()).await;
+    let departure = Departure {
+        leaving,
+        owed: leaving.owes(stay),
+    };
+    let closing = residency.closing();
+    let departed = depart(
+        &thread,
+        lodging,
+        held,
+        departure,
+        &mut claims,
+        grace.length(),
+        closing,
+    )
+    .await;
+    let Some(held) = departed else {
+        return;
+    };
+    let settled = settled_statuses(held.heard);
     residency.tell(ResidentNews::Closed {
         thread,
         lodging,
@@ -151,12 +155,46 @@ async fn keep(
     });
 }
 
-async fn close(
+async fn depart(
     thread: &ThreadId,
-    held: &mut Held,
-    leaving: Leaving,
+    lodging: Lodging,
+    mut held: Held,
+    Departure { leaving, owed }: Departure,
+    claims: &mut mpsc::Receiver<oneshot::Sender<Handover<Held>>>,
     grace: std::time::Duration,
-) -> Vec<(String, Status)> {
+    closing: &CancellationToken,
+) -> Option<Held> {
+    if matches!(leaving, Leaving::Exited | Leaving::Broken) {
+        close(thread, &mut held, leaving, grace).await;
+    }
+    let claim = POOL
+        .last_claim(thread, lodging, owed, closing, claims)
+        .await;
+    match (leaving, claim) {
+        (Leaving::Settled, Some(reply)) => {
+            held.engine
+                .note("a new run takes over the parked session as it settled");
+            hand_over(EngineId::Claude, reply, Handover::Held(Box::new(held)));
+            None
+        }
+        (Leaving::Exited | Leaving::Broken, Some(reply)) => {
+            hand_over(EngineId::Claude, reply, Handover::Lost(Box::new(held)));
+            None
+        }
+        (Leaving::Released, Some(reply)) => {
+            hand_over(EngineId::Claude, reply, Handover::Gone);
+            close(thread, &mut held, leaving, grace).await;
+            Some(held)
+        }
+        (Leaving::Settled | Leaving::Released, None) => {
+            close(thread, &mut held, leaving, grace).await;
+            Some(held)
+        }
+        (Leaving::Exited | Leaving::Broken, None) => Some(held),
+    }
+}
+
+async fn close(thread: &ThreadId, held: &mut Held, leaving: Leaving, grace: std::time::Duration) {
     match leaving {
         Leaving::Settled => {
             held.engine.close_stdin(&format!(
@@ -169,11 +207,9 @@ async fn close(
         Leaving::Exited => finish_within_grace(held).await,
         Leaving::Broken | Leaving::Released => held.engine.kill().await,
     }
-    let heard = std::mem::take(&mut held.heard);
     let finished = held.decoder.finish();
-    let settled = settled_statuses(heard.into_iter().chain(finished));
-    tracing::info!(%thread, ?leaving, settled = settled.len(), "the parked Claude session closed");
-    settled
+    held.heard.extend(finished);
+    tracing::info!(%thread, ?leaving, "the parked Claude session closed");
 }
 
 async fn finish_within_grace(held: &mut Held) {

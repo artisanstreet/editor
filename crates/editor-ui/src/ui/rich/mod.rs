@@ -12,18 +12,6 @@ pub(crate) enum Prepared {
     Model(media::model::ModelBlock),
 }
 
-impl Prepared {
-    fn resident_bytes(&self) -> usize {
-        match self {
-            Self::Chart(value) => value.resident_bytes(),
-            Self::Stats(value) => value.resident_bytes(),
-            Self::ImageCompare(value) => value.resident_bytes(),
-            Self::Audio(value) => value.resident_bytes(),
-            Self::Model(value) => value.resident_bytes(),
-        }
-    }
-}
-
 enum Kind {
     Chart(charts::Kind),
     Stats,
@@ -80,21 +68,6 @@ pub(crate) struct Envelope {
     pub(crate) title: Option<String>,
     pub(crate) subtitle: Option<String>,
     pub(crate) caption: Option<String>,
-}
-
-impl RichFence {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        match self {
-            Self::Pending { kind } => kind.capacity(),
-            Self::Invalid { note } => editor_core::ResidentBytes::resident_bytes(note),
-            Self::Ready(envelope) => {
-                envelope.block.resident_bytes()
-                    + envelope.title.as_ref().map_or(0, String::capacity)
-                    + envelope.subtitle.as_ref().map_or(0, String::capacity)
-                    + envelope.caption.as_ref().map_or(0, String::capacity)
-            }
-        }
-    }
 }
 
 pub(crate) fn prepare(language: Option<&str>, source: &str, closed: bool) -> Option<RichFence> {

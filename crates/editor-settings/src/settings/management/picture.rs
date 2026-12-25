@@ -94,7 +94,7 @@ impl Form {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the desktop picker fails before it returns a selection"
@@ -120,11 +120,35 @@ pub(super) fn choose(wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn choose(_wake: aqua::mailbox::Sender<()>) -> Result<Option<Selection>, Problem> {
-    Err(Problem::new("Choose a picture in the desktop Editor."))
+#[derive(Clone)]
+pub struct Encoded(std::rc::Rc<[u8]>);
+
+#[cfg(target_arch = "wasm32")]
+impl std::fmt::Debug for Encoded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Encoded")
+            .field("bytes", &self.0.len())
+            .finish()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Encoded {
+    pub(super) fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+
+    pub(super) fn decode(&self) -> Result<Picture, Problem> {
+        Picture::read(std::io::Cursor::new(&*self.0))
+            .map_err(|error| Problem::caused_by("Couldn’t read the picture.", &error))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+type DecodeFailure = aqua_media::decode::MediaError;
+#[cfg(target_arch = "wasm32")]
+type DecodeFailure = image::ImageError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ReadPictureError {
     #[error("identify the picture format")]
@@ -140,24 +164,22 @@ pub enum ReadPictureError {
         width: u32,
         height: u32,
         #[source]
-        source: aqua_media::decode::MediaError,
+        source: DecodeFailure,
     },
 }
 
 impl Picture {
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read(
         mut input: impl std::io::BufRead + std::io::Seek,
     ) -> Result<Self, ReadPictureError> {
-        use aqua_media::decode::{Detail, StillFormat, still::decode_still_reader};
         let reader = image::ImageReader::new(&mut input)
             .with_guessed_format()
             .map_err(ReadPictureError::Header)?;
         let format = match reader.format() {
-            Some(image::ImageFormat::Png) => StillFormat::Png,
-            Some(image::ImageFormat::Jpeg) => StillFormat::Jpeg,
-            Some(image::ImageFormat::WebP) => StillFormat::WebP,
-            _ => return Err(ReadPictureError::Format),
+            Some(image::ImageFormat::Png) => Format::Png,
+            Some(image::ImageFormat::Jpeg) => Format::Jpeg,
+            Some(image::ImageFormat::WebP) => Format::WebP,
+            None | Some(_) => return Err(ReadPictureError::Format),
         };
         let (width, height) = reader
             .into_dimensions()
@@ -167,21 +189,11 @@ impl Picture {
             .max(height)
             .saturating_mul(EDGE * (MAX_ZOOM / BASE_ZOOM))
             .div_ceil(width.min(height).max(1));
-        let detail = Detail::at_most(side);
-        let pixels = decode_still_reader(
-            input,
-            format,
-            detail,
-            u64::from(detail.long_side()).pow(2) * 4,
-        )
-        .map_err(|source| ReadPictureError::Decode {
+        let image = fitted(input, format, side).map_err(|source| ReadPictureError::Decode {
             width,
             height,
             source,
-        })?
-        .image;
-        let image = RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.into_pixels())
-            .expect("invariant: decoded picture pixels match the fitted dimensions");
+        })?;
         Ok(Self {
             image,
             x: 50,
@@ -228,6 +240,60 @@ impl Picture {
             STANDARD.encode(buffer)
         ))
     }
+}
+
+#[derive(Clone, Copy)]
+enum Format {
+    Png,
+    Jpeg,
+    WebP,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fitted(
+    input: impl std::io::BufRead + std::io::Seek,
+    format: Format,
+    side: u32,
+) -> Result<RgbaImage, DecodeFailure> {
+    use aqua_media::decode::{Detail, StillFormat, still::decode_still_reader};
+    let format = match format {
+        Format::Png => StillFormat::Png,
+        Format::Jpeg => StillFormat::Jpeg,
+        Format::WebP => StillFormat::WebP,
+    };
+    let detail = Detail::at_most(side);
+    let pixels = decode_still_reader(
+        input,
+        format,
+        detail,
+        u64::from(detail.long_side()).pow(2) * 4,
+    )?
+    .image;
+    Ok(
+        RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.into_pixels())
+            .expect("invariant: decoded picture pixels match the fitted dimensions"),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fitted(
+    input: impl std::io::BufRead + std::io::Seek,
+    format: Format,
+    side: u32,
+) -> Result<RgbaImage, DecodeFailure> {
+    let format = match format {
+        Format::Png => image::ImageFormat::Png,
+        Format::Jpeg => image::ImageFormat::Jpeg,
+        Format::WebP => image::ImageFormat::WebP,
+    };
+    let decoded = image::ImageReader::with_format(input, format).decode()?;
+    Ok(if decoded.width().max(decoded.height()) > side {
+        decoded
+            .resize(side, side, FilterType::Triangle)
+            .into_rgba8()
+    } else {
+        decoded.into_rgba8()
+    })
 }
 
 fn qr(url: &str) -> Result<RgbaImage, Problem> {

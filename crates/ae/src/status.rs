@@ -2,6 +2,7 @@ use crate::account::AccountReport;
 use crate::{install, platform, service, wsl};
 use artisan_api::{EngineId, InstallState};
 use artisan_paths::App;
+use forge_http::endpoints::DirectPort;
 use forge_store::admin::{Admin, AdminError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,6 +15,8 @@ pub(crate) struct Report {
     apps: Vec<AppReport>,
     #[serde(default)]
     forge: Option<ForgeReport>,
+    #[serde(default)]
+    desktop: Option<crate::desktop::Report>,
     #[serde(default)]
     problems: Vec<String>,
 }
@@ -34,6 +37,8 @@ struct ForgeReport {
     healthy: Option<bool>,
     log: Option<String>,
     devices: Option<usize>,
+    #[serde(default)]
+    direct: Option<crate::firewall::Direct>,
     #[serde(default)]
     account: Option<AccountReport>,
     #[serde(default)]
@@ -68,6 +73,7 @@ impl Report {
     fn only_services(self) -> Self {
         Self {
             forge: None,
+            desktop: None,
             problems: Vec::new(),
             ..self
         }
@@ -85,6 +91,7 @@ pub(crate) fn services(json_output: bool) {
         machine: machine_name(),
         apps,
         forge: None,
+        desktop: None,
         problems,
     };
     let wsl = in_wsl()
@@ -107,6 +114,7 @@ pub(crate) fn forge_status(json_output: bool) {
         machine: machine_name(),
         apps: Vec::new(),
         forge: Some(forge),
+        desktop: None,
         problems,
     };
     if json_output {
@@ -189,34 +197,70 @@ fn paired_devices(problems: &mut Vec<String>) -> Option<usize> {
     }
 }
 
-#[cfg(unix)]
-fn health(problems: &mut Vec<String>, log: Option<&str>) -> bool {
-    let checked = App::Forge
+fn unreadable_kept_databases(problems: &mut Vec<String>) {
+    let unreadable = App::Forge
         .data()
         .map_err(|error| diagnostics::chain(&error))
         .and_then(|data| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| {
-                    format!(
-                        "start the health check runtime: {}",
-                        diagnostics::chain(&error)
-                    )
-                })?
-                .block_on(forge_http::upgrade::health(&data))
-                .map_err(|error| diagnostics::chain(&error))
+            if data.is_dir() {
+                forge_store::admin::unreadable_kept_databases(&data)
+                    .map_err(|error| diagnostics::chain(&error))
+            } else {
+                Ok(Vec::new())
+            }
         });
-    match checked {
-        Ok(_) => true,
+    match unreadable {
+        Ok(unreadable) => problems.extend(unreadable.into_iter().map(|kept| {
+            let path = kept.path.display();
+            match kept.fault {
+                forge_store::KeptFault::Damaged => {
+                    format!(
+                        "Forge can't go back to {path}: it is damaged ({})",
+                        kept.reason
+                    )
+                }
+                forge_store::KeptFault::Failing { .. } => format!(
+                    "Forge couldn't read {path}, so it may be unable to go back to it ({})",
+                    kept.reason
+                ),
+            }
+        })),
+        Err(error) => problems.push(format!("Couldn't check Forge's database backups: {error}")),
+    }
+}
+
+#[cfg(unix)]
+fn health(problems: &mut Vec<String>, log: Option<&str>) -> Option<forge_http::upgrade::Health> {
+    match service::check_health() {
+        Ok(health) => Some(health),
         Err(error) => {
             problems.push(format!(
-                "Forge isn't healthy: {error}; see {}",
+                "Forge isn't healthy: {}; see {}",
+                diagnostics::chain(&error),
                 log.unwrap_or("its log")
             ));
-            false
+            None
         }
     }
+}
+
+#[cfg(not(unix))]
+fn health(
+    problems: &mut Vec<String>,
+    log: Option<&str>,
+    address: Option<std::net::SocketAddr>,
+    serving: bool,
+) -> Option<bool> {
+    let address = address.filter(|_| serving)?;
+    let checked = crate::health::check(address, crate::health::DEADLINE);
+    if let Err(error) = &checked {
+        problems.push(format!(
+            "Forge isn't healthy: {}; see {}",
+            diagnostics::chain(error),
+            log.unwrap_or("its log")
+        ));
+    }
+    Some(checked.is_ok())
 }
 
 fn installed(problems: &mut Vec<String>) -> (Vec<AppReport>, Vec<App>) {
@@ -285,11 +329,73 @@ fn local() -> Report {
     let mut problems = Vec::new();
     let (apps, present) = installed(&mut problems);
     let forge = present.contains(&App::Forge).then(|| forge(&mut problems));
+    let desktop = forge.is_some().then(|| desktop(&mut problems)).flatten();
     Report {
         machine: machine_name(),
         apps,
         forge,
+        desktop,
         problems,
+    }
+}
+
+fn desktop(problems: &mut Vec<String>) -> Option<crate::desktop::Report> {
+    match crate::desktop::current() {
+        Ok(desktop) => Some(desktop),
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't check remote desktop: {}",
+                diagnostics::chain(&error)
+            ));
+            None
+        }
+    }
+}
+
+fn direct_connections(
+    problems: &mut Vec<String>,
+    port: DirectPort,
+) -> Option<crate::firewall::Direct> {
+    match crate::firewall::expected(port) {
+        Ok(direct) => Some(direct),
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't tell whether a firewall blocks direct connections: {}",
+                diagnostics::chain(&error)
+            ));
+            None
+        }
+    }
+}
+
+fn engine_reports(problems: &mut Vec<String>) -> Vec<EngineReport> {
+    match App::Forge.data() {
+        Ok(data) => {
+            let engines = forge_engines::Engines::new(&data);
+            EngineId::ALL
+                .iter()
+                .map(|engine| {
+                    let version = match engines.status(*engine).install {
+                        InstallState::Installed { version, .. } => Some(version),
+                        InstallState::Absent
+                        | InstallState::Downloading { .. }
+                        | InstallState::Verifying { .. }
+                        | InstallState::Failed { .. } => None,
+                    };
+                    EngineReport {
+                        engine: engine.as_str().to_owned(),
+                        version,
+                    }
+                })
+                .collect()
+        }
+        Err(error) => {
+            problems.push(format!(
+                "Couldn't list Forge's engines: {}",
+                diagnostics::chain(&error)
+            ));
+            Vec::new()
+        }
     }
 }
 
@@ -323,9 +429,18 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         }
     };
     #[cfg(unix)]
-    let healthy = running.then(|| health(problems, log.as_deref()));
+    let (healthy, port) = {
+        let report = running.then(|| health(problems, log.as_deref())).flatten();
+        (
+            running.then_some(report.is_some()),
+            report.and_then(|report| report.direct_port),
+        )
+    };
     #[cfg(not(unix))]
-    let healthy = None;
+    let (healthy, port) = (
+        health(problems, log.as_deref(), address, running && listening),
+        None,
+    );
     if !running {
         problems.push("Forge isn't running; run `ae forge start`".to_owned());
     } else if let Some(address) = address.filter(|_| !listening) {
@@ -335,6 +450,8 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         ));
     }
     let devices = paired_devices(problems);
+    unreadable_kept_databases(problems);
+    let direct = direct_connections(problems, port.unwrap_or(DirectPort::Primary));
     let account = match AccountReport::read() {
         Ok(account) => Some(account),
         Err(error) => {
@@ -355,34 +472,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
             None
         }
     };
-    let engines: Vec<EngineReport> = match App::Forge.data() {
-        Ok(data) => {
-            let engines = forge_engines::Engines::new(&data);
-            EngineId::ALL
-                .iter()
-                .map(|engine| {
-                    let version = match engines.status(*engine).install {
-                        InstallState::Installed { version, .. } => Some(version),
-                        InstallState::Absent
-                        | InstallState::Downloading { .. }
-                        | InstallState::Verifying { .. }
-                        | InstallState::Failed { .. } => None,
-                    };
-                    EngineReport {
-                        engine: engine.as_str().to_owned(),
-                        version,
-                    }
-                })
-                .collect()
-        }
-        Err(error) => {
-            problems.push(format!(
-                "Couldn't list Forge's engines: {}",
-                diagnostics::chain(&error)
-            ));
-            Vec::new()
-        }
-    };
+    let engines = engine_reports(problems);
     ForgeReport {
         running,
         pid,
@@ -391,6 +481,7 @@ fn forge(problems: &mut Vec<String>) -> ForgeReport {
         healthy,
         log,
         devices,
+        direct,
         account,
         engines,
     }
@@ -443,6 +534,9 @@ fn print(report: &Report, distro: Option<&str>) {
             "           log: {}",
             forge.log.as_deref().unwrap_or("unknown")
         ));
+        if let Some(direct) = &forge.direct {
+            crate::ui::print(format_args!("           direct connections: {direct}"));
+        }
         if let Some(account) = &forge.account {
             crate::ui::print(format_args!("           account: {account}"));
         }
@@ -465,6 +559,12 @@ fn print(report: &Report, distro: Option<&str>) {
             })
             .collect();
         crate::ui::print(format_args!("           engines: {}", engines.join(", ")));
+    }
+    if let Some(desktop) = &report.desktop {
+        for (index, line) in desktop.lines().iter().enumerate() {
+            let label = if index == 0 { "Desktop" } else { "" };
+            crate::ui::print(format_args!("  {label:<8} {line}"));
+        }
     }
     for problem in &report.problems {
         crate::ui::print(format_args!("  ! {problem}"));

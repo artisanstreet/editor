@@ -3,6 +3,7 @@ use super::{
     draft_body::{DraftBody, DraftPath, SavedFile},
     draft_session::{DraftSession, LostKey, Submission, Unrecovered},
     file_upload::FileUploads,
+    image_marks,
     mentions::Mentions,
     model_switch::{Compaction, SwitchChoice, SwitchPrompt},
     persistence::{DraftLease, DraftSessions, SessionEvent},
@@ -50,22 +51,22 @@ enum TurnUpdate {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum TurnCall {
     Stop,
     Continue,
     ClearGoal,
-    Unpark,
+    Unpark(RunId, artisan_api::Timestamp),
     Compact,
 }
 
 impl TurnCall {
-    const fn action(self) -> TurnAction {
+    const fn action(&self) -> TurnAction {
         match self {
             Self::Stop => TurnAction::Stop,
             Self::Continue => TurnAction::Continue,
             Self::ClearGoal => TurnAction::ClearGoal,
-            Self::Unpark => TurnAction::Unpark,
+            Self::Unpark(..) => TurnAction::Unpark,
             Self::Compact => TurnAction::Compact,
         }
     }
@@ -186,6 +187,8 @@ pub struct Composer {
     restore_revision: Option<u64>,
     shown_epoch: u64,
     lost_chips: Vec<(u64, LostKey)>,
+    sending_images: Vec<Option<aqua_core::ImageRef>>,
+    thumbnails: super::mentions::Thumbnails,
 }
 
 impl std::fmt::Debug for Composer {
@@ -255,6 +258,8 @@ impl Composer {
             restore_revision: Some(0),
             shown_epoch,
             lost_chips: Vec::new(),
+            sending_images: Vec::new(),
+            thumbnails: super::mentions::Thumbnails::default(),
         }
     }
 
@@ -316,6 +321,7 @@ impl Composer {
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
         self.lost_chips.clear();
+        self.sending_images.clear();
         self.session = session;
     }
 
@@ -324,11 +330,16 @@ impl Composer {
             .into_iter()
             .map(|(source, name)| PendingUpload::held(source, name))
             .collect();
-        uploads.extend(
-            self.attachments
-                .as_mut()
-                .map_or_else(Vec::new, Attachments::take_unfinished),
-        );
+        if self
+            .attachments
+            .as_ref()
+            .is_some_and(Attachments::uploading)
+        {
+            let text = self.message_text();
+            if let Some(attachments) = &mut self.attachments {
+                uploads.extend(attachments.take_unfinished_in(&text));
+            }
+        }
         if uploads.is_empty() {
             return;
         }
@@ -339,9 +350,7 @@ impl Composer {
                 self.target.host()
             )
         });
-        for upload in uploads {
-            session.adopt_image(upload);
-        }
+        session.adopt_images(uploads);
     }
 
     pub fn host_instance(&self) -> Option<HostInstance> {
@@ -360,7 +369,16 @@ impl Composer {
         &self,
         event: impl Fn(editor_ui::text::mount::EditorEvent) + 'static,
     ) -> editor_ui::text::mount::EditorController {
+        let thumbnails = self.live_thumbnails();
         editor_ui::text::mount::EditorController::from_shared(Rc::clone(&self.editor), event)
+            .clipboard_text(move |selected| {
+                let marks = thumbnails
+                    .borrow()
+                    .iter()
+                    .map(|image| image.mark)
+                    .collect::<Vec<_>>();
+                image_marks::written(selected, &marks)
+            })
     }
 
     pub fn turn_wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
@@ -378,8 +396,16 @@ impl Composer {
     pub(crate) fn clear_goal(&mut self, host: &HostData) {
         self.turn_action(host, TurnCall::ClearGoal);
     }
-    pub(crate) fn unpark(&mut self, host: &HostData) {
-        self.turn_action(host, TurnCall::Unpark);
+    pub fn unpark(&mut self, host: &HostData) {
+        if let ComposerTarget::Thread { thread, .. } = &self.target
+            && let Some(run) = host.runs.get(thread)
+            && let Some(due) = host
+                .threads
+                .get(thread)
+                .and_then(|thread| thread.parked_until)
+        {
+            self.turn_action(host, TurnCall::Unpark(run.id.clone(), due));
+        }
     }
 
     pub(crate) fn continue_turn(&mut self, host: &HostData) {
@@ -420,7 +446,7 @@ impl Composer {
                     self.reclaim = ReclaimCancelled::Idle;
                 }
             }
-            TurnCall::ClearGoal | TurnCall::Unpark | TurnCall::Compact => {}
+            TurnCall::ClearGoal | TurnCall::Unpark(..) | TurnCall::Compact => {}
         }
         let thread = thread.clone();
         let client = host.client.clone();
@@ -428,9 +454,11 @@ impl Composer {
         let generation = self.target_generation;
         let delivery = self.turn_completions.sender();
         let issued = thread.clone();
+        let action = call.action();
         runtime().spawn(async move {
             let result = match call {
-                TurnCall::Stop | TurnCall::Unpark => client.cancel(&thread).await,
+                TurnCall::Stop => client.cancel(&thread).await,
+                TurnCall::Unpark(run, due) => client.cancel_restart(&thread, &run, due).await,
                 TurnCall::Continue => client.continue_turn(&thread).await,
                 TurnCall::ClearGoal => client.clear_goal(&thread).await,
                 TurnCall::Compact => client
@@ -454,12 +482,12 @@ impl Composer {
                     instance,
                     generation,
                     thread,
-                    action: call.action(),
+                    action,
                     error,
                 }))
                 .await;
         });
-        matches!(call, TurnCall::Stop).then_some(issued)
+        matches!(action, TurnAction::Stop).then_some(issued)
     }
 
     pub(crate) fn apply_permissions(
@@ -581,10 +609,18 @@ impl Composer {
         }
     }
 
-    pub(crate) fn draft_editable(&self) -> bool {
+    pub fn draft_editable(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| session.read(|state| !state.sending() && !state.recovering()))
+    }
+
+    pub fn draft_restored(&self) -> bool {
+        self.draft_editable()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.read(|state| state.is_loaded() || state.halted()))
     }
 
     pub(crate) fn metadata_ready(&self, host: &HostData) -> bool {
@@ -634,6 +670,45 @@ impl Composer {
         let config = self
             .picker
             .model_config(host, self.effective_config(host), engine, id)?;
+        self.switch_to(host, config)
+    }
+
+    pub(crate) fn choose_axis(
+        &mut self,
+        host: &HostData,
+        target: &super::model_hover::ModelTarget,
+        axis: picker::Axis,
+        index: usize,
+    ) -> Option<EngineConfig> {
+        if !self.matches_host(host) || !self.metadata_ready(host) || !self.draft_editable() {
+            return None;
+        }
+        let current = self.effective_config(host);
+        let chosen = current.as_ref().is_some_and(|config| {
+            config
+                .model
+                .as_deref()
+                .is_some_and(|id| target.is(config.engine, id))
+        });
+        let shown = self
+            .picker
+            .model_config(host, current, target.engine, &target.id)?;
+        let model = picker::configured_model(host, &shown);
+        let config = self
+            .picker
+            .axis_options(axis, &shown, model)
+            .into_iter()
+            .nth(index)?
+            .apply;
+        if chosen {
+            self.config = Some(config.clone());
+            self.edited();
+            return Some(config);
+        }
+        self.switch_to(host, config)
+    }
+
+    fn switch_to(&mut self, host: &HostData, config: EngineConfig) -> Option<EngineConfig> {
         let prompt = match &self.target {
             ComposerTarget::Thread { thread, .. } => host.runs.get(thread).and_then(|run| {
                 super::model_switch::prompt(run, host.engines.get(&run.engine), config.clone())
@@ -749,29 +824,7 @@ impl Composer {
         }
         for path in paths {
             let folder = path.is_dir();
-            let image = !folder
-                && path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "png"
-                                | "jpg"
-                                | "jpeg"
-                                | "gif"
-                                | "apng"
-                                | "avis"
-                                | "bmp"
-                                | "webp"
-                                | "tif"
-                                | "tiff"
-                                | "ico"
-                                | "avif"
-                                | "heic"
-                                | "heif"
-                        )
-                    });
+            let image = !folder && shows_as_image(&path);
             if image {
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
@@ -792,6 +845,25 @@ impl Composer {
                 if self.link_path(path, folder) {
                     self.edited();
                 }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach_paths(&mut self, host: &HostData, paths: Vec<PathBuf>) {
+        if !self.draft_editable() {
+            return;
+        }
+        for path in paths {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            if shows_as_image(&path) {
+                self.add_image(Source::Path(path), name);
+            } else {
+                self.uploads
+                    .start_from_path(self.target.clone(), host.client.clone(), name, path);
             }
         }
     }
@@ -823,10 +895,157 @@ impl Composer {
                 session.dismiss_lost(lost);
             }
         }
-        if let Some(attachments) = &mut self.attachments {
+        let mark = image_marks::mark(key);
+        if image_marks::marked(&self.message_text()).contains(&mark) {
+            self.replace_marks(&[(mark, None)]);
+        } else if let Some(attachments) = &mut self.attachments {
             attachments.remove(key);
-            self.edited();
         }
+        self.edited();
+    }
+
+    fn message_text(&self) -> String {
+        self.questionnaire
+            .aside_text()
+            .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned)
+    }
+
+    fn replace_marks(&mut self, replacements: &[(char, Option<char>)]) {
+        let replacement = |found: char| {
+            replacements
+                .iter()
+                .find(|(mark, _)| *mark == found)
+                .map(|(_, replacement)| *replacement)
+        };
+        if let Some(aside) = self.questionnaire.aside_text() {
+            let text: String = aside
+                .chars()
+                .filter_map(|character| replacement(character).unwrap_or(Some(character)))
+                .collect();
+            self.questionnaire.restore_aside_text(&text);
+            return;
+        }
+        let mut editor = self.editor.borrow_mut();
+        let found: Vec<_> = editor
+            .text()
+            .char_indices()
+            .filter_map(|(at, character)| {
+                replacement(character)
+                    .map(|replacement| (at..at + character.len_utf8(), replacement))
+            })
+            .collect();
+        let selection = editor.selection();
+        let reversed = editor.selection_reversed();
+        let settled = |at: usize| {
+            at - found
+                .iter()
+                .filter(|(range, replacement)| replacement.is_none() && range.end <= at)
+                .map(|(range, _)| range.len())
+                .sum::<usize>()
+        };
+        for (range, replacement) in found.iter().rev() {
+            editor.replace(
+                range.clone(),
+                &replacement.map_or_else(String::new, String::from),
+            );
+        }
+        if !found.is_empty() {
+            editor.set_selection(settled(selection.start)..settled(selection.end), reversed);
+        }
+    }
+
+    fn follow_marks(&mut self) {
+        let Some(attachments) = &mut self.attachments else {
+            return;
+        };
+        let replaced: Vec<_> = attachments
+            .take_replaced()
+            .into_iter()
+            .map(|(mark, replacement)| (mark, Some(replacement)))
+            .collect();
+        if !replaced.is_empty() {
+            self.replace_marks(&replaced);
+        }
+        let marks = image_marks::marked(&self.message_text());
+        let Some(attachments) = &mut self.attachments else {
+            return;
+        };
+        attachments.follow_text(&marks);
+        let known = attachments.marks();
+        let unknown: Vec<_> = marks
+            .into_iter()
+            .filter(|mark| !known.contains(mark))
+            .map(|mark| (mark, None))
+            .collect();
+        if !unknown.is_empty() {
+            self.replace_marks(&unknown);
+        }
+        self.refresh_thumbnails();
+    }
+
+    fn mark_latest_image(&mut self) {
+        let Some(mark) = self
+            .attachments
+            .as_ref()
+            .and_then(|attachments| attachments.items.last())
+            .map(super::attachment::Attachment::mark)
+        else {
+            return;
+        };
+        if let Some(aside) = self.questionnaire.aside_text() {
+            let text = format!("{aside}{mark}");
+            self.questionnaire.restore_aside_text(&text);
+        } else {
+            let mut editor = self.editor.borrow_mut();
+            let selection = editor.selection();
+            editor.replace(selection, &mark.to_string());
+        }
+    }
+
+    pub(crate) fn live_thumbnails(&self) -> super::mentions::Thumbnails {
+        Rc::clone(&self.thumbnails)
+    }
+
+    fn refresh_thumbnails(&self) {
+        let shown = self.thumbnails();
+        if *self.thumbnails.borrow() != shown {
+            self.thumbnails.replace(shown);
+            self.editor.borrow_mut().retokenize();
+        }
+    }
+
+    fn thumbnails(&self) -> Vec<super::mentions::Thumbnail> {
+        self.attachments.as_ref().map_or_default(|attachments| {
+            attachments
+                .items
+                .iter()
+                .map(|item| super::mentions::Thumbnail {
+                    mark: item.mark(),
+                    image: item.preview.clone().map(Into::into),
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn sending(&self) -> Option<(String, Vec<super::mentions::Thumbnail>)> {
+        let (text, images) = self.session.as_ref()?.read(|state| {
+            state
+                .sending_draft()
+                .map(|draft| (draft.text.clone(), draft.images.len()))
+        })?;
+        let marks: Vec<_> = (0..images)
+            .map(|index| image_marks::mark(index as u64))
+            .collect();
+        let shown: Vec<_> = marks.iter().copied().map(Some).collect();
+        let thumbnails = marks
+            .into_iter()
+            .enumerate()
+            .map(|(index, mark)| super::mentions::Thumbnail {
+                mark,
+                image: self.sending_images.get(index).cloned().flatten(),
+            })
+            .collect();
+        Some((image_marks::drawn(&text, &shown), thumbnails))
     }
 
     pub fn remove_file(&mut self, key: u64) {
@@ -853,6 +1072,7 @@ impl Composer {
             .as_mut()
             .is_some_and(|attachments| attachments.add(source, name))
         {
+            self.mark_latest_image();
             self.edited();
         }
     }
@@ -870,6 +1090,7 @@ impl Composer {
             .as_mut()
             .is_some_and(|attachments| attachments.drain(assets))
         {
+            self.follow_marks();
             self.save();
             return true;
         }
@@ -878,6 +1099,7 @@ impl Composer {
 
     pub fn edited(&mut self) {
         self.send_state = SendState::Idle;
+        self.follow_marks();
         self.save_edit();
     }
 
@@ -1057,31 +1279,37 @@ impl Composer {
             self.parked.push(draft);
             return;
         }
-        if !draft.text.is_empty() {
-            let existing = self
-                .questionnaire
-                .aside_text()
-                .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned);
-            if !existing.is_empty()
-                && draft.text.len() + 2 > MAX_MESSAGE_TEXT_BYTES.saturating_sub(existing.len())
-            {
-                self.parked.push(draft);
-                return;
-            }
+        let existing = self.message_text();
+        if !draft.text.is_empty()
+            && !existing.is_empty()
+            && draft.text.len() + 2 > MAX_MESSAGE_TEXT_BYTES.saturating_sub(existing.len())
+        {
+            self.parked.push(draft);
+            return;
+        }
+        let text = self.restore_images(&draft.text, draft.images);
+        if !text.is_empty() {
             let combined = if existing.is_empty() {
-                draft.text
+                text
             } else {
-                format!("{existing}\n\n{}", draft.text)
+                format!("{existing}\n\n{text}")
             };
             if !self.questionnaire.restore_aside_text(&combined) {
                 self.editor.borrow_mut().set_text(&combined);
             }
         }
-        if let Some(attachments) = &mut self.attachments {
-            for hash in draft.images {
-                attachments.restore(hash);
-            }
-        }
+        self.follow_marks();
+    }
+
+    fn restore_images(&mut self, message: &str, images: Vec<BlobHash>) -> String {
+        let Some(attachments) = &mut self.attachments else {
+            return message.to_owned();
+        };
+        let marks: Vec<_> = images
+            .into_iter()
+            .map(|hash| attachments.restore(hash))
+            .collect();
+        image_marks::drawn(message, &marks)
     }
 
     #[must_use]
@@ -1095,17 +1323,17 @@ impl Composer {
     }
 
     fn draft_body(&self) -> DraftBody {
-        DraftBody {
-            text: self
-                .questionnaire
-                .aside_text()
-                .map_or_else(|| self.editor.borrow().text().to_owned(), str::to_owned),
-            images: self.attachments.as_ref().map_or_default(|a| {
-                a.items
+        let (marks, images): (Vec<_>, Vec<_>) =
+            self.attachments.as_ref().map_or_default(|attachments| {
+                attachments
+                    .items
                     .iter()
-                    .filter_map(|item| item.state.hash().cloned())
-                    .collect()
-            }),
+                    .filter_map(|item| Some((item.mark(), item.state.hash()?.clone())))
+                    .unzip()
+            });
+        DraftBody {
+            text: image_marks::written(&self.message_text(), &marks),
+            images,
             files: self
                 .files
                 .iter()
@@ -1128,7 +1356,7 @@ impl Composer {
             .attachments
             .as_ref()
             .is_some_and(Attachments::uploading);
-        session.queue(self.draft_body(), self.shown_epoch, uploading);
+        session.queue_edit(self.draft_body(), self.shown_epoch, uploading);
     }
 
     pub fn release_if_host_gone(&mut self, core: &Core) -> bool {
@@ -1172,20 +1400,27 @@ impl Composer {
         let recovering = session.read(DraftSession::recovering);
         self.reconcile();
         self.settle_refusal(core);
+        let mut adopted = Vec::new();
         for event in &events {
             match event {
                 SessionEvent::Accepted { .. }
                 | SessionEvent::HandedBack { .. }
                 | SessionEvent::Changed => {}
-                SessionEvent::ImageAdopted(hash) => {
+                SessionEvent::ImageAdopted(image) => {
+                    let hash = &image.hash;
                     if self.restore_revision != Some(self.edit_revision)
                         && let Some(attachments) = &mut self.attachments
-                        && !attachments.contains(hash)
                     {
-                        attachments.restore(hash.clone());
+                        let mark = attachments
+                            .mark_for(hash)
+                            .or_else(|| attachments.restore(hash.clone()));
+                        adopted.extend(mark);
                     }
                 }
             }
+        }
+        if !adopted.is_empty() {
+            self.restore_adopted_marks(&adopted);
         }
         self.editor
             .borrow_mut()
@@ -1216,6 +1451,52 @@ impl Composer {
         self.add_held_images();
         self.restore_cancelled_drafts();
         events
+    }
+
+    fn restore_adopted_marks(&mut self, adopted: &[char]) {
+        let (Some(session), Some(attachments)) = (&self.session, &self.attachments) else {
+            return;
+        };
+        let restored = session.read(|state| {
+            let body = state.shown()?;
+            let marks = body
+                .images
+                .iter()
+                .map(|hash| attachments.mark_for(hash))
+                .collect::<Vec<_>>();
+            Some(image_marks::drawn(&body.text, &marks))
+        });
+        let Some(restored) = restored else {
+            return;
+        };
+        let current = self.message_text();
+        let additions = image_marks::additions(&current, &restored, adopted);
+        if additions.is_empty() {
+            return;
+        }
+        if self.questionnaire.aside_text().is_some() {
+            let mut text = current;
+            for (at, value) in additions.into_iter().rev() {
+                text.insert_str(at, &value);
+            }
+            self.questionnaire.restore_aside_text(&text);
+        } else {
+            let mut editor = self.editor.borrow_mut();
+            let selection = editor.selection();
+            let reversed = editor.selection_reversed();
+            let shifted = |at: usize| {
+                at + additions
+                    .iter()
+                    .filter(|(start, _)| *start < at)
+                    .map(|(_, value)| value.len())
+                    .sum::<usize>()
+            };
+            for (at, value) in additions.iter().rev() {
+                editor.replace(*at..*at, value);
+            }
+            editor.set_selection(shifted(selection.start)..shifted(selection.end), reversed);
+        }
+        self.follow_marks();
     }
 
     pub(crate) fn reconcile(&mut self) {
@@ -1329,16 +1610,13 @@ impl Composer {
 
     fn restore_body(&mut self, body: DraftBody) {
         self.parked = body.follow_ups;
-        if !self.questionnaire.restore_aside_text(&body.text) {
-            self.editor.borrow_mut().set_text(&body.text);
+        let text = self.restore_images(&body.text, body.images);
+        if !self.questionnaire.restore_aside_text(&text) {
+            self.editor.borrow_mut().set_text(&text);
         }
+        self.follow_marks();
         self.config = body.config;
         self.project = body.project;
-        if let Some(attachments) = &mut self.attachments {
-            for hash in body.images {
-                attachments.restore(hash);
-            }
-        }
         self.files = body
             .files
             .into_iter()
@@ -1391,6 +1669,7 @@ impl Composer {
                 "Type your answer, then press Enter"
             }
             (_, true, Some(_)) => "Pick an answer above, or type your own",
+            (_, false, _) if host.switch(editor_core::HostSwitch::Daemon) => "Send a message",
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"
@@ -1555,6 +1834,9 @@ impl Composer {
         if session.read(DraftSession::sending) {
             return Err(SendRefusal::AlreadySending);
         }
+        if session.awaiting_inline_image() {
+            return Err(SendRefusal::ImageUploading);
+        }
         if !session.read(DraftSession::sendable) {
             return Err(SendRefusal::DraftLoading);
         }
@@ -1584,6 +1866,10 @@ impl Composer {
 
     pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
         if self.send_state != SendState::AwaitingAttachments
+            || self
+                .session
+                .as_ref()
+                .is_some_and(DraftLease::awaiting_inline_image)
             || self.uploads.blocking(&self.target) == Some(SendRefusal::FileUploading)
             || self
                 .attachments
@@ -1631,9 +1917,16 @@ impl Composer {
                 )
             }
         };
+        let marks = self.attachments.as_ref().map_or_default(Attachments::marks);
+        let written = image_marks::written(self.editor.borrow().text().trim(), &marks);
+        let text = if image_marks::only_lists_images(&written, images.len()) {
+            ""
+        } else {
+            &written
+        };
         let message = SendMessage {
             id: ItemId::new(),
-            text: file_links(self.editor.borrow().text().trim(), &self.files),
+            text: file_links(text, &self.files),
             images,
             config: (settling || thread_config.as_ref() != Some(&config)).then_some(config),
             draft: None,
@@ -1654,6 +1947,11 @@ impl Composer {
             Some(receipt),
         )?;
         let sent = local_send(&accepted, attempt);
+        self.sending_images = self
+            .thumbnails()
+            .into_iter()
+            .map(|thumbnail| thumbnail.image)
+            .collect();
         self.clear_input();
         Ok(sent)
     }
@@ -1847,6 +2145,30 @@ fn turn_problem(
         (TurnAction::Permissions, _) => "Couldn't change access.",
     };
     Some(editor_core::Problem::calling_forge(headline, error))
+}
+
+fn shows_as_image(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "apng"
+                    | "avis"
+                    | "bmp"
+                    | "webp"
+                    | "tif"
+                    | "tiff"
+                    | "ico"
+                    | "avif"
+                    | "heic"
+                    | "heif"
+            )
+        })
 }
 
 #[cfg(test)]

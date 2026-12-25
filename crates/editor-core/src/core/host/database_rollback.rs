@@ -1,4 +1,4 @@
-use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use super::{HostChange, HostCompletion, HostData, HostMessage};
 use crate::core::runtime::AbortOnDropHandle;
 use artisan_api::DatabaseRollback;
 
@@ -66,7 +66,7 @@ impl HostData {
             }
         });
         self.rollback_notice = RollbackNotice::Dismissing(rollback, AbortOnDropHandle::new(task));
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Rollback);
     }
 
     pub(super) fn finish_rollback_dismissal(

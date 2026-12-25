@@ -42,99 +42,39 @@ pub enum Streaming {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Artwork {
-    BridalProcession,
-    Stalheim,
-    DresdenByMoonlight,
-    Shipwreck,
-    SognefjordWinter,
-    Labrofossen,
-    Grindelwald,
-    Nordkapp,
-    Lighthouse,
-    DyingForest,
-    Moonlight,
-    Wanderer,
-    MonkByTheSea,
-    SeaOfIce,
-    NinthWave,
-    Tyssedal,
-    Sorfjorden,
-    GreatWave,
-    Tetons,
-    CathedralRock,
+    CherryBlossom,
+    Swallows,
+    Koi,
+    Heron,
+    Jellyfish,
 }
 
 impl Artwork {
-    pub const ALL: [Self; 20] = [
-        Self::BridalProcession,
-        Self::Stalheim,
-        Self::DresdenByMoonlight,
-        Self::Shipwreck,
-        Self::SognefjordWinter,
-        Self::Labrofossen,
-        Self::Grindelwald,
-        Self::Nordkapp,
-        Self::Lighthouse,
-        Self::DyingForest,
-        Self::Moonlight,
-        Self::Wanderer,
-        Self::MonkByTheSea,
-        Self::SeaOfIce,
-        Self::NinthWave,
-        Self::Tyssedal,
-        Self::Sorfjorden,
-        Self::GreatWave,
-        Self::Tetons,
-        Self::CathedralRock,
+    pub const ALL: [Self; 5] = [
+        Self::CherryBlossom,
+        Self::Swallows,
+        Self::Koi,
+        Self::Heron,
+        Self::Jellyfish,
     ];
 
     const fn key(self) -> &'static str {
         match self {
-            Self::BridalProcession => "bridal_procession",
-            Self::Stalheim => "stalheim",
-            Self::DresdenByMoonlight => "dresden_by_moonlight",
-            Self::Shipwreck => "shipwreck",
-            Self::SognefjordWinter => "sognefjord_winter",
-            Self::Labrofossen => "labrofossen",
-            Self::Grindelwald => "grindelwald",
-            Self::Nordkapp => "nordkapp",
-            Self::Lighthouse => "lighthouse",
-            Self::DyingForest => "dying_forest",
-            Self::Moonlight => "moonlight",
-            Self::Wanderer => "wanderer",
-            Self::MonkByTheSea => "monk_by_the_sea",
-            Self::SeaOfIce => "sea_of_ice",
-            Self::NinthWave => "ninth_wave",
-            Self::Tyssedal => "tyssedal",
-            Self::Sorfjorden => "sorfjorden",
-            Self::GreatWave => "great_wave",
-            Self::Tetons => "tetons",
-            Self::CathedralRock => "cathedral_rock",
+            Self::CherryBlossom => "cherry_blossom",
+            Self::Swallows => "swallows",
+            Self::Koi => "koi",
+            Self::Heron => "heron",
+            Self::Jellyfish => "jellyfish",
         }
     }
 
     pub const fn title(self) -> &'static str {
         match self {
-            Self::BridalProcession => "Brudeferden i Hardanger",
-            Self::Stalheim => "Utsikt fra Stalheim",
-            Self::DresdenByMoonlight => "Dresden by Moonlight",
-            Self::Shipwreck => "Skipbrudd ved den norske kyst",
-            Self::SognefjordWinter => "Vinter ved Sognefjorden",
-            Self::Labrofossen => "Labrofossen",
-            Self::Grindelwald => "Grindelwaldbreen",
-            Self::Nordkapp => "Nordkapp",
-            Self::Lighthouse => "Fyr på den norske kyst",
-            Self::DyingForest => "Utdøende urskog",
-            Self::Moonlight => "Måneskinn",
-            Self::Wanderer => "Wanderer above the Sea of Fog",
-            Self::MonkByTheSea => "Monk by the Sea",
-            Self::SeaOfIce => "The Sea of Ice",
-            Self::NinthWave => "The Ninth Wave",
-            Self::Tyssedal => "Tyssedal",
-            Self::Sorfjorden => "Sørfjorden",
-            Self::GreatWave => "The Great Wave, Sète",
-            Self::Tetons => "The Tetons and the Snake River",
-            Self::CathedralRock => "Cathedral Rock",
+            Self::CherryBlossom => "Cherry Blossom",
+            Self::Swallows => "Swallows",
+            Self::Koi => "Koi",
+            Self::Heron => "Heron",
+            Self::Jellyfish => "Jellyfish",
         }
     }
 }
@@ -153,12 +93,6 @@ impl DisplayedArtwork {
             Self::Shown(artwork) => artwork.key(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Browser {
-    SystemDefault,
-    Named(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,8 +119,10 @@ impl ThemePreference {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorPreferences {
+    pub remote_desktops: artisan_api::desktop::Preferences,
     pub theme: ThemePreference,
     pub notifications: Switch,
+    pub daemon_groove: Switch,
     pub cache_warnings: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
@@ -198,10 +134,14 @@ pub struct EditorPreferences {
     pub fonts: Fonts,
     pub streaming: Streaming,
     pub displayed_artwork: DisplayedArtwork,
-    pub browser: Browser,
 }
 
 impl EditorPreferences {
+    #[must_use]
+    pub const fn curated_models(&self) -> bool {
+        !self.show_all_models.on() && self.hide_bad_model_options.on()
+    }
+
     fn decode<'a>(stored: impl Fn(&str) -> Option<&'a Value>) -> Self {
         let switch = |key: &str| artisan_api::switch_decl(key).switch(stored(key));
         let declared = |key: &str| {
@@ -227,8 +167,10 @@ impl EditorPreferences {
             | Value::Array(_)
             | Value::Object(_) => accepted(key),
         };
-        let curated = stored("curated_models").and_then(Value::as_bool);
+        let curated = system_switch(artisan_api::CURATED_MODELS_KEY);
         Self {
+            remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
+                .expect("invariant: validated remote desktop preferences decode"),
             theme: match stored("theme").and_then(Value::as_str) {
                 Some("light") => ThemePreference::Light,
                 Some("dark") => ThemePreference::Dark,
@@ -238,6 +180,7 @@ impl EditorPreferences {
                     .map_or(ThemePreference::System, ThemePreference::from_dark),
             },
             notifications: switch("notifications"),
+            daemon_groove: switch("daemon_groove"),
             cache_warnings: switch("cache_warnings"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
@@ -279,10 +222,6 @@ impl EditorPreferences {
                     .into_iter()
                     .find(|artwork| artwork.key() == key)
                     .map_or_else(|| accepted("displayed_artwork"), DisplayedArtwork::Shown),
-            },
-            browser: match text("browser").trim() {
-                "" => Browser::SystemDefault,
-                name => Browser::Named(name.to_owned()),
             },
         }
     }

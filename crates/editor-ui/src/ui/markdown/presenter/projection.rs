@@ -1,13 +1,20 @@
-use super::super::CodeFence;
-use super::super::projected::LeafRender;
+use super::super::leaf::LeafBody;
+use super::super::projected::{LeafRender, LeafSlots, render_leaf, unsettled_leaf};
 use super::super::visual::BodyContext;
+use super::super::worker::Services;
 use super::{
-    BodyServices, MarkdownPresenter, PreparationProof, PresenterError, ProjectedLeafInfo,
-    ProjectedMarkdown, SelectionPlace, code_card,
+    BodyServices, MarkdownPresenter, PreparedLeaf, PresenterError, ProjectedLeafInfo,
+    ProjectedMarkdown, RowProof, SelectionPlace,
 };
 use aqua_text::document::{SelectionSource, SelectionSourceId};
+use aqua_ui::element::Element;
 use std::rc::Rc;
-use std::sync::Arc;
+
+struct ProjectedRow<'a> {
+    row: usize,
+    leaf: Rc<PreparedLeaf>,
+    render: LeafRender<'a>,
+}
 
 impl MarkdownPresenter {
     pub fn projected_count(&self) -> Option<usize> {
@@ -20,19 +27,25 @@ impl MarkdownPresenter {
         self.projected.as_ref()?.range(row)
     }
 
-    pub fn projected_leaf_info(&self, row: usize) -> Option<ProjectedLeafInfo> {
-        let projected = self.projected.as_ref()?;
-        Some(ProjectedLeafInfo {
-            source_range: projected.range(row)?,
-            list_depth: projected.depth(row)?,
-            proof: self.leaf_proof(row)?,
+    pub fn projected_leaf_info(&self, row: usize) -> Result<ProjectedLeafInfo, PresenterError> {
+        let projected = self.projected_document()?;
+        let (Some(source_range), Some(list_depth), Some(quote_depth)) = (
+            projected.range(row),
+            projected.depth(row),
+            projected.quotes(row),
+        ) else {
+            return Err(PresenterError::Unavailable("projected row"));
+        };
+        Ok(ProjectedLeafInfo {
+            source_range,
+            list_depth,
+            quote_depth,
+            proof: self.row_proof(row)?,
         })
     }
 
-    fn leaf_proof(&self, row: usize) -> Option<PreparationProof> {
-        self.leaf_proofs
-            .get(row)
-            .map(|(_, proof)| PreparationProof(Arc::clone(proof)))
+    fn leaf_is_current(&self, row: usize, proof: &RowProof) -> bool {
+        self.known_proof(row).as_ref() == Some(proof)
     }
 
     pub fn projected_leaf_is_current(&self, row: usize, info: &ProjectedLeafInfo) -> bool {
@@ -40,6 +53,7 @@ impl MarkdownPresenter {
             && self.projected.as_ref().is_some_and(|projected| {
                 projected.range(row).as_ref() == Some(&info.source_range)
                     && projected.depth(row) == Some(info.list_depth)
+                    && projected.quotes(row) == Some(info.quote_depth)
             })
     }
 
@@ -47,9 +61,70 @@ impl MarkdownPresenter {
         &self,
         row: usize,
         source_range: &std::ops::Range<usize>,
-        proof: &PreparationProof,
+        proof: &RowProof,
     ) -> bool {
         self.leaf_is_current(row, proof) && self.projected_range(row).as_ref() == Some(source_range)
+    }
+
+    fn projected_row<'a>(
+        &self,
+        row: usize,
+        body: BodyContext<'a>,
+        place: SelectionPlace<'a>,
+    ) -> Result<ProjectedRow<'a>, PresenterError> {
+        let leaf = self.leaf(row)?;
+        let batch_owner = self
+            .leaf_owner(row)
+            .ok_or(PresenterError::Unavailable("projected row"))?;
+        Ok(ProjectedRow {
+            row,
+            leaf,
+            render: LeafRender {
+                body,
+                place,
+                reveal: None,
+                batch_owner,
+                block: None,
+            },
+        })
+    }
+
+    fn finish_projected(
+        &self,
+        projected: ProjectedRow<'_>,
+        source_id: &mut dyn FnMut(usize, usize) -> SelectionSourceId,
+        dress: impl FnOnce(&PreparedLeaf, Element) -> Result<Element, PresenterError>,
+    ) -> Result<ProjectedMarkdown, PresenterError> {
+        let ProjectedRow { row, leaf, render } = projected;
+        let LeafRender { body, place, .. } = render;
+        let selection_batch = self.leaf_batch(row, &leaf, body.theme, place, source_id)?;
+        let last = self.projected_document()?.len() - 1;
+        let (element, geometry) = match self.parts(&leaf, row) {
+            Some(parts) => render_leaf(
+                &parts,
+                row,
+                LeafSlots {
+                    sources: selection_batch.sources(),
+                    start: 0,
+                    last: row == last,
+                },
+                render,
+            )?,
+            None => unsettled_leaf(row, render.batch_owner),
+        };
+        let element = dress(&leaf, element)?;
+        Ok(ProjectedMarkdown {
+            element,
+            selection_batch,
+            geometry,
+            source_range: self
+                .projected_range(row)
+                .ok_or(PresenterError::Unavailable("projected row"))?,
+            proof: self
+                .known_proof(row)
+                .ok_or(PresenterError::Unavailable("projected row"))?,
+            lease: Self::lease(leaf),
+        })
     }
 
     pub fn render_projected(
@@ -57,35 +132,10 @@ impl MarkdownPresenter {
         row: usize,
         body: BodyContext<'_>,
         place: SelectionPlace<'_>,
-        mut source_id: impl FnMut(usize) -> SelectionSourceId,
+        mut source_id: impl FnMut(usize, usize) -> SelectionSourceId,
     ) -> Result<ProjectedMarkdown, PresenterError> {
-        let projected = self
-            .projected
-            .as_ref()
-            .ok_or(PresenterError::Unavailable("unprepared"))?;
-        let source_range = projected
-            .range(row)
-            .ok_or(PresenterError::Unavailable("projected row"))?;
-        let render = LeafRender {
-            body,
-            place,
-            reveal: None,
-            batch_owner: self.selection_owner,
-            rich: None,
-            ordinary: None,
-        };
-        let (element, selection_sources, selection_batch, geometry) =
-            projected.render(row, render, None, &self.selection_revision, &mut source_id)?;
-        Ok(ProjectedMarkdown {
-            element,
-            selection_sources,
-            selection_batch,
-            geometry,
-            source_range,
-            proof: self
-                .leaf_proof(row)
-                .ok_or(PresenterError::Unavailable("projected row"))?,
-        })
+        let projected = self.projected_row(row, body, place)?;
+        self.finish_projected(projected, &mut source_id, |_, element| Ok(element))
     }
 
     pub fn render_projected_with_code(
@@ -94,86 +144,38 @@ impl MarkdownPresenter {
         id: &str,
         body: BodyContext<'_>,
         place: SelectionPlace<'_>,
-        mut source_id: impl FnMut(usize) -> SelectionSourceId,
+        mut source_id: impl FnMut(usize, usize) -> SelectionSourceId,
         services: BodyServices<'_>,
     ) -> Result<ProjectedMarkdown, PresenterError> {
-        let projected = self
-            .projected
-            .as_ref()
-            .ok_or(PresenterError::Unavailable("unprepared"))?;
-        let source_range = projected
-            .range(row)
-            .ok_or(PresenterError::Unavailable("projected row"))?;
-        let rich = |index: usize, fence: &CodeFence| {
-            if let Some(diagram) = &fence.diagram {
-                return Ok(self.render_diagram(
-                    id,
-                    index,
-                    diagram,
-                    body.theme,
-                    services.invalidate,
-                ));
-            }
-            let entry = self
-                .rich
-                .get(index)
-                .and_then(Option::as_ref)
-                .ok_or(PresenterError::Unavailable("nested rich block"))?;
-            self.render_rich(entry, id, body, services)
-        };
-        let ordinary = |ordinal: usize,
-                        fence: &super::super::fence::Fence,
-                        sources: &[SelectionSource],
-                        note: Option<&editor_core::Problem>| {
-            code_card(
-                fence,
-                &format!("{id}-code-{ordinal}"),
+        let block = |leaf: &LeafBody, sources: &[SelectionSource]| {
+            self.render_block_leaf(
+                leaf,
+                (id, row),
                 body,
                 place.document,
                 sources,
-                services.code,
-                note,
+                services,
+                Services {
+                    engine: &self.engine,
+                    wake: &self.waker,
+                },
             )
         };
-        let reveal = self
-            .reveals
-            .borrow()
-            .get(id)
-            .and_then(|rows| rows.get(&row))
-            .cloned();
-        let render = LeafRender {
-            body,
-            place,
-            reveal: reveal.as_deref(),
-            batch_owner: self.selection_owner,
-            rich: Some(&rich),
-            ordinary: Some(&ordinary),
-        };
-        let (element, selection_sources, selection_batch, geometry) = projected.render(
-            row,
-            render,
-            Some(id),
-            &self.selection_revision,
-            &mut source_id,
-        )?;
-        let element = self.linked_media(
-            id,
-            row,
-            projected.paragraph(row),
-            element,
-            body.theme,
-            services,
-        )?;
-        Ok(ProjectedMarkdown {
-            element,
-            selection_sources,
-            selection_batch,
-            geometry,
-            source_range,
-            proof: self
-                .leaf_proof(row)
-                .ok_or(PresenterError::Unavailable("projected row"))?,
+        let reveal = self.reveal(id, row);
+        let mut projected = self.projected_row(row, body, place)?;
+        projected.render.reveal = reveal.as_deref();
+        projected.render.block = Some(&block);
+        self.finish_projected(projected, &mut source_id, |leaf, element| {
+            self.linked_media(id, row, leaf.paragraph(), element, body.theme, services)
         })
+    }
+
+    pub(super) fn reveal(
+        &self,
+        id: &str,
+        row: usize,
+    ) -> Option<Rc<super::super::reveal::PreparedReveal>> {
+        self.reveals.borrow().get(id)?.get(&row).cloned()
     }
 
     pub fn set_projected_reveal(

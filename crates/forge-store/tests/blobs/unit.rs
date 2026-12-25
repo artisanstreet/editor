@@ -1,4 +1,4 @@
-use crate::{NewItem, Store};
+use crate::{BlobCollection, NewItem, Store};
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId, Status,
     ThreadId,
@@ -53,7 +53,7 @@ async fn reusing_an_old_blob_refreshes_grace_until_the_new_reference_commits() {
     assert_eq!(store.put_blob(bytes).await.unwrap(), blob);
     assert_eq!(
         store.gc_blobs().await.unwrap(),
-        0,
+        BlobCollection::Removed(0),
         "reuse must protect an old blob before its new Item is persisted"
     );
     store
@@ -67,6 +67,7 @@ async fn reusing_an_old_blob_refreshes_grace_until_the_new_reference_commits() {
             kind: ItemKind::Image {
                 blob: blob.hash.clone(),
                 caption: None,
+                source: artisan_api::ImageSource::Reply,
             },
         })
         .await
@@ -74,7 +75,7 @@ async fn reusing_an_old_blob_refreshes_grace_until_the_new_reference_commits() {
     age(&path);
     assert_eq!(
         store.gc_blobs().await.unwrap(),
-        0,
+        BlobCollection::Removed(0),
         "committed typed reference protects the blob after grace ends"
     );
     assert_eq!(std::fs::read(path).unwrap(), image_bytes());

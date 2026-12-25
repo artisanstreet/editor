@@ -5,74 +5,92 @@ use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceI
 use aqua_ui::element::Element;
 use artisan_api::{ItemId, ThreadId};
 use editor_core::{Core, HostId, HostInstance};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use aqua::mailbox::Mailbox;
 use aqua::style::Hsla;
+use aqua_ui::collection::{SelectionBatchOwner, SelectionSourceBatch};
 use editor_assets::AssetId;
-use editor_ui::markdown::MarkdownEngine;
 use editor_ui::markdown::presenter::BodyServices;
 use editor_ui::markdown::presenter::SelectionPlace;
 use editor_ui::markdown::presenter::{
-    CodeServices, HeatmapServices, MarkdownPresenter, MediaServices, PreparationProof,
+    CodeServices, CopiedText, CopyStamp, HeatmapServices, MarkdownPresenter, MediaServices,
+    PreparationProof, PresenterError, RowProof,
 };
 use editor_ui::markdown::visual::BodyContext;
 use editor_ui::markdown::visual::{BodyTone, LinkAction};
+use editor_ui::markdown::{MarkdownEngine, ShapedSource};
 use editor_ui::theme::ArtisanTheme;
 
-fn prepare_body(
-    presenter: &mut MarkdownPresenter,
-    engine: &MarkdownEngine,
-    source: &str,
-    slot: Slot,
-    vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
-) -> Result<PreparationProof, editor_ui::markdown::presenter::PresenterError> {
-    match slot {
-        Slot::Text(super::fold::TextSection::ToolImage) => {
-            let path = source
-                .replace('\\', "\\\\")
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            presenter.prepare(engine, &format!("![](<{path}>)"))
-        }
-        Slot::Text(super::fold::TextSection::User) => {
-            presenter.prepare_message(engine, source, vocabulary)
-        }
-        Slot::Prose
-        | Slot::Plain(_)
-        | Slot::Text(_)
-        | Slot::Output
-        | Slot::Answer
-        | Slot::Preview => presenter.prepare(engine, source),
-    }
+#[derive(Clone, Copy, Debug)]
+pub enum BodySource<'a> {
+    Text(&'a str),
+    Shaped(&'a Arc<ShapedSource>),
 }
 
-fn same_text(known: &str, text: &str) -> bool {
-    std::ptr::eq(known, text) || known == text
+impl BodySource<'_> {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Text(text) => text.is_empty(),
+            Self::Shaped(shape) => shape.source_bytes() == 0,
+        }
+    }
+
+    fn is(&self, known: &Arc<ShapedSource>) -> bool {
+        match self {
+            Self::Text(text) => known.reads(text),
+            Self::Shaped(shape) => Arc::ptr_eq(shape, known),
+        }
+    }
+
+    fn shape(
+        &self,
+        known: &ShapedSource,
+        slot: Slot,
+    ) -> Result<Arc<ShapedSource>, editor_ui::markdown::MarkdownIndexError> {
+        match self {
+            Self::Shaped(shape) => Ok(Arc::clone(shape)),
+            Self::Text(text) => {
+                let command = authored_by_user(slot)
+                    .then(|| artisan_mentions::leading_command(text))
+                    .flatten()
+                    .and_then(|range| text.get(range));
+                Ok(Arc::new(known.extend(text, command)?))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum BodyText<'a> {
-    Streaming(&'a Rc<str>),
-    Borrowed(&'a str),
+    Streaming(BodySource<'a>),
+    Settled(BodySource<'a>),
+    Sent { text: BodySource<'a>, images: usize },
 }
 
-impl BodyText<'_> {
-    pub(crate) fn as_str(&self) -> &str {
+impl<'a> BodyText<'a> {
+    pub(crate) const fn source(&self) -> BodySource<'a> {
         match self {
-            Self::Streaming(text) => text,
-            Self::Borrowed(text) => text,
+            Self::Streaming(source) | Self::Settled(source) | Self::Sent { text: source, .. } => {
+                *source
+            }
         }
     }
 
-    fn shared(&self) -> Rc<str> {
+    const fn images(&self) -> usize {
         match self {
-            Self::Streaming(text) => Rc::clone(text),
-            Self::Borrowed(text) => Rc::from(*text),
+            Self::Streaming(_) | Self::Settled(_) => 0,
+            Self::Sent { images, .. } => *images,
         }
     }
+}
+
+const fn authored_by_user(slot: Slot) -> bool {
+    matches!(slot, Slot::Text(super::fold::TextSection::User))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +107,19 @@ pub enum BodyError {
         #[source]
         source: aqua_text::document::SelectionSourceError,
     },
+    #[error("register the ends and unmounted text of conversation selection {document:?}")]
+    RegisterUnmounted {
+        document: SelectionDocumentId,
+        #[source]
+        source: aqua_text::document::SelectionSourceError,
+    },
+    #[error(
+        "the selection in conversation document {document:?} ends in {source_id:?}, which no shown row owns"
+    )]
+    UnplacedEnd {
+        document: SelectionDocumentId,
+        source_id: SelectionSourceId,
+    },
     #[error("conversation body {key:?} has not been prepared")]
     Unprepared { key: BodyKey },
     #[error("conversation body {key:?} changed while it was rendered")]
@@ -97,7 +128,7 @@ pub enum BodyError {
     Present {
         key: BodyKey,
         #[source]
-        source: editor_ui::markdown::presenter::PresenterError,
+        source: PresenterError,
     },
 }
 
@@ -144,18 +175,25 @@ pub struct PreparedElement {
 
 pub(crate) struct PreparedProjectedRow {
     pub row: aqua_ui::collection::BatchedCollectionRow,
+    pub lease: editor_ui::markdown::presenter::LeafLease,
     pub geometry: editor_ui::markdown::presenter::ProjectedGeometry,
     pub text: Vec<editor_ui::markdown::presenter::ProjectedRevealText>,
     pub proof: ProjectedProof,
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct LoadedBody {
+    pub(crate) source: Arc<ShapedSource>,
+    pub(crate) streaming: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ProjectedProof {
     key: BodyKey,
-    source: Rc<str>,
+    source: Arc<ShapedSource>,
     row: usize,
-    range: std::ops::Range<usize>,
-    proof: PreparationProof,
+    range: Range<usize>,
+    proof: RowProof,
 }
 
 impl ProjectedProof {
@@ -220,47 +258,438 @@ impl SelectionOwners {
                 source,
             })?;
         if let Some(previous) = self.bodies.insert(key, ids.clone()) {
-            for source in previous.difference(&ids) {
-                app.unregister_selection_source_in(self.document, *source);
-            }
+            app.unregister_selection_sources_in(self.document, previous.difference(&ids).copied());
         }
         Ok(prepared.element)
     }
 
     pub fn retain(&mut self, app: &mut UiApp, mut retained: impl FnMut(&BodyKey) -> bool) {
+        let mut released = Vec::new();
         self.bodies.retain(|key, sources| {
-            if retained(key) {
-                return true;
+            let kept = retained(key);
+            if !kept {
+                released.extend(std::mem::take(sources));
             }
-            for source in sources.iter() {
-                app.unregister_selection_source_in(self.document, *source);
-            }
-            false
+            kept
         });
+        app.unregister_selection_sources_in(self.document, released);
     }
 
     pub fn clear(&mut self, app: &mut UiApp) {
-        for sources in std::mem::take(&mut self.bodies).into_values() {
-            for source in sources {
-                app.unregister_selection_source_in(self.document, source);
-            }
-        }
+        let released = std::mem::take(&mut self.bodies);
+        app.unregister_selection_sources_in(self.document, released.into_values().flatten());
         self.scope = None;
+    }
+}
+
+fn register(
+    app: &mut UiApp,
+    document: SelectionDocumentId,
+    sources: Vec<SelectionSource>,
+) -> Result<(), BodyError> {
+    app.register_selection_sources_in(document, sources)
+        .map_err(|source| BodyError::RegisterUnmounted { document, source })
+}
+
+fn text_source(
+    id: SelectionSourceId,
+    order: Vec<u64>,
+    CopiedText { separator, text }: CopiedText,
+) -> SelectionSource {
+    SelectionSource {
+        id,
+        order,
+        text,
+        separator,
+        copies: Vec::new(),
+    }
+}
+
+fn end_order() -> Vec<u64> {
+    vec![u64::MAX]
+}
+
+fn no_text() -> CopiedText {
+    CopiedText {
+        separator: Arc::from(""),
+        text: Arc::from(""),
+    }
+}
+
+struct RegisteredRow {
+    owner: SelectionBatchOwner,
+    stamp: CopyStamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StandIn {
+    Silent,
+    Copied,
+}
+
+type CopiedRow = (CopyStamp, Option<CopiedText>);
+
+#[derive(Default)]
+struct RowSelection {
+    ids: BTreeMap<usize, Vec<SelectionSourceId>>,
+    registered: BTreeMap<usize, RegisteredRow>,
+    stand_ins: BTreeMap<usize, StandIn>,
+    copied: BTreeMap<usize, CopiedRow>,
+    order: Vec<u64>,
+    outdated: Cell<bool>,
+    retired: Vec<SelectionSourceId>,
+    dismissed: Vec<SelectionBatchOwner>,
+}
+
+impl RowSelection {
+    fn allocated(
+        ids: &mut BTreeMap<usize, Vec<SelectionSourceId>>,
+        row: usize,
+        index: usize,
+        allocate: &mut dyn FnMut() -> SelectionSourceId,
+    ) -> SelectionSourceId {
+        let ids = ids.entry(row).or_default();
+        while ids.len() <= index {
+            ids.push(allocate());
+        }
+        ids[index]
+    }
+
+    fn row_order(&self, row: usize) -> Vec<u64> {
+        let mut order = self.order.clone();
+        order.push(row as u64);
+        order
+    }
+
+    fn order_of(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        self.ids
+            .iter()
+            .find(|(_, ids)| ids.contains(&source))
+            .map(|(row, _)| self.row_order(*row))
+    }
+
+    fn keep_sources(&mut self, row: usize, count: usize) {
+        let kept = if count > 0 {
+            self.stand_ins.remove(&row);
+            count
+        } else {
+            usize::from(self.stand_ins.contains_key(&row))
+        };
+        self.copied.remove(&row);
+        if let Some(ids) = self.ids.get_mut(&row) {
+            self.retired.extend(ids.drain(kept.min(ids.len())..));
+        }
+    }
+
+    fn register(&mut self, row: usize, stamp: CopyStamp, batch: &SelectionSourceBatch) {
+        self.registered.insert(
+            row,
+            RegisteredRow {
+                owner: batch.owner(),
+                stamp,
+            },
+        );
+        let used: Vec<_> = batch.sources().iter().map(|source| source.id).collect();
+        if !used.is_empty()
+            && let Some(replaced) = self.ids.insert(row, used.clone())
+        {
+            self.retired.extend(
+                replaced
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(index, id)| used.get(*index) != Some(id))
+                    .map(|(_, id)| id),
+            );
+        }
+        self.keep_sources(row, used.len());
+    }
+
+    fn keep_rows(&mut self, count: usize) {
+        self.retired
+            .extend(self.ids.split_off(&count).into_values().flatten());
+        self.dismissed.extend(
+            self.registered
+                .split_off(&count)
+                .into_values()
+                .map(|row| row.owner),
+        );
+        self.stand_ins.split_off(&count);
+        self.copied.split_off(&count);
+    }
+
+    fn texts(&self) -> impl Iterator<Item = usize> {
+        self.registered.keys().copied().filter(|row| {
+            !self.stand_ins.contains_key(row)
+                && self.ids.get(row).is_some_and(|ids| !ids.is_empty())
+        })
+    }
+
+    fn gaps(&self, count: usize) -> Vec<Range<usize>> {
+        let mut gaps = Vec::new();
+        if self.registered.is_empty() {
+            return gaps;
+        }
+        let mut next = 0;
+        for row in self.registered.keys().copied().chain([count]) {
+            if next < row {
+                gaps.push(next..row);
+            }
+            next = row + 1;
+        }
+        gaps
+    }
+
+    fn stand_in(
+        &mut self,
+        row: usize,
+        text: CopiedText,
+        kind: StandIn,
+        allocate: &dyn Fn() -> SelectionSourceId,
+    ) -> SelectionSource {
+        self.stand_ins.insert(row, kind);
+        let id = Self::allocated(&mut self.ids, row, 0, &mut || allocate());
+        text_source(id, self.row_order(row), text)
+    }
+
+    fn silence(&mut self, allocate: &dyn Fn() -> SelectionSourceId) -> Vec<SelectionSource> {
+        self.copied.clear();
+        self.silence_where(allocate, |_, _| true)
+    }
+
+    fn silence_textless(
+        &mut self,
+        allocate: &dyn Fn() -> SelectionSourceId,
+    ) -> Vec<SelectionSource> {
+        self.silence_where(allocate, |rows, row| rows.registered.contains_key(&row))
+    }
+
+    fn silence_where(
+        &mut self,
+        allocate: &dyn Fn() -> SelectionSourceId,
+        silenced: impl Fn(&Self, usize) -> bool,
+    ) -> Vec<SelectionSource> {
+        let rows: Vec<_> = self
+            .stand_ins
+            .iter()
+            .filter(|(row, kind)| **kind == StandIn::Copied && silenced(self, **row))
+            .map(|(row, _)| *row)
+            .collect();
+        rows.into_iter()
+            .map(|row| self.stand_in(row, no_text(), StandIn::Silent, allocate))
+            .collect()
+    }
+
+    #[must_use]
+    fn take_retired(
+        &mut self,
+        app: &mut UiApp,
+        document: SelectionDocumentId,
+    ) -> Vec<SelectionSourceId> {
+        for owner in self.dismissed.drain(..) {
+            app.release_selection_batch_owner(document, owner);
+        }
+        std::mem::take(&mut self.retired)
+    }
+
+    #[must_use]
+    fn take_all(
+        &mut self,
+        app: &mut UiApp,
+        document: SelectionDocumentId,
+    ) -> Vec<SelectionSourceId> {
+        self.keep_rows(0);
+        self.take_retired(app, document)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SpannedGaps {
+    selected: u64,
+    gaps: Vec<Gap>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Gap {
+    key: BodyKey,
+    revision: u64,
+    rows: Range<usize>,
+}
+
+fn text_hash(text: Option<&str>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct SourcePlace {
+    order: Vec<u64>,
+    source: SelectionSourceId,
+}
+
+struct SelectedSpan {
+    start: SourcePlace,
+    end: SourcePlace,
+    end_offset: usize,
+}
+
+impl SelectedSpan {
+    fn covers(&self, stand_in: &SelectionSource) -> bool {
+        let place = SourcePlace {
+            order: stand_in.order.clone(),
+            source: stand_in.id,
+        };
+        self.start <= place && (place < self.end || (place == self.end && self.end_offset > 0))
     }
 }
 
 struct MarkdownBody {
     presenter: MarkdownPresenter,
     id: String,
-    source: Rc<str>,
-    ids: Vec<SelectionSourceId>,
+    source: Arc<ShapedSource>,
+    document_ids: Vec<SelectionSourceId>,
     rendered: Option<PreparationProof>,
     revision: u64,
-    projected: HashMap<usize, (std::ops::Range<usize>, PreparationProof)>,
-    batch: Option<Arc<aqua_ui::collection::SelectionSourceBatch>>,
+    projected: HashMap<usize, (Range<usize>, RowProof)>,
+    rows: RowSelection,
     prepared_item_seq: Option<artisan_api::Seq>,
     preparation: Option<PreparationProof>,
     mention_epoch: Option<u64>,
+}
+
+impl MarkdownBody {
+    fn empty(id: &str, wake: &RefCell<Mailbox<()>>) -> Self {
+        Self {
+            presenter: MarkdownPresenter::waking(wake.borrow().sender()),
+            id: id.to_owned(),
+            source: Arc::default(),
+            document_ids: Vec::new(),
+            rendered: None,
+            revision: 0,
+            projected: HashMap::new(),
+            rows: RowSelection::default(),
+            prepared_item_seq: None,
+            preparation: None,
+            mention_epoch: None,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        engine: &MarkdownEngine,
+        slot: Slot,
+        vocabulary: &Arc<artisan_mentions::MessageVocabulary>,
+        images: usize,
+        streaming: bool,
+    ) -> Result<(), PresenterError> {
+        self.preparation = Some(if authored_by_user(slot) {
+            self.presenter
+                .prepare_shaped_message(engine, &self.source, vocabulary, images)?
+        } else {
+            self.presenter
+                .prepare_shaped(engine, &self.source, streaming)?
+        });
+        self.keep_current_rows();
+        Ok(())
+    }
+
+    fn keep_current_rows(&mut self) {
+        let presenter = &self.presenter;
+        self.projected
+            .retain(|row, (range, proof)| presenter.projected_is_current(*row, range, proof));
+        self.rows.keep_rows(self.source.len());
+        self.rows.outdated.set(true);
+    }
+
+    fn adopt(&mut self, loaded: &LoadedBody) -> Result<(), PresenterError> {
+        let current = Arc::ptr_eq(&loaded.source, &self.source)
+            && loaded.streaming == self.presenter.streaming();
+        if current || self.rows.registered.is_empty() {
+            return Ok(());
+        }
+        self.presenter.reshape(&loaded.source, loaded.streaming)?;
+        self.source = Arc::clone(&loaded.source);
+        self.revision = self.revision.wrapping_add(1);
+        self.rendered = None;
+        self.prepared_item_seq = None;
+        self.preparation = None;
+        self.keep_current_rows();
+        Ok(())
+    }
+
+    fn refreshed_rows(
+        &mut self,
+        theme: &ArtisanTheme,
+        document: SelectionDocumentId,
+        allocate: &dyn Fn() -> SelectionSourceId,
+    ) -> Result<Vec<SelectionSource>, PresenterError> {
+        let mut refreshed = Vec::new();
+        if !self.rows.outdated.take() {
+            return Ok(refreshed);
+        }
+        let mut changed = Vec::new();
+        for (row, known) in &self.rows.registered {
+            let stamp = self.presenter.copy_stamp(*row)?;
+            if stamp != known.stamp {
+                changed.push((*row, stamp));
+            }
+        }
+        for (row, stamp) in changed {
+            let RowSelection { ids, order, .. } = &mut self.rows;
+            let sources = self.presenter.leaf_sources(
+                row,
+                theme,
+                SelectionPlace { document, order },
+                |index| RowSelection::allocated(ids, row, index, &mut || allocate()),
+            )?;
+            if let Some(known) = self.rows.registered.get_mut(&row) {
+                known.stamp = stamp;
+            }
+            self.rows.keep_sources(row, sources.len());
+            refreshed.extend(sources);
+        }
+        Ok(refreshed)
+    }
+
+    fn copied_rows(
+        &mut self,
+        theme: &ArtisanTheme,
+        document: SelectionDocumentId,
+        rows: Range<usize>,
+    ) -> Result<CopiedText, PresenterError> {
+        let mut separator = None;
+        let mut text = String::new();
+        for row in rows {
+            let stamp = self.presenter.copy_stamp(row)?;
+            if self
+                .rows
+                .copied
+                .get(&row)
+                .is_none_or(|(known, _)| *known != stamp)
+            {
+                let place = SelectionPlace {
+                    document,
+                    order: &self.rows.order,
+                };
+                let copied = self.presenter.copied_text(row, theme, place)?;
+                self.rows.copied.insert(row, (stamp, copied));
+            }
+            let Some((_, Some(copied))) = self.rows.copied.get(&row) else {
+                continue;
+            };
+            if separator.is_none() {
+                separator = Some(Arc::clone(&copied.separator));
+            } else {
+                text.push_str(&copied.separator);
+            }
+            text.push_str(&copied.text);
+        }
+        Ok(separator.map_or_else(no_text, |separator| CopiedText {
+            separator,
+            text: text.into(),
+        }))
+    }
 }
 
 pub struct MarkdownOwners {
@@ -268,9 +697,12 @@ pub struct MarkdownOwners {
     selection: SelectionOwners,
     bodies: BTreeMap<BodyKey, MarkdownBody>,
     media: HashMap<BodyKey, (String, MediaServices)>,
-    mentions: Rc<std::cell::RefCell<super::mentions::MentionSources>>,
+    wake: RefCell<Mailbox<()>>,
+    mentions: Rc<RefCell<super::mentions::MentionSources>>,
     applied: Arc<artisan_mentions::MessageVocabulary>,
     mention_epochs: u64,
+    end: Option<SelectionSourceId>,
+    spanned: Option<SpannedGaps>,
 }
 
 impl std::fmt::Debug for MarkdownOwners {
@@ -282,7 +714,7 @@ impl std::fmt::Debug for MarkdownOwners {
 pub struct MarkdownRender<'a> {
     pub key: BodyKey,
     pub id: &'a str,
-    pub source: &'a str,
+    pub source: BodySource<'a>,
     pub theme: &'a ArtisanTheme,
     pub tone: BodyTone,
     pub order: &'a [u64],
@@ -292,6 +724,20 @@ pub struct MarkdownRender<'a> {
     pub on_color: Rc<dyn Fn(editor_ui::rich::actions::ShowCopyMenu)>,
     pub reference_scope: Option<editor_ui::rich::actions::ResourceScope>,
     pub heatmap: &'a HeatmapServices,
+    pub images: &'a [Option<aqua_core::ImageRef>],
+}
+
+impl MarkdownRender<'_> {
+    fn context(&self) -> BodyContext<'_> {
+        BodyContext {
+            theme: self.theme,
+            tone: self.tone,
+            on_link: Some(&self.on_link),
+            on_color: Some(&self.on_color),
+            scope: self.reference_scope.as_ref(),
+            images: self.images,
+        }
+    }
 }
 
 impl std::fmt::Debug for MarkdownRender<'_> {
@@ -307,9 +753,12 @@ impl MarkdownOwners {
             selection: SelectionOwners::new(document),
             bodies: BTreeMap::new(),
             media: HashMap::new(),
+            wake: RefCell::new(Mailbox::new(std::num::NonZeroUsize::MIN)),
             mentions: Rc::default(),
             applied: Arc::default(),
             mention_epochs: 0,
+            end: None,
+            spanned: None,
         }
     }
 
@@ -345,9 +794,7 @@ impl MarkdownOwners {
         self.mentions.borrow().recheck_at()
     }
 
-    pub(crate) const fn mention_sources(
-        &self,
-    ) -> &Rc<std::cell::RefCell<super::mentions::MentionSources>> {
+    pub(crate) const fn mention_sources(&self) -> &Rc<RefCell<super::mentions::MentionSources>> {
         &self.mentions
     }
 
@@ -365,13 +812,14 @@ impl MarkdownOwners {
 
     pub fn rebind(&mut self, app: &mut UiApp, scope: Option<PresentationScope>) {
         if self.scope != scope {
-            for body in self.bodies.values() {
+            let document = self.selection.document();
+            let mut released: Vec<_> = self.end.take().into_iter().collect();
+            for mut body in std::mem::take(&mut self.bodies).into_values() {
                 body.presenter.release(&body.id);
-                if let Some(batch) = &body.batch {
-                    app.release_selection_batch_owner(batch.document(), batch.owner());
-                }
+                released.extend(body.rows.take_all(app, document));
             }
-            self.bodies.clear();
+            app.unregister_selection_sources_in(document, released);
+            self.spanned = None;
             self.media.clear();
             self.selection.rebind(app, scope.clone());
             self.scope = scope;
@@ -403,10 +851,6 @@ impl MarkdownOwners {
             })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one cached Markdown body render: scope check, preparation, retained element and selection batch"
-    )]
     pub fn render(
         &mut self,
         app: &mut UiApp,
@@ -418,85 +862,57 @@ impl MarkdownOwners {
         if self.scope.as_ref() != Some(scope) {
             return Err(BodyError::StaleScope);
         }
+        let failed = {
+            let key = request.key.clone();
+            move |source: PresenterError| BodyError::Present { key, source }
+        };
+        let document = self.selection.document();
         let body = self
             .bodies
             .entry(request.key.clone())
-            .or_insert_with(|| MarkdownBody {
-                presenter: MarkdownPresenter::default(),
-                id: request.id.to_owned(),
-                source: Rc::from(""),
-                ids: Vec::new(),
-                rendered: None,
-                revision: 0,
-                projected: HashMap::new(),
-                batch: None,
-                prepared_item_seq: None,
-                preparation: None,
-                mention_epoch: None,
-            });
+            .or_insert_with(|| MarkdownBody::empty(request.id, &self.wake));
         if body.id != request.id {
             body.presenter.release(&body.id);
-            if let Some(batch) = body.batch.take() {
-                app.release_selection_batch_owner(batch.document(), batch.owner());
-            }
+            let released = body.rows.take_all(app, document);
+            app.unregister_selection_sources_in(document, released);
             request.id.clone_into(&mut body.id);
-            body.rendered = None;
             body.projected.clear();
             body.prepared_item_seq = None;
-            body.preparation = None;
             self.selection.retain(app, |key| key != &request.key);
         }
-        if !same_text(&body.source, request.source) {
-            body.rendered = None;
+        if !request.source.is(&body.source) {
             body.prepared_item_seq = None;
-            body.preparation = None;
             body.revision = body.revision.wrapping_add(1);
             self.selection.retain(app, |key| key != &request.key);
-            body.source = Rc::from(request.source);
+            body.source = request
+                .source
+                .shape(&body.source, request.key.slot)
+                .map_err(|error| failed.clone()(error.into()))?;
         }
-        body.preparation = Some(
-            prepare_body(
-                &mut body.presenter,
-                engine,
-                request.source,
-                request.key.slot,
-                &self.applied,
-            )
-            .map_err(|source| BodyError::Present {
-                key: request.key.clone(),
-                source,
-            })?,
-        );
-        body.presenter
-            .prepare_document(engine)
-            .map_err(|source| BodyError::Present {
-                key: request.key.clone(),
-                source,
-            })?;
-        let presenter = &body.presenter;
-        body.projected
-            .retain(|row, (range, proof)| presenter.projected_is_current(*row, range, proof));
+        body.prepare(
+            engine,
+            request.key.slot,
+            &self.applied,
+            request.images.len(),
+            false,
+        )
+        .map_err(failed.clone())?;
+        body.presenter.prepare_document().map_err(failed.clone())?;
         body.rendered = None;
         let rendered = body
             .presenter
             .render(
                 request.id,
-                BodyContext {
-                    theme: request.theme,
-                    tone: request.tone,
-                    on_link: Some(&request.on_link),
-                    on_color: Some(&request.on_color),
-                    scope: request.reference_scope.as_ref(),
-                },
+                request.context(),
                 SelectionPlace {
                     document: self.selection.document(),
                     order: request.order,
                 },
                 |ordinal| {
-                    while body.ids.len() <= ordinal {
-                        body.ids.push(allocate());
+                    while body.document_ids.len() <= ordinal {
+                        body.document_ids.push(allocate());
                     }
-                    body.ids[ordinal]
+                    body.document_ids[ordinal]
                 },
                 BodyServices {
                     glyph: &request.glyph,
@@ -505,10 +921,7 @@ impl MarkdownOwners {
                     code: None,
                 },
             )
-            .map_err(|source| BodyError::Present {
-                key: request.key.clone(),
-                source,
-            })?;
+            .map_err(failed)?;
         let element = self.selection.mount(
             app,
             scope,
@@ -541,19 +954,10 @@ impl MarkdownOwners {
             move |source| BodyError::Present { key, source }
         };
         let replaced = BodyError::StaleBody { key: key.clone() };
-        let body = self.bodies.entry(key).or_insert_with(|| MarkdownBody {
-            presenter: MarkdownPresenter::default(),
-            id: id.to_owned(),
-            source: Rc::from(""),
-            ids: Vec::new(),
-            rendered: None,
-            revision: 0,
-            projected: HashMap::new(),
-            batch: None,
-            prepared_item_seq: None,
-            preparation: None,
-            mention_epoch: None,
-        });
+        let body = self
+            .bodies
+            .entry(key)
+            .or_insert_with(|| MarkdownBody::empty(id, &self.wake));
         if body.id != id {
             return Err(replaced);
         }
@@ -566,31 +970,19 @@ impl MarkdownOwners {
                 .map_err(failed.clone())?;
         }
         let streaming = matches!(source, BodyText::Streaming(_));
-        if !same_text(&body.source, source.as_str()) || body.presenter.streaming() != streaming {
+        if !source.source().is(&body.source) || body.presenter.streaming() != streaming {
             body.rendered = None;
             body.prepared_item_seq = None;
             body.preparation = None;
             body.revision = body.revision.wrapping_add(1);
-            body.source = source.shared();
+            body.source = source
+                .source()
+                .shape(&body.source, slot)
+                .map_err(|error| failed.clone()(error.into()))?;
         }
         if body.preparation.is_none() {
-            body.preparation = Some(
-                if streaming {
-                    body.presenter.prepare_streaming(engine, &body.source)
-                } else {
-                    prepare_body(
-                        &mut body.presenter,
-                        engine,
-                        &body.source,
-                        slot,
-                        &self.applied,
-                    )
-                }
-                .map_err(failed)?,
-            );
-            let presenter = &body.presenter;
-            body.projected
-                .retain(|row, (range, proof)| presenter.projected_is_current(*row, range, proof));
+            body.prepare(engine, slot, &self.applied, source.images(), streaming)
+                .map_err(failed)?;
         }
         body.prepared_item_seq = Some(item_seq);
         let count = body
@@ -618,7 +1010,7 @@ impl MarkdownOwners {
             .ok_or_else(|| BodyError::Unprepared {
                 key: request.key.clone(),
             })?;
-        if body.id != request.id || !same_text(&body.source, request.source) {
+        if body.id != request.id || !request.source.is(&body.source) {
             return Err(BodyError::StaleBody {
                 key: request.key.clone(),
             });
@@ -626,28 +1018,26 @@ impl MarkdownOwners {
         body.presenter
             .set_projected_reveal(request.id, row, reveal.cloned());
         body.projected.remove(&row);
+        request.order.clone_into(&mut body.rows.order);
+        let stamp_before_drawing =
+            body.presenter
+                .copy_stamp(row)
+                .map_err(|source| BodyError::Present {
+                    key: request.key.clone(),
+                    source,
+                })?;
+        let ids = &mut body.rows.ids;
         let rendered = body
             .presenter
             .render_projected_with_code(
                 row,
                 request.id,
-                BodyContext {
-                    theme: request.theme,
-                    tone: request.tone,
-                    on_link: Some(&request.on_link),
-                    on_color: Some(&request.on_color),
-                    scope: request.reference_scope.as_ref(),
-                },
+                request.context(),
                 SelectionPlace {
                     document: self.selection.document(),
                     order: request.order,
                 },
-                |ordinal| {
-                    while body.ids.len() <= ordinal {
-                        body.ids.push(allocate());
-                    }
-                    body.ids[ordinal]
-                },
+                |row, index| RowSelection::allocated(ids, row, index, &mut allocate),
                 BodyServices {
                     glyph: &request.glyph,
                     invalidate: &request.invalidate,
@@ -659,39 +1049,13 @@ impl MarkdownOwners {
                 key: request.key.clone(),
                 source,
             })?;
-        if body
-            .batch
-            .as_ref()
-            .is_none_or(|batch| batch.identity() != rendered.selection_batch.identity())
-        {
-            let ids: BTreeSet<_> = rendered
-                .selection_batch
-                .sources()
-                .iter()
-                .map(|source| source.id)
-                .collect();
-            if ids.len() != rendered.selection_batch.sources().len() {
-                return Err(BodyError::DuplicateSources {
-                    key: request.key.clone(),
-                });
-            }
-            if !self
-                .selection
-                .bodies
-                .iter()
-                .all(|(other, sources)| *other == request.key || sources.is_disjoint(&ids))
-            {
-                return Err(BodyError::ForeignSources {
-                    key: request.key.clone(),
-                });
-            }
-            self.selection.bodies.insert(request.key.clone(), ids);
-            body.batch = Some(Arc::clone(&rendered.selection_batch));
-        }
+        body.rows
+            .register(row, stamp_before_drawing, &rendered.selection_batch);
+        let batches = vec![Arc::clone(&rendered.selection_batch)];
         let text = reveal.map_or_else(Vec::new, |reveal| rendered.reveal_text(reveal));
         let proof = ProjectedProof {
             key: request.key.clone(),
-            source: Rc::clone(&body.source),
+            source: Arc::clone(&body.source),
             row,
             range: rendered.source_range.clone(),
             proof: rendered.proof.clone(),
@@ -699,12 +1063,13 @@ impl MarkdownOwners {
         let geometry = rendered.geometry;
         let prepared = aqua_ui::collection::BatchedCollectionRow {
             element: rendered.element,
-            batches: vec![rendered.selection_batch],
+            batches,
         };
         body.projected
             .insert(row, (rendered.source_range, rendered.proof));
         Ok(PreparedProjectedRow {
             row: prepared,
+            lease: rendered.lease,
             geometry,
             text,
             proof,
@@ -732,7 +1097,7 @@ impl MarkdownOwners {
             .code_services(&body.id, theme, reduced_motion, emit, copy_enabled))
     }
 
-    pub fn projected_range(&self, key: &BodyKey, row: usize) -> Option<std::ops::Range<usize>> {
+    pub fn projected_range(&self, key: &BodyKey, row: usize) -> Option<Range<usize>> {
         Some(self.bodies.get(key)?.projected.get(&row)?.0.clone())
     }
 
@@ -745,7 +1110,13 @@ impl MarkdownOwners {
         if self.scope.as_ref() != Some(scope) {
             return None;
         }
-        self.bodies.get(key)?.presenter.projected_leaf_info(row)
+        match self.bodies.get(key)?.presenter.projected_leaf_info(row) {
+            Ok(info) => Some(info),
+            Err(error) => {
+                tracing::warn!(item = %key.item, row, %error, "measure a message leaf");
+                None
+            }
+        }
     }
 
     pub(crate) fn projected_leaf_is_current(
@@ -772,7 +1143,7 @@ impl MarkdownOwners {
     ) -> bool {
         self.scope.as_ref() == Some(scope)
             && self.bodies.get(key).is_some_and(|body| {
-                same_text(&body.source, source)
+                body.source.reads(source)
                     && body.prepared_item_seq == Some(seq)
                     && body
                         .presenter
@@ -798,7 +1169,7 @@ impl MarkdownOwners {
         let (range, proof) = body.projected.get(&row)?;
         Some(ProjectedProof {
             key: key.clone(),
-            source: Rc::clone(&body.source),
+            source: Arc::clone(&body.source),
             row,
             range: range.clone(),
             proof: proof.clone(),
@@ -818,10 +1189,10 @@ impl MarkdownOwners {
         proof: &ProjectedProof,
         source: &str,
     ) -> bool {
-        same_text(&proof.source, source)
+        proof.source.reads(source)
             && self.accepts_projected_row(scope, proof)
             && self.bodies.get(&proof.key).is_some_and(|body| {
-                same_text(&body.source, &proof.source)
+                body.source.reads(source)
                     && proof.row + 1 == body.presenter.projected_count().unwrap_or(0)
             })
     }
@@ -844,11 +1215,11 @@ impl MarkdownOwners {
         key: &BodyKey,
         source: &str,
         row: usize,
-        range: &std::ops::Range<usize>,
+        range: &Range<usize>,
     ) -> bool {
         self.scope.as_ref() == Some(scope)
             && self.bodies.get(key).is_some_and(|body| {
-                same_text(&body.source, source)
+                body.source.reads(source)
                     && body.projected.get(&row).is_some_and(|(actual, proof)| {
                         actual == range && body.presenter.projected_is_current(row, range, proof)
                     })
@@ -856,17 +1227,18 @@ impl MarkdownOwners {
     }
 
     pub fn retain(&mut self, app: &mut UiApp, mut retained: impl FnMut(&BodyKey) -> bool) {
+        let document = self.selection.document();
+        let mut released = Vec::new();
         self.bodies.retain(|key, body| {
             if retained(key) {
                 true
             } else {
                 body.presenter.release(&body.id);
-                if let Some(batch) = &body.batch {
-                    app.release_selection_batch_owner(batch.document(), batch.owner());
-                }
+                released.extend(body.rows.take_all(app, document));
                 false
             }
         });
+        app.unregister_selection_sources_in(document, released);
         self.media.retain(|key, _| retained(key));
         self.selection
             .retain(app, |key| self.bodies.contains_key(key));
@@ -879,15 +1251,226 @@ impl MarkdownOwners {
     }
 
     pub fn bind_media(&self, ctx: &aqua::AppCtx<'_>, window: aqua::prelude::AquaWindowId) {
+        ctx.bind_mailbox(window, &self.wake.borrow());
         for body in self.bodies.values() {
             body.presenter.bind_media(ctx, window);
         }
     }
 
     pub fn drain_media(&self) -> bool {
+        let arrived = !self.wake.borrow_mut().drain().is_empty();
+        self.bodies.values().fold(arrived, |changed, body| {
+            if arrived {
+                body.rows.outdated.set(true);
+            }
+            body.presenter.drain_media() | changed
+        })
+    }
+
+    pub(crate) fn arrivals(&self) -> impl Iterator<Item = ((BodyKey, usize), usize)> {
+        self.bodies.iter().flat_map(|(key, body)| {
+            body.presenter
+                .arrivals()
+                .into_iter()
+                .map(|(row, arrivals)| ((key.clone(), row), arrivals))
+        })
+    }
+
+    pub(crate) fn settle_selection(
+        &mut self,
+        app: &mut UiApp,
+        theme: &ArtisanTheme,
+        allocate: &dyn Fn() -> SelectionSourceId,
+        loaded: &HashMap<BodyKey, LoadedBody>,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
+    ) -> Result<(), BodyError> {
+        let document = self.selection.document();
+        let selected = app.selected_text();
+        let mut sources = Vec::new();
+        for (key, body) in &mut self.bodies {
+            if selected.is_some()
+                && let Some(loaded) = loaded.get(key)
+            {
+                body.adopt(loaded).map_err(|source| BodyError::Present {
+                    key: key.clone(),
+                    source,
+                })?;
+            }
+            sources.extend(
+                body.refreshed_rows(theme, document, allocate)
+                    .map_err(|source| BodyError::Present {
+                        key: key.clone(),
+                        source,
+                    })?,
+            );
+        }
+        let retired: Vec<_> = self
+            .bodies
+            .values_mut()
+            .flat_map(|body| body.rows.take_retired(app, document))
+            .collect();
+        app.unregister_selection_sources_in(document, retired);
+        sources.extend(self.ends(allocate));
+        let selected = if sources.is_empty() {
+            selected
+        } else {
+            register(app, document, sources)?;
+            app.selected_text()
+        };
+        if selected
+            .as_deref()
+            .is_some_and(|text| text.contains('\n') || !self.shows_several_texts())
+        {
+            self.fill_selected_gaps(app, theme, allocate, selected.as_deref(), order_elsewhere)
+        } else {
+            self.spanned = None;
+            let silenced: Vec<_> = self
+                .bodies
+                .values_mut()
+                .flat_map(|body| body.rows.silence(allocate))
+                .collect();
+            if silenced.is_empty() {
+                return Ok(());
+            }
+            register(app, document, silenced)
+        }
+    }
+
+    fn shows_several_texts(&self) -> bool {
         self.bodies
             .values()
-            .any(|body| body.presenter.drain_media())
+            .flat_map(|body| body.rows.texts())
+            .nth(1)
+            .is_some()
+    }
+
+    fn ends(&mut self, allocate: &dyn Fn() -> SelectionSourceId) -> Vec<SelectionSource> {
+        let Some(first) = self
+            .bodies
+            .values_mut()
+            .filter(|body| !body.rows.registered.is_empty())
+            .min_by(|left, right| left.rows.order.cmp(&right.rows.order))
+        else {
+            return Vec::new();
+        };
+        let start = (!first.rows.registered.contains_key(&0)
+            && !first.rows.stand_ins.contains_key(&0))
+        .then(|| first.rows.stand_in(0, no_text(), StandIn::Silent, allocate));
+        let end = self
+            .end
+            .is_none()
+            .then(|| text_source(*self.end.insert(allocate()), end_order(), no_text()));
+        start.into_iter().chain(end).collect()
+    }
+
+    fn fill_selected_gaps(
+        &mut self,
+        app: &mut UiApp,
+        theme: &ArtisanTheme,
+        allocate: &dyn Fn() -> SelectionSourceId,
+        selected: Option<&str>,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
+    ) -> Result<(), BodyError> {
+        let document = self.selection.document();
+        let gaps: Vec<_> = self
+            .bodies
+            .iter()
+            .flat_map(|(key, body)| {
+                body.rows
+                    .gaps(body.source.len())
+                    .into_iter()
+                    .map(|rows| Gap {
+                        key: key.clone(),
+                        revision: body.revision,
+                        rows,
+                    })
+            })
+            .collect();
+        let asked = SpannedGaps {
+            selected: text_hash(selected),
+            gaps,
+        };
+        if self.spanned.as_ref() == Some(&asked) {
+            return Ok(());
+        }
+        let gaps = asked.gaps;
+        let span = self.selected_span(app, order_elsewhere)?;
+        let mut texts: Vec<_> = self
+            .bodies
+            .values_mut()
+            .flat_map(|body| body.rows.silence_textless(allocate))
+            .collect();
+        let mut failure = None;
+        for Gap { key, rows, .. } in &gaps {
+            let body = self.gap_body(key);
+            let mut stand_in = body
+                .rows
+                .stand_in(rows.start, no_text(), StandIn::Silent, allocate);
+            if span.as_ref().is_some_and(|span| span.covers(&stand_in)) {
+                let text = body
+                    .copied_rows(theme, document, rows.clone())
+                    .unwrap_or_else(|source| {
+                        failure = Some(BodyError::Present {
+                            key: key.clone(),
+                            source,
+                        });
+                        no_text()
+                    });
+                stand_in = body
+                    .rows
+                    .stand_in(rows.start, text, StandIn::Copied, allocate);
+            }
+            texts.push(stand_in);
+        }
+        register(app, document, texts)?;
+        self.spanned = Some(SpannedGaps {
+            selected: text_hash(app.selected_text().as_deref()),
+            gaps,
+        });
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn selected_span(
+        &self,
+        app: &UiApp,
+        order_elsewhere: &dyn Fn(SelectionSourceId) -> Option<Vec<u64>>,
+    ) -> Result<Option<SelectedSpan>, BodyError> {
+        let document = self.selection.document();
+        let Some(selection) = app
+            .source_selection()
+            .filter(|selection| selection.document == document)
+        else {
+            return Ok(None);
+        };
+        let place = |source| {
+            self.order_of(source)
+                .or_else(|| order_elsewhere(source))
+                .map(|order| SourcePlace { order, source })
+                .ok_or(BodyError::UnplacedEnd {
+                    document,
+                    source_id: source,
+                })
+        };
+        Ok(Some(SelectedSpan {
+            start: place(selection.start.source)?,
+            end: place(selection.end.source)?,
+            end_offset: selection.end.offset,
+        }))
+    }
+
+    fn order_of(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        if self.end == Some(source) {
+            return Some(end_order());
+        }
+        self.bodies
+            .values()
+            .find_map(|body| body.rows.order_of(source))
+    }
+
+    fn gap_body(&mut self, key: &BodyKey) -> &mut MarkdownBody {
+        self.bodies
+            .get_mut(key)
+            .unwrap_or_else(|| unreachable!("invariant: a gap belongs to a kept body, {key:?}"))
     }
 
     pub fn reveal_heatmaps(&self, app: &mut UiApp) -> bool {

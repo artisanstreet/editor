@@ -1,0 +1,1 @@
+SELECT (SELECT COUNT(*) FROM items), (SELECT COUNT(*) FROM entries)

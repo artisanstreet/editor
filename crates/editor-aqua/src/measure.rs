@@ -64,16 +64,6 @@ pub(crate) const fn saturate_tick(value: f64) -> u32 {
     value as u32
 }
 
-#[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "float-to-integer casts saturate, so an alpha outside 0..=255 clamps to the nearest channel value"
-)]
-pub(crate) const fn channel(value: f32) -> u8 {
-    value as u8
-}
-
 #[cfg(all(feature = "capture", windows))]
 #[must_use]
 #[expect(

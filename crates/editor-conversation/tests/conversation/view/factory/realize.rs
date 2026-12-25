@@ -181,10 +181,10 @@ fn a_long_approval_request_wraps_inside_the_column() {
     if let ItemKind::Tool { approval, .. } = &mut asked.kind {
         *approval = Some(Approval {
             request: ApprovalRequest::Command {
-                command: TextContent::Inline(COMMAND.into()),
+                command: COMMAND.into(),
                 cwd: Some(CWD.trim_start_matches("in ").into()),
             },
-            reason: Some(TextContent::Inline(REASON.into())),
+            reason: Some(REASON.into()),
             options: vec![Decision::AllowOnce, Decision::DenyOnce],
             decision: None,
         });
@@ -559,7 +559,7 @@ fn provider_warnings_keep_private_diagnostics_out_of_the_summary() {
 }
 
 #[test]
-fn opening_a_command_chain_shows_the_command_without_exposing_its_failure() {
+fn a_command_chain_shows_only_its_count() {
     let mut tool = item(
         "build",
         "bounded-thread",
@@ -582,27 +582,12 @@ fn opening_a_command_chain_shows_the_command_without_exposing_its_failure() {
     );
     tool.status = Status::Failed;
     tool.run_id = Some(RunId("bounded-run".into()));
-    let mut shown = show(tool);
+    let shown = show(tool);
     let words = shown.transcript.texts().join(" ");
-    assert!(!words.contains("failed"), "{words}");
-    let mut actions = shown.transcript.click("work-chain-build");
-    let action =
-        crate::conversation::adapter::ScopedAction::new(&shown.conversation, actions.remove(0))
-            .unwrap();
-    assert!(action.dispatch(
-        &mut shown.conversation,
-        &mut crate::conversation::stored::StoredConversation::default(),
-        &shown.core,
-        true,
-        web_time::Instant::now()
-    ));
-    shown
-        .transcript
-        .render(&mut shown.conversation, &shown.core);
-    let words = shown.transcript.texts().join(" ");
-    assert!(words.contains("cargo build"), "{words}");
-    assert!(!words.contains("Failed") && !words.contains("private compiler output"));
-    assert!(!shown.transcript.shows_selector("work-item-build"));
+    assert!(words.contains("Ran a command"), "{words}");
+    for hidden in ["cargo build", "ailed", "private compiler output"] {
+        assert!(!words.contains(hidden), "{words}");
+    }
 }
 
 #[test]

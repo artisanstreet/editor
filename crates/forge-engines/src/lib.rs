@@ -35,6 +35,7 @@ pub mod trace;
 #[path = "../tests/transcript/unit.rs"]
 mod transcript_tests;
 mod usage;
+pub mod wsl;
 
 pub use account::{SignIn, SubmitCodeError};
 pub use commands::{MissingPrompt, normalize_command};
@@ -64,7 +65,7 @@ pub use manager::{
 };
 pub use manager::{BinaryLease, EngineChange, Engines, credentials};
 pub use marketplace::{
-    FetchSkillError, SKILLS_SH_URL, SearchSkillsError, fetch_skill, search_skills,
+    FetchSkillError, Marketplace, SearchSkillsError, fetch_skill, search_skills,
 };
 pub use mentions::{with_skill_mentions, with_thread_mentions};
 pub use safety::is_downgrade;

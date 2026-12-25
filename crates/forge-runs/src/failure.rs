@@ -167,6 +167,7 @@ pub fn content(error: &ContentError) -> Failure {
         ContentError::Refused(refused) => answer_refused(None, refused),
         ContentError::Damaged { .. }
         | ContentError::SavedAnswerCount { .. }
+        | ContentError::Elided(_)
         | ContentError::Storage(_) => Failure::Internal,
     }
 }
@@ -315,7 +316,7 @@ fn update_thread(thread: &ThreadId, failure: &UpdateThreadFailure) -> Failure {
                 limit: wide(forge_store::MAX_TITLE_BYTES),
             })
         }
-        UpdateThreadFailure::Storage(_) => Failure::Internal,
+        UpdateThreadFailure::Cleanup(_) | UpdateThreadFailure::Storage(_) => Failure::Internal,
     }
 }
 
@@ -805,6 +806,10 @@ impl McpSignInFinishError {
             Self::Expired => McpFailure::SignInExpired,
             Self::SignedOut { server } => McpFailure::SignedOutDuringSignIn {
                 server: server.clone(),
+            },
+            Self::Callback { server, source } => McpFailure::Exchange {
+                server: server.clone(),
+                detail: diagnostics::chain(source),
             },
             Self::Exchange { server, source } => McpFailure::Exchange {
                 server: server.clone(),

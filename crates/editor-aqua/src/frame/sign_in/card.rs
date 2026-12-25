@@ -1,3 +1,4 @@
+use crate::core::account::BrowserSignIn;
 use crate::frame::sign_in::model::{Feedback, Link, Page, Provider, View, cancellable, page_of};
 use crate::frame::sign_in::{CODE_PAGE, EMAIL_PAGE, Event, PAGE, REVEAL, SWAP, SignIn, Slot};
 use crate::ui::chrome::card::{
@@ -60,7 +61,12 @@ impl std::fmt::Debug for Props<'_> {
 pub fn card(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let header = header(AlignItems::START, vec![wordmark(theme)]);
     let width = props.width;
-    let inner = vec![pages(theme, props)];
+    let content = if let View::DeviceApproval { code } = props.view {
+        device_approval(theme, code, &props.emit)
+    } else {
+        pages(theme, props)
+    };
+    let inner = vec![content];
     Container::column()
         .width(width)
         .child(foldable(theme, header, inner))
@@ -144,6 +150,47 @@ pub(crate) fn wordmark(theme: &ArtisanTheme) -> Element {
         .aria_label("Artisan")
 }
 
+fn device_approval(theme: &ArtisanTheme, code: &str, emit: &Rc<dyn Fn(Event)>) -> Element {
+    Container::column()
+        .spaced(Space::S16)
+        .child(
+            Container::column()
+                .spaced(Space::S8)
+                .child(
+                    TextRole::Title
+                        .text(theme, "Check the code in your browser")
+                        .wrap(true)
+                        .build(),
+                )
+                .child(
+                    TextRole::Caption
+                        .text(theme, "Only approve sign-in if both codes match.")
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .child(well(
+            theme,
+            Container::row()
+                .style(Style::new().justify(JustifyContent::CENTER))
+                .child(TextRole::Heading.text(theme, code.to_owned()).build())
+                .build(),
+        ))
+        .child(sign_in_key(
+            theme,
+            false,
+            "artisan-sign-in-cancel",
+            "Cancel sign-in",
+            AssetId::TABLER_X,
+            Event::Cancel,
+            emit,
+        ))
+        .child(well(theme, legal(theme, emit)))
+        .build()
+}
+
 fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
     let now = props.now;
     let progress = props.sign_in.motion.page.value(now, PAGE);
@@ -186,6 +233,7 @@ fn pages(theme: &ArtisanTheme, props: Props<'_>) -> Element {
         SLIDE * (1.0 - progress),
         code_page(
             theme,
+            &props.sign_in.instruction,
             props.code,
             busy_swap,
             props.busy,
@@ -226,7 +274,7 @@ fn page(key: &'static str, active: bool, opacity: f32, shift: f32, content: Elem
     if active {
         element
     } else {
-        element.exclude_from_hit_testing()
+        element.exclude_from_hit_testing().aria_hidden()
     }
 }
 
@@ -285,11 +333,29 @@ fn email_page(
                 .build(),
         );
     let entry = if passkeys {
-        entry.child(passkey_key(theme, busy, emit))
+        entry.child(sign_in_key(
+            theme,
+            busy,
+            "artisan-sign-in-passkey",
+            "Sign in with a passkey",
+            AssetId::TABLER_KEY,
+            Event::Passkey,
+            emit,
+        ))
     } else {
         entry
-    }
-    .build();
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let entry = entry.child(sign_in_key(
+        theme,
+        busy,
+        "artisan-sign-in-browser",
+        "Continue in browser",
+        AssetId::TABLER_WORLD,
+        Event::Browser(BrowserSignIn::ExistingSession),
+        emit,
+    ));
+    let entry = entry.build();
     Container::column()
         .spaced(Space::S32)
         .child(entry)
@@ -299,6 +365,7 @@ fn email_page(
 
 fn code_page(
     theme: &ArtisanTheme,
+    instruction: &str,
     editor: Element,
     key: Key,
     busy: bool,
@@ -315,7 +382,7 @@ fn code_page(
         )
         .child(
             TextRole::Caption
-                .text(theme, "Enter the 6-digit code from your authenticator app.")
+                .text(theme, instruction.to_owned())
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .wrap(true)
                 .build(),
@@ -623,7 +690,7 @@ fn provider_key(
             .wide()
             .on_activate(move |_| {
                 if !busy {
-                    pick(Event::Provider(provider));
+                    pick(Event::Browser(BrowserSignIn::Provider(provider)));
                 }
             })
             .build(),
@@ -631,32 +698,30 @@ fn provider_key(
         .build()
 }
 
-fn passkey_key(theme: &ArtisanTheme, busy: bool, emit: &Rc<dyn Fn(Event)>) -> Element {
+fn sign_in_key(
+    theme: &ArtisanTheme,
+    busy: bool,
+    id: &'static str,
+    label: &'static str,
+    icon: AssetId,
+    event: Event,
+    emit: &Rc<dyn Fn(Event)>,
+) -> Element {
     let pick = Rc::clone(emit);
-    let label = "Sign in with a passkey";
     let face = Container::row()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
-        .child(IconSize::Md.glyph(
-            AssetId::TABLER_KEY,
-            theme.colors.text_muted.to_reference_paint(),
-        ))
+        .child(IconSize::Md.glyph(icon, theme.colors.text_muted.to_reference_paint()))
         .child(TextRole::Label.text(theme, label).build())
         .build();
-    KitKey::new(
-        "artisan-sign-in-passkey",
-        *theme,
-        label,
-        KEY,
-        KeyFace::Content(face),
-    )
-    .wide()
-    .on_activate(move |_| {
-        if !busy {
-            pick(Event::Passkey);
-        }
-    })
-    .build()
+    KitKey::new(id, *theme, label, KEY, KeyFace::Content(face))
+        .wide()
+        .on_activate(move |_| {
+            if !busy {
+                pick(event);
+            }
+        })
+        .build()
 }
 
 fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlot<'_>) -> Element {
@@ -730,9 +795,7 @@ fn legal(theme: &ArtisanTheme, emit: &Rc<dyn Fn(Event)>) -> Element {
             ("Terms of Service", Some(Event::Open(Link::Terms))),
             (" and ", None),
             ("Privacy Policy", Some(Event::Open(Link::Privacy))),
-            (". Click ", None),
-            ("here", Some(Event::Open(Link::Recover))),
-            (" to recover accounts.", None),
+            (".", None),
         ],
         Rc::clone(emit),
     )

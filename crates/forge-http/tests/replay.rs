@@ -341,7 +341,7 @@ fn line(item: &Item) -> String {
         ItemKind::Tool {
             tool: ToolKind::Shell { command, .. },
             ..
-        } => format!("shell: {}", text(command)),
+        } => format!("shell: {}", command.shown().unwrap_or("[stored]")),
         ItemKind::Tool { tool, .. } => format!("tool: {tool:?}"),
         ItemKind::Agent { description, .. } => format!("agent: {}", text(description)),
         ItemKind::Question { .. } => "question".to_owned(),

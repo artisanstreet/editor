@@ -201,7 +201,7 @@ fn weigh(kind: &ItemKind, status: Status) -> f32 {
                     f32::min(files, 8.0)
                 }
                 ToolKind::Shell { command, .. } => {
-                    if command.inline().is_some_and(changes_state) {
+                    if command.shown().is_some_and(changes_state) {
                         3.0
                     } else {
                         0.5
@@ -496,7 +496,13 @@ impl Hub {
                 images: Vec::new(),
             },
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
-            &crate::seat::choose(self.engines(), thread, None, self.store().now()),
+            &crate::seat::choose(
+                self.engines(),
+                thread,
+                None,
+                crate::seat::Occupancy::Vacant,
+                self.store().now(),
+            ),
         )
         .await
         .map_err(prepare_failed)?;

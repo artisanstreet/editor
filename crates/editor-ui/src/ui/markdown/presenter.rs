@@ -4,22 +4,30 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use aqua::mailbox::Mailbox;
 use aqua::style::Hsla;
 use aqua_text::document::{SelectionDocumentId, SelectionSource};
-use aqua_ui::collection_runtime::{SelectionBatchOwner, SelectionSourceBatch};
+use aqua_ui::collection_runtime::SelectionSourceBatch;
 use aqua_ui::element::Element;
 
+use super::diagram::Diagram;
+use super::diagram::view::DiagramState;
+use super::fence::Fence;
+use super::leaf::{InlineTexts, LeafBody, LeafParts, RichBlock, RichIdentity};
+use super::projected::ProjectedDocument;
 use super::visual::LeafError;
-use super::{CodeFence, MarkdownDocument, MarkdownError};
+use super::worker::Wake;
+use super::{Block, IndexedLeafContent, MarkdownDocument, MarkdownEngine, MarkdownError, Span};
+use crate::ui::rich;
 use crate::ui::rich::charts::{
     self, chart::ChartState, heatmap::HeatmapState, hierarchy::HierarchyState, spans::SpansState,
 };
 use crate::ui::rich::data::stats::StatsState;
-use crate::ui::rich::{self, RichFence};
 use crate::ui::theme::ArtisanTheme;
 mod chart_views;
 mod code;
+mod leaves;
+pub use self::leaves::{CopiedText, CopyStamp, LeafLease, RowProof};
+use self::leaves::{LeafSlot, PreparedLeaf};
 mod links;
 mod media;
 mod narrative;
@@ -59,7 +67,8 @@ pub struct ProjectedRevealText {
 pub struct ProjectedLeafInfo {
     pub source_range: std::ops::Range<usize>,
     pub list_depth: usize,
-    pub proof: PreparationProof,
+    pub quote_depth: usize,
+    pub proof: RowProof,
 }
 
 impl ProjectedRevealText {
@@ -95,11 +104,11 @@ pub struct ProjectedGeometry {
 
 pub struct ProjectedMarkdown {
     pub element: Element,
-    pub selection_sources: Arc<[SelectionSource]>,
     pub selection_batch: Arc<SelectionSourceBatch>,
     pub geometry: ProjectedGeometry,
     pub source_range: std::ops::Range<usize>,
-    pub proof: PreparationProof,
+    pub proof: RowProof,
+    pub lease: LeafLease,
 }
 
 impl std::fmt::Debug for ProjectedMarkdown {
@@ -129,7 +138,6 @@ impl ProjectedMarkdown {
 }
 
 pub struct StoredProjectedMarkdown {
-    pub resident_bytes: usize,
     pub element: Element,
     pub selection_batch: Arc<SelectionSourceBatch>,
     pub geometry: ProjectedGeometry,
@@ -160,13 +168,50 @@ impl StoredProjectedMarkdown {
 }
 
 struct StoredProjectedLeaf {
-    resident_bytes: usize,
     leaf: Rc<super::stored::StoredLeaf>,
     prefix: Vec<u64>,
+    shows_source: bool,
     selection_batch: Arc<SelectionSourceBatch>,
-    fence: Option<super::fence::Fence>,
-    rich: Option<RetainedRich>,
-    fallback_note: Option<editor_core::Problem>,
+    body: LeafBody,
+    texts: InlineTexts,
+}
+
+impl StoredProjectedLeaf {
+    fn parts(&self) -> LeafParts<'_> {
+        LeafParts {
+            context: &self.leaf.context,
+            table_continues: self.leaf.table_continues,
+            content: &self.leaf.content,
+            body: &self.body,
+            texts: &self.texts,
+        }
+    }
+
+    fn rich(&self) -> Option<&Rc<RichBlock>> {
+        match &self.body {
+            LeafBody::Rich(rich) => Some(rich),
+            LeafBody::Flow | LeafBody::Code { .. } | LeafBody::Diagram { .. } => None,
+        }
+    }
+}
+
+struct WholeDocument {
+    document: MarkdownDocument,
+    leaves: Vec<Rc<PreparedLeaf>>,
+}
+
+fn paragraph(content: &IndexedLeafContent) -> Option<&[Span]> {
+    match content {
+        IndexedLeafContent::Block(Block::Paragraph { spans, .. }) => Some(spans),
+        IndexedLeafContent::Block(
+            Block::Heading { .. }
+            | Block::Code(_)
+            | Block::Html { .. }
+            | Block::List { .. }
+            | Block::Table(_),
+        )
+        | IndexedLeafContent::TableRow { .. } => None,
+    }
 }
 
 type CopyButton = dyn Fn(&str, &str) -> Element;
@@ -263,22 +308,27 @@ pub enum PresenterError {
     Inline(LeafError),
     #[error("Markdown block rendering is unavailable: {0}")]
     Unavailable(&'static str),
+    #[error("copy the text of Markdown leaf {leaf}")]
+    Copy {
+        leaf: usize,
+        #[source]
+        source: aqua_text::document::SelectionSourceError,
+    },
 }
 
+type DiagramStates = HashMap<(String, usize), Rc<RefCell<DiagramState>>>;
+type OwnedByLeaf<T> = HashMap<(Option<String>, usize), T>;
+
 pub struct MarkdownPresenter {
-    source: String,
-    marks: Option<super::MessageMarks>,
-    document: Option<MarkdownDocument>,
-    projected: Option<super::projected::ProjectedDocument>,
+    engine: MarkdownEngine,
+    document: Option<WholeDocument>,
+    projected: Option<ProjectedDocument>,
+    leaves: RefCell<BTreeMap<usize, LeafSlot>>,
+    displaced: RefCell<Vec<Rc<RichBlock>>>,
     stored_leaves: RefCell<HashMap<(String, usize), StoredProjectedLeaf>>,
-    selection_owner: SelectionBatchOwner,
-    selection_revision: Cell<u64>,
-    rich: Vec<Option<RetainedRich>>,
-    fence_tokens: super::FenceTokenCache,
-    next_rich_id: u64,
+    next_rich_id: Cell<u64>,
     proof: Arc<()>,
-    leaf_proofs: Vec<(u64, Arc<()>)>,
-    wake: Mailbox<()>,
+    waker: Wake,
     reveals: RefCell<HashMap<String, HashMap<usize, Rc<super::reveal::PreparedReveal>>>>,
     models: rich::media::model::ModelState,
     model_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
@@ -303,19 +353,15 @@ pub struct MarkdownPresenter {
     charts: ChartState,
     chart_ids: RefCell<BTreeMap<String, BTreeSet<String>>>,
     copies: Rc<RefCell<HashMap<String, HashMap<String, crate::ui::code_copy::CodeCopyController>>>>,
-    diagrams: RefCell<HashMap<String, Rc<RefCell<super::diagram::view::DiagramState>>>>,
+    diagrams: RefCell<DiagramStates>,
+    drawings: RefCell<OwnedByLeaf<Rc<Diagram>>>,
+    fences: RefCell<OwnedByLeaf<Fence>>,
 }
 
 impl std::fmt::Debug for MarkdownPresenter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MarkdownPresenter").finish_non_exhaustive()
     }
-}
-
-struct RetainedRich {
-    id: u64,
-    source: CodeFence,
-    prepared: RichFence,
 }
 
 #[derive(Clone, Copy)]
@@ -349,7 +395,7 @@ pub struct SelectionPlace<'a> {
 
 #[derive(Clone, Copy)]
 struct RichCall<'a> {
-    entry: &'a RetainedRich,
+    entry: &'a RichIdentity,
     envelope: &'a rich::Envelope,
     id: &'a str,
     theme: &'a ArtisanTheme,
@@ -360,20 +406,23 @@ struct RichCall<'a> {
 
 impl Default for MarkdownPresenter {
     fn default() -> Self {
+        Self::waking(aqua::mailbox::Mailbox::new(NonZeroUsize::MIN).sender())
+    }
+}
+
+impl MarkdownPresenter {
+    #[must_use]
+    pub fn waking(wake: aqua::mailbox::Sender<()>) -> Self {
         Self {
-            source: String::new(),
-            marks: None,
+            engine: MarkdownEngine::default(),
             document: None,
             projected: None,
+            leaves: RefCell::new(BTreeMap::new()),
+            displaced: RefCell::new(Vec::new()),
             stored_leaves: RefCell::new(HashMap::new()),
-            selection_owner: SelectionBatchOwner::new(),
-            selection_revision: Cell::new(0),
-            rich: Vec::new(),
-            fence_tokens: super::FenceTokenCache::default(),
-            next_rich_id: 0,
+            next_rich_id: Cell::new(0),
             proof: Arc::new(()),
-            leaf_proofs: Vec::new(),
-            wake: Mailbox::new(NonZeroUsize::MIN),
+            waker: Wake::new(wake),
             reveals: RefCell::new(HashMap::new()),
             models: rich::media::model::ModelState::default(),
             model_ids: RefCell::new(BTreeMap::new()),
@@ -399,24 +448,13 @@ impl Default for MarkdownPresenter {
             chart_ids: RefCell::new(BTreeMap::new()),
             copies: Rc::new(RefCell::new(HashMap::new())),
             diagrams: RefCell::new(HashMap::new()),
+            drawings: RefCell::new(HashMap::new()),
+            fences: RefCell::new(HashMap::new()),
         }
     }
-}
 
-fn fence_key(fence: &CodeFence) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (&fence.language, fence.source.as_str(), fence.closed).hash(&mut hasher);
-    hasher.finish()
-}
-
-impl MarkdownPresenter {
     pub fn is_current(&self, proof: &PreparationProof) -> bool {
         self.projected.is_some() && Arc::ptr_eq(&self.proof, &proof.0)
-    }
-
-    pub fn wake_mailbox(&self) -> &Mailbox<()> {
-        &self.wake
     }
 
     pub fn release(&self, id: &str) {
@@ -428,10 +466,15 @@ impl MarkdownPresenter {
         self.videos.release(&format!("{id}-link-"));
         self.media_services.borrow_mut().remove(id);
         self.media_invalidations.borrow_mut().remove(id);
-        let diagram_prefix = format!("{id}-diagram-");
         self.diagrams
             .borrow_mut()
-            .retain(|key, _| !key.starts_with(&diagram_prefix));
+            .retain(|(owner, _), _| owner != id);
+        self.drawings
+            .borrow_mut()
+            .retain(|(owner, _), _| owner.as_deref() != Some(id));
+        self.fences
+            .borrow_mut()
+            .retain(|(owner, _), _| owner.as_deref() != Some(id));
         if let Some(keys) = self.model_ids.borrow_mut().remove(id) {
             for key in keys {
                 self.models.release(&key);

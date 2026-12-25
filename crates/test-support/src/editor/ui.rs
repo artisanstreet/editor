@@ -68,6 +68,7 @@ fn click_node(app: &mut UiApp, node: NodeId, name: &str) {
         .visual_rect(node)
         .unwrap_or_else(|| panic!("{name:?} has no bounds"));
     let down = PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
         position: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),

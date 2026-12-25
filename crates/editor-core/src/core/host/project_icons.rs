@@ -1,4 +1,4 @@
-use super::{BlobImage, HostCompletion, HostData, HostEvent, HostMessage};
+use super::{BlobImage, HostChange, HostCompletion, HostData, HostMessage};
 use crate::core::runtime::AbortOnDropHandle;
 use aqua::images::{DecodedImage, ImageHandle, MediaError};
 use artisan_api::{BlobHash, Edge, ProjectId};
@@ -9,26 +9,85 @@ use std::{
 };
 use web_time::Instant;
 
-const ICON_EDGE: Edge = Edge::SMALLEST;
-const PARALLEL_READS: usize = 4;
+pub(super) const ICON_EDGE: Edge = Edge::SMALLEST;
+pub(super) const PARALLEL_READS: usize = 4;
+
+const MISSING_ICON_FRESH: Duration = Duration::from_secs(5);
+const ICON_FRESH: Duration = Duration::from_secs(300);
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadStanding {
+    Due,
+    Reading,
+    Fresh,
+    Stale,
+    RetryAt(Instant),
+}
+
+impl ReadStanding {
+    pub(super) fn failed(checked: Instant) -> Self {
+        Self::RetryAt(checked + RETRY_AFTER)
+    }
+
+    #[must_use]
+    pub const fn answered(self) -> bool {
+        match self {
+            Self::Fresh | Self::Stale => true,
+            Self::Due | Self::Reading | Self::RetryAt(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn wants_read(self, now: Instant) -> bool {
+        match self {
+            Self::Due => true,
+            Self::RetryAt(at) => at <= now,
+            Self::Reading | Self::Fresh | Self::Stale => false,
+        }
+    }
+
+    #[must_use]
+    pub fn retries_after(self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::RetryAt(at) => (at > now).then_some(at),
+            Self::Due | Self::Reading | Self::Fresh | Self::Stale => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    Due,
+    Answered(Instant),
+    Failed(Instant),
+}
 
 struct Entry {
     hash: Option<BlobHash>,
-    checked: Option<Instant>,
-    failed: bool,
+    read: Read,
 }
 impl Entry {
     fn expire(&mut self) {
-        self.checked = None;
+        self.read = Read::Due;
     }
-    fn fresh(&self, now: Instant) -> bool {
-        let ttl = if self.failed || self.hash.is_none() {
-            Duration::from_secs(5)
+    fn failed(&self) -> bool {
+        matches!(self.read, Read::Failed(_))
+    }
+    fn standing(&self, now: Instant) -> ReadStanding {
+        let fresh = if self.hash.is_some() {
+            ICON_FRESH
         } else {
-            Duration::from_secs(300)
+            MISSING_ICON_FRESH
         };
-        self.checked
-            .is_some_and(|checked| now.saturating_duration_since(checked) < ttl)
+        match self.read {
+            Read::Due => ReadStanding::Due,
+            Read::Failed(checked) => ReadStanding::failed(checked),
+            Read::Answered(checked) if now.saturating_duration_since(checked) < fresh => {
+                ReadStanding::Fresh
+            }
+            Read::Answered(_) => ReadStanding::Stale,
+        }
     }
 }
 #[derive(Default)]
@@ -39,6 +98,11 @@ pub(super) struct ProjectIcons {
     generation: u64,
 }
 impl ProjectIcons {
+    pub(super) fn shows(&self, image: &BlobHash) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.hash.as_ref() == Some(image))
+    }
     pub(super) fn forget(&mut self, project: &ProjectId) {
         self.reading.remove(project);
         self.entries.remove(project);
@@ -79,12 +143,20 @@ impl HostData {
         !self.project_icons.reading.is_empty()
     }
     #[must_use]
-    pub fn project_icon_checked(&self, project: &ProjectId) -> bool {
-        self.project_icons.entries.contains_key(project)
+    pub fn project_icon_standing(&self, project: &ProjectId) -> ReadStanding {
+        if self.project_icons.reading.contains_key(project)
+            || self.project_icons.waiting.contains(project)
+        {
+            return ReadStanding::Reading;
+        }
+        self.project_icons
+            .entries
+            .get(project)
+            .map_or(ReadStanding::Due, |entry| entry.standing(self.clock.now()))
     }
     pub fn project_icons_failed(&self) -> bool {
         self.project_icons.entries.values().any(|entry| {
-            entry.failed
+            entry.failed()
                 || entry.hash.as_ref().is_some_and(|hash| {
                     matches!(self.image(hash, ICON_EDGE), Some(BlobImage::Failed(_)))
                 })
@@ -94,7 +166,6 @@ impl HostData {
         if !self.projects.contains_key(project) || !self.is_live() {
             return;
         }
-        let now = self.clock.now();
         let hash = self
             .project_icons
             .entries
@@ -103,18 +174,11 @@ impl HostData {
         if let Some(hash) = hash {
             self.load_image(hash, ICON_EDGE, false);
         }
-        if self
-            .project_icons
-            .entries
-            .get(project)
-            .is_some_and(|entry| entry.fresh(now))
-            || self.project_icons.reading.contains_key(project)
-            || self.project_icons.waiting.contains(project)
-        {
-            return;
+        let standing = self.project_icon_standing(project);
+        if standing == ReadStanding::Stale || standing.wants_read(self.clock.now()) {
+            self.project_icons.waiting.push_back(project.clone());
+            self.start_icon_reads();
         }
-        self.project_icons.waiting.push_back(project.clone());
-        self.start_icon_reads();
     }
     pub(super) fn start_icon_reads(&mut self) {
         while self.project_icons.reading.len() < PARALLEL_READS && self.is_live() {
@@ -147,7 +211,7 @@ impl HostData {
     pub fn retry_project_icons(&mut self) {
         let mut failed_images = Vec::new();
         self.project_icons.entries.values_mut().for_each(|entry| {
-            if entry.failed {
+            if entry.failed() {
                 entry.expire();
             }
             failed_images.extend(entry.hash.clone());
@@ -157,7 +221,7 @@ impl HostData {
                 self.load_image(hash, ICON_EDGE, true);
             }
         }
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Icons);
     }
     pub(super) fn finish_project_icon(
         &mut self,
@@ -175,26 +239,25 @@ impl HostData {
         }
         self.project_icons.reading.remove(&project);
         self.start_icon_reads();
-        let failed = result.is_err();
+        let now = self.clock.now();
         let last = self.project_icons.entries.remove(&project);
-        let hash = match result {
-            Ok(hash) => hash,
+        let entry = match result {
+            Ok(hash) => Entry {
+                hash,
+                read: Read::Answered(now),
+            },
             Err(error) => {
                 tracing::debug!(%project, "project icon read failed: {}", ::diagnostics::chain(&error));
-                last.as_ref().and_then(|entry| entry.hash.clone())
+                Entry {
+                    hash: last.as_ref().and_then(|entry| entry.hash.clone()),
+                    read: Read::Failed(now),
+                }
             }
         };
-        let changed = last
-            .as_ref()
-            .is_none_or(|entry| entry.hash != hash || entry.failed != failed);
-        self.project_icons.entries.insert(
-            project,
-            Entry {
-                hash: hash.clone(),
-                checked: Some(self.clock.now()),
-                failed,
-            },
-        );
+        let changed =
+            last.is_none_or(|last| last.hash != entry.hash || last.failed() != entry.failed());
+        let hash = entry.hash.clone();
+        self.project_icons.entries.insert(project, entry);
         if let Some(hash) = hash {
             self.load_image(hash, ICON_EDGE, false);
         }

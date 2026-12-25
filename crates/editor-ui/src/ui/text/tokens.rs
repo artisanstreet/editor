@@ -1,18 +1,39 @@
 use crate::ui::text::slice::slice;
 use std::ops::Range;
 
+use super::editor::{StyledToken, TokenGlyph};
+use crate::ui::carved::face::Outline;
+use crate::ui::media_frame::MediaFrame;
+use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_text::{InlineCellError, StyledSpan, TextStyle};
-use editor_assets::AssetId;
-
-use super::editor::StyledToken;
-use crate::ui::theme::{Oklch, Opacity};
 
 pub(crate) const MENTION_GLYPH_CELL_PX: f32 = 20.0;
+
+const IMAGE_CELL_EM: f32 = 1.25;
+
+#[must_use]
+pub(crate) fn image_cell_px(text_size_px: f32) -> f32 {
+    text_size_px * IMAGE_CELL_EM
+}
+
+#[must_use]
+pub(crate) fn image_paint(
+    image: aqua_core::ImageRef,
+    text_size_px: f32,
+    theme: &ArtisanTheme,
+) -> aqua_ui::tree::TextInlinePaintContent {
+    aqua_ui::tree::TextInlinePaintContent::Image {
+        image,
+        size: text_size_px,
+        roundness: MediaFrame::thumb_roundness(),
+        rings: Outline::of(theme).rings(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphToken {
     pub range: Range<usize>,
-    pub asset: AssetId,
+    pub glyph: TokenGlyph,
     pub color: Oklch,
 }
 
@@ -73,18 +94,21 @@ pub fn compile_tokens(
             style.weight = weight;
         }
         let mut start = range.start;
-        if let Some(asset) = token.glyph
+        if let Some(glyph) = token.glyph.clone()
             && let Some(sigil) = slice(text, range.clone()).chars().next()
         {
             let sigil_end = start + sigil.len_utf8();
-            let cell = MENTION_GLYPH_CELL_PX.max(sigil_advance(sigil));
+            let cell = match &glyph {
+                TokenGlyph::Icon(_) => MENTION_GLYPH_CELL_PX.max(sigil_advance(sigil)),
+                TokenGlyph::Image(_) => image_cell_px(style.size_px),
+            };
             let span = StyledSpan::new(slice(text, start..sigil_end), style.clone())
                 .hsl_color([0.0, 0.0, 0.0, 0.0])
                 .inline_cell(cell)?;
             spans.push(span);
             glyphs.push(GlyphToken {
                 range: start..sigil_end,
-                asset,
+                glyph,
                 color: token.color.unwrap_or(foreground).at(Opacity::MentionGlyph),
             });
             start = sigil_end;

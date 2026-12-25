@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const COMMAND_KEYS: [&str; 4] = ["CommandLine", "commandLine", "command_line", "command"];
 const SUMMARY_KEYS: [&str; 1] = ["toolSummary"];
+const MCP_PREFIX: &str = "mcp_";
 const CWD_KEYS: [&str; 5] = [
     "Cwd",
     "cwd",
@@ -58,7 +59,7 @@ pub(super) struct Decoder {
     plans: u64,
     compactions: u64,
     text: Option<Text>,
-    reply: super::reply::Reply,
+    reply: artisan_api::antigravity::Reply,
     thinking: bool,
     plan: Option<String>,
     compacting: Option<Compacting>,
@@ -72,6 +73,7 @@ pub(super) struct Decoder {
     subagents: Vec<Subagent>,
     claimed: HashSet<String>,
     next_survey: Option<Instant>,
+    servers: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -279,6 +281,13 @@ pub(super) enum Answered {
 }
 
 impl Decoder {
+    pub(super) fn serving(servers: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            servers: servers.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn update(&mut self, update: Change, now: Instant) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         self.see(Seen::Progress, now, &mut out);
@@ -1060,11 +1069,11 @@ impl Decoder {
                 || call.raw_input.is_some()
                 || call.locations.is_some()
                 || call.content.is_some())
-                && let Some(kind) = tool_kind(call, tool)
+                && let Some(kind) = tool_kind(call, tool, &self.servers)
             {
                 *tool = kind;
             }
-            if let Some(label) = label(call) {
+            if let Some(label) = label(call, tool) {
                 *title = Some(label.to_owned());
             }
             if let Some(text) = output_text(call) {
@@ -1310,17 +1319,32 @@ fn field<'a>(raw: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn label(call: &Call) -> Option<&str> {
+fn label<'a>(call: &'a Call, tool: &ToolKind) -> Option<&'a str> {
     let input = call.raw_input.as_ref();
     let title = call
         .title
         .as_deref()
         .filter(|title| !title.trim().is_empty());
-    match call.kind {
-        Some(WireKind::Execute) => field(input, &SUMMARY_KEYS)
+    match (call.kind, tool) {
+        (_, ToolKind::Mcp { server, .. }) if server == crate::ARTISAN_MCP => None,
+        (_, ToolKind::Mcp { .. }) => field(input, &SUMMARY_KEYS),
+        (Some(WireKind::Execute), _) => field(input, &SUMMARY_KEYS)
             .or_else(|| title.filter(|title| Some(*title) != field(input, &COMMAND_KEYS))),
         _ => title,
     }
+}
+
+fn mcp_call<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a str)> {
+    let rest = name.strip_prefix(MCP_PREFIX)?;
+    servers
+        .iter()
+        .filter_map(|server| {
+            let tool = rest.strip_prefix(server.as_str())?.strip_prefix('_')?;
+            Some((server.as_str(), tool))
+        })
+        .max_by_key(|(server, _)| server.len())
+        .or_else(|| rest.split_once('_'))
+        .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
 }
 
 fn first_path(call: &Call) -> Option<String> {
@@ -1352,7 +1376,7 @@ fn approval_request(call: &Call) -> ApprovalRequest {
     }
 }
 
-fn tool_kind(call: &Call, current: &ToolKind) -> Option<ToolKind> {
+fn tool_kind(call: &Call, current: &ToolKind, servers: &[String]) -> Option<ToolKind> {
     let input = call.raw_input.as_ref();
     let name = || {
         call.name
@@ -1361,11 +1385,25 @@ fn tool_kind(call: &Call, current: &ToolKind) -> Option<ToolKind> {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "tool".to_owned())
     };
-    let other = || ToolKind::Other {
-        name: name(),
-        input: input
+    let shown_input = || {
+        input
             .filter(|input| input.as_object().is_none_or(|fields| !fields.is_empty()))
-            .map(|input| input.to_string().into()),
+            .map(|input| input.to_string().into())
+    };
+    let other = || match call
+        .name
+        .as_deref()
+        .and_then(|name| mcp_call(name, servers))
+    {
+        Some((server, tool)) => ToolKind::Mcp {
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+            input: shown_input(),
+        },
+        None => ToolKind::Other {
+            name: name(),
+            input: shown_input(),
+        },
     };
     let kind = match call.kind {
         Some(WireKind::Execute) => match field(input, &COMMAND_KEYS) {
@@ -1404,8 +1442,13 @@ fn tool_kind(call: &Call, current: &ToolKind) -> Option<ToolKind> {
                 query: field(input, &PATTERN_KEYS).map_or_else(name, str::to_owned),
             },
         },
+        Some(WireKind::Think | WireKind::SwitchMode | WireKind::Other) | None
+            if matches!(current, ToolKind::Mcp { .. }) && call.name.is_none() =>
+        {
+            return None;
+        }
         Some(WireKind::Think | WireKind::SwitchMode | WireKind::Other) => other(),
-        None if matches!(current, ToolKind::Other { .. }) => other(),
+        None if matches!(current, ToolKind::Other { .. } | ToolKind::Mcp { .. }) => other(),
         None => return None,
     };
     Some(kind)

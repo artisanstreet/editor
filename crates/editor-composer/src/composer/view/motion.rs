@@ -8,7 +8,7 @@ use editor_ui::theme::ArtisanTheme;
 pub enum ModelUpdate {
     Unchanged,
     Repaint,
-    EngineChanged,
+    Rebuild,
 }
 
 impl ComposerOwner {
@@ -26,7 +26,17 @@ impl ComposerOwner {
         if controller.picker.menu != Some(super::super::picker::Menu::Model) {
             return ModelUpdate::Unchanged;
         }
-        let mut changed = self.picker_motion.borrow_mut().advance(app, now);
+        let opened = self
+            .model_popup
+            .as_ref()
+            .is_none_or(|popup| !popup.is_animating(app));
+        if opened
+            && controller.picker.axis.is_none()
+            && (self.model_hover.borrow_mut().advance(now) || self.options_deferred.take())
+        {
+            return ModelUpdate::Rebuild;
+        }
+        let mut changed = false;
         let layout = self.model_layout.borrow();
         if let Some((layout, height)) = layout.as_ref()
             && let Some(node) = editor_ui::scroll_edge::keyed(app, editor_ui::scroll::MODEL_MENU)
@@ -40,7 +50,7 @@ impl ComposerOwner {
                 now,
                 self.reduced_motion,
             ) {
-                ListUpdate::EngineChanged => return ModelUpdate::EngineChanged,
+                ListUpdate::EngineChanged => return ModelUpdate::Rebuild,
                 ListUpdate::ScrollTo(y) => {
                     changed |= app
                         .tree_mut()
@@ -64,8 +74,18 @@ impl ComposerOwner {
                 .needs_frame(web_time::Instant::now())
             || self.note_ticker.borrow().is_animating()
             || (self.controller.borrow().picker.menu == Some(super::super::picker::Menu::Model)
-                && (self.picker_motion.borrow().animating()
+                && ((self.model_hover.borrow().waiting()
+                    && self.controller.borrow().picker.axis.is_none())
+                    || self.options_deferred.get()
                     || self.model_scroll.borrow().jumping()))
+            || self
+                .choices_popup
+                .as_ref()
+                .is_some_and(|choices| choices.popup.is_animating(app))
+            || self
+                .options_popup
+                .as_ref()
+                .is_some_and(|options| options.popup.is_animating(app))
             || self
                 .model_popup
                 .as_ref()

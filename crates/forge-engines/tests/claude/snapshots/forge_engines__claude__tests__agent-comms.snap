@@ -33,8 +33,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "This session is shooter-d0 [948227].\n\nSubagents (1):\n  a15c59c4974306334  ·  general-purpose  ·  running",
+                        text: Full(
+                            Inline(
+                                "This session is shooter-d0 [948227].\n\nSubagents (1):\n  a15c59c4974306334  ·  general-purpose  ·  running",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -76,8 +78,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "{\"message\":\"Successfully stopped task: a15c59c4974306334\"}",
+                        text: Full(
+                            Inline(
+                                "{\"message\":\"Successfully stopped task: a15c59c4974306334\"}",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -92,8 +96,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "tail -f build.log",
+                    command: Full(
+                        Inline(
+                            "tail -f build.log",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -148,8 +154,10 @@ expression: "(events, outcome)"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "{\"success\":true,\"message\":\"Report delivered to your caller.\"}",
+                        text: Full(
+                            Inline(
+                                "{\"success\":true,\"message\":\"Report delivered to your caller.\"}",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

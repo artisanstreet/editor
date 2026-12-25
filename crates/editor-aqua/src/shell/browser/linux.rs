@@ -1,4 +1,4 @@
-use super::{Browser, desktop_entry, pick};
+use super::{Browser, desktop_entry};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -131,9 +131,9 @@ fn default_handler(folders: &Folders, installed: &[Browser]) -> Option<String> {
         })
 }
 
-pub(crate) fn resolve(preferred: Option<&str>) -> Option<Browser> {
+pub(crate) fn candidates() -> (Vec<Browser>, Option<String>) {
     let folders = Folders::of_this_user();
     let installed = installed(&folders);
     let default = default_handler(&folders, &installed);
-    pick(installed, preferred, default.as_deref())
+    (installed, default)
 }

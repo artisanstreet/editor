@@ -20,7 +20,7 @@ pub(crate) enum ThreadRef {
     OnMachine { machine: String, thread: ThreadId },
 }
 
-fn thread_ref(value: &str) -> ThreadRef {
+pub(crate) fn thread_ref(value: &str) -> ThreadRef {
     let trimmed = value.trim();
     match trimmed
         .strip_prefix(THREAD_LINK)
@@ -79,6 +79,39 @@ pub(crate) async fn call(
         }
         "message_agent" | "read_agent" | "cancel_agent" => {
             agent_there(hub, machines, caller, name, arguments).await
+        }
+        "message_thread" => {
+            let Some(ThreadRef::OnMachine { machine, thread }) = arguments
+                .get("thread")
+                .and_then(Value::as_str)
+                .map(thread_ref)
+            else {
+                return Ok(None);
+            };
+            match resolve(hub, machines, &machine).await? {
+                Target::Here => {
+                    arguments["thread"] = Value::String(thread.to_string());
+                    Ok(None)
+                }
+                Target::There(machine) => {
+                    let mut arguments = arguments.take();
+                    if let Some(object) = arguments.as_object_mut() {
+                        object.remove("thread");
+                    }
+                    let message: MessageThere = args(arguments.clone())?;
+                    message.text_only(&machine)?;
+                    hub.ask_user(
+                        caller,
+                        name,
+                        format!("Send a message to a thread on {}", machine.label),
+                    )
+                    .await
+                    .map_err(crate::tools::forge("ask the user's approval"))?;
+                    message_there(hub, machines, caller, &machine, &thread, arguments)
+                        .await
+                        .map(Some)
+                }
+            }
         }
         "read_thread" => {
             let Some(ThreadRef::OnMachine { machine, thread }) = arguments
@@ -536,6 +569,23 @@ fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
 #[derive(Deserialize)]
 struct MessageThere {
     text: String,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    interrupt: bool,
+}
+
+impl MessageThere {
+    fn text_only(&self, machine: &ReachableMachine) -> Result<()> {
+        if self.images.is_empty() && !self.interrupt {
+            return Ok(());
+        }
+        Err(Refused(format!(
+            "A thread on {} takes text only: leave out images and interrupt.",
+            machine.label
+        ))
+        .into())
+    }
 }
 
 async fn message_there(
@@ -547,6 +597,7 @@ async fn message_there(
     arguments: Value,
 ) -> Result<String> {
     let message: MessageThere = args(arguments)?;
+    message.text_only(machine)?;
     let _delivered: Item = machines
         .call(
             machine,

@@ -780,7 +780,9 @@ pub(crate) fn gear_entries(gear: &Gear) -> Vec<Entry<ViewAction>> {
             )),
             Entry::Item(MenuItem::new(ViewAction::OpenApiKey, "API Key", Icon::Key)),
         ],
-        Gear::Computer(_) | Gear::Mcp(_) | Gear::Skill(_) | Gear::Browser(_) => Vec::new(),
+        Gear::Computer(_) | Gear::Mcp(_) | Gear::Skill(_) | Gear::Memory(_) | Gear::Browser(_) => {
+            Vec::new()
+        }
     }
 }
 

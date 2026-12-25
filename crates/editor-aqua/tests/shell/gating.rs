@@ -8,7 +8,7 @@ use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
     application::{SectionViews, ShellApplication},
     host::{Shell, ShellResources},
-    refresh::{Cause, Invalidation},
+    refresh::{Cause, Invalidation, Outcome, Section},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -44,12 +44,9 @@ fn update_reasons_are_collected_without_profiling_and_drained_once() {
 #[derive(Default)]
 struct RefreshFixture {
     builds: usize,
-    sidebar: Cell<usize>,
-    sidebar_frame: Cell<usize>,
-    transcript: usize,
-    causes: Option<Vec<Cause>>,
-    noted: Invalidation,
-    allow_transcript: bool,
+    refreshed: Vec<Section>,
+    causes: Vec<Cause>,
+    transcript: Option<Outcome>,
 }
 
 impl SectionViews for RefreshFixture {
@@ -61,12 +58,18 @@ impl SectionViews for RefreshFixture {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
 
-    fn wake(&mut self, _: &mut Shell, _: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
-        false
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        _: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
+        Invalidation::default()
     }
 
     fn build(
@@ -83,24 +86,17 @@ impl SectionViews for RefreshFixture {
             .with_key("composer-model"))
     }
 
-    fn refresh_sidebar(&self, _: &Shell, _: &mut UiApp, _: &ObservedWindowState) -> bool {
-        self.sidebar.set(self.sidebar.get() + 1);
-        true
-    }
-
-    fn refresh_sidebar_frame(&self, _: &Shell, _: &mut UiApp, _: &ObservedWindowState) -> bool {
-        self.sidebar_frame.set(self.sidebar_frame.get() + 1);
-        true
-    }
-
-    fn refresh_transcript(
+    fn refresh(
         &mut self,
         _: &mut Shell,
         _: &mut UiApp,
         _: &ObservedWindowState,
-    ) -> bool {
-        self.transcript += 1;
-        self.allow_transcript
+        section: Section,
+    ) -> Outcome {
+        self.refreshed.push(section);
+        self.transcript
+            .filter(|_| section == Section::Transcript)
+            .unwrap_or(Outcome::Refreshed)
     }
 
     fn frame_completed(
@@ -110,20 +106,12 @@ impl SectionViews for RefreshFixture {
         _: &mut AppCtx<'_>,
         _: AquaWindowId,
         _: u64,
-    ) -> bool {
-        match self.causes.take() {
-            Some(causes) => {
-                for cause in causes {
-                    self.noted.note(cause, true);
-                }
-                true
-            }
-            None => false,
+    ) -> Invalidation {
+        let mut invalidation = Invalidation::default();
+        for cause in self.causes.drain(..) {
+            invalidation.note(cause, true);
         }
-    }
-
-    fn take_invalidation(&mut self) -> Invalidation {
-        std::mem::take(&mut self.noted)
+        invalidation
     }
 }
 
@@ -156,7 +144,7 @@ fn opening_the_model_picker_keeps_the_workspace_mounted_across_frames() {
     app.ui.ui_mut().build_frame().unwrap();
     let composer = app.shell.entry.workspace().unwrap().composer().unwrap();
     composer.controller.borrow_mut().picker.menu = Some(Menu::Model);
-    app.views.causes = Some(vec![Cause::ComposerState]);
+    app.views.causes = vec![Cause::ComposerState];
     runtime.dispatch_frame_completed(&mut app, id, 1);
     app.ui.ui_mut().build_frame().unwrap();
     let picker = |app: &ShellApplication<RefreshFixture>| {
@@ -188,20 +176,13 @@ fn opening_the_model_picker_keeps_the_workspace_mounted_across_frames() {
 }
 
 #[test]
-fn independent_section_updates_avoid_root_rebuilds_and_failed_refreshes_fall_back() {
+fn section_updates_avoid_window_rebuilds_and_structural_ones_name_what_to_rebuild() {
     let directory = tempfile::tempdir().unwrap();
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
     let resources = ShellResources::new(1.0).unwrap();
-    let mut app = ShellApplication::new(
-        files.clone(),
-        resources,
-        RefreshFixture {
-            allow_transcript: true,
-            ..RefreshFixture::default()
-        },
-    );
+    let mut app = ShellApplication::new(files.clone(), resources, RefreshFixture::default());
     let mut core = test_support::editor::core::test_core(&files.dir);
     core.set_image_assets(app.shell.images().clone());
     app.shell.core = core;
@@ -224,41 +205,51 @@ fn independent_section_updates_avoid_root_rebuilds_and_failed_refreshes_fall_bac
         aqua.dispatch_wake(&mut app, id);
         std::thread::yield_now();
     }
-    app.views.take_invalidation();
+    app.views.refreshed.clear();
     let base = app.views.builds;
-    app.views.causes = Some(vec![
-        Cause::SidebarTick,
-        Cause::AfterLayout,
-        Cause::LayoutMotion,
-    ]);
-    aqua.dispatch_frame_completed(&mut app, id, 1);
-    assert_eq!(app.views.builds, base);
-    assert_eq!(app.views.sidebar.get(), 1);
-    assert_eq!(app.views.transcript, 1);
-    app.views.causes = Some(vec![Cause::SidebarResize]);
-    aqua.dispatch_frame_completed(&mut app, id, 2);
-    assert_eq!(app.views.builds, base);
-    assert_eq!(app.views.sidebar_frame.get(), 1);
-    app.views.causes = Some(vec![Cause::SidebarResize, Cause::WorkClock]);
-    aqua.dispatch_frame_completed(&mut app, id, 3);
-    assert_eq!(app.views.builds, base);
-    assert_eq!(app.views.sidebar_frame.get(), 2);
-    assert_eq!(app.views.transcript, 2);
-    app.views.causes = Some(vec![Cause::Viewport, Cause::Rows]);
-    aqua.dispatch_frame_completed(&mut app, id, 4);
-    assert_eq!(
-        app.views.builds, base,
-        "rows revealed by scrolling refresh only the transcript"
-    );
-    assert_eq!(app.views.transcript, 3);
-    app.views.causes = Some(vec![Cause::Titlebar]);
-    aqua.dispatch_frame_completed(&mut app, id, 5);
-    assert_eq!(app.views.builds, base + 1);
-    app.views.allow_transcript = false;
-    app.views.causes = Some(vec![Cause::AfterLayout]);
-    aqua.dispatch_frame_completed(&mut app, id, 6);
-    assert_eq!(app.views.transcript, 4);
-    assert_eq!(app.views.builds, base + 2);
+    let mut frame = 0;
+    let mut complete = |app: &mut ShellApplication<RefreshFixture>, causes: Vec<Cause>| {
+        frame += 1;
+        app.views.causes = causes;
+        aqua.dispatch_frame_completed(app, id, frame);
+        std::mem::take(&mut app.views.refreshed)
+    };
+    for (causes, sections) in [
+        (
+            vec![Cause::SidebarTick, Cause::AfterLayout, Cause::LayoutMotion],
+            vec![Section::Transcript, Section::Sidebar],
+        ),
+        (vec![Cause::SidebarResize], vec![Section::SidebarFrame]),
+        (
+            vec![Cause::SidebarResize, Cause::WorkClock],
+            vec![Section::SidebarFrame, Section::Transcript],
+        ),
+        (
+            vec![Cause::Viewport, Cause::Rows],
+            vec![Section::Transcript],
+        ),
+        (vec![Cause::Titlebar], vec![Section::Header]),
+    ] {
+        assert_eq!(complete(&mut app, causes.clone()), sections, "{causes:?}");
+        assert_eq!(app.views.builds, base, "{causes:?} rebuilt the window");
+    }
+    for (answer, sections, builds) in [
+        (Outcome::NotMounted, vec![Section::Transcript], base),
+        (
+            Outcome::Structural(Section::Page),
+            vec![Section::Transcript, Section::Page],
+            base,
+        ),
+        (
+            Outcome::Structural(Section::Workspace),
+            vec![Section::Transcript],
+            base + 1,
+        ),
+    ] {
+        app.views.transcript = Some(answer);
+        assert_eq!(complete(&mut app, vec![Cause::AfterLayout]), sections);
+        assert_eq!(app.views.builds, builds, "{answer:?}");
+    }
 }
 
 impl SectionViews for Fixture {
@@ -288,16 +279,24 @@ impl SectionViews for Fixture {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
-        self.change.replace(false)
+    ) -> Invalidation {
+        let mut invalidation = Invalidation::default();
+        invalidation.note(Cause::WindowGeometry, self.change.replace(false));
+        invalidation
     }
 
-    fn wake(&mut self, _: &mut Shell, ui: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        ui: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
         self.focused.set(
             ui.find_debug_selector("marketplace-search")
                 .is_some_and(|node| ui.tree().focused() == Some(node)),
         );
-        false
+        Invalidation::default()
     }
 }
 
@@ -344,6 +343,7 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
     }
     builds.set(1);
     let pointer = InputEvent::PointerMove(PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(700.0, 500.0),
@@ -369,14 +369,14 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
     assert_eq!(builds.get(), 2);
     app.shell
         .core
-        .set_setting("browser", serde_json::json!("Helium"))
-        .expect("the browser setting saves");
+        .set_setting("font_set", serde_json::json!("system"))
+        .expect("the font setting saves");
     aqua.dispatch_wake(&mut app, id);
     assert_eq!(builds.get(), 3);
     app.shell
         .core
-        .set_setting("browser", serde_json::json!("Helium"))
-        .expect("the browser setting saves");
+        .set_setting("font_set", serde_json::json!("system"))
+        .expect("the font setting saves");
     aqua.dispatch_wake(&mut app, id);
     assert_eq!(builds.get(), 3);
     size.width = 900.0;
@@ -419,7 +419,7 @@ impl SectionViews for ShortcutFixture {
         window: AquaWindowId,
         input: &InputEvent,
         consumed: bool,
-    ) -> bool {
+    ) -> Invalidation {
         self.root.input(shell, ui, ctx, window, input, consumed)
     }
 
@@ -429,7 +429,7 @@ impl SectionViews for ShortcutFixture {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool {
+    ) -> Invalidation {
         if self.clear_focus.replace(false) {
             ui.tree_mut().set_focused(None);
         }
@@ -529,15 +529,21 @@ impl SectionViews for HoverFixture {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
+    ) -> Invalidation {
         ui.host_mut().motion_mut().set_reduced_motion(
             aqua_ui::motion::ReducedMotion::Reduce,
             ctx.now().as_secs_f64(),
         );
-        false
+        Invalidation::default()
     }
 
-    fn wake(&mut self, _: &mut Shell, ui: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        ui: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
         ui.build_frame().unwrap();
         let row = ui
             .tree()
@@ -545,11 +551,13 @@ impl SectionViews for HoverFixture {
                 "hover-first",
             )))
             .unwrap();
-        let target = ui.tree().rect(row).unwrap();
+        let target = ui.tree().rect(row).unwrap().inflate(-1.0);
         self.visible = ui.scene().ordered().any(|(_, item)| {
             matches!(item, aqua_core::DisplayItem::Vector { bounds, .. } if *bounds == target)
         });
-        std::mem::take(&mut self.refresh)
+        let mut invalidation = Invalidation::default();
+        invalidation.note(Cause::WindowGeometry, std::mem::take(&mut self.refresh));
+        invalidation
     }
 }
 
@@ -589,6 +597,7 @@ fn hover_input_updates_without_any_render_completion() {
     aqua.dispatch_wake(&mut app, id);
     let pointer = |y| {
         InputEvent::PointerMove(PointerEvent {
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
             contact: 0,
             kind: PointerKind::Mouse,
             position: Point::new(20.0, y),
@@ -625,5 +634,62 @@ fn hover_input_updates_without_any_render_completion() {
     assert!(
         app.views.visible,
         "reentering must paint without a completion callback"
+    );
+}
+
+#[test]
+fn the_reduce_motion_setting_outlasts_a_system_preference_change() {
+    use aqua::prelude::{OsPreferences, PrefState};
+    use aqua_ui::motion::ReducedMotion;
+
+    let directory = tempfile::tempdir().unwrap();
+    let files = EditorFiles {
+        dir: directory.path().to_owned(),
+    };
+    let resources = ShellResources::new(1.0).unwrap();
+    let mut app = ShellApplication::new(files.clone(), resources, Fixture::default());
+    app.shell.core = test_support::editor::core::test_core(&files.dir);
+    let mut aqua = Aqua::new(AquaConfig {
+        headless: true,
+        ..AquaConfig::default()
+    })
+    .unwrap();
+    let id = AquaWindowId::new(1).unwrap();
+    let size = WindowOptions::default().inner_size;
+    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    aqua.dispatch_start(&mut app, id);
+    let mut motion_with = |setting: serde_json::Value, system: PrefState| {
+        app.shell
+            .core
+            .set_setting("reduced_motion", setting)
+            .expect("the motion setting saves");
+        aqua.dispatch_wake(&mut app, id);
+        let preferences = OsPreferences {
+            reduce_motion: system,
+            ..OsPreferences::fallback()
+        };
+        aqua.dispatch_window_event(
+            &mut app,
+            id,
+            &WindowEvent::PreferencesChanged(id, preferences),
+        );
+        app.ui.ui().host().motion().reduced_motion()
+    };
+
+    assert_eq!(
+        motion_with(true.into(), PrefState::Off),
+        ReducedMotion::Reduce
+    );
+    assert_eq!(
+        motion_with(false.into(), PrefState::On),
+        ReducedMotion::Full
+    );
+    assert_eq!(
+        motion_with(serde_json::Value::Null, PrefState::On),
+        ReducedMotion::Reduce
+    );
+    assert_eq!(
+        motion_with(serde_json::Value::Null, PrefState::Off),
+        ReducedMotion::Full
     );
 }

@@ -243,6 +243,9 @@ impl TranscriptObservations {
             if let Some(last) = &mut state.previous {
                 last.scroll_y = origin;
             }
+            if position.folded_away(conversation) {
+                state.reader.get_or_insert(ReaderMove::Later);
+            }
         } else if reflow && let Err(error) = app.layout() {
             tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
         }
@@ -266,6 +269,10 @@ impl TranscriptObservations {
 
     pub fn note_wheel_glide(&self) {
         self.0.borrow_mut().reader.get_or_insert(ReaderMove::Glide);
+    }
+
+    pub fn note_turned(&self) {
+        self.0.borrow_mut().reader.get_or_insert(ReaderMove::Later);
     }
 
     pub fn invalidate_layout(&self) {
@@ -506,7 +513,7 @@ impl TranscriptObservations {
         }
         state.reading = reading::Position::capture(conversation, app, viewport, clip, &state);
         let ready = conversation.view.as_ref().is_some_and(|view| {
-            view.viewport.loaded()
+            view.viewport.can_present()
                 && (!view.viewport.state().is_following()
                     || (viewport.distance_from_end <= 1.0
                         && viewport.visible.end == conversation.rows.len()))

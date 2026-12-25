@@ -14,8 +14,18 @@ pub(crate) fn count(amount: u64, one: &str, many: &str) -> String {
     format!("{amount} {noun}")
 }
 
+static JSON_OUTPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn configure(json: bool) {
+    JSON_OUTPUT
+        .set(json)
+        .expect("invariant: ae configures terminal output once");
+}
+
 pub(crate) fn interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    !JSON_OUTPUT.get().copied().unwrap_or(false)
+        && std::io::stdin().is_terminal()
+        && std::io::stderr().is_terminal()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -26,8 +36,6 @@ pub(crate) enum AskError {
     Read(#[source] std::io::Error),
     #[error("no terminal to ask {question}; pass {flag}")]
     NoTerminal { question: String, flag: String },
-    #[error("no terminal to ask {question}; run this in one")]
-    TerminalOnly { question: String },
 }
 
 pub(crate) fn prompt_error(error: std::io::Error) -> AskError {

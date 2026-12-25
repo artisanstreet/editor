@@ -1,8 +1,8 @@
-use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
-use artisan_api::{ProjectId, Timestamp};
-use rusqlite::{Row, params};
+use crate::{Store, read, writer::WriteFailure};
+use artisan_api::{ProjectId, ThreadId, Timestamp};
+use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_MEMORIES_PER_SCOPE: usize = 200;
@@ -143,6 +143,32 @@ impl NewMemory {
         body: &str,
     ) -> Result<Self, InvalidMemory> {
         let name = MemoryName::parse(name)?;
+        let MemoryRevision { description, body } = MemoryRevision::new(description, body)?;
+        Ok(Self(
+            MemoryEntry {
+                scope,
+                name,
+                kind,
+                description,
+            },
+            body,
+        ))
+    }
+
+    #[must_use]
+    pub const fn entry(&self) -> &MemoryEntry {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryRevision {
+    description: String,
+    body: String,
+}
+
+impl MemoryRevision {
+    pub fn new(description: &str, body: &str) -> Result<Self, InvalidMemory> {
         let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
         let chars = description.chars().count();
         if chars == 0 {
@@ -158,21 +184,17 @@ impl NewMemory {
         if body.len() > MAX_BODY_BYTES {
             return Err(InvalidMemory::Body { bytes: body.len() });
         }
-        Ok(Self(
-            MemoryEntry {
-                scope,
-                name,
-                kind,
-                description,
-            },
-            body.to_owned(),
-        ))
+        Ok(Self {
+            description,
+            body: body.to_owned(),
+        })
     }
+}
 
-    #[must_use]
-    pub const fn entry(&self) -> &MemoryEntry {
-        &self.0
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemorySummary {
+    pub entry: MemoryEntry,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,15 +213,20 @@ enum Existing {
 pub enum RememberFailure {
     #[error("this scope already holds {limit} memories; forget one first")]
     Full { limit: usize },
+    #[error("invalidate the previous summary")]
+    Invalidate(#[from] WriteFailure),
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
 
 operation_error!(RememberError(RememberFailure), "remember {name}", name: MemoryName);
-operation_error!(ForgetError(StorageError), "forget {name}", name: MemoryName);
+operation_error!(ForgetError(WriteFailure), "forget {name}", name: MemoryName);
 operation_error!(MemoryIndexError(StorageError), "list the memories");
 operation_error!(AllMemoriesError(StorageError), "read every memory");
 operation_error!(ReadMemoryError(StorageError), "read memory {name}", name: MemoryName);
+operation_error!(MemorySummariesError(StorageError), "list every memory");
+operation_error!(OneMemoryError(StorageError), "read memory {name}", name: MemoryName);
+operation_error!(ReviseMemoryError(WriteFailure), "change memory {name}", name: MemoryName);
 
 fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     let name: String = row.get(1)?;
@@ -213,20 +240,32 @@ fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
 
 impl Store {
     pub async fn remember(&self, memory: NewMemory) -> Result<Remembered, RememberError> {
+        self.remember_from(memory, MemoryOrigin::Existing).await
+    }
+
+    pub async fn remember_from(
+        &self,
+        memory: NewMemory,
+        origin: MemoryOrigin,
+    ) -> Result<Remembered, RememberError> {
         Ok(self
-            .save_memory(memory, Existing::Replace)
+            .save_memory(memory, Existing::Replace, origin)
             .await?
             .expect("invariant: saving with Existing::Replace never keeps the old memory"))
     }
 
     pub async fn remember_unless_known(&self, memory: NewMemory) -> Result<bool, RememberError> {
-        Ok(self.save_memory(memory, Existing::Keep).await?.is_some())
+        Ok(self
+            .save_memory(memory, Existing::Keep, MemoryOrigin::Existing)
+            .await?
+            .is_some())
     }
 
     async fn save_memory(
         &self,
         memory: NewMemory,
         existing: Existing,
+        origin: MemoryOrigin,
     ) -> Result<Option<Remembered>, RememberError> {
         let name = memory.0.name.clone();
         self.write(move |tx| {
@@ -272,6 +311,25 @@ impl Store {
                     now,
                 ])
                 .at("memories/save.sql")?;
+            tx.prepare_cached(include_str!("sql/memories/revise.sql"))
+                .at("memories/revise.sql")?
+                .execute(params![
+                    project,
+                    entry.name.as_str(),
+                    entry.kind.as_str(),
+                    entry.description,
+                    body,
+                    now,
+                    read::to_body(&origin)?
+                ])
+                .at("memories/revise.sql")?;
+            if replaced {
+                tx.prepare_cached(include_str!("sql/memories/trim.sql"))
+                    .at("memories/trim.sql")?
+                    .execute(params![project, entry.name.as_str()])
+                    .at("memories/trim.sql")?;
+                tx.invalidate_context(project.as_deref())?;
+            }
             Ok(Some(if replaced {
                 Remembered::Replaced
             } else {
@@ -293,11 +351,20 @@ impl Store {
         let project = scope.project().map(str::to_owned);
         let forgotten = name.clone();
         self.write(move |tx| {
-            tx.prepare_cached(include_str!("sql/memories/forget.sql"))
+            let removed = tx
+                .prepare_cached(include_str!("sql/memories/forget.sql"))
                 .at("memories/forget.sql")?
                 .execute(params![project, forgotten.as_str()])
-                .at("memories/forget.sql")
-                .map(|removed| removed > 0)
+                .at("memories/forget.sql")?
+                > 0;
+            if removed {
+                tx.prepare_cached(include_str!("sql/memories/erase.sql"))
+                    .at("memories/erase.sql")?
+                    .execute(params![project, forgotten.as_str()])
+                    .at("memories/erase.sql")?;
+                tx.invalidate_context(project.as_deref())?;
+            }
+            Ok(removed)
         })
         .await
         .map_err(|cause| ForgetError {
@@ -379,6 +446,245 @@ impl Store {
         .await
         .map_err(|cause| ReadMemoryError {
             name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn memory_summaries(&self) -> Result<Vec<MemorySummary>, MemorySummariesError> {
+        self.read(move |conn| {
+            conn.prepare_cached(include_str!("sql/memories/summaries.sql"))
+                .at("memories/summaries.sql")?
+                .query_map([], |row| {
+                    Ok(MemorySummary {
+                        entry: entry_from(row)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .at("memories/summaries.sql")?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .at("memories/summaries.sql")
+        })
+        .await
+        .map_err(|cause| MemorySummariesError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn memory(
+        &self,
+        scope: &MemoryScope,
+        name: &MemoryName,
+    ) -> Result<Option<Memory>, OneMemoryError> {
+        let (owned_scope, wanted) = (scope.clone(), name.clone());
+        self.read(move |conn| {
+            conn.prepare_cached(include_str!("sql/memories/one.sql"))
+                .at("memories/one.sql")?
+                .query_row(params![owned_scope.project(), wanted.as_str()], |row| {
+                    Ok(Memory {
+                        entry: MemoryEntry {
+                            scope: owned_scope.clone(),
+                            name: wanted.clone(),
+                            kind: MemoryKind::from_column(&row.get::<_, String>(0)?),
+                            description: row.get(1)?,
+                        },
+                        body: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                })
+                .optional()
+                .at("memories/one.sql")
+        })
+        .await
+        .map_err(|cause| OneMemoryError {
+            name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn revise_memory(
+        &self,
+        scope: &MemoryScope,
+        name: &MemoryName,
+        revision: MemoryRevision,
+    ) -> Result<Option<Memory>, ReviseMemoryError> {
+        let (owned_scope, wanted) = (scope.clone(), name.clone());
+        self.write(move |tx| {
+            let now = tx.created_at();
+            let updated = tx
+                .prepare_cached(include_str!("sql/memories/update.sql"))
+                .at("memories/update.sql")?
+                .query_row(
+                    params![
+                        owned_scope.project(),
+                        wanted.as_str(),
+                        revision.description,
+                        revision.body,
+                        now,
+                    ],
+                    |row| {
+                        Ok(Memory {
+                            entry: MemoryEntry {
+                                scope: owned_scope.clone(),
+                                name: wanted.clone(),
+                                kind: MemoryKind::from_column(&row.get::<_, String>(0)?),
+                                description: revision.description.clone(),
+                            },
+                            body: revision.body.clone(),
+                            updated_at: now,
+                        })
+                    },
+                )
+                .optional()
+                .at("memories/update.sql")?;
+            if let Some(memory) = &updated {
+                let project = owned_scope.project();
+                tx.prepare_cached(include_str!("sql/memories/revise.sql"))
+                    .at("memories/revise.sql")?
+                    .execute(params![
+                        project,
+                        wanted.as_str(),
+                        memory.entry.kind.as_str(),
+                        memory.entry.description,
+                        memory.body,
+                        now,
+                        read::to_body(&MemoryOrigin::Existing)?
+                    ])
+                    .at("memories/revise.sql")?;
+                tx.prepare_cached(include_str!("sql/memories/trim.sql"))
+                    .at("memories/trim.sql")?
+                    .execute(params![project, wanted.as_str()])
+                    .at("memories/trim.sql")?;
+                tx.invalidate_context(project)?;
+            }
+            Ok(updated)
+        })
+        .await
+        .map_err(|cause| ReviseMemoryError {
+            name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemoryOrigin {
+    Existing,
+    Stated { thread: ThreadId },
+    Inferred { thread: ThreadId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    pub memory: Memory,
+    pub origin: MemoryOrigin,
+}
+
+operation_error!(HistoryError(StorageError), "read corrections to {name}", name: MemoryName);
+operation_error!(SearchError(StorageError), "search memories available to {project}", project: ProjectId);
+
+fn revisions(
+    conn: &rusqlite::Connection,
+    label: &'static str,
+    sql: &str,
+    arguments: impl rusqlite::Params,
+) -> Result<Vec<Revision>, StorageError> {
+    let mut statement = conn.prepare_cached(sql).at(label)?;
+    let rows = statement
+        .query_map(arguments, |row| {
+            let memory = Memory {
+                entry: entry_from(row)?,
+                body: row.get(4)?,
+                updated_at: row.get(5)?,
+            };
+            Ok((memory, row.get::<_, String>(6)?))
+        })
+        .at(label)?;
+    rows.map(|row| {
+        let (memory, source) = row.at(label)?;
+        Ok(Revision {
+            memory,
+            origin: read::from_body(&source)?,
+        })
+    })
+    .collect()
+}
+
+fn relevance(memory: &Memory, words: &[String]) -> usize {
+    let entry = &memory.entry;
+    let description = entry.description.to_lowercase();
+    let body = memory.body.to_lowercase();
+    words
+        .iter()
+        .map(|word| {
+            usize::from(entry.name.as_str().contains(word)) * 8
+                + usize::from(description.contains(word)) * 4
+                + usize::from(body.contains(word))
+        })
+        .sum()
+}
+
+impl Store {
+    pub async fn memory_history(
+        &self,
+        scope: &MemoryScope,
+        name: &MemoryName,
+    ) -> Result<Vec<Revision>, HistoryError> {
+        let project = scope.project().map(str::to_owned);
+        let requested = name.clone();
+        self.read(move |conn| {
+            revisions(
+                conn,
+                "memories/history.sql",
+                include_str!("sql/memories/history.sql"),
+                params![project, requested.as_str()],
+            )
+        })
+        .await
+        .map_err(|cause| HistoryError {
+            name: name.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn search_memories(
+        &self,
+        id: &ProjectId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Revision>, SearchError> {
+        let project = id.clone();
+        let words: Vec<_> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .take(16)
+            .map(str::to_lowercase)
+            .collect();
+        self.read(move |conn| {
+            let entries = revisions(
+                conn,
+                "memories/search.sql",
+                include_str!("sql/memories/search.sql"),
+                [project.as_str()],
+            )?;
+            let mut found = entries
+                .into_iter()
+                .filter_map(|entry| {
+                    let score = relevance(&entry.memory, &words);
+                    (score > 0).then_some((score, entry))
+                })
+                .collect::<Vec<_>>();
+            found
+                .sort_by_key(|(score, entry)| std::cmp::Reverse((*score, entry.memory.updated_at)));
+            Ok(found
+                .into_iter()
+                .take(limit.min(20))
+                .map(|(_, entry)| entry)
+                .collect())
+        })
+        .await
+        .map_err(|cause| SearchError {
+            project: id.clone(),
             cause: Box::new(cause),
         })
     }

@@ -97,7 +97,7 @@ async fn messaging_a_finished_codex_agent_whose_session_is_held_elsewhere_fails_
         .message_agent(
             &fixture.thread_id,
             spawned.agent.as_str(),
-            "again".to_owned(),
+            ThreadMessage::text("again"),
         )
         .await
         .unwrap();

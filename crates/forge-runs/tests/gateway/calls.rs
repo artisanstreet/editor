@@ -143,7 +143,7 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     .await;
     fixture
         .hub
-        .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+        .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
     hub_slot.set(fixture.hub.clone()).expect("set once");
 
     fixture
@@ -173,7 +173,6 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     let side_query = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a side query of the thread gets the gateway");
     let listing = fixture
         .hub
@@ -254,7 +253,7 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
     .await;
     fixture
         .hub
-        .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+        .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
     hub_slot.set(fixture.hub.clone()).expect("set once");
     fixture
         .hub
@@ -266,7 +265,6 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
     let title = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a side query of the same thread gets the gateway");
     title_open.notify_one();
     test_support::wait::within(
@@ -337,7 +335,7 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
     .await;
     fixture
         .hub
-        .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), false);
+        .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
     hub_slot.set(fixture.hub.clone()).expect("set once");
     fixture
         .hub
@@ -349,7 +347,6 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
     let title = fixture
         .hub
         .gateway_pass(&fixture.thread_id)
-        .await
         .expect("a title query of the same thread gets the gateway");
     title_open.notify_one();
     test_support::wait::within(
@@ -374,45 +371,5 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
     );
     drop(title);
     fixture.settled().await;
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_computer_use_setting_that_is_neither_on_nor_off_fails_the_turn_and_says_why() {
-    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ran = Arc::clone(&started);
-    let fixture = fixture(Arc::new(move |_, _| {
-        ran.store(true, Ordering::SeqCst);
-        Box::pin(async { Outcome::done() })
-    }))
-    .await;
-    fixture
-        .hub
-        .set_gateway("http://127.0.0.1:9/mcp/".to_owned(), true);
-    fixture
-        .hub
-        .store()
-        .set_setting(COMPUTER_USE_KEY.to_owned(), serde_json::json!("yes"))
-        .await
-        .unwrap();
-
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("look around"))
-        .await
-        .unwrap();
-    let runs = fixture.settled().await;
-
-    assert_eq!(runs[0].status(), RunStatus::Failed, "{runs:#?}");
-    assert!(
-        runs[0]
-            .error()
-            .is_some_and(|error| error.contains("computer_use setting is neither true nor false")),
-        "{runs:#?}"
-    );
-    assert!(
-        !started.load(Ordering::SeqCst),
-        "the engine is not launched without the tools the user turned on"
-    );
     fixture.hub.shutdown();
 }

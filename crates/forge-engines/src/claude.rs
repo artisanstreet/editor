@@ -1,3 +1,4 @@
+mod cost;
 mod decoder;
 mod door;
 mod mcp;
@@ -5,9 +6,11 @@ pub mod permissions;
 mod resident;
 mod side;
 pub(crate) mod tools;
+mod workflow;
 
 pub(crate) use decoder::{ClaudeDecoder, DecodeError};
 use door::{Awaiting, Door, Ending, Session};
+use resident::{Claim, Opening, Tenancy};
 pub use side::SideQueryError;
 
 use crate::process::{self, EngineProcess, Exit, ReadError, SendError, StderrWritten};
@@ -196,10 +199,7 @@ fn set_title(turn: &Turn, title: &str) -> Result<(), SetTitleError> {
         .ok_or_else(|| SetTitleError::NoSession {
             thread: turn.thread_id.clone(),
         })?;
-    let path = config_dir(turn)
-        .join("projects")
-        .join(side::project_dir(turn))
-        .join(format!("{session}.jsonl"));
+    let path = transcript_path(turn, session);
     let mut record = serde_json::to_vec(&json!({
         "type": "ai-title", "aiTitle": title, "sessionId": session,
     }))
@@ -227,12 +227,6 @@ fn apply_env(turn: &mut Turn) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opening {
-    Prompt,
-    Woken,
-}
-
 async fn run(
     turn: Turn,
     io: RunIo,
@@ -242,24 +236,116 @@ async fn run(
     run_claude_code(turn, io, grace, opening).await
 }
 
-async fn adopt(turn: &Turn, io: &RunIo) -> Option<resident::Held> {
-    let mut held = resident::claim(&turn.thread_id).await?;
-    if held.launched != resident::Launched::of(turn) {
-        held.engine
-            .note("the thread's launch settings changed; the parked session ends");
-        held.engine.kill().await;
-        for event in std::mem::take(&mut held.heard)
-            .into_iter()
-            .chain(held.decoder.finish())
-        {
-            io.emit(event).await;
+enum Adoption {
+    Held(Box<resident::Held>),
+    Lost(Box<resident::Held>),
+    Absent,
+}
+
+async fn adopt(turn: &Turn, io: &RunIo, opening: Opening) -> Adoption {
+    let mut held = match resident::claim(&turn.thread_id).await {
+        Claim::Held(held) => held,
+        Claim::Lost(mut held) => {
+            emit_heard(&mut held, io).await;
+            return Adoption::Lost(held);
         }
-        return None;
+        Claim::Absent => return Adoption::Absent,
+    };
+    let changes = held.tenancy.changes(turn);
+    let kept = resident::outlasts(&changes, opening, resident::heard(&held.decoder));
+    if !changes.is_empty() {
+        tracing::info!(thread = %turn.thread_id, ?changes, kept, "the launch settings changed while Claude was parked");
     }
+    if !kept {
+        held.engine.note(&format!(
+            "the thread's launch settings changed ({changes:?}); the parked session ends"
+        ));
+        held.engine.kill().await;
+        let finished = held.decoder.finish();
+        held.heard.extend(finished);
+        emit_heard(&mut held, io).await;
+        return Adoption::Absent;
+    }
+    emit_heard(&mut held, io).await;
+    follow_settings(&mut held, turn).await;
+    Adoption::Held(held)
+}
+
+async fn emit_heard(held: &mut resident::Held, io: &RunIo) {
     for event in std::mem::take(&mut held.heard) {
         io.emit(event).await;
     }
-    Some(held)
+}
+
+async fn follow_settings(held: &mut resident::Held, turn: &Turn) {
+    for request in setting_requests(&held.tenancy.applied, &turn.config) {
+        if let Err(failure) = held.engine.send(&request).await {
+            let error: &dyn std::error::Error = &failure;
+            tracing::warn!(thread = %turn.thread_id, error, "Claude did not take the changed settings");
+            return;
+        }
+    }
+    held.tenancy.applied = turn.config.clone();
+}
+
+fn permission_request(permissions: Permissions) -> Value {
+    let mode = match permissions {
+        Permissions::Auto => "auto",
+        Permissions::Full => "bypassPermissions",
+    };
+    json!({
+        "type": "control_request",
+        "request_id": format!("artisan-mode-{mode}"),
+        "request": { "subtype": "set_permission_mode", "mode": mode },
+    })
+}
+
+fn setting_requests(applied: &EngineConfig, wanted: &EngineConfig) -> Vec<Value> {
+    let permissions =
+        (applied.permissions != wanted.permissions).then(|| permission_request(wanted.permissions));
+    let model = (applied.model != wanted.model).then(|| {
+        let mut request = json!({ "subtype": "set_model" });
+        if let Some(model) = wanted.model.as_deref().filter(|model| !model.is_empty()) {
+            request["model"] = json!(model);
+        }
+        json!({
+            "type": "control_request",
+            "request_id": "artisan-model",
+            "request": request,
+        })
+    });
+    let mut flags = serde_json::Map::new();
+    if applied.effort != wanted.effort {
+        let effort = wanted.effort.as_deref().filter(|effort| !effort.is_empty());
+        flags.insert("effortLevel".to_owned(), json!(effort));
+    }
+    if applied.speed != wanted.speed {
+        flags.insert("fastMode".to_owned(), json!(fast_mode(wanted)));
+    }
+    let flags = (!flags.is_empty()).then(|| {
+        json!({
+            "type": "control_request",
+            "request_id": "artisan-settings",
+            "request": { "subtype": "apply_flag_settings", "settings": flags },
+        })
+    });
+    [permissions, model, flags].into_iter().flatten().collect()
+}
+
+fn fast_mode(config: &EngineConfig) -> Option<bool> {
+    match config.speed.as_deref() {
+        Some(crate::catalog::CLAUDE_FAST) => Some(true),
+        Some(crate::catalog::STANDARD_SPEED) => Some(false),
+        _ => None,
+    }
+}
+
+fn recovery(turn: &Turn) -> UserInput {
+    UserInput {
+        id: turn.input.id.clone(),
+        text: resident::RECOVERY_PROMPT.to_owned(),
+        images: Vec::new(),
+    }
 }
 
 #[expect(
@@ -273,30 +359,46 @@ async fn run_claude_code(
     opening: Opening,
 ) -> Outcome {
     apply_env(&mut turn);
-    let mut adopted = adopt(&turn, &io).await;
-    if opening == Opening::Woken && adopted.is_none() {
-        return Outcome::failed(
-            "Claude's parked session ended before Artisan could pick up the turn it started",
-        );
-    }
-    let mut decoder = ClaudeDecoder::default();
     let mut session = turn.session_id.clone();
-    let fresh = session.is_none() && adopted.is_none();
     let mut next: VecDeque<(UserInput, bool)> = match opening {
         Opening::Prompt => VecDeque::from([(turn.input.clone(), false)]),
         Opening::Woken => VecDeque::new(),
     };
+    let (mut adopted, mut decoder) = match (adopt(&turn, &io, opening).await, opening) {
+        (Adoption::Held(held), _) => (Some(held), ClaudeDecoder::default()),
+        (Adoption::Lost(held), _) => {
+            tracing::warn!(thread = %turn.thread_id, "the parked Claude session ended on its own; resuming it in a new process");
+            session = held.decoder.session().map(str::to_owned).or(session);
+            if opening == Opening::Woken {
+                next.push_back((recovery(&turn), false));
+            }
+            (None, held.decoder.succeeded())
+        }
+        (Adoption::Absent, Opening::Prompt) => {
+            let decoder = match session.as_deref() {
+                Some(id) => ClaudeDecoder::resume(&transcript_path(&turn, id), id).await,
+                None => ClaudeDecoder::default(),
+            };
+            (None, decoder)
+        }
+        (Adoption::Absent, Opening::Woken) => {
+            tracing::info!(thread = %turn.thread_id, "no parked Claude session waits for this run");
+            return Outcome::Done;
+        }
+    };
+    let needs_title = session.is_none() && adopted.is_none() && turn.launch.session_title.is_none();
     let mut inbox_open = true;
     let mut outcome = None;
 
     while (!next.is_empty() || adopted.is_some()) && !io.cancel.is_cancelled() {
-        let mut engine = if let Some(held) = adopted.take() {
+        let took_over = adopted.is_some();
+        let (mut engine, mut tenancy) = if let Some(held) = adopted.take() {
             decoder = held.decoder;
-            held.engine
+            (held.engine, held.tenancy)
         } else {
             let args = launch_args(&turn.config, session.as_deref(), &turn.launch.readable);
             match process::spawn(&turn, &args).await {
-                Ok(engine) => engine,
+                Ok(engine) => (engine, Tenancy::of(&turn)),
                 Err(failure) => {
                     let error: &dyn std::error::Error = &failure;
                     tracing::error!(thread = %turn.thread_id, error, "Claude could not start");
@@ -319,7 +421,7 @@ async fn run_claude_code(
             }
             delivered += 1;
         }
-        if fresh && session.is_none() && delivered > 0 {
+        if needs_title && session.is_none() && delivered > 0 {
             request_title(&mut engine, &mut decoder, &turn.input.text).await;
         }
 
@@ -330,6 +432,7 @@ async fn run_claude_code(
             &mut io,
             &mut next,
             &mut inbox_open,
+            &mut tenancy.applied,
         )
         .await;
         let finished = match finished {
@@ -374,13 +477,14 @@ async fn run_claude_code(
                     resident::Held {
                         engine,
                         decoder,
-                        launched: resident::Launched::of(&turn),
+                        tenancy,
                         heard: Vec::new(),
                     },
                     std::sync::Arc::clone(&grace),
                     &io.residency,
                 );
-                return titled_outcome(&turn, fresh, titled, session.as_deref(), &io, parked).await;
+                return titled_outcome(&turn, needs_title, titled, session.as_deref(), &io, parked)
+                    .await;
             }
             Finished::Ended { cancelled } => cancelled,
         };
@@ -391,6 +495,11 @@ async fn run_claude_code(
         }
         if let Some(result) = decoder.take_outcome() {
             outcome = Some(result);
+        } else if took_over && opening == Opening::Woken {
+            tracing::warn!(thread = %turn.thread_id, exit = %diagnostics::chain(&exit), "Claude exited as a run took it over; resuming it in a new process");
+            decoder = decoder.succeeded();
+            next.push_front((recovery(&turn), false));
+            continue;
         } else {
             let stderr = engine.stderr();
             let failure = exited_without_result(&exit, &stderr);
@@ -411,7 +520,7 @@ async fn run_claude_code(
     let outcome = outcome.unwrap_or_else(|| Outcome::failed("Claude produced no result"));
     titled_outcome(
         &turn,
-        fresh,
+        needs_title,
         decoder.titled(),
         session.as_deref(),
         &io,
@@ -422,13 +531,13 @@ async fn run_claude_code(
 
 async fn titled_outcome(
     turn: &Turn,
-    fresh: bool,
+    needs_title: bool,
     titled: bool,
     session: Option<&str>,
     io: &RunIo,
     outcome: Outcome,
 ) -> Outcome {
-    if fresh
+    if needs_title
         && !titled
         && let Some(title) = session.and_then(|id| transcript_title(turn, id))
     {
@@ -511,6 +620,7 @@ async fn drive(
     io: &mut RunIo,
     next: &mut VecDeque<(UserInput, bool)>,
     inbox_open: &mut bool,
+    applied: &mut EngineConfig,
 ) -> Result<Finished, ExchangeError> {
     let mut cancelling = false;
     let interrupted = tokio::time::sleep(Duration::from_secs(u64::from(u32::MAX)));
@@ -567,17 +677,11 @@ async fn drive(
                 }
                 Some(Input::ClearGoal) => {}
                 Some(Input::SetPermissions(permissions)) => {
-                    let mode = match permissions {
-                        Permissions::Auto => "auto",
-                        Permissions::Full => "bypassPermissions",
-                    };
-                    let request = json!({
-                        "type": "control_request",
-                        "request_id": format!("artisan-mode-{mode}"),
-                        "request": { "subtype": "set_permission_mode", "mode": mode },
-                    });
-                    if let Err(error) = engine.send(&request).await {
-                        tracing::warn!(%thread, session = ?decoder.session(), mode, "switching Claude's permission mode: {error:#}");
+                    match engine.send(&permission_request(permissions)).await {
+                        Ok(()) => applied.permissions = permissions,
+                        Err(error) => {
+                            tracing::warn!(%thread, session = ?decoder.session(), ?permissions, "switching Claude's permission mode: {error:#}");
+                        }
                     }
                 }
                 None => *inbox_open = false,
@@ -791,14 +895,8 @@ fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf
         args.extend(["--model".to_owned(), model.to_owned()]);
     }
     let mut settings = serde_json::Map::new();
-    match config.speed.as_deref() {
-        Some(crate::catalog::CLAUDE_FAST) => {
-            settings.insert("fastMode".into(), json!(true));
-        }
-        Some(crate::catalog::STANDARD_SPEED) => {
-            settings.insert("fastMode".into(), json!(false));
-        }
-        _ => {}
+    if let Some(fast) = fast_mode(config) {
+        settings.insert("fastMode".into(), json!(fast));
     }
     if !settings.is_empty() {
         args.extend(["--settings".to_owned(), Value::Object(settings).to_string()]);
@@ -813,11 +911,14 @@ fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf
 }
 
 fn transcript_title(turn: &Turn, session: &str) -> Option<String> {
-    let path = config_dir(turn)
+    title_from_transcript(&transcript_path(turn, session))
+}
+
+fn transcript_path(turn: &Turn, session: &str) -> PathBuf {
+    config_dir(turn)
         .join("projects")
         .join(side::project_dir(turn))
-        .join(format!("{session}.jsonl"));
-    title_from_transcript(&path)
+        .join(format!("{session}.jsonl"))
 }
 
 fn config_dir(turn: &Turn) -> PathBuf {
@@ -886,6 +987,10 @@ mod reply_tests;
 #[cfg(test)]
 #[path = "../tests/claude/resident.rs"]
 mod resident_tests;
+
+#[cfg(test)]
+#[path = "../tests/claude/takeover.rs"]
+mod takeover_tests;
 
 #[cfg(test)]
 #[path = "../tests/claude/tools.rs"]

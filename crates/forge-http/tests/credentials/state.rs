@@ -17,6 +17,13 @@ fn link(origin: Origin) -> Record {
     })
 }
 
+const fn present(fingerprint: &str) -> Local<'_> {
+    Local::Present {
+        fingerprint,
+        due: false,
+    }
+}
+
 fn entry(revision: u32, available: bool) -> Entry {
     Entry {
         slot: Slot::primary(EngineId::Codex),
@@ -29,15 +36,15 @@ fn entry(revision: u32, available: bool) -> Entry {
 fn new_install_restores_without_a_peer_but_keeps_an_independent_local_login() {
     let cloud = entry(3, true);
     assert_eq!(
-        plan("alice", None, None, Some("saved"), false),
+        plan("alice", None, None, present("saved"), false),
         Action::Save(0)
     );
     assert_eq!(
-        plan("alice", None, Some(&cloud), None, false),
+        plan("alice", None, Some(&cloud), Local::Absent, false),
         Action::Apply(3)
     );
     assert_eq!(
-        plan("alice", None, Some(&cloud), Some("mine"), false),
+        plan("alice", None, Some(&cloud), present("mine"), false),
         Action::Compare(3)
     );
     let independent = record(Status::Independent {
@@ -48,7 +55,7 @@ fn new_install_restores_without_a_peer_but_keeps_an_independent_local_login() {
             "alice",
             Some(&independent),
             Some(&cloud),
-            Some("mine"),
+            present("mine"),
             false
         ),
         Action::Keep
@@ -58,7 +65,7 @@ fn new_install_restores_without_a_peer_but_keeps_an_independent_local_login() {
             "alice",
             Some(&independent),
             Some(&entry(4, false)),
-            Some("mine"),
+            present("mine"),
             false
         ),
         Action::Keep
@@ -71,19 +78,25 @@ fn switching_accounts_drops_imports_without_transferring_an_existing_local_login
     let previous = link(Origin::Restored);
     let original = link(Origin::Local);
     assert_eq!(
-        plan("bob", Some(&previous), Some(&remote), Some("saved"), false),
+        plan(
+            "bob",
+            Some(&previous),
+            Some(&remote),
+            present("saved"),
+            false
+        ),
         Action::Detach
     );
     assert_eq!(
-        plan("bob", Some(&previous), None, Some("different"), false),
+        plan("bob", Some(&previous), None, present("different"), false),
         Action::Keep
     );
     assert_eq!(
-        plan("bob", Some(&original), None, Some("saved"), false),
+        plan("bob", Some(&original), None, present("saved"), false),
         Action::Keep
     );
     assert_eq!(
-        plan("bob", Some(&original), None, None, false),
+        plan("bob", Some(&original), None, Local::Absent, false),
         Action::Detach
     );
 }
@@ -100,15 +113,15 @@ fn normal_token_rotation_converges_and_a_stale_device_cannot_resurrect_a_removed
             false,
         )
     };
-    assert_eq!(decide(3, true, Some("saved")), Action::Keep);
-    assert_eq!(decide(3, true, Some("rotated")), Action::Save(3));
-    assert_eq!(decide(4, true, Some("saved")), Action::Apply(4));
-    assert_eq!(decide(4, true, Some("different")), Action::Compare(4));
-    assert_eq!(decide(4, false, Some("saved")), Action::Clear(4));
-    assert_eq!(decide(4, false, Some("different")), Action::Keep);
-    assert_eq!(decide(2, true, None), Action::Stale);
+    assert_eq!(decide(3, true, present("saved")), Action::Keep);
+    assert_eq!(decide(3, true, present("rotated")), Action::Save(3));
+    assert_eq!(decide(4, true, present("saved")), Action::Apply(4));
+    assert_eq!(decide(4, true, present("different")), Action::Compare(4));
+    assert_eq!(decide(4, false, present("saved")), Action::Clear(4));
+    assert_eq!(decide(4, false, present("different")), Action::Keep);
+    assert_eq!(decide(2, true, Local::Absent), Action::Stale);
     assert_eq!(
-        plan("alice", Some(&snapshot), None, Some("saved"), false),
+        plan("alice", Some(&snapshot), None, present("saved"), false),
         Action::Stale
     );
 }
@@ -118,33 +131,140 @@ fn an_explicit_logout_is_distinct_from_a_missing_cache_and_reauthentication_can_
     let cloud = entry(3, true);
     let saved = link(Origin::Local);
     assert_eq!(
-        plan("alice", Some(&saved), Some(&cloud), None, false),
+        plan("alice", Some(&saved), Some(&cloud), Local::Absent, false),
         Action::Apply(3)
     );
     assert_eq!(
-        plan("alice", Some(&saved), Some(&cloud), Some("saved"), true),
+        plan("alice", Some(&saved), Some(&cloud), present("saved"), true),
         Action::Keep
     );
     assert_eq!(
-        plan("alice", Some(&saved), Some(&cloud), Some("new"), true),
+        plan("alice", Some(&saved), Some(&cloud), present("new"), true),
         Action::Save(3)
     );
     assert_eq!(
-        plan("alice", Some(&saved), Some(&cloud), None, true),
+        plan("alice", Some(&saved), Some(&cloud), Local::Absent, true),
         Action::Remove(3)
     );
     assert_eq!(
-        plan("alice", Some(&saved), Some(&entry(4, false)), None, true),
+        plan(
+            "alice",
+            Some(&saved),
+            Some(&entry(4, false)),
+            Local::Absent,
+            true
+        ),
         Action::Acknowledge(4)
     );
     let removed = record(Status::Removed);
     let empty = entry(3, false);
     assert_eq!(
-        plan("alice", Some(&removed), Some(&empty), None, false),
+        plan("alice", Some(&removed), Some(&empty), Local::Absent, false),
         Action::Keep
     );
     assert_eq!(
-        plan("alice", Some(&removed), Some(&empty), Some("new"), false),
+        plan("alice", Some(&removed), Some(&empty), present("new"), false),
         Action::Save(3)
     );
+}
+
+#[test]
+fn a_login_the_provider_revoked_is_replaced_unless_the_synced_copy_is_the_revoked_one() {
+    let shared = link(Origin::Local);
+    let independent = record(Status::Independent {
+        fingerprint: "mine".to_owned(),
+    });
+    assert_eq!(
+        plan(
+            "alice",
+            Some(&shared),
+            Some(&entry(3, true)),
+            Local::Revoked,
+            false
+        ),
+        Action::Revoked
+    );
+    assert_eq!(
+        plan(
+            "alice",
+            Some(&shared),
+            Some(&entry(4, true)),
+            Local::Revoked,
+            false
+        ),
+        Action::Apply(4)
+    );
+    assert_eq!(
+        plan(
+            "alice",
+            Some(&independent),
+            Some(&entry(3, true)),
+            Local::Revoked,
+            false
+        ),
+        Action::Apply(3)
+    );
+    assert_eq!(
+        plan("alice", None, Some(&entry(3, true)), Local::Revoked, false),
+        Action::Apply(3)
+    );
+    assert_eq!(
+        plan("alice", None, None, Local::Revoked, false),
+        Action::Keep
+    );
+}
+
+#[test]
+fn only_a_shared_login_that_is_current_and_due_is_renewed() {
+    let due = Local::Present {
+        fingerprint: "saved",
+        due: true,
+    };
+    let rotated = Local::Present {
+        fingerprint: "rotated",
+        due: true,
+    };
+    let shared = link(Origin::Restored);
+    let independent = record(Status::Independent {
+        fingerprint: "saved".to_owned(),
+    });
+    assert_eq!(
+        plan("alice", Some(&shared), Some(&entry(3, true)), due, false),
+        Action::Renew(3)
+    );
+    assert_eq!(
+        plan(
+            "alice",
+            Some(&shared),
+            Some(&entry(3, true)),
+            rotated,
+            false
+        ),
+        Action::Renew(3)
+    );
+    assert_eq!(
+        plan("alice", Some(&shared), Some(&entry(4, true)), due, false),
+        Action::Apply(4)
+    );
+    assert_eq!(
+        plan(
+            "alice",
+            Some(&independent),
+            Some(&entry(3, true)),
+            due,
+            false
+        ),
+        Action::Keep
+    );
+    assert_eq!(plan("alice", None, None, due, false), Action::Save(0));
+}
+
+#[test]
+fn forked_copies_of_one_account_settle_on_the_newest_login() {
+    use std::cmp::Ordering;
+    assert_eq!(settle(true, None), Settlement::Bind);
+    assert_eq!(settle(false, Some(Ordering::Greater)), Settlement::Publish);
+    assert_eq!(settle(false, Some(Ordering::Less)), Settlement::Adopt);
+    assert_eq!(settle(false, Some(Ordering::Equal)), Settlement::Adopt);
+    assert_eq!(settle(false, None), Settlement::Diverge);
 }

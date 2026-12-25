@@ -14,6 +14,7 @@ const LINE: f32 = 1.0;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Divider {
     Rule,
+    Seam,
     Labelled(String),
 }
 
@@ -63,13 +64,20 @@ impl Divider {
         ))
     }
 
+    const fn gap(&self) -> f32 {
+        match self {
+            Self::Rule | Self::Labelled(_) => GAP.px(),
+            Self::Seam => 0.0,
+        }
+    }
+
     #[must_use]
     pub fn height(&self, theme: &ArtisanTheme) -> f32 {
         let body = match self {
-            Self::Rule => 2.0 * LINE,
+            Self::Rule | Self::Seam => 2.0 * LINE,
             Self::Labelled(_) => TextRole::Caption.line_px(theme),
         };
-        2.0f32.mul_add(GAP.px(), body)
+        2.0f32.mul_add(self.gap(), body)
     }
 
     #[must_use]
@@ -77,11 +85,11 @@ impl Divider {
         let margin = Insets {
             left: -bleed,
             right: -bleed,
-            top: GAP.px(),
-            bottom: GAP.px(),
+            top: self.gap(),
+            bottom: self.gap(),
         };
         match self {
-            Self::Rule => rule(theme)
+            Self::Rule | Self::Seam => rule(theme)
                 .style(Style::new().flex_shrink(0.0).margin_insets(margin))
                 .build(),
             Self::Labelled(label) => {

@@ -2,9 +2,12 @@ use super::{keyed, wide};
 use aqua::Application;
 use aqua::prelude::WindowEvent;
 use aqua_core::{InputEvent, Rect, ScrollDelta};
-use artisan_api::{Event, Item, ItemsPage};
+use artisan_api::{
+    EngineId, Event, Item, ItemKind, ItemsPage, McpServerIssue, McpServerOrigin, McpServerProblem,
+    NoticeKind, Phase, Run, RunOutcome, RunState, Seat, TextContent, Usage, WorkSpan,
+};
 use editor_aqua::conversation::controller::Conversation;
-use editor_aqua::conversation::fold::RowKey;
+use editor_aqua::conversation::fold::{RowKey, Slot};
 use editor_aqua::conversation::view::transcript::content_key;
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::application::{NotificationStart, SectionViews, ShellApplication};
@@ -15,23 +18,23 @@ use std::time::Duration;
 use test_support::clock::ManualClock;
 use test_support::editor::forge::StubForge;
 use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
-use test_support::items::{assistant_reply, item, user_message};
+use test_support::items::{assistant_reply, item, read_tool, user_message};
 use test_support::wait::{LIVENESS, wait_until};
 
 const LIST: &str = "conversation-transcript";
 const HISTORY: &str = "/threads/thread/transcript";
 
-struct Reader {
-    app: ShellApplication<RootViews>,
-    runtime: aqua::Aqua,
+pub(super) struct Reader {
+    pub(super) app: ShellApplication<RootViews>,
+    pub(super) runtime: aqua::Aqua,
     clock: std::sync::Arc<ManualClock>,
-    forge: StubForge,
+    pub(super) forge: StubForge,
     frame: u64,
-    _directory: tempfile::TempDir,
+    pub(super) directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]
-struct Screen {
+pub(super) struct Screen {
     clip: Rect,
     offset: f32,
     maximum: f32,
@@ -63,23 +66,36 @@ impl Screen {
 }
 
 impl Reader {
-    fn open(page: ItemsPage, motion: Motion) -> Self {
+    pub(super) fn open(page: ItemsPage, motion: Motion) -> Self {
         Self::at_scale(page, motion, 1.0)
     }
 
     fn at_scale(page: ItemsPage, motion: Motion, scale: f32) -> Self {
+        Self::on_thread("thread", 1120.0, page, motion, scale)
+    }
+
+    pub(super) fn beside_a_panel(thread: &str, mut page: ItemsPage) -> Self {
+        for item in &mut page.items {
+            item.thread_id = thread.into();
+        }
+        Self::on_thread(thread, 1600.0, page, Motion::Reduced, 1.0)
+    }
+
+    fn on_thread(thread: &str, width: f32, page: ItemsPage, motion: Motion, scale: f32) -> Self {
         let clock = ManualClock::starting_at(1_700_000_000_000);
-        let mut opened = ThreadShell::open_at("host", "thread", motion, clock.clock());
-        let mut window = wide(&mut opened, 1120.0);
+        let mut opened = ThreadShell::open_at("host", thread, motion, clock.clock());
+        let mut window = wide(&mut opened, width);
         window.scale_factor = f64::from(scale);
         opened
             .resources
             .ui
             .tree_mut()
             .set_layout_pixel_scale(Some(scale));
-        opened.resources.ui.set_viewport(1120.0, 700.0, scale);
+        opened.resources.ui.set_viewport(width, 700.0, scale);
         let forge = opened.forge.take().unwrap();
-        forge.take("GET", HISTORY).respond(page);
+        forge
+            .take("GET", &format!("/threads/{thread}/transcript"))
+            .respond(page);
         wait_until("the latest messages", LIVENESS, || {
             opened
                 .shell
@@ -107,7 +123,7 @@ impl Reader {
             clock,
             forge,
             frame: 0,
-            _directory: opened.directory,
+            directory: opened.directory,
         };
         for _ in 0..12 {
             reader.draw(Duration::from_millis(120));
@@ -127,7 +143,7 @@ impl Reader {
         reader
     }
 
-    fn conversation(&mut self) -> &mut Conversation {
+    pub(super) fn conversation(&mut self) -> &mut Conversation {
         self.app
             .shell
             .entry
@@ -166,12 +182,22 @@ impl Reader {
         }
     }
 
-    fn draw(&mut self, elapsed: Duration) -> Screen {
+    pub(super) fn draw(&mut self, elapsed: Duration) -> Screen {
         self.clock.advance(elapsed);
         self.draw_at(self.runtime.clock() + elapsed)
     }
 
+    pub(super) fn present(&mut self, elapsed: Duration) {
+        self.clock.advance(elapsed);
+        self.present_at(self.runtime.clock() + elapsed);
+    }
+
     fn draw_at(&mut self, now: aqua::Instant) -> Screen {
+        self.present_at(now);
+        self.screen()
+    }
+
+    fn present_at(&mut self, now: aqua::Instant) {
         let id = window_id();
         let window = self.runtime.observed(id).unwrap().clone();
         self.runtime.dispatch_wake(&mut self.app, id);
@@ -179,15 +205,33 @@ impl Reader {
         self.app.prepare_accessibility(&window, now);
         self.app.build_scene(&window, now);
         self.runtime.flush_output(&mut self.app, id);
-        let screen = self.screen();
         self.frame += 1;
         self.runtime
             .dispatch_frame_completed(&mut self.app, id, self.frame);
-        screen
+    }
+
+    fn animate(&mut self, frames: u32) -> Vec<Screen> {
+        const FRAME: Duration = Duration::from_millis(16);
+        let id = window_id();
+        let start = self.runtime.clock();
+        (1..=frames)
+            .map(|frame| {
+                self.clock.advance(FRAME);
+                self.runtime.dispatch_wake(&mut self.app, id);
+                self.runtime
+                    .draw_ready(&mut self.app, start + FRAME * frame);
+                self.app.ui.ui_mut().build_frame().unwrap();
+                let screen = self.screen();
+                self.frame += 1;
+                self.runtime
+                    .dispatch_frame_completed(&mut self.app, id, self.frame);
+                screen
+            })
+            .collect()
     }
 
     fn wheel(&mut self, delta: f32) {
-        let event = self.event(delta);
+        let event = self.event(ScrollDelta::Pixels { x: 0.0, y: delta });
         self.runtime
             .dispatch_input(&mut self.app, window_id(), &event);
     }
@@ -241,10 +285,12 @@ impl Reader {
         shown
     }
 
-    fn event(&self, delta: f32) -> InputEvent {
+    fn event(&self, delta: ScrollDelta) -> InputEvent {
         InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: keyed(self.app.ui.ui(), LIST).unwrap().center(),
-            delta: ScrollDelta { x: 0.0, y: delta },
+            delta,
         }
     }
 
@@ -275,9 +321,32 @@ impl Reader {
                 .is_some_and(|item| item.seq == seq)
         });
     }
+
+    fn finish_turn(&mut self) {
+        self.forge.publish(Event::Run {
+            run: turn(RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: 1_700_000_000_000,
+            }),
+        });
+        wait_until("the finished work to fold away", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            let conversation = self.conversation();
+            conversation.disclosures.active()
+                || conversation
+                    .rows
+                    .iter()
+                    .all(|(row, _)| row.key() != RowKey::Item("step-80".into()))
+        });
+    }
 }
 
-fn messages(first: u64) -> ItemsPage {
+fn is_summary(key: &RowKey) -> bool {
+    matches!(key, RowKey::Work(run, 0) if run.0 == "turn")
+}
+
+pub(super) fn messages(first: u64) -> ItemsPage {
     ItemsPage {
         items: (first..first + 40).map(|i| {
             let kind = if i % 2 == 0 {
@@ -516,9 +585,10 @@ fn a_message_growing_above_a_glide_between_layout_passes_preserves_the_remaining
 fn scrolling_into_an_unloaded_picture_keeps_the_text_in_place_when_it_resizes() {
     let mut page = messages(1);
     let picture = &mut page.items[33];
-    picture.kind = artisan_api::ItemKind::Image {
+    picture.kind = ItemKind::Image {
         blob: artisan_api::BlobHash("picture".into()),
         caption: None,
+        source: artisan_api::ImageSource::Reply,
     };
     let key = RowKey::Item(picture.id.clone());
     let mut reader = Reader::open(page, Motion::Reduced);
@@ -580,7 +650,10 @@ fn a_page_arriving_during_a_glide_preserves_every_frame_including_a_reversal() {
             reader.deliver(messages(1));
         }
         if ms == 0 || ms == 48 {
-            let delta = if ms == 0 { -32.0 } else { 16.0 };
+            let delta = ScrollDelta::Lines {
+                x: 0.0,
+                y: if ms == 0 { -2.0 } else { 1.0 },
+            };
             let event = reader.event(delta);
             let app = &mut reader.app;
             assert_eq!(
@@ -655,17 +728,25 @@ fn a_burst_of_wheel_events_between_frames_matches_individual_steps() {
     let mut separate = Reader::open(messages(1), Motion::Full);
     let start = burst.scroll(-119.5);
     let mut expected = separate.scroll(-119.5);
-    for delta in [-16.0, 16.0] {
+    for y in [-1.0, 1.0] {
+        let delta = ScrollDelta::Lines { x: 0.0, y };
         let WheelInput::Notch(distance) = WheelInput::classify(delta).unwrap() else {
-            panic!("the test input {delta} needs to be a wheel notch")
+            panic!("the test input {delta:?} needs to be a wheel notch")
         };
         for _ in 0..65 {
-            let next = separate.scroll(delta);
+            let event = separate.event(delta);
+            separate
+                .runtime
+                .dispatch_input(&mut separate.app, window_id(), &event);
+            let next = separate.draw(Duration::from_millis(120));
             expected.moved_by(&next, distance);
             expected = next;
         }
         for _ in 0..65 {
-            burst.wheel(delta);
+            let event = burst.event(delta);
+            burst
+                .runtime
+                .dispatch_input(&mut burst.app, window_id(), &event);
         }
         expected.moved_by(&burst.draw(Duration::from_millis(120)), 0.0);
         expected.moved_by(&burst.draw(Duration::from_millis(16)), 0.0);
@@ -718,8 +799,10 @@ fn diagonal_trackpad_input_preserves_the_vertical_distance() {
     let mut before = reader.scroll(-135.5);
     for distance in [-312.5, -251.25, -525.75, -97.25, 293.5, 479.25] {
         let event = InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
             at: before.clip.center(),
-            delta: ScrollDelta {
+            delta: ScrollDelta::Pixels {
                 x: 0.25,
                 y: distance,
             },
@@ -810,4 +893,648 @@ fn returning_to_recent_replies_before_history_arrives_keeps_the_visible_text() {
         before.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
     }
     before.moved_by(&reader.scroll(-133.75), -133.75);
+}
+
+fn turn_item(position: u64, kind: ItemKind) -> Item {
+    Item {
+        run_id: Some("turn".into()),
+        ..item(format!("step-{position}"), "thread", position, kind)
+    }
+}
+
+fn turn(state: RunState) -> Run {
+    Run {
+        id: "turn".into(),
+        thread_id: "thread".into(),
+        engine: EngineId::Codex,
+        model: None,
+        config: None,
+        input_cutoff: 41,
+        state,
+        usage: Usage::default(),
+        session_id: None,
+        seq: 83,
+        started_at: 1_699_999_000_000,
+        continuation: None,
+        seat: Seat::Primary,
+    }
+}
+
+fn working_turn(reply_paragraphs: usize) -> ItemsPage {
+    let mut page = messages(1);
+    page.items
+        .push(turn_item(41, user_message("Check every result.")));
+    page.items.extend((42..82).map(|position| {
+        let kind = if position % 2 == 0 {
+            ItemKind::AssistantMessage {
+                text: TextContent::Inline(format!(
+                    "Reading result {position} next. {}",
+                    "It needs a closer look. ".repeat(12)
+                )),
+                phase: Phase::Commentary,
+            }
+        } else {
+            read_tool(format!("results-{position}.csv"))
+        };
+        turn_item(position, kind)
+    }));
+    let paragraph = "The totals match what we measured before. ".repeat(6);
+    page.items.push(turn_item(
+        82,
+        assistant_reply(vec![paragraph; reply_paragraphs].join("\n\n")),
+    ));
+    page.runs = vec![turn(RunState::Running)];
+    page
+}
+
+#[test]
+fn work_folding_away_after_a_reply_keeps_the_reader_at_the_end() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        for paragraphs in [2, 12] {
+            let mut reader = Reader::open(working_turn(paragraphs), motion);
+            reader.finish_turn();
+            for _ in 0..40 {
+                let shown = reader.draw(Duration::from_millis(16));
+                assert!(
+                    (shown.maximum - shown.offset).abs() < 1.0,
+                    "{motion:?} {paragraphs} {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+fn reply_line(screen: &Screen) -> f32 {
+    let line = RowKey::Text("step-82".into(), Slot::Prose, 9);
+    screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == line)
+        .unwrap_or_else(|| panic!("the reply is on screen: {screen:?}"))
+        .1
+        .y
+}
+
+#[test]
+fn scrolling_while_work_folds_away_moves_only_by_the_requested_distance() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        for wheel_first in [true, false] {
+            let mut reader = Reader::open(working_turn(12), motion);
+            let before = reply_line(&reader.screen());
+            if wheel_first {
+                reader.wheel(-117.0);
+            }
+            reader.finish_turn();
+            if !wheel_first {
+                reader.wheel(-117.0);
+            }
+            for _ in 0..3 {
+                let shown = reader.draw(Duration::from_millis(120));
+                let moved = match motion {
+                    Motion::Full => reply_line(&shown) - before,
+                    Motion::Reduced => shown.maximum - shown.offset,
+                };
+                assert!(
+                    (moved - 117.0).abs() < 1.0,
+                    "{motion:?} {wheel_first} {shown:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn work_folding_away_under_the_reader_shows_its_summary_and_the_reply() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(working_turn(2), motion);
+        reader.scroll(-700.0);
+        let before = reader.scroll(-700.0);
+        assert!(before.rows.iter().all(|(key, _)| !is_summary(key)));
+        reader.finish_turn();
+        for _ in 0..3 {
+            let shown = reader.draw(Duration::from_millis(120));
+            let summary = shown.rows.iter().position(|(key, _)| is_summary(key));
+            assert!(
+                summary.is_some_and(|index| shown
+                    .rows
+                    .get(index + 1)
+                    .is_some_and(|(key, _)| *key == RowKey::Item("step-82".into()))),
+                "{motion:?} {shown:?}"
+            );
+        }
+        let view = reader.conversation().view.as_ref().unwrap();
+        assert!(view.viewport.state().is_following(), "{motion:?}");
+    }
+}
+
+fn server_warning() -> Item {
+    turn_item(
+        42,
+        ItemKind::Notice {
+            kind: NoticeKind::McpServers {
+                servers: vec![McpServerIssue {
+                    name: "elevenlabs".into(),
+                    origin: McpServerOrigin::Artisan,
+                    problem: McpServerProblem::NeedsSignIn,
+                }],
+            },
+            text: String::new().into(),
+        },
+    )
+}
+
+fn distance(screen: &Screen, above: &RowKey, below: &RowKey) -> f32 {
+    let top = |key| {
+        screen
+            .rows
+            .iter()
+            .find(|(shown, _)| shown == key)
+            .unwrap_or_else(|| panic!("{key:?} is on screen: {screen:?}"))
+            .1
+            .y
+    };
+    top(below) - top(above)
+}
+
+#[test]
+fn a_server_warning_makes_room_gradually_above_the_running_turn() {
+    let (asked, work) = (
+        RowKey::Item("step-41".into()),
+        RowKey::Work("turn".into(), 0),
+    );
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![turn_item(41, user_message("Check every result."))],
+            runs: vec![turn(RunState::Running)],
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Full,
+    );
+    reader.runtime.dispatch_window_event(
+        &mut reader.app,
+        window_id(),
+        &WindowEvent::Focused(window_id(), true),
+    );
+    let before = distance(&reader.screen(), &asked, &work);
+    reader.publish(server_warning());
+    let frames: Vec<f32> = reader
+        .animate(24)
+        .iter()
+        .map(|shown| distance(shown, &asked, &work))
+        .collect();
+    test_support::assert_near!(frames[0], before);
+    assert!(
+        frames.windows(2).all(|pair| pair[1] >= pair[0] - 0.05),
+        "the turn never moves back up: {frames:?}"
+    );
+    assert_glides(before, &frames);
+}
+
+fn commentary(position: u64) -> Item {
+    turn_item(
+        position,
+        ItemKind::AssistantMessage {
+            text: format!("Reading result {position} next.").into(),
+            phase: Phase::Commentary,
+        },
+    )
+}
+
+fn low_disk(position: u64) -> Item {
+    turn_item(
+        position,
+        ItemKind::Notice {
+            kind: NoticeKind::DiskLow {
+                free_bytes: 5 << 30,
+            },
+            text: String::new().into(),
+        },
+    )
+}
+
+fn answered_turn(steps: Vec<Item>, work: Vec<WorkSpan>) -> ItemsPage {
+    let mut items = vec![turn_item(41, user_message("Check every result."))];
+    items.extend(steps);
+    items.push(turn_item(50, assistant_reply("The totals match.")));
+    ItemsPage {
+        items,
+        runs: vec![turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        })],
+        work,
+        more: false,
+    }
+}
+
+fn unloaded(first: u64, last: u64) -> WorkSpan {
+    WorkSpan {
+        first,
+        last,
+        count: u32::try_from(last - first + 1).unwrap(),
+        run_id: Some("turn".into()),
+        worked: true,
+    }
+}
+
+fn click_work(reader: &mut Reader) {
+    let header = RowKey::Work("turn".into(), 0);
+    let screen = reader.screen();
+    let bounds = screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == header)
+        .unwrap_or_else(|| panic!("the turn's header is on screen: {screen:?}"))
+        .1;
+    let at = |buttons| aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: aqua_core::Point::new(bounds.x + 60.0, bounds.y + bounds.h / 2.0),
+        buttons,
+    };
+    let button = aqua_core::PointerButton::Primary;
+    for event in [
+        InputEvent::PointerMove(at(0)),
+        InputEvent::PointerDown(at(1), button),
+        InputEvent::PointerUp(at(0), button),
+    ] {
+        reader
+            .runtime
+            .dispatch_input(&mut reader.app, window_id(), &event);
+    }
+}
+
+fn turn_heights(reader: &mut Reader, frames: u32) -> Vec<f32> {
+    let (work, reply) = (
+        RowKey::Work("turn".into(), 0),
+        RowKey::Item("step-50".into()),
+    );
+    reader
+        .animate(frames)
+        .iter()
+        .map(|shown| distance(shown, &work, &reply))
+        .collect()
+}
+
+#[track_caller]
+fn assert_glides(from: f32, frames: &[f32]) {
+    let to = *frames.last().unwrap();
+    assert!(
+        (to - from).abs() > 40.0,
+        "the turn changes height: {frames:?}"
+    );
+    let largest = std::iter::once(from)
+        .chain(frames.iter().copied())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        largest < (to - from).abs() / 5.0,
+        "no frame moves more than a fifth of the way, from {from}: {frames:?}"
+    );
+}
+
+#[test]
+fn work_glides_open_and_closed_around_every_card_in_the_turn() {
+    for steps in [
+        vec![server_warning(), commentary(43), commentary(44)],
+        vec![commentary(42), low_disk(43), commentary(44), commentary(45)],
+        vec![
+            server_warning(),
+            commentary(43),
+            low_disk(44),
+            commentary(45),
+            low_disk(46),
+            commentary(47),
+        ],
+    ] {
+        let mut reader = Reader::open(answered_turn(steps, Vec::new()), Motion::Full);
+        let closed = turn_heights(&mut reader, 30)[29];
+        click_work(&mut reader);
+        let opening = turn_heights(&mut reader, 40);
+        assert_glides(closed, &opening);
+        click_work(&mut reader);
+        let closing = turn_heights(&mut reader, 40);
+        assert_glides(opening[39], &closing);
+        test_support::assert_near!(closing[39], closed);
+    }
+}
+
+#[test]
+fn work_reversed_halfway_glides_back_from_where_it_was() {
+    let steps = vec![commentary(42), low_disk(43), commentary(44), commentary(45)];
+    let mut reader = Reader::open(answered_turn(steps, Vec::new()), Motion::Full);
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    let halfway = turn_heights(&mut reader, 10)[9];
+    assert!(halfway > closed + 20.0);
+    click_work(&mut reader);
+    let back = turn_heights(&mut reader, 40);
+    assert!((back[0] - halfway).abs() < 15.0, "{halfway} {back:?}");
+    test_support::assert_near!(back[39], closed);
+}
+
+#[test]
+fn steps_that_load_after_the_click_glide_open_when_they_arrive() {
+    let work = "/threads/thread/work";
+    let page = |items: Vec<Item>| ItemsPage {
+        items,
+        runs: Vec::new(),
+        work: Vec::new(),
+        more: false,
+    };
+    let mut reader = Reader::open(
+        answered_turn(vec![low_disk(45)], vec![unloaded(42, 43), unloaded(46, 47)]),
+        Motion::Full,
+    );
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    let waiting = turn_heights(&mut reader, 40);
+    assert!(
+        waiting.iter().all(|shown| (shown - closed).abs() < 0.05),
+        "nothing moves before the steps arrive: {waiting:?}"
+    );
+    let mut before = closed;
+    for later in [true, false] {
+        let first = if later { 46 } else { 42 };
+        reader
+            .forge
+            .take("GET", work)
+            .respond(page((first..first + 2).map(commentary).collect()));
+        let arrived = RowKey::Item(format!("step-{first}").as_str().into());
+        wait_until("the steps", LIVENESS, || {
+            reader.runtime.dispatch_wake(&mut reader.app, window_id());
+            reader
+                .conversation()
+                .rows
+                .iter()
+                .any(|(row, _)| row.key() == arrived)
+        });
+        let opening = turn_heights(&mut reader, 40);
+        assert_glides(before, &opening);
+        before = opening[39];
+    }
+    click_work(&mut reader);
+    let closing = turn_heights(&mut reader, 40);
+    assert_glides(before, &closing);
+    test_support::assert_near!(closing[39], closed);
+}
+
+#[test]
+fn closing_a_turn_before_its_steps_load_keeps_it_closed() {
+    let mut reader = Reader::open(
+        answered_turn(Vec::new(), vec![unloaded(42, 44)]),
+        Motion::Full,
+    );
+    let closed = turn_heights(&mut reader, 30)[29];
+    click_work(&mut reader);
+    turn_heights(&mut reader, 5);
+    click_work(&mut reader);
+    reader
+        .forge
+        .take("GET", "/threads/thread/work")
+        .respond(ItemsPage {
+            items: (42..45).map(commentary).collect(),
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: false,
+        });
+    wait_until("the steps", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader
+            .conversation()
+            .view
+            .as_ref()
+            .unwrap()
+            .item(&"step-42".into())
+            .is_some()
+    });
+    let after = turn_heights(&mut reader, 40);
+    assert!(
+        after.iter().all(|shown| (shown - closed).abs() < 0.05),
+        "{closed} {after:?}"
+    );
+    assert!(!reader.conversation().disclosures.active());
+}
+
+fn header_top(screen: &Screen) -> f32 {
+    let header = RowKey::Work("turn".into(), 0);
+    screen
+        .rows
+        .iter()
+        .find(|(key, _)| *key == header)
+        .unwrap_or_else(|| panic!("the turn's header is on screen: {screen:?}"))
+        .1
+        .y
+}
+
+fn follows_the_end(reader: &mut Reader) -> bool {
+    let view = reader.conversation().view.as_ref().unwrap();
+    view.viewport.state().is_following()
+}
+
+#[test]
+fn opening_a_turn_at_the_end_keeps_its_header_under_the_pointer() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut page = answered_turn((42..50).map(commentary).collect(), Vec::new());
+        let mut earlier = messages(1);
+        page.items.splice(0..0, earlier.items.drain(..).take(30));
+        let mut reader = Reader::open(page, motion);
+        reader.animate(30);
+        let resting = header_top(&reader.screen());
+        assert!(follows_the_end(&mut reader));
+        click_work(&mut reader);
+        let opening = reader.animate(40);
+        assert!(
+            opening
+                .iter()
+                .all(|shown| (header_top(shown) - resting).abs() < 0.6),
+            "{motion:?} {resting} {:?}",
+            opening.iter().map(header_top).collect::<Vec<_>>()
+        );
+        assert!(opening[39].maximum - opening[39].offset > 100.0);
+        assert!(!follows_the_end(&mut reader));
+        click_work(&mut reader);
+        let closing = reader.animate(40);
+        assert!(
+            (header_top(&closing[39]) - resting).abs() < 0.6,
+            "{motion:?}"
+        );
+        assert!(follows_the_end(&mut reader), "{motion:?}");
+    }
+}
+
+#[test]
+fn opening_a_turn_that_fits_keeps_following_the_conversation() {
+    let mut reader = Reader::open(
+        answered_turn(vec![commentary(42)], Vec::new()),
+        Motion::Full,
+    );
+    reader.animate(30);
+    click_work(&mut reader);
+    reader.animate(40);
+    assert!(follows_the_end(&mut reader));
+}
+
+#[test]
+fn a_finished_turn_glides_its_steps_closed_before_the_reply() {
+    let mut page = answered_turn(
+        vec![
+            server_warning(),
+            commentary(43),
+            commentary(44),
+            low_disk(45),
+            commentary(46),
+        ],
+        Vec::new(),
+    );
+    page.runs = vec![turn(RunState::Running)];
+    let mut reader = Reader::open(page, Motion::Full);
+    let before = turn_heights(&mut reader, 30)[29];
+    reader.forge.publish(Event::Run {
+        run: turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        }),
+    });
+    wait_until("the turn to finish", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader.conversation().disclosures.active()
+    });
+    let closing = turn_heights(&mut reader, 40);
+    assert_glides(before, &closing);
+    assert!(follows_the_end(&mut reader));
+}
+
+#[test]
+fn a_new_step_makes_room_gradually_above_the_status() {
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![
+                turn_item(41, user_message("Check every result.")),
+                commentary(42),
+            ],
+            runs: vec![turn(RunState::Running)],
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Full,
+    );
+    let (work, status) = (
+        RowKey::Work("turn".into(), 0),
+        RowKey::Status("turn".into()),
+    );
+    reader.runtime.dispatch_window_event(
+        &mut reader.app,
+        window_id(),
+        &WindowEvent::Focused(window_id(), true),
+    );
+    reader.animate(30);
+    let before = distance(&reader.screen(), &work, &status);
+    reader.publish(commentary(43));
+    let opening: Vec<_> = reader
+        .animate(40)
+        .iter()
+        .map(|shown| distance(shown, &work, &status))
+        .collect();
+    assert_glides(before, &opening);
+}
+
+#[test]
+fn the_status_leaves_gradually_below_a_reply_at_the_end() {
+    let mut page = messages(1);
+    page.items
+        .push(turn_item(41, user_message("Check every result.")));
+    page.items
+        .push(turn_item(50, assistant_reply("The totals match.")));
+    page.runs = vec![turn(RunState::Running)];
+    let mut reader = Reader::open(page, Motion::Full);
+    reader.animate(30);
+    let reply = RowKey::Item("step-50".into());
+    let top = |shown: &Screen| {
+        shown
+            .rows
+            .iter()
+            .find(|(key, _)| *key == reply)
+            .unwrap()
+            .1
+            .y
+    };
+    let before = top(&reader.screen());
+    reader.forge.publish(Event::Run {
+        run: turn(RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 1_700_000_000_000,
+        }),
+    });
+    wait_until("the turn to finish", LIVENESS, || {
+        reader.runtime.dispatch_wake(&mut reader.app, window_id());
+        reader.conversation().disclosures.active()
+    });
+    let settling: Vec<_> = reader.animate(40).iter().map(top).collect();
+    assert_glides(before, &settling);
+    assert!(follows_the_end(&mut reader));
+}
+
+fn text_left(reader: &Reader, words: &str) -> f32 {
+    let tree = reader.app.ui.ui().tree();
+    let node = tree
+        .traverse()
+        .into_iter()
+        .find(|node| {
+            tree.get(*node).is_some_and(|record| {
+                matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text() == words)
+            })
+        })
+        .unwrap_or_else(|| panic!("{words:?} is mounted"));
+    tree.pre_transform_rect(node).unwrap().x
+}
+
+#[test]
+fn a_card_keeps_its_words_in_place_once_it_has_arrived() {
+    for (notice, words) in [
+        (
+            server_warning(),
+            "The following MCP server needs your attention",
+        ),
+        (server_warning(), "elevenlabs"),
+        (server_warning(), "Open MCP settings"),
+        (low_disk(42), "Disk space is running low"),
+        (
+            low_disk(42),
+            "5 GiB left. Artisan Editor asked the agent to free up space.",
+        ),
+    ] {
+        let mut reader = Reader::open(
+            ItemsPage {
+                items: vec![turn_item(41, user_message("Check every result."))],
+                runs: vec![turn(RunState::Running)],
+                work: Vec::new(),
+                more: false,
+            },
+            Motion::Full,
+        );
+        reader.runtime.dispatch_window_event(
+            &mut reader.app,
+            window_id(),
+            &WindowEvent::Focused(window_id(), true),
+        );
+        reader.publish(notice);
+        let lefts: Vec<_> = (0..60)
+            .map(|_| {
+                reader.animate(1);
+                text_left(&reader, words)
+            })
+            .collect();
+        assert!(
+            lefts.iter().all(|left| (left - lefts[0]).abs() < 0.05),
+            "{words:?} stays in place: {lefts:?}"
+        );
+    }
 }

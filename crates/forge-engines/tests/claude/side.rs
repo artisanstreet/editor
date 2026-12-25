@@ -70,3 +70,26 @@ fn a_project_folder_is_named_as_claude_code_names_it() {
         "each UTF-16 unit becomes one dash"
     );
 }
+
+#[test]
+fn maintenance_retries_provider_capacity_errors_without_retrying_denied_access() {
+    let retry = |status: u16, reason: &str| {
+        let source=reply_of(&json!({
+            "type":"result","is_error":true,"api_error_status":status,"result":reason,"terminal_reason":"api_error"
+        })).unwrap_err();
+        crate::SideQueryError::Claude {
+            thread: artisan_api::ThreadId::new(),
+            source: Box::new(source),
+        }
+        .retry()
+    };
+    assert_eq!(
+        retry(429, "You have hit your limit"),
+        Some(crate::Retry::UsageLimit { resets_at: None })
+    );
+    assert_eq!(
+        retry(529, "Service unavailable"),
+        Some(crate::Retry::Overloaded)
+    );
+    assert_eq!(retry(403, "Usage limit access denied"), None);
+}

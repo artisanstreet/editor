@@ -66,6 +66,9 @@ impl WorkingPulse {
             element::{Canvas, Element},
             style::Style,
         };
+        if reduced_motion {
+            return child;
+        }
         let started = Rc::clone(&self.started);
         let prepaint = Rc::clone(&started);
         let before = Canvas::new()
@@ -76,27 +79,19 @@ impl WorkingPulse {
                 }
             })
             .on_paint(move |_| {
-                if reduced_motion {
-                    Vec::new()
-                } else {
-                    vec![DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
-                        start_ms: started.get().unwrap_or(0),
-                        period_ms: 1_600,
-                        min_opacity: 0.4,
-                    })]
-                }
+                vec![DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+                    start_ms: started
+                        .get()
+                        .expect("invariant: the working dot is prepared before painting"),
+                    period_ms: 1_600,
+                    min_opacity: 0.4,
+                })]
             })
             .build()
             .exclude_from_hit_testing();
         let after = Canvas::new()
             .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_paint(move |_| {
-                if reduced_motion {
-                    Vec::new()
-                } else {
-                    vec![DisplayItem::PopQuadPulse]
-                }
-            })
+            .on_paint(move |_| vec![DisplayItem::PopQuadPulse])
             .build()
             .exclude_from_hit_testing();
         Element::fragment(vec![before, child, after])

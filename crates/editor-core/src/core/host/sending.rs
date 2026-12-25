@@ -1,4 +1,4 @@
-use super::{HostData, HostEvent};
+use super::{HostData, ThreadChange};
 use artisan_api::{
     BlobHash, EngineConfig, Item, ItemId, ItemKind, ProjectId, Seq, Status, Thread, ThreadId,
 };
@@ -279,6 +279,10 @@ impl HostData {
         self.release_creation_edits(&thread);
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a send is handed over to the host once"
+    )]
     pub fn begin_send(&mut self, send: LocalSend) -> Vec<ThreadId> {
         let mut replaced = Vec::new();
         self.sent_runs.sent(
@@ -332,9 +336,8 @@ impl HostData {
             attempt: send.attempt,
             posting: Posting::Sending,
         });
-        self.pending_events.push(HostEvent::ThreadChanged {
-            thread_id: send.thread,
-        });
+        self.pending_events
+            .thread(&send.thread, ThreadChange::Sending);
         replaced
     }
 
@@ -346,9 +349,7 @@ impl HostData {
             .and_then(|messages| messages.iter_mut().find(|local| &local.item.id == message))
         {
             local.posting = Posting::Accepted;
-            self.pending_events.push(HostEvent::ThreadChanged {
-                thread_id: thread.clone(),
-            });
+            self.pending_events.thread(thread, ThreadChange::Sending);
         }
     }
 
@@ -391,10 +392,7 @@ impl HostData {
                 self.discard_creation(thread);
             }
         }
-        self.pending_events.push(HostEvent::ThreadChanged {
-            thread_id: thread.clone(),
-        });
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.thread(thread, ThreadChange::Sending);
     }
 
     pub fn retire_echoes<'a>(
@@ -407,9 +405,7 @@ impl HostData {
             retired |= self.sends.confirm_item(thread, item);
         }
         if retired {
-            self.pending_events.push(HostEvent::ThreadChanged {
-                thread_id: thread.clone(),
-            });
+            self.pending_events.thread(thread, ThreadChange::Sending);
         }
     }
 
@@ -450,9 +446,6 @@ impl HostData {
     fn discard_creation(&mut self, id: &ThreadId) {
         self.sends.forget(id);
         self.drop_provisional(id);
-        self.pending_events.push(HostEvent::ThreadChanged {
-            thread_id: id.clone(),
-        });
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.thread(id, ThreadChange::Presence);
     }
 }

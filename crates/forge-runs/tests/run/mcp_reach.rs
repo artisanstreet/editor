@@ -101,6 +101,12 @@ async fn vacated() -> std::net::SocketAddr {
     address
 }
 
+async fn vacated_pair() -> (std::net::SocketAddr, std::net::SocketAddr) {
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    (first.local_addr().unwrap(), second.local_addr().unwrap())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_turn_leaves_out_a_server_nobody_listens_on() {
     let (fixture, seen) = recording_fixture().await;
@@ -372,7 +378,7 @@ async fn a_first_check_whose_task_died_is_started_again_by_the_next_turn() {
 #[tokio::test(start_paused = true)]
 async fn a_server_that_goes_silent_while_a_turn_waits_on_another_is_left_out() {
     let reachability = Arc::new(Reachability::default());
-    let (early, late) = (vacated().await, vacated().await);
+    let (early, late) = vacated_pair().await;
     reachability
         .first_probe_in_flight(early)
         .open(&reachability, true);
@@ -622,7 +628,7 @@ async fn a_repeat_check_that_dies_while_idle_is_started_again() {
 #[tokio::test(start_paused = true)]
 async fn a_turn_trusts_fresh_checks_and_starts_none_of_its_own() {
     let reachability = Arc::new(Reachability::default());
-    let (up, down) = (vacated().await, vacated().await);
+    let (up, down) = vacated_pair().await;
     reachability
         .first_probe_in_flight(up)
         .open(&reachability, true);
@@ -729,7 +735,7 @@ async fn a_failed_first_read_of_the_server_list_is_retried_with_nothing_checked_
 #[tokio::test(start_paused = true)]
 async fn a_change_to_the_server_list_is_read_fresh_rather_than_replayed() {
     let reachability = Arc::new(Reachability::default());
-    let (kept, dropped) = (vacated().await, vacated().await);
+    let (kept, dropped) = vacated_pair().await;
     let (servers, script) = scripted([
         Ok(servers(&[("up", kept), ("down", dropped)])),
         Ok(servers(&[("up", kept)])),

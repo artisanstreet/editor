@@ -70,16 +70,29 @@ pub(crate) enum ListModelsError {
     AntigravityOnlyOrchestrators { hidden: usize },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CommandProbe {
+    Concurrent,
+    AfterModels,
+}
+
 pub(crate) async fn list(
     engine: EngineId,
     program: Program<'_>,
     http: &reqwest::Client,
+    probe: CommandProbe,
 ) -> Result<Listing, ListModelsError> {
     let listing = match host_spec(engine).models {
         ModelSource::ClaudeCatalog => {
-            let (listing, commands) =
-                tokio::join!(claude(http, program.home), claude_commands(&program));
-            let mut listing = listing?;
+            let models = claude(http, program.home);
+            let commands = claude_commands(&program);
+            let (mut listing, commands) = match probe {
+                CommandProbe::Concurrent => {
+                    let (listing, commands) = tokio::join!(models, commands);
+                    (listing?, commands)
+                }
+                CommandProbe::AfterModels => (models.await?, commands.await),
+            };
             match commands {
                 Ok(commands) => listing.commands = Some(commands),
                 Err(error) => {
@@ -1024,6 +1037,72 @@ pub(crate) fn listed_antigravity(
     }
 }
 
+fn opencode_model_ids(output: &str, digest: Option<&Value>) -> Result<Listing, ListModelsError> {
+    let observed_at = artisan_api::now();
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    for id in output.lines().map(str::trim) {
+        let Some((provider, name)) = id.split_once('/') else {
+            continue;
+        };
+        if provider.is_empty()
+            || !provider
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || name.split('/').any(str::is_empty)
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !seen.insert(id)
+        {
+            continue;
+        }
+        let known = digest.and_then(|data| data.get("models")?.get(id));
+        let context = known.and_then(|model| model.get("context")?.as_u64());
+        let mut sources = vec![artisan_api::FieldSource {
+            field: "id".into(),
+            source: "opencode.models".into(),
+            observed_at,
+        }];
+        if known.is_some() {
+            sources.push(artisan_api::FieldSource {
+                field: "description_and_lab".into(),
+                source: "models.dev.digest".into(),
+                observed_at,
+            });
+        }
+        models.push(Model {
+            id: id.to_owned(),
+            name: digest
+                .and_then(|data| data.get("names")?.get(id)?.as_str())
+                .unwrap_or(name)
+                .to_owned(),
+            evidence: artisan_api::ModelEvidence { sources },
+            group: Some(
+                digest
+                    .and_then(|data| data.get("labs")?.get(provider)?.as_str())
+                    .unwrap_or(provider)
+                    .to_owned(),
+            ),
+            lab: known.and_then(|model| opencode_lab(model, Some(model), digest)),
+            description: text(known.and_then(|model| model.get("description"))),
+            context_window: context,
+            context_windows: context.map_or_else(Vec::new, |base| {
+                context_choices(EngineId::OpenCode, base, base)
+            }),
+            ..Model::default()
+        });
+        if models.len() == MAX_MODELS {
+            break;
+        }
+    }
+    if models.is_empty() {
+        return Err(ListModelsError::OpenCodeEmpty);
+    }
+    Ok(Listing {
+        models,
+        ..Listing::default()
+    })
+}
+
 async fn opencode(
     program: &Program<'_>,
     http: &reqwest::Client,
@@ -1032,6 +1111,17 @@ async fn opencode(
         .await
         .map_err(ListModelsError::OpenCodeRun)?;
     let models: Value = serde_json::from_str(&models).map_err(ListModelsError::OpenCodeDecode)?;
+    if models
+        .get("data")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        let ids = run(program, &["models", "--standalone"])
+            .await
+            .map_err(ListModelsError::OpenCodeRun)?;
+        let digest = models_dev(http, program.home).await?;
+        return opencode_model_ids(&ids, digest.as_ref());
+    }
     let gateways = match run(program, &["api", "--standalone", "integration.list"]).await {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(gateways) => Some(gateways),
@@ -1304,6 +1394,7 @@ async fn models_dev(http: &reqwest::Client, home: &Path) -> Result<Option<Value>
     if let Some((digest, Some(age))) = &cached
         && *age < MODELS_DEV_FRESH
         && digest.get("contexts").is_some()
+        && digest.get("names").is_some()
     {
         return Ok(Some(digest.clone()));
     }
@@ -1343,6 +1434,7 @@ async fn models_dev(http: &reqwest::Client, home: &Path) -> Result<Option<Value>
 fn models_dev_digest(catalog: &Value) -> Value {
     let mut labs = serde_json::Map::new();
     let mut models = serde_json::Map::new();
+    let mut names = serde_json::Map::new();
     let mut credits: HashMap<String, HashMap<String, usize>> = HashMap::new();
     let mut contexts: HashMap<String, (bool, u64)> = HashMap::new();
     for (provider, entry) in catalog.as_object().into_iter().flatten() {
@@ -1355,6 +1447,9 @@ fn models_dev_digest(catalog: &Value) -> Value {
             .into_iter()
             .flatten()
         {
+            if let Some(name) = text(model.get("name")) {
+                names.insert(format!("{provider}/{id}"), json!(name));
+            }
             let canonical = model
                 .get("canonical_model_id")
                 .and_then(Value::as_str)
@@ -1429,7 +1524,7 @@ fn models_dev_digest(catalog: &Value) -> Value {
         .into_iter()
         .map(|(canonical, (_, context))| (canonical, json!(context)))
         .collect();
-    json!({ "labs": labs, "models": models, "families": families, "contexts": contexts })
+    json!({ "labs": labs, "models": models, "names": names, "families": families, "contexts": contexts })
 }
 
 fn variant_label(id: &str) -> String {

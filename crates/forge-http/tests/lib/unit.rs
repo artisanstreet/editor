@@ -59,7 +59,7 @@ pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
     for _ in 0..16 {
         match start(ServeConfig {
             data_dir: dir.path().join("forge"),
-            listen: test_support::net::free_port_pair(),
+            listen: test_support::net::free_port_pair().into(),
         })
         .await
         {
@@ -578,7 +578,7 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
 
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
-async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
+async fn refusals_name_what_is_missing_or_stale_and_which_route_accepts_a_setting() {
     let (_dir, address, store) = forge().await;
     let invite = invite(&store).await.unwrap();
     let editor = device(&invite.forge_certificate, address);
@@ -826,17 +826,38 @@ async fn refusals_name_what_is_missing_or_stale_and_only_switches_save_raw() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_editor_turns_computer_use_on_through_the_settings_route() {
+async fn paired_editor_saves_model_rules_and_invalid_edits_leave_the_last_good_revision() {
+    use artisan_api::{
+        ChoiceSemantic, CustomizationScope, Failure, MODEL_CUSTOMIZATIONS_KEY, ModelAxis,
+        ModelCustomization, SettingFailure, SettingSaved, model_customizations,
+        model_customizations_value,
+    };
     let (_dir, address, store) = forge().await;
-    let editor = paired(&store, address, "computer use").await;
-    let on = editor
-        .http
-        .put(editor.url("/settings/computer_use"))
-        .json(&serde_json::json!(true))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(on.status(), 200);
+    let editor = paired(&store, address, "model picker").await;
+    let url = editor.url(&format!("/settings/{MODEL_CUSTOMIZATIONS_KEY}"));
+    let rule = ModelCustomization {
+        name: "Review".into(),
+        scope: CustomizationScope {
+            harness: Some(EngineId::Codex),
+            model: None,
+        },
+        axis: ModelAxis::Thinking,
+        native_id: "high".into(),
+        label: Some("Detailed".into()),
+        semantic: Some(ChoiceSemantic::Native),
+        hidden: Some(false),
+    };
+    let mut patch = model_customizations_value(vec![rule.clone()]).unwrap();
+    let response = editor.http.put(&url).json(&patch).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let saved: SettingSaved = response.json().await.unwrap();
+    patch["rules"][0]["axis"] = serde_json::json!("permission");
+    let refused = editor.http.put(&url).json(&patch).send().await.unwrap();
+    assert_eq!(refused.status(), 400);
+    assert!(matches!(
+        refused.json::<artisan_api::ApiError>().await.unwrap().failure,
+        Failure::Setting(SettingFailure::InvalidValue { key, .. }) if key == MODEL_CUSTOMIZATIONS_KEY
+    ));
     let state: State = editor
         .http
         .get(editor.url("/state"))
@@ -846,18 +867,18 @@ async fn the_editor_turns_computer_use_on_through_the_settings_route() {
         .json()
         .await
         .unwrap();
+    assert_eq!(state.head, saved.revision);
     assert_eq!(
-        state.settings.get("computer_use"),
-        Some(&serde_json::json!(true))
+        model_customizations(&state.settings[MODEL_CUSTOMIZATIONS_KEY]).unwrap(),
+        [rule]
     );
-    let garbled = editor
-        .http
-        .put(editor.url("/settings/computer_use"))
-        .json(&serde_json::json!("on"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(garbled.status(), 400);
+    let empty = model_customizations_value(Vec::new()).unwrap();
+    let cleared = editor.http.put(&url).json(&empty).send().await.unwrap();
+    assert_eq!(cleared.status(), 200);
+    assert_eq!(
+        store.setting(MODEL_CUSTOMIZATIONS_KEY).await.unwrap(),
+        Some(empty)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1570,7 +1591,7 @@ async fn failed_late_bind_leaves_pending_inputs_and_releases_startup_owners() {
     let result = start_with_harness(
         ServeConfig {
             data_dir: data.clone(),
-            listen: occupied.local_addr().unwrap(),
+            listen: occupied.local_addr().unwrap().into(),
         },
         harness_for,
         forge_store::Environment::system(),
@@ -2331,6 +2352,27 @@ async fn add_prompt(store: &Store, thread_id: &ThreadId, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn approval_required_hosts_remain_readable_by_legacy_editors() {
+    use artisan_api::desktop::Support;
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "desktop-compatibility").await;
+    let aware: State = get_json(&editor, "/state?compact=true&desktop_approval=true").await;
+    let legacy = match aware.desktop {
+        Support::Windows | Support::Wayland => Support::Unsupported,
+        Support::Mac | Support::MacSetupRequired | Support::Unsupported => aware.desktop,
+        Support::Unreported => panic!("a live Forge must report a desktop capability"),
+    };
+    for route in [
+        "/state",
+        "/state?compact=true",
+        "/state?desktop_approval=false",
+    ] {
+        let old: State = get_json(&editor, route).await;
+        assert_eq!(old.desktop, legacy);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keeps_them() {
     use artisan_api::{ItemsPage, RunOutcome, ThreadsPage};
 
@@ -2432,6 +2474,190 @@ async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keep
         (&None, &None)
     );
     assert_eq!(transcript_run.usage.context_used, Some(8_000));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editor_that_asks_for_rows_gets_commands_as_one_chain_and_others_still_get_items() {
+    use artisan_api::{ItemKind, ItemsPage, PageRow, Phase, RowsPage, RunOutcome, ToolKind};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "rows-test").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/rows".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let run = store
+        .upsert_run(finished_run(&thread, RunOutcome::Failed, "session", None))
+        .await
+        .unwrap();
+    add_prompt(&store, &thread, "Run it twice").await;
+    let command = || ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: "cargo test".into(),
+            cwd: None,
+            background: false,
+            watch: false,
+        },
+        title: None,
+        output: Some(artisan_api::Output::from_text("ok")),
+        exit_code: Some(0),
+        approval: None,
+    };
+    let reply = ItemKind::AssistantMessage {
+        text: "Both passed.".into(),
+        phase: Phase::Final,
+    };
+    let mut saved = Vec::new();
+    for kind in [command(), command(), reply] {
+        let item = store
+            .upsert_item(forge_store::NewItem {
+                id: ItemId::new(),
+                thread_id: thread.clone(),
+                run_id: Some(run.id.clone()),
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Done,
+                kind,
+            })
+            .await
+            .unwrap();
+        saved.push(item);
+    }
+
+    let path = format!("/threads/{thread}/transcript?compact=true&limit=2");
+    let page: RowsPage = get_json(&editor, &format!("{path}&rows=chains")).await;
+    let [PageRow::Chain(chain), PageRow::Item(answer)] = page.rows.as_slice() else {
+        panic!("one chain and the reply: {:?}", page.rows)
+    };
+    assert_eq!(
+        (&chain.first_item, &chain.last_item),
+        (&saved[0].id, &saved[1].id)
+    );
+    assert_eq!(chain.members, 2);
+    assert_eq!(answer.as_ref(), &saved[2].for_transcript());
+    assert!(page.more, "the prompt is on the page before");
+    assert_eq!(
+        (&page.runs[0].id, &page.runs[0].session_id),
+        (&run.id, &None)
+    );
+
+    let work: RowsPage = get_json(&editor, &format!("/threads/{thread}/work?rows=items")).await;
+    assert_eq!(work.rows.len(), 2);
+
+    let items: ItemsPage = get_json(&editor, &path).await;
+    assert_eq!(
+        items.items,
+        saved[1..],
+        "without the parameter a page is what it always was"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parameters_that_do_not_read_are_refused_with_a_typed_failure_on_every_route() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "query-test").await;
+    for path in [
+        "/threads/x/transcript?rows=bogus",
+        "/threads/x/work?rows=",
+        "/threads/x/transcript?rows=chains&rows=items",
+        "/threads/x/transcript?limit=abc",
+        "/state?compact=perhaps",
+        "/events?since=yesterday",
+    ] {
+        let response = editor.http.get(editor.url(path)).send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+        let refused: artisan_api::ApiError = response.json().await.unwrap();
+        assert!(
+            matches!(
+                &refused.failure,
+                artisan_api::Failure::Resource(artisan_api::ResourceFailure::InvalidQuery { detail })
+                    if !detail.is_empty()
+            ),
+            "{path}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_saved_in_a_reply_is_hidden_on_every_page_and_kept_in_the_item() {
+    use artisan_api::{ItemKind, ItemsPage, PageRow, Phase, RowsPage, RunOutcome};
+
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "notification-test").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/notified".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Antigravity),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let run = store
+        .upsert_run(artisan_api::Run {
+            engine: EngineId::Antigravity,
+            ..finished_run(&thread, RunOutcome::Done, "session", None)
+        })
+        .await
+        .unwrap();
+    let reply = |text: &str| ItemKind::AssistantMessage {
+        text: text.into(),
+        phase: Phase::Final,
+    };
+    let saved = store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: thread.clone(),
+            run_id: Some(run.id),
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: reply("user\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-23T08:44:29Z content=Task finished\n</SYSTEM_MESSAGE>Clippy is clean."),
+        })
+        .await
+        .unwrap();
+
+    let path = format!("/threads/{thread}/transcript");
+    let items: ItemsPage = get_json(&editor, &path).await;
+    assert_eq!(items.items[0].kind, reply("Clippy is clean."));
+    let rows: RowsPage = get_json(&editor, &format!("{path}?rows=chains")).await;
+    let [PageRow::Item(shown)] = rows.rows.as_slice() else {
+        panic!("one reply: {:?}", rows.rows)
+    };
+    assert_eq!(shown.kind, reply("Clippy is clean."));
+    let whole: artisan_api::Item = get_json(&editor, &format!("/items/{}", saved.id)).await;
+    assert_eq!(whole.kind, saved.kind);
 }
 
 #[tokio::test(flavor = "multi_thread")]

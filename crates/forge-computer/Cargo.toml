@@ -4,48 +4,40 @@ edition.workspace = true
 license.workspace = true
 publish = false
 version.workspace = true
-description = "Computer use: an MCP server that lets agents see and drive a virtual display, served to every engine through Forge's gateway."
+description = "Computer use: agents see and control the apps on a signed-in desktop, served to every engine through Forge's gateway."
+autotests = false
 
 [lib]
 doctest = false
 
 [dependencies]
+artisan-account.workspace = true
 artisan-api.workspace = true
 base64.workspace = true
+desktop-service.workspace = true
 diagnostics.workspace = true
+forge-desktop.workspace = true
+forge-engines.workspace = true
 forge-mcp.workspace = true
 forge-runs.workspace = true
 forge-store.workspace = true
-png = "=0.18.1"
+futures.workspace = true
+getrandom.workspace = true
+gethostname.workspace = true
+hex.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Gdi",
-    "Win32_System_DataExchange",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Memory",
-    "Win32_System_Ole",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
 [dev-dependencies]
-forge-engines.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 
 [lints]
 workspace = true

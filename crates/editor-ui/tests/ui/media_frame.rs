@@ -266,12 +266,18 @@ fn narrow_messages_keep_the_picture_when_the_bubble_tail_cannot_fit() {
     let theme = ArtisanTheme::resolved();
     for (size, source) in [
         (Size::new(240.0, 6.0), (40, 1)),
+        (Size::new(120.0, 6.0), (20, 1)),
         (Size::new(8.0, 320.0), (1, 40)),
     ] {
         let image = paint(size, 2.0, source, |handle| {
-            MediaFrame::message_image(theme, size.w / size.h, MediaFrame::image_content(handle))
-                .surface(ImageSurface::Opaque)
-                .build()
+            MediaFrame::message_image(
+                theme,
+                size.w / size.h,
+                size.w,
+                MediaFrame::image_content(handle),
+            )
+            .surface(ImageSurface::Opaque)
+            .build()
         });
         assert_eq!(corners(&image, 0), [0; 4]);
         assert_eq!(
@@ -334,6 +340,7 @@ fn attachment_controls_work_through_shimmer_and_failure_overlays() {
     app.set_viewport(480.0, 200.0, 1.25);
     app.build_frame().unwrap();
     let pointer = |position, buttons| PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position,

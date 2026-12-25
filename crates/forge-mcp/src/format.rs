@@ -79,7 +79,7 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
         )
         .expect("invariant: writing to a String cannot fail");
     }
-    if let Some(next) = page.next {
+    if let Some(next) = &page.next {
         writeln!(out, "\nMore hits: call again with cursor {next}.")
             .expect("invariant: writing to a String cannot fail");
     } else if continued {

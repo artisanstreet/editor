@@ -2,8 +2,6 @@
 mod glide;
 #[path = "frame/imprint.rs"]
 mod imprint;
-#[path = "frame/imprint/engraving.rs"]
-mod imprint_engraving;
 #[path = "frame/menu.rs"]
 mod menu;
 #[path = "frame/scramble.rs"]
@@ -39,3 +37,8 @@ mod avatar;
 mod inbox;
 #[path = "frame/overview.rs"]
 mod overview;
+#[path = "frame/overview/progress.rs"]
+mod overview_progress;
+
+#[path = "frame/overview/links.rs"]
+mod overview_links;

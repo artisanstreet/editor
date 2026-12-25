@@ -130,12 +130,18 @@ impl Route {
 fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
     Ok(match name {
         "general" => SettingsPage::General,
+        "experiments" => SettingsPage::Experiments,
+        "daemon" => SettingsPage::Daemon,
+        "daemon-models" => SettingsPage::DaemonModels,
+        "daemon-activity" => SettingsPage::DaemonActivity,
         "threads" => SettingsPage::Threads,
         "hosts" => SettingsPage::Hosts,
         "about" => SettingsPage::About,
         "prompt" => SettingsPage::GlobalPrompt,
+        "memory" => SettingsPage::Memory,
         "extensions" => SettingsPage::Extensions,
         "browser" => SettingsPage::Section(crate::core::SettingsSection::Browser),
+        "remote-desktops" => SettingsPage::RemoteDesktops,
         "speech" => SettingsPage::Speech,
         "account" => SettingsPage::Account,
         "claude" => SettingsPage::Engine(artisan_api::EngineId::Claude),

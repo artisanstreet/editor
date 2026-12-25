@@ -1,9 +1,10 @@
 use crate::shell::host::{Shell, ShellResources, ShellUpdates, set_window_scale};
 use crate::shell::native_notifications::NativeNotifications;
-use crate::shell::refresh::{Cause, Invalidation, Refresh};
+use crate::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
 use aqua::prelude::{
-    A11yActionRequest, A11yNode, AquaWindowId, CursorIcon, DragRegions, FrameReason, InputEvent,
-    Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene, WindowEvent,
+    A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions,
+    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene,
+    WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_protocol::ViewInsets;
@@ -19,10 +20,14 @@ pub(in crate::shell) mod browser_input;
 #[cfg(target_arch = "wasm32")]
 mod browser_paste;
 #[cfg(any(test, target_arch = "wasm32"))]
-mod browser_startup;
+pub(crate) mod browser_startup;
 #[cfg(test)]
 #[path = "../../tests/shell/application/browser_startup.rs"]
 mod browser_startup_tests;
+#[cfg(target_arch = "wasm32")]
+mod listener;
+#[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+mod network;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -54,15 +59,25 @@ pub enum BuildError {
 }
 
 pub trait SectionViews {
+    fn takes_touches(&self, _ui: &UiApp, _at: aqua_core::Point) -> bool {
+        false
+    }
+
+    fn hardware_key(
+        &mut self,
+        _shell: &Shell,
+        _ctx: &mut AppCtx<'_>,
+        _key: aqua_core::HardwareKey,
+    ) -> bool {
+        false
+    }
+
     fn control_bar(
         &self,
         _shell: &Shell,
         _place: crate::frame::control_bar::Place,
     ) -> Option<Element> {
         None
-    }
-    fn take_invalidation(&mut self) -> Invalidation {
-        Invalidation::default()
     }
     fn advance_glides(&mut self, _shell: &mut Shell, _ui: &mut UiApp, _now: Instant) -> bool {
         false
@@ -76,8 +91,8 @@ pub trait SectionViews {
         _ui: &UiApp,
         _ctx: &mut AppCtx<'_>,
         _window: AquaWindowId,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
     fn animate(
         &mut self,
@@ -85,8 +100,8 @@ pub trait SectionViews {
         _ui: &mut UiApp,
         _ctx: &mut AppCtx<'_>,
         _window: AquaWindowId,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
     fn pre_input(
         &mut self,
@@ -97,36 +112,22 @@ pub trait SectionViews {
     ) -> Option<bool> {
         None
     }
-    fn open_composer_images(&mut self, _shell: &mut Shell, _ui: &mut UiApp) -> bool {
-        false
+    fn touch_selected(&self) {}
+    fn open_composer_images(&mut self, _shell: &mut Shell, _ui: &mut UiApp) -> Invalidation {
+        Invalidation::default()
     }
     fn reader_moved_transcript(&mut self) {}
     fn resize_needs_rebuild(&self, _shell: &Shell, _window: &ObservedWindowState) -> bool {
         true
     }
-    fn refresh_transcript(
+    fn refresh(
         &mut self,
         _shell: &mut Shell,
         _ui: &mut UiApp,
         _window: &ObservedWindowState,
-    ) -> bool {
-        false
-    }
-    fn refresh_sidebar_frame(
-        &self,
-        _shell: &Shell,
-        _ui: &mut UiApp,
-        _window: &ObservedWindowState,
-    ) -> bool {
-        false
-    }
-    fn refresh_sidebar(
-        &self,
-        _shell: &Shell,
-        _ui: &mut UiApp,
-        _window: &ObservedWindowState,
-    ) -> bool {
-        false
+        _section: Section,
+    ) -> Outcome {
+        Outcome::Structural(Section::Workspace)
     }
     fn build(
         &mut self,
@@ -142,14 +143,14 @@ pub trait SectionViews {
         window: AquaWindowId,
         input: &InputEvent,
         consumed: bool,
-    ) -> bool;
+    ) -> Invalidation;
     fn wake(
         &mut self,
         shell: &mut Shell,
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> bool;
+    ) -> Invalidation;
     fn mounted(
         &mut self,
         _shell: &mut Shell,
@@ -165,8 +166,8 @@ pub trait SectionViews {
         _ctx: &mut AppCtx<'_>,
         _window: AquaWindowId,
         _sequence: u64,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
 }
 
@@ -185,6 +186,8 @@ pub enum NotificationStart {
     )
 )]
 pub struct ShellApplication<V> {
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    network: network::Monitor,
     pub shell: Shell,
     pub views: V,
     pub ui: ManagedUiApp,
@@ -192,20 +195,31 @@ pub struct ShellApplication<V> {
     pub notifications_start: NotificationStart,
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
+    languages: crate::ui::markdown::SpokenLanguages,
     pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 5],
     pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub motion_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    model_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 3],
+    model_keys: [String; 3],
+    pub daemon_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub option_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
     pub version_anchor: Option<String>,
+    pub option_anchor: Option<String>,
     pub gear_anchor: Option<String>,
     pub usage_deadline: Option<Instant>,
+    companion: super::companion::Companion,
     pub fit_launch: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) links: Option<crate::launch::instance::Receiver>,
     #[cfg(all(windows, feature = "capture"))]
     pub captured_transition: Option<aqua_core::scene::HslSnapshotTransition>,
     #[cfg(feature = "capture")]
@@ -237,61 +251,247 @@ impl ShellApplication<crate::shell::root::RootViews> {
 }
 
 impl<V: SectionViews> ShellApplication<V> {
-    fn apply_motion_policy(&mut self, ctx: &AppCtx<'_>) {
-        let policy = match self.shell.preferences.motion() {
-            editor_ui::theme::Motion::Reduced => aqua_ui::motion::ReducedMotion::Reduce,
-            editor_ui::theme::Motion::Full => aqua_ui::motion::ReducedMotion::Full,
-        };
-        self.ui
-            .ui_mut()
-            .host_mut()
-            .motion_mut()
-            .set_reduced_motion(policy, ctx.now().as_secs_f64());
-    }
-
-    fn refresh_sections(
+    fn model_popup_input(
         &mut self,
         ctx: &mut AppCtx<'_>,
         id: AquaWindowId,
-        refresh: Refresh,
+        event: &InputEvent,
     ) -> bool {
-        if !self.mounted {
-            return false;
+        if let InputEvent::PointerDown(pointer, aqua_core::PointerButton::Secondary) = event
+            && self.model_popups[0]
+                .as_ref()
+                .and_then(|popup| popup.bounds(self.ui.ui()))
+                .is_some_and(|rect| rect.contains(pointer.position))
+            && let Some(workspace) = self.shell.entry.workspace()
+            && let Some(host) = self.shell.core.active_host()
+            && crate::settings::daemon::models::context(
+                &workspace.settings,
+                self.ui.ui(),
+                host,
+                self.shell.core.clock().timestamp(),
+                pointer.position,
+                &workspace.settings_emit(),
+            )
+        {
+            self.drain(ctx, id, Cause::SettingsActions.into());
+            ctx.request_frame(id, FrameReason::ANIMATION);
+            return true;
+        }
+        let pressed_outside = matches!(
+            event,
+            InputEvent::PointerDown(pointer, aqua_core::PointerButton::Primary)
+                if !self.model_popups.iter().flatten().any(|popup| {
+                    popup
+                        .bounds(self.ui.ui())
+                        .is_some_and(|bounds| bounds.contains(pointer.position))
+                })
+        );
+        let escaped = matches!(
+            event,
+            InputEvent::KeyDown(key)
+                if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+        );
+        if pressed_outside || escaped {
+            for popup in self.model_popups.iter_mut().rev() {
+                close_popup(self.ui.ui_mut(), popup);
+            }
+            self.drain(ctx, id, Cause::SettingsActions.into());
+            ctx.request_frame(id, FrameReason::ANIMATION);
+            return true;
+        }
+        false
+    }
+
+    fn apply_motion_policy(&mut self, ctx: &mut AppCtx<'_>) {
+        let preference = match self.shell.preferences.reduced_motion {
+            None => aqua::MotionPreference::System,
+            Some(true) => aqua::MotionPreference::Reduced,
+            Some(false) => aqua::MotionPreference::Full,
+        };
+        self.ui.ui_mut().set_motion_preference(ctx, preference);
+    }
+
+    fn refresh(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        pass: Pass,
+        causes: &Invalidation,
+    ) {
+        let wanted = if self.mounted {
+            causes.refresh()
+        } else {
+            Refresh::of(&[Section::Workspace])
+        };
+        if wanted.is_empty() {
+            return;
         }
         let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
-            return false;
+            return;
         };
-        let _span = tracing::trace_span!(
-            target: crate::core::diagnostics::PROFILE_TARGET,
-            "refresh_sections",
-            ?refresh
-        )
-        .entered();
-        let sidebar = matches!(refresh, Refresh::Sidebar | Refresh::Sections);
-        let sidebar_frame = matches!(refresh, Refresh::SidebarFrame | Refresh::FrameSections);
-        let transcript = matches!(
-            refresh,
-            Refresh::Transcript | Refresh::Sections | Refresh::FrameSections
-        );
-        let sidebar_done = if sidebar_frame {
-            self.views
-                .refresh_sidebar_frame(&self.shell, self.ui.ui_mut(), &window)
-        } else {
-            !sidebar
-                || self
-                    .views
-                    .refresh_sidebar(&self.shell, self.ui.ui_mut(), &window)
-        };
-        let transcript_done = !transcript
-            || self
+        let _tm = Tm::new("refresh");
+        let epoch = self.ui.ui().tree().invalidation_epoch();
+        let refreshed = wanted.apply(|section| {
+            self.prepare(section);
+            if section == Section::Workspace {
+                self.rebuild(ctx, id, pass, causes);
+                return Outcome::Refreshed;
+            }
+            let outcome = self
                 .views
-                .refresh_transcript(&mut self.shell, self.ui.ui_mut(), &window);
-        let updated = (sidebar || sidebar_frame || transcript) && sidebar_done && transcript_done;
-        if updated {
-            crate::core::diagnostics::rebuild_stats::record_event("section_refresh");
-            ctx.request_frame(id, FrameReason::ANIMATION);
+                .refresh(&mut self.shell, self.ui.ui_mut(), &window, section);
+            match outcome {
+                Outcome::Refreshed => {
+                    crate::core::diagnostics::rebuild_stats::record_event(section_label(section));
+                }
+                Outcome::Structural(_) => {
+                    crate::core::diagnostics::rebuild_stats::record_event("structural_refresh");
+                }
+                Outcome::NotMounted => {}
+            }
+            outcome
+        });
+        tracing::trace!(
+            target: crate::core::diagnostics::PROFILE_TARGET,
+            window = id.raw(),
+            ?pass,
+            ?causes,
+            ?wanted,
+            ?refreshed,
+            "refresh"
+        );
+        if refreshed.is_empty() || refreshed.covers(Section::Workspace) {
+            return;
         }
-        updated
+        crate::core::diagnostics::rebuild_stats::record_event("section_refresh");
+        self.settle(ctx, id, pass, refreshed);
+        if self.ui.ui().tree().invalidation_epoch() != epoch {
+            ctx.request_frame(id, pass.reason());
+        }
+        self.shell.bind(ctx, id);
+    }
+
+    fn prepare(&mut self, section: Section) {
+        aqua_ui::style::set_root_letter_spacing_em(Some(
+            self.shell.preferences.theme().typography.tracking_em,
+        ));
+        if section.contains(Section::SidePanel) || section.contains(Section::Settings) {
+            self.companion.prepare(&self.shell);
+        }
+        if !section.contains(Section::Composer) {
+            return;
+        }
+        let Some(workspace) = self.shell.entry.workspace_mut() else {
+            return;
+        };
+        let pages = &workspace.conversation.question_pages;
+        let (no_source, no_options) = (
+            pages.source_view.is_none(),
+            pages.options_browser().is_none(),
+        );
+        if no_source {
+            workspace.release_question_source(self.ui.ui_mut());
+        }
+        if no_options {
+            workspace.release_question_options(self.ui.ui_mut());
+        }
+    }
+
+    fn settle(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, pass: Pass, refreshed: Refresh) {
+        if refreshed.covers(Section::Transcript) {
+            self.shell.live.flushed(self.shell.core.clock().now());
+        }
+        if refreshed.covers(Section::Settings) {
+            self.shell.entry.sync_editors(self.ui.ui_mut());
+        }
+        let moving_only = refreshed.sections().all(|section| match section {
+            Section::Sidebar | Section::SidebarFrame | Section::Title | Section::Cover => true,
+            Section::Transcript => pass != Pass::Drain,
+            Section::Workspace
+            | Section::Page
+            | Section::Header
+            | Section::Composer
+            | Section::SidePanel
+            | Section::Settings
+            | Section::Palette
+            | Section::Preview
+            | Section::Dialogs => false,
+        });
+        if !moving_only {
+            let mounted_span = crate::core::diagnostics::rebuild_stats::span("rb_mounted");
+            self.views
+                .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
+            drop(mounted_span);
+            aqua_core::checkpoint::reach();
+        }
+        let composer = refreshed.covers(Section::Composer);
+        let settings = refreshed.covers(Section::Settings);
+        let settings_visible = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
+        let assets = self.shell.images().clone();
+        if let Some(workspace) = self.shell.entry.workspace_mut() {
+            if refreshed.covers(Section::Page) {
+                workspace.sync_marketplace_ui(self.ui.ui_mut());
+            }
+            if composer || settings {
+                workspace.sync_editor_ui(self.ui.ui_mut(), settings_visible);
+            }
+            if composer {
+                workspace.sync_composer_dialog(self.ui.ui_mut(), &self.shell.preferences.theme());
+                if workspace.sync_composer_popups(
+                    &self.shell.core,
+                    self.ui.ui_mut(),
+                    &self.shell.preferences.theme(),
+                    &assets,
+                    ctx.now().as_secs_f64(),
+                ) {
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+            }
+        }
+        aqua_core::checkpoint::reach();
+        if settings {
+            self.sync_settings_popups(ctx.now().as_secs_f64());
+        }
+        if refreshed.covers(Section::Page) {
+            self.schedule_workspace_clocks(ctx, id);
+            if let Some(delay) = self
+                .shell
+                .entry
+                .workspace()
+                .and_then(|workspace| workspace.conversation.landing_wait())
+            {
+                ctx.request_animation_deadline(id, ctx.now() + delay);
+            }
+        }
+    }
+
+    fn composer_takes(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        event: &InputEvent,
+    ) -> bool {
+        let _tm = Tm::new("input.dismiss");
+        let now = self.shell.core.clock().now();
+        self.shell
+            .entry
+            .workspace_mut()
+            .and_then(|workspace| workspace.composer.as_mut())
+            .is_some_and(|owner| {
+                if owner.steer_model_options(self.ui.ui(), event, now) {
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+                if owner.move_model_focus(self.ui.ui_mut(), event) {
+                    return true;
+                }
+                match owner.dismiss_popups_for_event(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
+                    Ok(consumed) => consumed,
+                    Err(error) => {
+                        tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss composer popup");
+                        false
+                    }
+                }
+            })
     }
 
     fn refresh_model_selection(&mut self, theme: &crate::ui::theme::ArtisanTheme, now: f64) {
@@ -332,6 +532,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 ) {
                     tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
                 }
+                crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
             }
             Err(error) => tracing::warn!(%error, "could not build composer model popup"),
         }
@@ -377,7 +578,9 @@ impl<V: SectionViews> ShellApplication<V> {
         } else {
             self.usage_deadline = None;
         }
-        if let Some(at) = workspace.sidebar.next_tick() {
+        if crate::shell::workspace::Workspace::sidebar_shown(&self.shell.core)
+            && let Some(at) = workspace.sidebar.next_tick()
+        {
             let millis = at
                 .saturating_sub(self.shell.core.clock().timestamp())
                 .max(0);
@@ -404,7 +607,7 @@ impl<V: SectionViews> ShellApplication<V> {
             match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
                 ModelUpdate::Unchanged => {}
                 ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
-                ModelUpdate::EngineChanged => {
+                ModelUpdate::Rebuild => {
                     self.refresh_model_selection(&theme, ctx.now().as_secs_f64());
                     ctx.request_frame(id, FrameReason::ANIMATION);
                 }
@@ -416,11 +619,14 @@ impl<V: SectionViews> ShellApplication<V> {
             let now = self.shell.core.clock().now();
             if workspace.titles.advance(now, reduced) {
                 ctx.request_frame(id, FrameReason::ANIMATION);
-                causes.note(Cause::TitleReveal, true);
+                let cause = if workspace.titles.typing(now, reduced).is_empty() {
+                    Cause::TitleRevealed
+                } else {
+                    Cause::TitleReveal
+                };
+                causes.note(cause, true);
             }
-            let sidebar_moving = workspace.sidebar.advance_motion(now, reduced)
-                | workspace.settings_sidebar.advance_motion(now, reduced);
-            if sidebar_moving {
+            if workspace.sidebar.advance_motion(now, reduced) {
                 ctx.request_frame(id, FrameReason::ANIMATION);
                 causes.note(Cause::SidebarMotion, true);
             }
@@ -433,15 +639,17 @@ impl<V: SectionViews> ShellApplication<V> {
                 self.usage_deadline = None;
                 causes.note(Cause::UsageClock, true);
             }
-            if let Some(at) = workspace.sidebar.next_tick() {
-                let timestamp = self.shell.core.clock().timestamp();
-                if at <= timestamp {
-                    workspace.sidebar.sync(&self.shell.core, timestamp);
-                    causes.note(
-                        Cause::SidebarTick,
-                        !matches!(self.shell.core.screen(), crate::core::Screen::Settings(_)),
-                    );
-                }
+            let timestamp = self.shell.core.clock().timestamp();
+            if crate::shell::workspace::Workspace::sidebar_shown(&self.shell.core)
+                && workspace
+                    .sidebar
+                    .next_tick()
+                    .is_some_and(|at| at <= timestamp)
+            {
+                causes.note(
+                    Cause::SidebarTick,
+                    workspace.sidebar.drain(&mut self.shell.core, timestamp),
+                );
             }
             if workspace.marketplace.needs_animation() {
                 crate::shell::wheel::repaint(
@@ -452,6 +660,18 @@ impl<V: SectionViews> ShellApplication<V> {
             }
         }
         self.schedule_workspace_clocks(ctx, id);
+        if self.shell.grooving != self.companion.grooving {
+            self.shell.grooving = self.companion.grooving;
+            causes.note(Cause::Host(crate::core::HostChange::Activity), true);
+        }
+        if let Some(workspace) = self.shell.entry.workspace() {
+            causes.note(
+                Cause::SettingsState,
+                workspace
+                    .settings
+                    .report_groove_failure(self.companion.failed()),
+            );
+        }
         self.sync_composer_motion(ctx, id);
     }
 
@@ -462,13 +682,18 @@ impl<V: SectionViews> ShellApplication<V> {
             &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
+            &mut self.motion_popup,
             &mut self.zoom_popup,
             &mut self.subagent_popup,
             &mut self.retention_popup,
+            &mut self.daemon_popup,
             &mut self.version_popup,
+            &mut self.option_popup,
             &mut self.gear_popup,
         ]
         .into_iter()
+        .chain(self.desktop_popups.iter_mut())
+        .chain(self.model_popups.iter_mut())
         .flatten()
         {
             if popup.is_open(self.ui.ui()) {
@@ -526,14 +751,13 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn browser(
+    pub fn browser(
         mut core: crate::core::Core,
         failures: &[crate::core::OpenCoreError],
         resources: ShellResources,
         views: V,
         canvas: web_sys::HtmlCanvasElement,
     ) -> Self {
-        use wasm_bindgen::JsCast as _;
         let history = match browser_history::BrowserHistory::install() {
             Ok((history, opening)) => {
                 if let Some(screen) = opening {
@@ -553,11 +777,11 @@ impl<V: SectionViews> ShellApplication<V> {
             Ok(input) => app.browser_input = Some(input),
             Err(error) => web_sys::console::warn_1(&error),
         }
-        let mut targets = vec![canvas.unchecked_ref()];
-        if let Some(input) = &app.browser_input {
-            targets.push(input.clipboard_target());
-        }
-        match browser_paste::BrowserPaste::install(&targets) {
+        let proxy = app
+            .browser_input
+            .as_ref()
+            .map(browser_input::BrowserInput::clipboard_target);
+        match browser_paste::BrowserPaste::install(&canvas, proxy) {
             Ok(paste) => app.browser_paste = Some(paste),
             Err(error) => web_sys::console::warn_1(&error),
         }
@@ -580,6 +804,8 @@ impl<V: SectionViews> ShellApplication<V> {
         views: V,
     ) -> Self {
         Self {
+            #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+            network: network::Monitor::new(shell.core.wake_mailbox().sender()),
             shell,
             views,
             ui: resources.into_managed(),
@@ -587,20 +813,31 @@ impl<V: SectionViews> ShellApplication<V> {
             notifications_start: NotificationStart::Pending,
             initial: Some(initial),
             mounted: false,
+            languages: crate::ui::markdown::SpokenLanguages::default(),
             font_popup: None,
             microphone_popup: None,
             speech_popup: None,
+            desktop_popups: Default::default(),
             streaming_popup: None,
             artwork_popup: None,
+            motion_popup: None,
             zoom_popup: None,
             subagent_popup: None,
+            model_popups: Default::default(),
+            model_keys: Default::default(),
+            daemon_popup: None,
             retention_popup: None,
             version_popup: None,
+            option_popup: None,
             gear_popup: None,
             version_anchor: None,
+            option_anchor: None,
             gear_anchor: None,
             usage_deadline: None,
+            companion: super::companion::Companion::default(),
             fit_launch: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            links: None,
             #[cfg(all(windows, feature = "capture"))]
             captured_transition: None,
             #[cfg(feature = "capture")]
@@ -631,7 +868,8 @@ impl<V: SectionViews> ShellApplication<V> {
         match NativeNotifications::new() {
             Ok(notifications) => {
                 notifications.bind(ctx, id);
-                let pending = notifications.has_pending();
+                let pending = notifications.has_pending()
+                    || cfg!(any(target_os = "ios", target_arch = "wasm32"));
                 self.notifications = Some(notifications);
                 pending
             }
@@ -673,28 +911,24 @@ impl<V: SectionViews> ShellApplication<V> {
         if let Some(workspace) = self.shell.entry.workspace() {
             let emit = workspace.settings_emit();
             let report = self.shell.build.diagnostics(self.shell.core.active_host());
-            let request = ctx.dialog(
+            crate::ui::dialogs::save_file(
+                ctx,
                 id,
-                crate::ui::dialogs::save_file_spec("artisan-diagnostics.txt"),
+                &self.shell.dialogs,
+                "artisan-diagnostics.txt",
+                move |outcome| {
+                    use crate::settings::view::ViewAction;
+                    let result = match crate::ui::dialogs::chosen_path(outcome) {
+                        Ok(Some(path)) => write_diagnostics(&path, &report),
+                        Ok(None) => return,
+                        Err(error) => Err(crate::core::Problem::detailed(
+                            "Couldn't choose where to save diagnostics.",
+                            error,
+                        )),
+                    };
+                    emit(ViewAction::DiagnosticsExported(result));
+                },
             );
-            self.shell.dialogs.route(request, move |outcome| {
-                use crate::settings::view::ViewAction;
-                let result = match crate::ui::dialogs::chosen_path(outcome) {
-                    Ok(Some(path)) => std::fs::write(&path, report.as_bytes()).map_err(|source| {
-                        let error = crate::settings::about::WriteDiagnosticsError { path, source };
-                        crate::core::Problem::caused_by(
-                            "Couldn't save the diagnostics file.",
-                            &error,
-                        )
-                    }),
-                    Ok(None) => return,
-                    Err(error) => Err(crate::core::Problem::detailed(
-                        "Couldn't choose where to save diagnostics.",
-                        error,
-                    )),
-                };
-                emit(ViewAction::DiagnosticsExported(result));
-            });
         }
     }
 
@@ -720,6 +954,13 @@ impl<V: SectionViews> ShellApplication<V> {
                 crate::shell::workspace::SettingsPlatformEffect::OpenUrl(url) => {
                     if let Err(error) = crate::shell::open_url(&url) {
                         self.shell.failures.link(url, &error);
+                        failed = true;
+                    }
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                crate::shell::workspace::SettingsPlatformEffect::BrowserSignIn(url) => {
+                    if let Err(error) = crate::shell::open_url(&url) {
+                        self.shell.core.account_mut().browser_launch_failed(&error);
                         failed = true;
                     }
                 }
@@ -785,20 +1026,16 @@ impl<V: SectionViews> ShellApplication<V> {
         failed
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one rebuild pass: popups, views, mount and the frame request in order"
-    )]
     fn rebuild(
         &mut self,
         ctx: &mut AppCtx<'_>,
         id: AquaWindowId,
-        reason: FrameReason,
+        pass: Pass,
         invalidation: &Invalidation,
     ) {
         let _tm = Tm::new("rebuild");
         let _rebuild_span = crate::core::diagnostics::rebuild_stats::span("rb_total");
-        self.shell.live.flushed(self.shell.core.clock().now());
+        let reason = pass.reason();
         let notes = crate::core::diagnostics::rebuild_stats::take_notes();
         let mut reasons = invalidation.labels();
         reasons.extend(notes.iter().copied());
@@ -815,7 +1052,7 @@ impl<V: SectionViews> ShellApplication<V> {
         tracing::trace!(
             target: crate::core::diagnostics::PROFILE_TARGET,
             window = id.raw(),
-            ?reason,
+            ?pass,
             causes = ?invalidation,
             ?notes,
             "rebuild"
@@ -836,22 +1073,6 @@ impl<V: SectionViews> ShellApplication<V> {
                 owner.set_reduced_motion(reduced);
             }
         }
-        if let Some(workspace) = self.shell.entry.workspace_mut() {
-            if workspace.conversation.question_pages.source_view.is_none() {
-                workspace.release_question_source(self.ui.ui_mut());
-            }
-            if workspace
-                .conversation
-                .question_pages
-                .options_browser()
-                .is_none()
-            {
-                workspace.release_question_options(self.ui.ui_mut());
-            }
-        }
-        aqua_ui::style::set_root_letter_spacing_em(Some(
-            self.shell.preferences.theme().typography.tracking_em,
-        ));
         let build_span = crate::core::diagnostics::rebuild_stats::span("rb_build");
         let built = self.views.build(&mut self.shell, self.ui.ui_mut(), &window);
         drop(build_span);
@@ -862,6 +1083,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 self.views.control_bar(
                     &self.shell,
                     crate::frame::control_bar::Place {
+                        daemon: self.shell.core.daemon_enabled(),
                         window_height: crate::measure::narrow(observed.inner_size.height),
                         bottom: insets.bottom,
                     },
@@ -891,41 +1113,7 @@ impl<V: SectionViews> ShellApplication<V> {
         match result {
             Ok(()) => {
                 self.mounted = true;
-                self.shell.entry.sync_editors(self.ui.ui_mut());
-                let mounted_span = crate::core::diagnostics::rebuild_stats::span("rb_mounted");
-                self.views
-                    .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
-                drop(mounted_span);
-                aqua_core::checkpoint::reach();
-                let settings_visible =
-                    matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
-                let assets = self.shell.images().clone();
-                if let Some(workspace) = self.shell.entry.workspace_mut() {
-                    workspace.sync_marketplace_ui(self.ui.ui_mut());
-                    workspace.sync_editor_ui(self.ui.ui_mut(), settings_visible);
-                    workspace
-                        .sync_composer_dialog(self.ui.ui_mut(), &self.shell.preferences.theme());
-                    if workspace.sync_composer_popups(
-                        &self.shell.core,
-                        self.ui.ui_mut(),
-                        &self.shell.preferences.theme(),
-                        &assets,
-                        ctx.now().as_secs_f64(),
-                    ) {
-                        ctx.request_frame(id, FrameReason::ANIMATION);
-                    }
-                }
-                aqua_core::checkpoint::reach();
-                self.sync_settings_popups(ctx.now().as_secs_f64());
-                self.schedule_workspace_clocks(ctx, id);
-                if let Some(delay) = self
-                    .shell
-                    .entry
-                    .workspace()
-                    .and_then(|workspace| workspace.conversation.landing_wait())
-                {
-                    ctx.request_animation_deadline(id, ctx.now() + delay);
-                }
+                self.settle(ctx, id, pass, Refresh::of(&[Section::Workspace]));
                 if !was_mounted || self.ui.ui().tree().invalidation_epoch() != epoch {
                     ctx.request_frame(id, reason);
                 }
@@ -944,58 +1132,6 @@ impl<V: SectionViews> ShellApplication<V> {
             }
         }
         self.shell.bind(ctx, id);
-    }
-
-    fn refresh_transcript(
-        &mut self,
-        ctx: &mut AppCtx<'_>,
-        id: AquaWindowId,
-        reason: FrameReason,
-    ) -> bool {
-        let Some(window) = ctx.window_state(id).map(|state| self.shell.page(state)) else {
-            return false;
-        };
-        let _tm = Tm::new("rebuild_transcript");
-        let epoch = self.ui.ui().tree().invalidation_epoch();
-        let refreshed = self
-            .views
-            .refresh_transcript(&mut self.shell, self.ui.ui_mut(), &window);
-        if !refreshed {
-            return false;
-        }
-        crate::core::diagnostics::rebuild_stats::record_event("transcript_subtree");
-        self.shell.live.flushed(self.shell.core.clock().now());
-        self.views
-            .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
-        if self.ui.ui().tree().invalidation_epoch() != epoch {
-            ctx.request_frame(id, reason);
-        }
-        self.shell.bind(ctx, id);
-        true
-    }
-
-    fn refresh_drained(
-        &mut self,
-        ctx: &mut AppCtx<'_>,
-        id: AquaWindowId,
-        refresh: Refresh,
-    ) -> bool {
-        match refresh {
-            Refresh::None | Refresh::Workspace => false,
-            Refresh::Transcript => self.refresh_transcript(ctx, id, FrameReason::INPUT),
-            Refresh::Sidebar | Refresh::SidebarFrame => self.refresh_sections(ctx, id, refresh),
-            Refresh::Sections | Refresh::FrameSections => {
-                let refreshed = self.refresh_sections(ctx, id, refresh);
-                if refreshed {
-                    let _mounted = crate::core::diagnostics::rebuild_stats::span("mounted");
-                    self.shell.live.flushed(self.shell.core.clock().now());
-                    self.views
-                        .mounted(&mut self.shell, self.ui.ui_mut(), ctx, id);
-                    self.shell.bind(ctx, id);
-                }
-                refreshed
-            }
-        }
     }
 
     fn show_failure(
@@ -1026,17 +1162,28 @@ impl<V: SectionViews> ShellApplication<V> {
         close_popup(self.ui.ui_mut(), &mut self.font_popup);
         close_popup(self.ui.ui_mut(), &mut self.microphone_popup);
         close_popup(self.ui.ui_mut(), &mut self.speech_popup);
+        for popup in &mut self.desktop_popups {
+            close_popup(self.ui.ui_mut(), popup);
+        }
         close_popup(self.ui.ui_mut(), &mut self.streaming_popup);
         close_popup(self.ui.ui_mut(), &mut self.artwork_popup);
+        close_popup(self.ui.ui_mut(), &mut self.motion_popup);
         close_popup(self.ui.ui_mut(), &mut self.zoom_popup);
         close_popup(self.ui.ui_mut(), &mut self.subagent_popup);
         close_popup(self.ui.ui_mut(), &mut self.retention_popup);
+        for slot in self.model_popups.iter_mut().rev() {
+            close_popup(self.ui.ui_mut(), slot);
+        }
+        close_popup(self.ui.ui_mut(), &mut self.daemon_popup);
         close_popup(self.ui.ui_mut(), &mut self.version_popup);
+        close_popup(self.ui.ui_mut(), &mut self.option_popup);
         close_popup(self.ui.ui_mut(), &mut self.gear_popup);
         self.version_anchor = None;
+        self.option_anchor = None;
         self.gear_anchor = None;
     }
 
+    #[expect(clippy::too_many_lines, reason = "one pass over every settings popup")]
     fn sync_settings_popups(&mut self, now: f64) {
         let Some(workspace) = self.shell.entry.workspace() else {
             self.close_settings_popups();
@@ -1058,9 +1205,9 @@ impl<V: SectionViews> ShellApplication<V> {
         let settings_open =
             setup || matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
         let font_open = settings_open && settings.font_select.borrow().is_open();
+        #[cfg(not(target_arch = "wasm32"))]
         let speech_visible = self.shell.entry.setup.speech()
             || settings.shows(&self.shell.core, editor_core::SettingsPage::Speech);
-        let speech_open = speech_visible && settings.speech_select.borrow().is_open();
         let streaming_open = settings_open && settings.streaming_select.borrow().is_open();
         let zoom_open = settings_open && settings.zoom_select.borrow().is_open();
         let subagent_open = settings_open && settings.subagent_select.borrow().is_open();
@@ -1076,9 +1223,12 @@ impl<V: SectionViews> ShellApplication<V> {
         });
         #[cfg(target_arch = "wasm32")]
         let microphone = None;
-        let speech = speech_open.then(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let speech = (speech_visible && settings.speech_select.borrow().is_open()).then(|| {
             crate::settings::view::speech_menu(settings, &self.shell.core, &theme, emit())
         });
+        #[cfg(target_arch = "wasm32")]
+        let speech = None;
         let streaming = streaming_open.then(|| {
             crate::settings::view::streaming_menu(settings, &self.shell.core, &theme, emit())
                 .into_parts()
@@ -1095,8 +1245,48 @@ impl<V: SectionViews> ShellApplication<V> {
             crate::settings::archive_view::retention_menu(settings, host, &theme, emit())
                 .into_parts()
         });
+        let (daemon_key, daemon) = if settings_open
+            && let Some((key, menu)) = crate::settings::daemon::menu(settings, &theme, emit())
+        {
+            (key, Some(menu.into_parts()))
+        } else {
+            ("settings-daemon", None)
+        };
+        let menus = if settings_open && let Some(host) = host {
+            let app = self.ui.ui();
+            crate::settings::daemon::models::popups(
+                settings,
+                host,
+                self.shell.core.clock().timestamp(),
+                &theme,
+                emit(),
+                app.overlay_area().size(),
+                crate::shell::wheel::kept_offset(app, crate::ui::scroll::MODEL_MENU).y,
+            )
+        } else {
+            [None, None, None]
+        };
         let ui = self.ui.ui_mut();
+        for (index, menu) in menus.into_iter().enumerate() {
+            let key = menu.as_ref().map_or("", |(key, _, _)| key.as_str());
+            if self.model_keys[index] != key {
+                for slot in self.model_popups[index..].iter_mut().rev() {
+                    close_popup(ui, slot);
+                }
+                key.clone_into(&mut self.model_keys[index]);
+            }
+            if let Some((key, element, options)) = menu {
+                sync_popup(
+                    ui,
+                    &mut self.model_popups[index],
+                    &key,
+                    Some((element, options)),
+                    now,
+                );
+            }
+        }
         for (popup, key, content) in [
+            (&mut self.daemon_popup, daemon_key, daemon),
             (&mut self.font_popup, "settings-font-set", font),
             (&mut self.speech_popup, "settings-speech-language", speech),
             (
@@ -1119,11 +1309,25 @@ impl<V: SectionViews> ShellApplication<V> {
         ] {
             sync_popup(ui, popup, key, content, now);
         }
+        if settings.shows(&self.shell.core, editor_core::SettingsPage::RemoteDesktops) {
+            let menus = settings.desktops.popups(
+                &self.shell.core.settings().preferences().remote_desktops,
+                &theme,
+                &emit(),
+            );
+            for (popup, (key, content)) in self.desktop_popups.iter_mut().zip(menus) {
+                sync_popup(ui, popup, key, content, now);
+            }
+        } else {
+            for popup in &mut self.desktop_popups {
+                close_popup(ui, popup);
+            }
+        }
         self.sync_settings_menus(settings_open, now);
-        self.sync_artwork_popup(settings_open, now);
+        self.sync_workspace_select_popups(settings_open, now);
     }
 
-    fn sync_artwork_popup(&mut self, settings_open: bool, now: f64) {
+    fn sync_workspace_select_popups(&mut self, settings_open: bool, now: f64) {
         let Some(workspace) = self.shell.entry.workspace() else {
             return;
         };
@@ -1145,6 +1349,23 @@ impl<V: SectionViews> ShellApplication<V> {
             content,
             now,
         );
+        let open = settings_open && workspace.settings.motion_select.borrow().is_open();
+        let content = open.then(|| {
+            crate::settings::view::motion_menu(
+                &workspace.settings,
+                &self.shell.core,
+                &theme,
+                workspace.settings_emit(),
+            )
+            .into_parts()
+        });
+        sync_popup(
+            self.ui.ui_mut(),
+            &mut self.motion_popup,
+            "settings-reduce-motion",
+            content,
+            now,
+        );
     }
 
     fn sync_settings_menus(&mut self, settings_open: bool, now: f64) {
@@ -1155,6 +1376,17 @@ impl<V: SectionViews> ShellApplication<V> {
         let version = settings_open
             .then(|| {
                 crate::settings::view::engine_version_menu(
+                    &workspace.settings,
+                    &self.shell.core,
+                    &theme,
+                    workspace.settings_emit(),
+                )
+            })
+            .flatten()
+            .map(|(key, menu)| (key, menu.into_parts()));
+        let option = settings_open
+            .then(|| {
+                crate::settings::model_options::menu(
                     &workspace.settings,
                     &self.shell.core,
                     &theme,
@@ -1177,6 +1409,7 @@ impl<V: SectionViews> ShellApplication<V> {
         let ui = self.ui.ui_mut();
         for (popup, shown_at, menu) in [
             (&mut self.version_popup, &mut self.version_anchor, version),
+            (&mut self.option_popup, &mut self.option_anchor, option),
             (&mut self.gear_popup, &mut self.gear_anchor, gear),
         ] {
             let anchor = menu.as_ref().map(|(key, _)| key.clone());
@@ -1191,11 +1424,20 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one drain pass over shell, views and native effects with shared timing"
-    )]
-    fn drain(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, sections_changed: bool) {
+    #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+    fn apply_network(&mut self) -> bool {
+        let network = self.network.network();
+        let changed = self.shell.core.set_network(network);
+        if changed
+            && !self.shell.core.network_available()
+            && let Some(notifications) = &mut self.notifications
+        {
+            notifications.suspend();
+        }
+        changed
+    }
+
+    fn drain(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, mut causes: Invalidation) {
         for control in self.shell.titlebar.take_actions() {
             let request = match control {
                 aqua::prelude::CaptionControl::Minimize => {
@@ -1222,44 +1464,33 @@ impl<V: SectionViews> ShellApplication<V> {
                 "could not activate notification"
             );
         }
-        let mut causes = Invalidation::default();
-        let noted = self.views.take_invalidation();
-        let mut domain_changed = causes.note(Cause::Sections, sections_changed) | !noted.is_empty();
-        causes.extend(noted);
-        domain_changed |= causes.note(Cause::Titlebar, self.shell.titlebar.take_changed());
-        domain_changed |= causes.note(
-            Cause::ViewEvents,
+        causes.note(Cause::Titlebar, self.shell.titlebar.take_changed());
+        causes.extend(
             self.views
                 .take_events(&mut self.shell, self.ui.ui(), ctx, id),
         );
         if let Some(workspace) = self.shell.entry.workspace_mut() {
-            domain_changed |= causes.note(
-                Cause::CodeActions,
+            causes.note(
+                Cause::ActionFailures,
                 workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
-            domain_changed |= causes.note(
+            causes.note(
                 Cause::QuestionSource,
                 workspace.drain_question_source(&self.shell.core, &self.shell.dialogs, ctx, id),
             );
-            domain_changed |= causes.note(
-                Cause::Inspector,
-                workspace.drain_inspector(
-                    &mut self.shell.core,
-                    &self.shell.dialogs,
-                    self.ui.ui_mut(),
-                    ctx,
-                    id,
-                ),
-            );
+            causes.extend(workspace.drain_inspector(
+                &mut self.shell.core,
+                &self.shell.dialogs,
+                self.ui.ui_mut(),
+                ctx,
+                id,
+            ));
         }
         let drain_span = crate::core::diagnostics::rebuild_stats::span("shell_drain");
         let mut updates = self.shell.drain(active, self.ui.ui_mut());
         drop(drain_span);
-        let drained = std::mem::take(&mut updates.causes);
-        domain_changed |= !drained.is_empty();
-        causes.extend(drained);
-        domain_changed |= causes.note(
-            Cause::ComposerImage,
+        causes.extend(std::mem::take(&mut updates.causes));
+        causes.extend(
             self.views
                 .open_composer_images(&mut self.shell, self.ui.ui_mut()),
         );
@@ -1267,7 +1498,11 @@ impl<V: SectionViews> ShellApplication<V> {
             ctx.request_animation_deadline(id, ctx.now() + wait);
         }
         aqua_core::checkpoint::reach();
-        domain_changed |= causes.note(Cause::WorkspaceActions, self.update(ctx, id, updates));
+        causes.note(Cause::ActionFailures, self.update(ctx, id, updates));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(workspace) = self.shell.entry.workspace_mut() {
+            workspace.choose_composer_files(&self.shell.dialogs, ctx, id);
+        }
         aqua_core::checkpoint::reach();
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             workspace.sync_marketplace_ui(self.ui.ui_mut());
@@ -1280,13 +1515,9 @@ impl<V: SectionViews> ShellApplication<V> {
         if !self.mounted {
             causes.note(Cause::Unmounted, true);
         }
-        if domain_changed || !self.mounted {
+        if !causes.is_empty() || !self.mounted {
             ctx.request_frame(id, FrameReason::ANIMATION);
-            if !traced_refresh(id, RefreshPath::Drain, &causes, || {
-                self.refresh_drained(ctx, id, causes.refresh())
-            }) {
-                self.rebuild(ctx, id, FrameReason::INPUT, &causes);
-            }
+            self.refresh(ctx, id, Pass::Drain, &causes);
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(paste) = &self.browser_paste {
@@ -1328,29 +1559,39 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RefreshPath {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
     Drain,
     Animation,
     FrameCompleted,
 }
 
-fn traced_refresh(
-    id: AquaWindowId,
-    path: RefreshPath,
-    causes: &Invalidation,
-    refresh: impl FnOnce() -> bool,
-) -> bool {
-    let refreshed = refresh();
-    tracing::trace!(
-        target: crate::core::diagnostics::PROFILE_TARGET,
-        window = id.raw(),
-        ?path,
-        ?causes,
-        refreshed,
-        "refresh"
-    );
-    refreshed
+impl Pass {
+    const fn reason(self) -> FrameReason {
+        match self {
+            Self::Drain => FrameReason::INPUT,
+            Self::Animation | Self::FrameCompleted => FrameReason::ANIMATION,
+        }
+    }
+}
+
+const fn section_label(section: Section) -> &'static str {
+    match section {
+        Section::Workspace => "window_refresh",
+        Section::Page => "page_subtree",
+        Section::SidebarFrame => "sidebar_frame_subtree",
+        Section::Header => "header_subtree",
+        Section::Title => "title_subtree",
+        Section::Transcript => "transcript_subtree",
+        Section::Composer => "composer_subtree",
+        Section::SidePanel => "side_panel_subtree",
+        Section::Sidebar => "sidebar_subtree",
+        Section::Settings => "settings_subtree",
+        Section::Palette => "palette_subtree",
+        Section::Preview => "preview_subtree",
+        Section::Dialogs => "dialogs_subtree",
+        Section::Cover => "cover_subtree",
+    }
 }
 
 impl<V: SectionViews> Application for ShellApplication<V> {
@@ -1361,7 +1602,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         event: &aqua::ExternalFileDrag,
     ) {
         self.ui.on_external_file_drag(ctx, id, event);
-        self.drain(ctx, id, false);
+        self.drain(ctx, id, Invalidation::default());
     }
 
     fn input_invalidation_epoch(&self, id: AquaWindowId) -> u64 {
@@ -1379,6 +1620,12 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn on_start(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         self.ui.on_start(ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        self.apply_network();
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(links) = &self.links {
+            links.bind(ctx, id);
+        }
         if let Some(window) = ctx.window_state(id) {
             let ui = self.ui.ui_mut();
             ui.set_viewport(
@@ -1409,7 +1656,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if self.fit_launch {
             fit_launch_to_display(ctx, id);
         }
-        self.drain(ctx, id, true);
+        self.drain(ctx, id, Cause::Unmounted.into());
     }
     fn can_close(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) -> bool {
         self.ui.can_close(ctx, id)
@@ -1418,7 +1665,25 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         let _tm = Tm::new("wake");
         let _span = crate::core::diagnostics::rebuild_stats::span("on_wake");
         self.ui.on_wake(ctx, id);
-        let changed = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        let network_changed = self.apply_network();
+        #[cfg_attr(
+            target_os = "macos",
+            expect(
+                unused_mut,
+                reason = "macOS delivers links and network changes elsewhere"
+            )
+        )]
+        let mut causes = self.views.wake(&mut self.shell, self.ui.ui_mut(), ctx, id);
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        causes.note(Cause::Network, network_changed);
+        #[cfg(any(windows, target_os = "linux"))]
+        causes.note(
+            Cause::Screen,
+            self.links
+                .as_mut()
+                .is_some_and(|links| links.deliver(ctx, id, &mut self.shell)),
+        );
         #[cfg(target_arch = "wasm32")]
         self.drain_browser_input(ctx, id);
         #[cfg(target_arch = "wasm32")]
@@ -1430,14 +1695,25 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             self.shell.navigate(screen);
         }
         #[cfg(target_arch = "wasm32")]
-        if self
-            .browser_paste
-            .as_mut()
-            .is_some_and(|paste| paste.deliver(self.ui.ui_mut()))
-        {
-            ctx.request_frame(id, FrameReason::INPUT);
+        if let Some(paste) = self.browser_paste.as_mut() {
+            let delivered = paste.deliver(self.ui.ui_mut());
+            if !delivered.files.is_empty() {
+                let count = delivered.files.len();
+                let attached = self
+                    .shell
+                    .entry
+                    .workspace()
+                    .and_then(|workspace| workspace.composer())
+                    .is_some_and(|composer| composer.attach_browser_files(delivered.files));
+                if !attached {
+                    tracing::warn!(count, "dropped or pasted files have no composer to land in");
+                }
+            }
+            if delivered.changed {
+                ctx.request_frame(id, FrameReason::INPUT);
+            }
         }
-        self.drain(ctx, id, changed);
+        self.drain(ctx, id, causes);
     }
     fn on_animation_frame(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, _now: Instant) {
         if ctx.window_state(id).is_some_and(|window| window.occluded) {
@@ -1449,23 +1725,16 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             .entry
             .workspace_mut()
             .is_some_and(|workspace| workspace.conversation.expire_landing());
-        let animated = self
+        let mut causes = self
             .views
             .animate(&mut self.shell, self.ui.ui_mut(), ctx, id);
-        let mut causes = self.views.take_invalidation();
         causes.note(Cause::LandingExpiry, landed);
         self.advance_workspace_motion(ctx, id, &mut causes);
-        if (animated || !causes.is_empty())
-            && !traced_refresh(id, RefreshPath::Animation, &causes, || {
-                self.refresh_sections(ctx, id, causes.refresh())
-            })
-        {
-            self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
-        }
+        self.refresh(ctx, id, Pass::Animation, &causes);
         self.advance_hover_animations(ctx, id);
         if let Some(wait) = self.shell.live.remaining(self.shell.core.clock().now()) {
             if wait.is_zero() {
-                self.drain(ctx, id, false);
+                self.drain(ctx, id, Invalidation::default());
             } else {
                 ctx.request_animation_deadline(id, ctx.now() + wait);
             }
@@ -1488,23 +1757,19 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if (signed_in || !cfg!(any(target_vendor = "apple", target_arch = "wasm32")))
             && self.start_notifications(ctx, id)
         {
-            self.drain(ctx, id, false);
+            self.drain(ctx, id, Invalidation::default());
         }
         crate::core::diagnostics::open_timing::presented();
         self.ui.on_frame_completed(ctx, id, sequence);
         #[cfg(target_arch = "wasm32")]
         self.update_browser_startup(browser_startup::Event::Presented);
         self.shell.bind(ctx, id);
-        let views_changed =
+        let mut causes =
             self.views
                 .frame_completed(&mut self.shell, self.ui.ui_mut(), ctx, id, sequence);
-        let mut causes = Invalidation::default();
-        let noted = self.views.take_invalidation();
-        let mut refresh = causes.note(Cause::ViewsFrame, views_changed) | !noted.is_empty();
-        causes.extend(noted);
         if let Some(workspace) = self.shell.entry.workspace_mut() {
-            refresh |= causes.note(
-                Cause::CodeActions,
+            causes.note(
+                Cause::ActionFailures,
                 workspace.drain_code_actions(&mut self.shell.failures, ctx, id),
             );
             if workspace
@@ -1515,13 +1780,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 ctx.request_frame(id, FrameReason::ANIMATION);
             }
         }
-        if refresh
-            && !traced_refresh(id, RefreshPath::FrameCompleted, &causes, || {
-                self.refresh_sections(ctx, id, causes.refresh())
-            })
-        {
-            self.rebuild(ctx, id, FrameReason::ANIMATION, &causes);
-        }
+        self.refresh(ctx, id, Pass::FrameCompleted, &causes);
     }
     fn cursor(&self) -> Option<CursorIcon> {
         Some(self.ui.ui().cursor())
@@ -1552,12 +1811,13 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if !self.shell.dialogs.complete(request, outcome.clone()) {
             self.ui.on_dialog(ctx, id, request, outcome);
         }
-        self.drain(ctx, id, false);
+        self.drain(ctx, id, Invalidation::default());
     }
     fn on_window_event(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &WindowEvent) {
         let _tm = Tm::new("winev");
         self.ui.on_window_event(ctx, id, event);
-        if matches!(event, WindowEvent::Destroyed(..)) {
+        if let WindowEvent::Destroyed(window) = event {
+            self.languages.close(*window);
             self.shell.dialogs.clear();
         }
         if let WindowEvent::ScaleChanged(_, scale) = event {
@@ -1570,20 +1830,23 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                         .window_state(id)
                         .map(|state| self.shell.page(state))
                         .is_none_or(|window| self.views.resize_needs_rebuild(&self.shell, &window));
-                self.drain(ctx, id, rebuild);
+                let mut causes = Invalidation::default();
+                causes.note(Cause::WindowGeometry, rebuild);
+                self.drain(ctx, id, causes);
             }
-            WindowEvent::ScaleChanged(..) => self.drain(ctx, id, true),
+            WindowEvent::ScaleChanged(..) | WindowEvent::Fullscreen(..) => {
+                self.drain(ctx, id, Cause::WindowGeometry.into());
+            }
             WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
                 let system =
                     editor_ui::preferences::SystemAccess::from_os(ctx.system_preferences());
                 if self.shell.preferences.system != system {
                     self.shell.preferences.system = system;
-                    self.apply_motion_policy(ctx);
-                    self.drain(ctx, id, true);
+                    self.drain(ctx, id, Cause::WindowAppearance.into());
                 }
             }
             WindowEvent::Focused(_, focused) => {
-                self.drain(ctx, id, true);
+                self.drain(ctx, id, Invalidation::default());
                 if *focused {
                     ctx.request_frame(id, FrameReason::ANIMATION);
                 }
@@ -1591,81 +1854,97 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             WindowEvent::DisplayChanged(_, display) => {
                 let rate = crate::settings::display::DisplayRate::of(display.refresh);
                 if self.shell.entry.show_display_rate(rate) {
-                    self.drain(ctx, id, true);
+                    self.drain(ctx, id, Cause::DisplayRate.into());
                 }
             }
             WindowEvent::InsetsChanged(_, insets) => {
                 if self.shell.insets != *insets {
                     self.shell.insets = *insets;
-                    self.drain(ctx, id, true);
+                    self.drain(ctx, id, Cause::WindowGeometry.into());
                 }
             }
             WindowEvent::PostureChanged(_, posture) => {
                 if self.shell.posture != *posture {
                     self.shell.posture = *posture;
-                    self.drain(ctx, id, true);
+                    self.drain(ctx, id, Cause::WindowGeometry.into());
                 }
             }
-            WindowEvent::Occluded(_, false) => ctx.request_frame(id, FrameReason::ANIMATION),
+            WindowEvent::Occluded(_, hidden) => {
+                #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+                {
+                    self.network.cover(*hidden);
+                    self.apply_network();
+                }
+                self.drain(ctx, id, Invalidation::default());
+                if !hidden {
+                    ctx.request_frame(id, FrameReason::ANIMATION);
+                }
+            }
             WindowEvent::CloseRequested(_)
-            | WindowEvent::Occluded(_, true)
             | WindowEvent::RedrawRequested(_)
             | WindowEvent::Destroyed(_) => {}
         }
     }
     fn on_open_url(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, url: &str) {
-        match crate::core::Screen::from_link(url) {
-            Ok(screen) => {
-                self.shell.navigate(screen);
-                self.drain(ctx, id, true);
-            }
-            Err(error) => {
-                tracing::warn!(error = %::diagnostics::chain(&error), "ignored a link the Editor was opened with");
-            }
+        if let Some(screen) = link_screen(url) {
+            self.shell.navigate(screen);
+            self.drain(ctx, id, Invalidation::default());
         }
     }
     fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
         self.ui.on_editing_conventions(conventions);
     }
     fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
-        self.ui.touch_target(id, at)
+        if self.views.takes_touches(self.ui.ui(), at) {
+            aqua_core::TouchTarget::Contacts
+        } else {
+            self.ui.touch_target(id, at)
+        }
     }
     fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
-        self.ui.edit_menu(id)
+        let menu = self.ui.edit_menu(id);
+        if cfg!(not(target_os = "ios")) && menu == Some(aqua_core::EditMenu::Reading) {
+            self.views.touch_selected();
+        }
+        menu
     }
     fn leave_text(&mut self, id: AquaWindowId, exit: aqua_core::TextExit) -> bool {
         self.ui.leave_text(id, exit)
     }
+    fn on_hardware_key(
+        &mut self,
+        ctx: &mut AppCtx<'_>,
+        id: AquaWindowId,
+        key: aqua_core::HardwareKey,
+    ) {
+        if self.views.hardware_key(&self.shell, ctx, key) {
+            self.drain(ctx, id, Cause::Desktop.into());
+        }
+    }
     fn on_input(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, event: &InputEvent) {
         let _tm = Tm::new("input");
         #[cfg(target_arch = "wasm32")]
-        if let Some(paste) = &self.browser_paste
-            && let InputEvent::KeyDown(key) = event
-            && [
-                aqua_core::EditingConventions::Pc,
-                aqua_core::EditingConventions::Mac,
-            ]
-            .into_iter()
-            .any(|conventions| conventions.clipboard_command(key).is_some())
-        {
-            paste.sync(self.ui.ui());
+        self.drain_browser_input(ctx, id);
+        if self.model_popups[0].is_some() && self.model_popup_input(ctx, id, event) {
             return;
         }
-        #[cfg(target_arch = "wasm32")]
-        self.drain_browser_input(ctx, id);
         for popup in [
             &mut self.font_popup,
             &mut self.speech_popup,
             &mut self.microphone_popup,
             &mut self.streaming_popup,
             &mut self.artwork_popup,
+            &mut self.motion_popup,
             &mut self.zoom_popup,
             &mut self.subagent_popup,
             &mut self.retention_popup,
+            &mut self.daemon_popup,
             &mut self.version_popup,
+            &mut self.option_popup,
             &mut self.gear_popup,
         ]
         .into_iter()
+        .chain(self.desktop_popups.iter_mut())
         .flatten()
         {
             match popup.request_dismissal(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
@@ -1679,25 +1958,10 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 }
             }
         }
-        let dismissed = {
-            let _tm = Tm::new("input.dismiss");
-            self.shell
-                .entry
-                .workspace_mut()
-                .and_then(|workspace| workspace.composer.as_mut())
-                .is_some_and(|owner| {
-                    match owner.dismiss_popups_for_event(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
-                        Ok(consumed) => consumed,
-                        Err(error) => {
-                            tracing::warn!(error = %diagnostics::chain(&error), "could not dismiss composer popup");
-                            false
-                        }
-                    }
-                })
-        };
+        let dismissed = self.composer_takes(ctx, id, event);
         if dismissed {
             ctx.request_frame(id, FrameReason::ANIMATION);
-            self.drain(ctx, id, false);
+            self.drain(ctx, id, Invalidation::default());
             return;
         }
         let mut glided = false;
@@ -1717,20 +1981,16 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 self.ui.ui().last_input_consumed()
             }
         };
-        if let Some(workspace) = self.shell.entry.workspace_mut() {
-            let _tm = Tm::new("input.switch_dialog");
-            workspace.sync_switch_dialog_input(self.ui.ui_mut());
-        }
-        let changed = {
+        let causes = {
             let _tm = Tm::new("input.views");
             self.views
                 .input(&mut self.shell, self.ui.ui_mut(), ctx, id, event, consumed)
         };
-        if glided && !changed {
+        if glided && causes.is_empty() {
             return;
         }
         let _tm_drain = Tm::new("input.drain");
-        self.drain(ctx, id, changed);
+        self.drain(ctx, id, causes);
         self.advance_hover_animations(ctx, id);
     }
     fn on_files_dropped_at(
@@ -1741,7 +2001,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         at: Option<aqua_core::Point>,
     ) {
         self.ui.on_files_dropped_at(ctx, id, paths, at);
-        self.drain(ctx, id, false);
+        self.drain(ctx, id, Invalidation::default());
     }
     fn on_a11y_action(
         &mut self,
@@ -1754,7 +2014,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if moves {
             self.views.reader_moved_transcript();
         }
-        self.drain(ctx, id, false);
+        self.drain(ctx, id, Invalidation::default());
     }
     fn prepare_accessibility(
         &mut self,
@@ -1763,13 +2023,13 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     ) -> Option<Instant> {
         self.ui.prepare_accessibility(window, now)
     }
-    fn a11y_nodes(&self) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
-        self.ui.a11y_nodes()
-    }
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
-        self.ui.a11y_nodes_for(id)
+        let (root, focus, mut nodes) = self.ui.a11y_nodes_for(id)?;
+        self.languages
+            .read(id, nodes.iter_mut().map(|node| &mut node.semantic));
+        Some((root, focus, nodes))
     }
-    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
@@ -1813,7 +2073,17 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     }
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
         let _tm = Tm::new("scene");
-        let deadline = self.ui.build_scene(window, now);
+        let reduced =
+            self.ui.ui().host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
+        let next = self
+            .companion
+            .step(&self.shell, self.ui.ui_mut(), reduced, now);
+        let deadline = self
+            .ui
+            .build_scene(window, now)
+            .into_iter()
+            .chain(next)
+            .min();
         if self.views.glide_active() {
             Some(now)
         } else {
@@ -1921,6 +2191,22 @@ fn sync_popup(
         Ok(popup) => *slot = Some(popup),
         Err(error) => {
             tracing::warn!(error = %diagnostics::chain(&error), "could not open settings popup");
+        }
+    }
+}
+
+pub(crate) fn link_screen(url: &str) -> Option<crate::core::Screen> {
+    use crate::core::{DeepLinkError, Screen};
+    match Screen::from_link(url) {
+        Ok(screen) => Some(screen),
+        Err(DeepLinkError::NotALink) => None,
+        Err(DeepLinkError::Url { source, .. }) => {
+            tracing::warn!(error = %source, "ignored an invalid Editor link");
+            None
+        }
+        Err(DeepLinkError::Refused { reason, .. }) => {
+            tracing::warn!(reason, "ignored an unsupported Editor link");
+            None
         }
     }
 }
@@ -2126,3 +2412,22 @@ fn theme_shimmer(dark: bool) -> aqua_core::scene::HslSnapshotTransition {
 #[cfg(test)]
 #[path = "../../tests/shell/application/idle_wakes.rs"]
 mod idle_wakes;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_diagnostics(path: &std::path::Path, report: &str) -> Result<(), crate::core::Problem> {
+    std::fs::write(path, report.as_bytes()).map_err(|source| {
+        let error = crate::settings::about::WriteDiagnosticsError {
+            path: path.to_path_buf(),
+            source,
+        };
+        crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_diagnostics(path: &std::path::Path, report: &str) -> Result<(), crate::core::Problem> {
+    let parts = web_sys::js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(report));
+    crate::core::browser_download::text(&path.to_string_lossy(), &parts).map_err(|error| {
+        crate::core::Problem::caused_by("Couldn't save the diagnostics file.", &error)
+    })
+}

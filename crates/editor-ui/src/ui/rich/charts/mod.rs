@@ -18,17 +18,6 @@ pub(crate) enum Prepared {
     Hierarchy(hierarchy::Prepared),
     Spans(std::sync::Arc<spans::Layout>),
 }
-impl Prepared {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        match self {
-            Self::Chart(style, model) => style.resident_bytes() + model.resident_bytes(),
-            Self::Heatmap(value) => value.resident_bytes(),
-            Self::Hierarchy(value) => value.resident_bytes(),
-            Self::Spans(value) => value.resident_bytes(),
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Chart,

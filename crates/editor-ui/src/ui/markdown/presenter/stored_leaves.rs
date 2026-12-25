@@ -1,35 +1,66 @@
-use super::super::projected::{LeafRender, LeafSlots};
+use super::super::diagram::Diagram;
+use super::super::fence::Fence;
+use super::super::leaf::{InlineTexts, Keeper, LeafBody, LeafParts, RichBlock};
+use super::super::projected::{LeafRender, LeafSlots, leaf_order, render_leaf};
 use super::super::visual::BodyContext;
-use super::super::{Block, CodeFence};
+use super::super::worker::Services;
+use super::super::{CodeFence, stored};
 use super::{
-    BodyServices, MarkdownPresenter, PreparationProof, PresenterError, RetainedRich, RevealSlot,
-    SelectionPlace, StoredProjectedLeaf, StoredProjectedMarkdown, code_card,
+    BodyServices, MarkdownPresenter, PresenterError, RevealSlot, SelectionPlace,
+    StoredProjectedLeaf, StoredProjectedMarkdown,
 };
-use crate::ui::rich::{self, RichFence};
 use crate::ui::theme::ArtisanTheme;
-use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceId};
+use aqua_text::document::{SelectionSource, SelectionSourceId};
 use aqua_ui::collection_runtime::{SelectionBatchOwner, SelectionSourceBatch};
 use std::rc::Rc;
 use std::sync::Arc;
 
-impl MarkdownPresenter {
-    pub(super) fn leaf_is_current(&self, row: usize, proof: &PreparationProof) -> bool {
-        self.projected.is_some()
-            && self
-                .leaf_proofs
-                .get(row)
-                .is_some_and(|(_, current)| Arc::ptr_eq(current, &proof.0))
+struct StoredKeeper<'a> {
+    presenter: &'a MarkdownPresenter,
+    owner: &'a str,
+    row: usize,
+    previous: Option<&'a Rc<RichBlock>>,
+}
+
+impl Keeper for StoredKeeper<'_> {
+    fn kept(&self, fence: u64) -> Option<Rc<RichBlock>> {
+        self.previous
+            .filter(|known| known.identity.fence == fence)
+            .map(Rc::clone)
     }
 
+    fn identity(&self, _fence: &CodeFence, _ready: bool) -> u64 {
+        self.presenter.new_rich_id()
+    }
+
+    fn diagram(&self, source: &Arc<str>) -> Rc<Diagram> {
+        self.presenter
+            .kept_diagram(Some(self.owner), self.row, source)
+    }
+
+    fn fence(&self, code: &CodeFence) -> Fence {
+        self.presenter.kept_fence(Some(self.owner), self.row, code)
+    }
+}
+
+impl MarkdownPresenter {
     pub fn release_stored_leaf(&self, id: &str, ordinal: usize) {
         self.release_links(id, ordinal);
         let removed = self
             .stored_leaves
             .borrow_mut()
             .remove(&(id.to_owned(), ordinal));
-        if let Some(rich) = removed.and_then(|entry| entry.rich) {
-            self.remove_rich(rich.id);
+        if let Some(rich) = removed.as_ref().and_then(StoredProjectedLeaf::rich) {
+            self.remove_rich(rich.identity.id);
         }
+    }
+
+    pub fn retire_stored_leaf(&self, id: &str, ordinal: usize) {
+        self.release_stored_leaf(id, ordinal);
+        self.diagrams.borrow_mut().remove(&(id.to_owned(), ordinal));
+        let key = (Some(id.to_owned()), ordinal);
+        self.drawings.borrow_mut().remove(&key);
+        self.fences.borrow_mut().remove(&key);
     }
 
     #[expect(
@@ -38,13 +69,12 @@ impl MarkdownPresenter {
     )]
     pub fn prepare_stored_leaf(
         &mut self,
-        owner: &super::super::stored::StoredOwner,
+        owner: &stored::StoredOwner,
         id: &str,
         ordinal: usize,
-        leaf: Rc<super::super::stored::StoredLeaf>,
+        leaf: Rc<stored::StoredLeaf>,
         theme: &ArtisanTheme,
-        document: SelectionDocumentId,
-        prefix: &[u64],
+        place: SelectionPlace<'_>,
         mut source_id: impl FnMut(usize) -> SelectionSourceId,
     ) -> Result<(), PresenterError> {
         if leaf.proof().owner() != id
@@ -53,96 +83,80 @@ impl MarkdownPresenter {
         {
             return Err(PresenterError::Unavailable("stale stored leaf"));
         }
+        self.engine = owner.engine().clone();
         let key = (id.to_owned(), ordinal);
-        let cached = self
-            .stored_leaves
-            .get_mut()
-            .get(&key)
-            .filter(|entry| entry.selection_batch.document() == document);
-        if cached.is_some_and(|entry| Rc::ptr_eq(&entry.leaf, &leaf) && entry.prefix == prefix) {
-            return Ok(());
-        }
-        let (selection_owner, revision) =
-            match cached.filter(|entry| entry.leaf.source() == leaf.source()) {
-                Some(entry) => {
-                    let batch = &entry.selection_batch;
-                    let revision = batch.revision().checked_add(1).unwrap_or_else(|| {
-                        unreachable!(
-                            "invariant: selection revisions fit in u64 for {id} leaf {ordinal}"
-                        )
-                    });
-                    (batch.owner(), revision)
+        let previous = self.stored_leaves.get_mut().remove(&key);
+        let reusable = previous.filter(|entry| entry.selection_batch.document() == place.document);
+        let entry = match reusable {
+            Some(entry) if Rc::ptr_eq(&entry.leaf, &leaf) && entry.prefix == place.order => {
+                if entry.shows_source == entry.body.fence().is_some() {
+                    self.stored_leaves.get_mut().insert(key, entry);
+                    return Ok(());
                 }
-                None => (SelectionBatchOwner::new(), 1),
-            };
-        let mut rich = None;
-        let mut fallback_note = None;
-        let mut rich_without_source = false;
-        let mut fence = None;
-        if let super::super::IndexedLeafContent::Block(Block::Code(code)) = &leaf.content {
-            if let Some(prepared) =
-                rich::prepare(code.language.as_deref(), &code.source, code.closed)
-            {
-                rich_without_source =
-                    matches!(prepared, RichFence::Ready(_) | RichFence::Pending { .. });
-                if let RichFence::Invalid { note } = &prepared {
-                    fallback_note = Some(note.clone());
-                }
-                let id = self.next_rich_id;
-                self.next_rich_id = self.next_rich_id.wrapping_add(1);
-                rich = Some(RetainedRich {
-                    id,
-                    source: code.clone(),
-                    prepared,
-                });
+                Some(entry)
             }
-            rich_without_source |= code.diagram.is_some();
-            if !rich_without_source {
-                fence = Some(super::super::fence::Fence::new(code));
-            }
-        }
-        let (sources, bytes) = super::super::projected::stored_leaf_sources(
-            &leaf,
-            ordinal,
-            theme,
-            prefix,
-            &mut source_id,
-            fence.as_ref(),
-            rich_without_source,
-        )?;
-        let bytes = bytes.saturating_add(rich.as_ref().map_or(0, |rich| {
-            size_of::<RetainedRich>()
-                + rich.source.source.capacity()
-                + rich.source.language.as_ref().map_or(0, String::capacity)
-                + rich.prepared.resident_bytes()
-        }));
-        let selection_batch = Arc::new(SelectionSourceBatch::new(
-            document,
-            selection_owner,
-            revision,
-            sources,
-        ));
-        let previous = self.stored_leaves.get_mut().insert(
-            key,
-            StoredProjectedLeaf {
-                resident_bytes: bytes.saturating_add(leaf.resident_bytes),
-                leaf,
-                prefix: prefix.to_vec(),
-                selection_batch,
-                fence,
-                rich,
-                fallback_note,
+            reusable => reusable,
+        };
+        let known = entry.as_ref();
+        let body = LeafBody::prepare(
+            Some(&leaf.content),
+            &StoredKeeper {
+                presenter: self,
+                owner: id,
+                row: ordinal,
+                previous: known.and_then(StoredProjectedLeaf::rich),
             },
         );
-        if let Some(previous) = previous.and_then(|entry| entry.rich) {
-            self.remove_rich(previous.id);
+        let (batch_owner, revision) = match known
+            .filter(|entry| entry.leaf.source() == leaf.source())
+            .map(|entry| &entry.selection_batch)
+        {
+            Some(batch) => (
+                batch.owner(),
+                batch.revision().checked_add(1).unwrap_or_else(|| {
+                    unreachable!(
+                        "invariant: selection revisions fit in u64 for {id} leaf {ordinal}"
+                    )
+                }),
+            ),
+            None => (SelectionBatchOwner::new(), 1),
+        };
+        let texts = InlineTexts::default();
+        let sources = LeafParts {
+            context: &leaf.context,
+            table_continues: leaf.table_continues,
+            content: &leaf.content,
+            body: &body,
+            texts: &texts,
+        }
+        .selection(theme, &leaf_order(place.order, ordinal), &mut source_id)?;
+        let next = StoredProjectedLeaf {
+            leaf,
+            prefix: place.order.to_vec(),
+            shows_source: body.fence().is_some(),
+            selection_batch: Arc::new(SelectionSourceBatch::new(
+                place.document,
+                batch_owner,
+                revision,
+                sources.into(),
+            )),
+            body,
+            texts,
+        };
+        let replaced = known
+            .and_then(StoredProjectedLeaf::rich)
+            .map(|rich| rich.identity.id)
+            .filter(|id| next.rich().is_none_or(|rich| rich.identity.id != *id));
+        self.stored_leaves.get_mut().insert(key, next);
+        if let Some(replaced) = replaced {
+            self.remove_rich(replaced);
         }
         Ok(())
     }
 
     pub fn render_stored_leaf(
         &self,
-        owner: &super::super::stored::StoredOwner,
+        owner: &stored::StoredOwner,
         id: &str,
         ordinal: usize,
         slot: RevealSlot,
@@ -156,79 +170,50 @@ impl MarkdownPresenter {
         if !owner.leaf_is_current(entry.leaf.proof()) {
             return Err(PresenterError::Unavailable("stale stored leaf"));
         }
-        let rich = |index: usize, fence: &CodeFence| {
-            if let Some(diagram) = &fence.diagram {
-                return Ok(self.render_diagram(
-                    id,
-                    index,
-                    diagram,
-                    body.theme,
-                    services.invalidate,
-                ));
-            }
-            self.render_rich(
-                entry
-                    .rich
-                    .as_ref()
-                    .ok_or(PresenterError::Unavailable("nested rich block"))?,
-                id,
+        let document = entry.selection_batch.document();
+        let block = |leaf: &LeafBody, sources: &[SelectionSource]| {
+            self.render_block_leaf(
+                leaf,
+                (id, ordinal),
                 body,
-                services,
-            )
-        };
-        let ordinary = |row: usize,
-                        fence: &super::super::fence::Fence,
-                        sources: &[SelectionSource],
-                        note: Option<&editor_core::Problem>| {
-            code_card(
-                fence,
-                &format!("{id}-code-{row}"),
-                body,
-                entry.selection_batch.document(),
+                document,
                 sources,
-                services.code,
-                note,
+                services,
+                Services {
+                    engine: &self.engine,
+                    wake: &self.waker,
+                },
             )
         };
-        let reveal = self
-            .reveals
-            .borrow()
-            .get(id)
-            .and_then(|rows| rows.get(&ordinal))
-            .cloned();
-        let (element, geometry) = super::super::projected::render_stored_leaf(
-            &entry.leaf,
+        let reveal = self.reveal(id, ordinal);
+        let (element, geometry) = render_leaf(
+            &entry.parts(),
             ordinal,
             LeafSlots {
                 sources: entry.selection_batch.sources(),
                 start: slot.start,
                 last: slot.last,
             },
-            entry.fence.as_ref(),
-            entry.fallback_note.as_ref(),
             LeafRender {
                 body,
                 place: SelectionPlace {
-                    document: entry.selection_batch.document(),
+                    document,
                     order: &entry.prefix,
                 },
                 reveal: reveal.as_deref(),
                 batch_owner: entry.selection_batch.owner(),
-                rich: Some(&rich),
-                ordinary: Some(&ordinary),
+                block: Some(&block),
             },
         )?;
-        let spans =
-            if let super::super::IndexedLeafContent::Block(Block::Paragraph { spans, .. }) =
-                &entry.leaf.content
-            {
-                Some(spans.as_slice())
-            } else {
-                None
-            };
-        let element = self.linked_media(id, ordinal, spans, element, body.theme, services)?;
+        let element = self.linked_media(
+            id,
+            ordinal,
+            super::paragraph(&entry.leaf.content),
+            element,
+            body.theme,
+            services,
+        )?;
         Ok(StoredProjectedMarkdown {
-            resident_bytes: entry.resident_bytes,
             element,
             selection_batch: Arc::clone(&entry.selection_batch),
             geometry,

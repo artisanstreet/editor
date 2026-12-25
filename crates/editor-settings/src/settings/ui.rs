@@ -29,6 +29,7 @@ use editor_ui::{
 
 pub(crate) const CONTROL_WIDTH: f32 = 148.0;
 pub(crate) const COMPACT_CONTROL_WIDTH: f32 = 96.0;
+#[cfg(not(target_arch = "wasm32"))]
 const INPUT_WIDTH: f32 = 200.0;
 const ROW_HEIGHT: f32 = 64.0;
 pub(crate) use editor_ui::carved::tokens::{DESC, LABEL};
@@ -594,6 +595,31 @@ pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
         .build()
 }
 
+pub(crate) fn text_area(theme: &ArtisanTheme, field: Element) -> Element {
+    let carve = Carve::of(theme);
+    Container::new()
+        .height(180.0)
+        .style(
+            editor_ui::carved::well::sunken(&carve, RADIUS_MD)
+                .flex_grow(1.0)
+                .min_width(Length::Px(0.0))
+                .padding_insets(aqua_core::Insets {
+                    left: 6.0,
+                    right: 6.0,
+                    top: 6.0,
+                    bottom: 6.0,
+                }),
+        )
+        .child(
+            Container::column()
+                .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                .child(field)
+                .build(),
+        )
+        .child(outline_layer(&carve, RADIUS_MD))
+        .build()
+}
+
 pub(crate) fn form_block(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
     let carve = Carve::of(theme);
     Container::column()
@@ -925,6 +951,7 @@ pub(crate) fn pressable_text(
         .focus_visible_style(editor_ui::carved::button::focus(theme))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
     let carve = Carve::of(theme);
     bare_button()
@@ -942,6 +969,7 @@ pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
         )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn language_card(
     theme: &ArtisanTheme,
     select: Element,

@@ -10,6 +10,9 @@ use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+#[path = "markdown/worker.rs"]
+mod markdown_worker;
+
 #[wasm_bindgen_test]
 async fn superseding_a_delayed_completion_only_delivers_the_current_one() {
     let mut delivery = OwnedDelivery::new(NonZeroUsize::MIN);

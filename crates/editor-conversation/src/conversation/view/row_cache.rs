@@ -1,20 +1,26 @@
 use crate::conversation::fold::RowKey;
 use crate::conversation::presentation::PresentationScope;
+use aqua_ui::collection::SelectionSourceBatch;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+type SettledRows = RefCell<HashMap<RowKey, u64>>;
 
 pub struct RowOwner {
     pub(crate) admitted: Cell<bool>,
     pub(crate) motion: RefCell<super::motion::RowMotion>,
     pub(crate) reveal: RefCell<Option<Rc<RefCell<super::reveal::MountedReveal>>>>,
     pub(crate) sources: RefCell<crate::conversation::content::SourceOwners>,
+    settled: RefCell<Weak<SettledRows>>,
     pub(crate) questions: RefCell<crate::conversation::questions::QuestionCollection>,
     pub(crate) batches: RefCell<super::resources::ResourceBatches>,
     pub(crate) source_ids:
         RefCell<HashMap<super::resources::ResourceKey, aqua_text::document::SelectionSourceId>>,
     pub(crate) stored_leaf: RefCell<Option<Rc<crate::conversation::stored::StoredLeafLease>>>,
-    cleanup: Rc<RefCell<Vec<super::resources::BatchRelease>>>,
+    pub(crate) inline_leaf: RefCell<Option<editor_ui::markdown::presenter::LeafLease>>,
+    cleanup: Rc<RefCell<Vec<Arc<SelectionSourceBatch>>>>,
     identity: Option<(RowKey, PresentationScope)>,
 }
 
@@ -31,10 +37,12 @@ impl Default for RowOwner {
             motion: RefCell::new(super::motion::RowMotion::default()),
             reveal: RefCell::new(None),
             sources: RefCell::new(crate::conversation::content::SourceOwners::default()),
+            settled: RefCell::default(),
             questions: RefCell::new(crate::conversation::questions::QuestionCollection::default()),
             batches: RefCell::new(super::resources::ResourceBatches::default()),
             source_ids: RefCell::new(HashMap::new()),
             stored_leaf: RefCell::new(None),
+            inline_leaf: RefCell::new(None),
             cleanup: Rc::default(),
             identity: None,
         }
@@ -54,6 +62,18 @@ impl RowOwner {
         self.identity.as_ref().map(|(key, scope)| (key, scope))
     }
 
+    pub(super) fn track_settled(&self, rows: &Rc<SettledRows>) {
+        *self.settled.borrow_mut() = Rc::downgrade(rows);
+    }
+
+    pub(super) fn invalidate_revision(&self) {
+        if let Some((key, _)) = self.identity()
+            && let Some(settled) = self.settled.borrow().upgrade()
+        {
+            settled.borrow_mut().remove(key);
+        }
+    }
+
     pub(crate) fn retain_batches(&self, keep: &HashSet<super::resources::ResourceKey>) {
         self.cleanup
             .borrow_mut()
@@ -64,13 +84,19 @@ impl RowOwner {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RowCache {
     scope: Option<PresentationScope>,
     rows: HashMap<RowKey, Rc<RowOwner>>,
     order: VecDeque<RowKey>,
     live: RefCell<Vec<Weak<RowOwner>>>,
-    cleanup: Rc<RefCell<Vec<super::resources::BatchRelease>>>,
+    cleanup: Rc<RefCell<Vec<Arc<SelectionSourceBatch>>>>,
+}
+
+impl std::fmt::Debug for RowCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCache").finish_non_exhaustive()
+    }
 }
 
 impl RowCache {
@@ -112,9 +138,20 @@ impl RowCache {
     }
 
     pub fn drain_cleanup(&self, app: &mut aqua::UiApp) {
-        for release in std::mem::take(&mut *self.cleanup.borrow_mut()) {
-            release.apply(app);
-        }
+        let released = std::mem::take(&mut *self.cleanup.borrow_mut());
+        super::resources::release_batches(app, &released);
+    }
+
+    pub(super) fn selection_order(
+        &self,
+        source: aqua_text::document::SelectionSourceId,
+    ) -> Option<Vec<u64>> {
+        self.live
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find_map(|owner| owner.batches.borrow().selection_order(source))
+            .or_else(|| super::resources::order_in(&*self.cleanup.borrow(), source))
     }
 
     pub fn commit(&mut self, key: RowKey, owner: Rc<RowOwner>) {

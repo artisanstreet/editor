@@ -10,7 +10,7 @@ use aqua_core::TextPurpose;
 use aqua_ui::element::{Element, Media};
 use artisan_account::network::{
     passkeys::Passkey,
-    settings::{Deletion, Settings},
+    settings::{Deletion, MethodState, Settings},
 };
 use editor_core::{Core, account::AUTH_ORIGIN};
 use editor_ui::{
@@ -26,6 +26,8 @@ struct Page<'a> {
     core: &'a Core,
     theme: &'a ArtisanTheme,
     emit: &'a Rc<dyn Fn(ViewAction)>,
+    #[cfg(target_arch = "wasm32")]
+    wake: aqua::mailbox::Sender<()>,
 }
 
 fn label(method: Method) -> &'static str {
@@ -36,7 +38,59 @@ fn label(method: Method) -> &'static str {
     }
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn of(
+        controller: &'a SettingsController,
+        core: &'a Core,
+        theme: &'a ArtisanTheme,
+        emit: &'a Rc<dyn Fn(ViewAction)>,
+    ) -> Self {
+        Self {
+            form: &controller.management,
+            core,
+            theme,
+            emit,
+            #[cfg(target_arch = "wasm32")]
+            wake: controller.wake_mailbox().sender(),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn choose_picture(&self) -> Element {
+        self.action("picture", "Choose image", Action::Open(Edit::Picture))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn choose_picture(&self) -> Element {
+        let emit = Rc::clone(self.emit);
+        let wake = self.wake.clone();
+        let announce: Rc<dyn Fn(Action)> = Rc::new(move |action| {
+            emit(ViewAction::Manage(action));
+            match wake.send(()) {
+                Ok(()) | Err(aqua::mailbox::SendError::Full(())) => {}
+                Err(aqua::mailbox::SendError::Closed(())) => {
+                    tracing::debug!("a profile picture arrived after settings closed");
+                }
+            }
+        });
+        ui::button(
+            self.theme,
+            "account-picture",
+            "Choose image",
+            ButtonTone::Neutral,
+            self.core.account().management().busy(),
+            move || {
+                if let Err(error) = super::browser_picture::open(Rc::clone(&announce)) {
+                    announce(Action::Open(Edit::Picture));
+                    announce(Action::Picked(Err(editor_core::Problem::detailed(
+                        "Couldn’t open the file picker.",
+                        format!("{error:?}"),
+                    ))));
+                }
+            },
+        )
+    }
+
     fn button(&self, id: &str, title: &str, tone: ButtonTone, action: ViewAction) -> Element {
         let emit = Rc::clone(self.emit);
         ui::button(
@@ -91,15 +145,19 @@ impl Page<'_> {
                 Some(self.action("phone", "Edit", Action::Open(Edit::Phone))),
             ));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         rows.push(Self::row(
             "Profile picture",
             "avatar photo image",
             "",
-            Some(self.action("picture", "Choose image", Action::Open(Edit::Picture))),
+            Some(self.choose_picture()),
         ));
         if let Some(quota) = self.core.account().relay_quota() {
-            rows.push(Self::row("Plan", "subscription", quota.plan.label(), None));
+            rows.push(Self::row(
+                "Plan",
+                "subscription",
+                quota.subscription.label(),
+                None,
+            ));
         }
         if let Some(feedback) = self.feedback() {
             rows.push(Row::Accompanying(ui::block(feedback)));
@@ -111,14 +169,14 @@ impl Page<'_> {
         let mut rows = Vec::new();
         for method in [Method::Email, Method::Google, Method::Github] {
             let id = method.slug();
-            let (detail, button) = match settings.methods.iter().find(|item| item.kind == method) {
-                Some(link) => {
+            let (detail, button) = match settings.method(method) {
+                MethodState::Linked { since } => {
                     let detail = if method == Method::Email {
                         email.to_owned()
                     } else {
-                        format!("Linked {}", link.created_at.format("%b %-d, %Y"))
+                        format!("Linked {}", since.format("%b %-d, %Y"))
                     };
-                    let action = (settings.methods.len() > 1).then(|| {
+                    let action = settings.multiple_methods().then(|| {
                         self.action(
                             id,
                             if method == Method::Email {
@@ -131,11 +189,12 @@ impl Page<'_> {
                     });
                     (detail, action)
                 }
-                None if method == Method::Email => (
+                MethodState::EnableEmail => (
                     "Off".into(),
                     Some(self.action(id, "Turn on", Action::EnableEmail)),
                 ),
-                None => {
+                MethodState::Retired => ("Not available for this account".into(), None),
+                MethodState::LinkProvider => {
                     let url = format!(
                         "{AUTH_ORIGIN}/link?provider={id}&account={account}&return_to=%2Fauth%2Flink"
                     );
@@ -155,7 +214,7 @@ impl Page<'_> {
         Section::rows("Sign-in methods", rows)
     }
 
-    fn passkeys(&self, passkeys: &[Passkey]) -> Option<Section<Element>> {
+    fn passkeys(&self, passkeys: &[Passkey], settings: &Settings) -> Option<Section<Element>> {
         let addable = self.core.account().passkeys_supported();
         if passkeys.is_empty() && !addable {
             return None;
@@ -172,11 +231,13 @@ impl Page<'_> {
                     &passkey.name,
                     "passkey",
                     detail,
-                    Some(self.action(
-                        &format!("passkey-{index}"),
-                        "Remove…",
-                        Action::Open(Edit::RemovePasskey(passkey.id.clone())),
-                    )),
+                    settings.multiple_methods().then(|| {
+                        self.action(
+                            &format!("passkey-{index}"),
+                            "Remove…",
+                            Action::Open(Edit::RemovePasskey(passkey.id.clone())),
+                        )
+                    }),
                 )
             })
             .collect();
@@ -184,7 +245,14 @@ impl Page<'_> {
             rows.push(Self::row(
                 "This device",
                 "passkey face touch id",
-                "Sign in with Face ID, Touch ID or your passcode.",
+                match settings.method(Method::Email) {
+                    MethodState::Linked { .. } | MethodState::EnableEmail => {
+                        "Adding a passkey permanently turns off email sign-in."
+                    }
+                    MethodState::Retired | MethodState::LinkProvider => {
+                        "Use your device or password manager to sign in."
+                    }
+                },
                 Some(self.action("passkey-add", "Add passkey", Action::Open(Edit::AddPasskey))),
             ));
         }
@@ -468,12 +536,7 @@ pub(crate) fn editing(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Section<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     page.form.edit.as_ref().map(|edit| page.edit(edit))
 }
 
@@ -484,12 +547,7 @@ pub(crate) fn profile_rows(
     emit: &Rc<dyn Fn(ViewAction)>,
     hero: Element,
 ) -> Vec<Row<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     page.profile(hero, core.account().management().settings())
 }
 
@@ -499,12 +557,7 @@ pub(crate) fn sections(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
-    let page = Page {
-        form: &controller.management,
-        core,
-        theme,
-        emit,
-    };
+    let page = Page::of(controller, core, theme, emit);
     let account = core.account();
     let management = account.management();
     let profile = account
@@ -529,7 +582,7 @@ pub(crate) fn sections(
     if let Some(settings) = details {
         sections.push(page.methods(settings, &profile.account_id, &profile.email));
         if let Some(passkeys) = &settings.passkeys {
-            sections.extend(page.passkeys(passkeys));
+            sections.extend(page.passkeys(passkeys, settings));
         }
         sections.push(page.sessions(settings));
         sections.push(page.danger(&settings.deletion));

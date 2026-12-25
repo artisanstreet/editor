@@ -58,11 +58,12 @@ pub fn retired_leaves(
     retired
 }
 
+use super::view::resources::{batch_sources, order_in, release_sources};
 use aqua_text::document::SelectionSourceId;
 use aqua_ui::collection::SelectionSourceBatch;
 use artisan_api::{ContentRef, SourceIndexFormat, TextContent};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -133,7 +134,7 @@ struct Body {
     presenter: MarkdownPresenter,
     ids: HashMap<usize, Vec<SelectionSourceId>>,
     batches: HashMap<usize, Arc<SelectionSourceBatch>>,
-    leases: HashMap<usize, Rc<StoredLeafLease>>,
+    leases: HashMap<usize, Weak<StoredLeafLease>>,
 }
 
 struct PendingRelease {
@@ -159,7 +160,6 @@ pub(crate) struct StoredLeafServices<'a> {
 }
 
 pub(crate) struct StoredLeafLease {
-    resident_bytes: usize,
     leaf: Rc<editor_ui::markdown::stored::StoredLeaf>,
     batch: Arc<SelectionSourceBatch>,
     cleanup: Rc<RefCell<Vec<PendingRelease>>>,
@@ -179,8 +179,19 @@ impl Drop for StoredLeafLease {
 }
 
 impl Body {
-    fn release(&self) {
+    fn release(self) -> impl Iterator<Item = Arc<SelectionSourceBatch>> {
         self.presenter.release(&self.owner);
+        self.batches.into_values()
+    }
+}
+
+struct SharedWake(RefCell<aqua::mailbox::Mailbox<()>>);
+
+impl Default for SharedWake {
+    fn default() -> Self {
+        Self(RefCell::new(aqua::mailbox::Mailbox::new(
+            std::num::NonZeroUsize::MIN,
+        )))
     }
 }
 
@@ -192,7 +203,8 @@ pub struct StoredConversation {
     bodies: BTreeMap<BodyKey, Body>,
     cleanup: Rc<RefCell<Vec<PendingRelease>>>,
     live: Vec<Weak<StoredLeafLease>>,
-    order: VecDeque<(BodyKey, usize)>,
+    retired: Vec<Arc<SelectionSourceBatch>>,
+    wake: SharedWake,
     vocabulary: Arc<artisan_mentions::MessageVocabulary>,
     mention_epochs: BTreeMap<(BodyKey, usize), u64>,
     next_epoch: u64,
@@ -222,11 +234,12 @@ impl StoredConversation {
         if self.scope != scope {
             self.owner.clear();
             self.literal.clear();
-            self.order.clear();
             self.leaf_keys.clear();
-            for body in std::mem::take(&mut self.bodies).into_values() {
-                body.release();
-            }
+            self.retired.extend(
+                std::mem::take(&mut self.bodies)
+                    .into_values()
+                    .flat_map(Body::release),
+            );
             self.scope = scope;
         }
     }
@@ -264,18 +277,17 @@ impl StoredConversation {
             .bodies
             .get(&key)
             .is_some_and(|body| body.source != source)
+            && let Some(body) = self.bodies.remove(&key)
         {
-            if let Some(body) = self.bodies.remove(&key) {
-                body.release();
-            }
-            self.order.retain(|(existing, _)| existing != &key);
+            self.retired.extend(body.release());
         }
+        let wake = self.wake.0.borrow().sender();
         let body = self.bodies.entry(key).or_insert_with(|| Body {
             owner: name,
             source,
             version,
             window: None,
-            presenter: MarkdownPresenter::default(),
+            presenter: MarkdownPresenter::waking(wake),
             ids: HashMap::new(),
             batches: HashMap::new(),
             leases: HashMap::new(),
@@ -300,38 +312,21 @@ impl StoredConversation {
             |ordinal| {
                 body.leases
                     .get(&ordinal)
-                    .is_some_and(|lease| Rc::strong_count(lease) > 1)
+                    .is_some_and(|lease| lease.strong_count() > 0)
             },
         );
         for ordinal in retired {
-            body.presenter.release_stored_leaf(&body.owner, ordinal);
+            body.presenter.retire_stored_leaf(&body.owner, ordinal);
             body.presenter
                 .set_projected_reveal(&body.owner, ordinal, None);
             body.ids.remove(&ordinal);
-            body.batches.remove(&ordinal);
+            self.retired.extend(body.batches.remove(&ordinal));
             body.leases.remove(&ordinal);
         }
-        let leases = &body.leases;
-        self.order
-            .retain(|(other, ordinal)| other != key || leases.contains_key(ordinal));
     }
 
     pub fn drain_cleanup(&mut self, app: &mut aqua::UiApp) {
-        self.trim_projections();
         self.live.retain(|lease| lease.strong_count() > 0);
-        let current: std::collections::HashSet<_> = self
-            .live
-            .iter()
-            .filter_map(Weak::upgrade)
-            .flat_map(|lease| {
-                lease
-                    .batch
-                    .sources()
-                    .iter()
-                    .map(|source| (lease.batch.document(), source.id))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
         let active: Vec<_> = self.live.iter().filter_map(Weak::upgrade).collect();
         let released = std::mem::take(&mut *self.cleanup.borrow_mut());
         for release in released {
@@ -341,23 +336,61 @@ impl StoredConversation {
             }) {
                 app.release_selection_batch_owner(batch.document(), batch.owner());
             }
-            for source in batch.sources() {
-                if !current.contains(&(batch.document(), source.id)) {
-                    app.unregister_selection_source_in(batch.document(), source.id);
-                }
-            }
-            if !active
+            let mounted = active
                 .iter()
-                .any(|lease| lease.key == release.key && lease.ordinal == release.ordinal)
-                && let Some(body) = self.bodies.get(&release.key)
-                && !body.leases.contains_key(&release.ordinal)
-            {
+                .any(|lease| lease.key == release.key && lease.ordinal == release.ordinal);
+            let body = self.bodies.get_mut(&release.key);
+            let selectable = body.as_ref().is_some_and(|body| {
+                body.batches
+                    .get(&release.ordinal)
+                    .is_some_and(|current| Arc::ptr_eq(current, batch))
+            });
+            if !mounted && let Some(body) = body {
+                body.leases.remove(&release.ordinal);
                 body.presenter
                     .release_stored_leaf(&body.owner, release.ordinal);
                 body.presenter
                     .set_projected_reveal(&body.owner, release.ordinal, None);
             }
+            if !selectable {
+                self.retired.push(release.batch);
+            }
         }
+        self.unregister_retired(app, &active);
+    }
+
+    fn unregister_retired(&mut self, app: &mut aqua::UiApp, active: &[Rc<StoredLeafLease>]) {
+        if self.retired.is_empty() {
+            return;
+        }
+        let current: std::collections::HashSet<_> = active
+            .iter()
+            .map(|lease| &lease.batch)
+            .chain(self.bodies.values().flat_map(|body| body.batches.values()))
+            .flat_map(|batch| batch_sources(batch))
+            .collect();
+        let retired = std::mem::take(&mut self.retired);
+        release_sources(
+            app,
+            retired
+                .iter()
+                .flat_map(|batch| batch_sources(batch))
+                .filter(|source| !current.contains(source)),
+        );
+    }
+
+    pub(crate) fn selection_order(&self, source: SelectionSourceId) -> Option<Vec<u64>> {
+        let live: Vec<_> = self.live.iter().filter_map(Weak::upgrade).collect();
+        let cleanup = self.cleanup.borrow();
+        order_in(
+            self.bodies
+                .values()
+                .flat_map(|body| body.batches.values())
+                .chain(live.iter().map(|lease| &lease.batch))
+                .chain(cleanup.iter().map(|release| &release.batch))
+                .chain(&self.retired),
+            source,
+        )
     }
 
     pub fn bind(&self, ctx: &aqua::AppCtx<'_>, window: aqua::prelude::AquaWindowId) {
@@ -368,8 +401,8 @@ impl StoredConversation {
         if let Some(wake) = self.literal.wake_mailbox() {
             ctx.bind_mailbox(window, wake);
         }
+        ctx.bind_mailbox(window, &self.wake.0.borrow());
         for body in self.bodies.values() {
-            ctx.bind_mailbox(window, body.presenter.wake_mailbox());
             body.presenter.bind_media(ctx, window);
         }
     }
@@ -398,7 +431,7 @@ impl StoredConversation {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "one stored leaf render: lease reuse, media, preparation, code services and the 128-leaf eviction"
+        reason = "one stored leaf render: lease reuse, media, preparation and code services"
     )]
     pub(crate) fn render_leaf(
         &mut self,
@@ -440,11 +473,12 @@ impl StoredConversation {
         if body
             .leases
             .get(&ordinal)
+            .and_then(Weak::upgrade)
             .is_some_and(|old| !Rc::ptr_eq(&old.leaf, &leaf) && old.leaf.source() != leaf.source())
         {
             body.presenter.release_stored_leaf(&body.owner, ordinal);
             body.leases.remove(&ordinal);
-            body.batches.remove(&ordinal);
+            self.retired.extend(body.batches.remove(&ordinal));
             body.ids.remove(&ordinal);
         }
         let leaf_owner = &body.owner;
@@ -463,8 +497,7 @@ impl StoredConversation {
                 ordinal,
                 Rc::clone(&leaf),
                 theme,
-                place.document,
-                place.order,
+                place,
                 |index| {
                     while ids.len() <= index {
                         ids.push(allocate());
@@ -496,13 +529,10 @@ impl StoredConversation {
                 },
             )
             .map_err(failed)?;
-        let lease = match body.leases.get(&ordinal) {
-            Some(existing) if Arc::ptr_eq(&existing.batch, &rendered.selection_batch) => {
-                Rc::clone(existing)
-            }
-            _ => {
+        let lease = match body.leases.get(&ordinal).and_then(Weak::upgrade) {
+            Some(existing) if Arc::ptr_eq(&existing.batch, &rendered.selection_batch) => existing,
+            Some(_) | None => {
                 let lease = Rc::new(StoredLeafLease {
-                    resident_bytes: rendered.resident_bytes,
                     leaf,
                     batch: Arc::clone(&rendered.selection_batch),
                     cleanup: Rc::clone(&self.cleanup),
@@ -510,42 +540,16 @@ impl StoredConversation {
                     ordinal,
                 });
                 self.live.push(Rc::downgrade(&lease));
-                body.leases.insert(ordinal, Rc::clone(&lease));
+                body.leases.insert(ordinal, Rc::downgrade(&lease));
                 lease
             }
         };
-        body.batches
-            .insert(ordinal, Arc::clone(&rendered.selection_batch));
-        self.order
-            .retain(|(other, row)| other != key || *row != ordinal);
-        self.order.push_front((key.clone(), ordinal));
+        self.retired.extend(
+            body.batches
+                .insert(ordinal, Arc::clone(&rendered.selection_batch))
+                .filter(|replaced| !Arc::ptr_eq(replaced, &rendered.selection_batch)),
+        );
         Ok((rendered, lease))
-    }
-
-    fn trim_projections(&mut self) {
-        let mut remaining = 2 * 1024 * 1024_usize;
-        self.order.retain(|(key, ordinal)| {
-            let Some(body) = self.bodies.get_mut(key) else {
-                return false;
-            };
-            let Some(lease) = body.leases.get(ordinal) else {
-                return false;
-            };
-            if Rc::strong_count(lease) > 1 {
-                return true;
-            }
-            if let Some(bytes) = remaining.checked_sub(lease.resident_bytes) {
-                remaining = bytes;
-                return true;
-            }
-            body.presenter.release_stored_leaf(&body.owner, *ordinal);
-            body.presenter
-                .set_projected_reveal(&body.owner, *ordinal, None);
-            body.ids.remove(ordinal);
-            body.batches.remove(ordinal);
-            body.leases.remove(ordinal);
-            false
-        });
     }
 
     pub fn leaf(
@@ -553,6 +557,7 @@ impl StoredConversation {
         key: &BodyKey,
         source: &StoredSource,
         ordinal: usize,
+        images: usize,
     ) -> LeafPreparation {
         let leaf_key = format!("{}:{}:leaf:{ordinal}", key.item, key.slot);
         self.leaf_keys
@@ -561,14 +566,11 @@ impl StoredConversation {
         match key.slot {
             Slot::Text(TextSection::User) => {
                 self.owner
-                    .message_leaf(&leaf_key, source, ordinal, &self.vocabulary)
+                    .message_leaf(&leaf_key, source, ordinal, &self.vocabulary, images)
             }
-            Slot::Prose
-            | Slot::Plain(_)
-            | Slot::Text(_)
-            | Slot::Output
-            | Slot::Answer
-            | Slot::Preview => self.owner.leaf(&leaf_key, source, ordinal),
+            Slot::Prose | Slot::Plain(_) | Slot::Text(_) | Slot::Answer => {
+                self.owner.leaf(&leaf_key, source, ordinal)
+            }
         }
     }
 
@@ -615,6 +617,15 @@ impl StoredConversation {
         self.mention_epochs.iter().map(|(key, epoch)| (key, *epoch))
     }
 
+    pub(crate) fn arrivals(&self) -> impl Iterator<Item = ((BodyKey, usize), usize)> {
+        self.bodies.iter().flat_map(|(key, body)| {
+            body.presenter
+                .arrivals()
+                .into_iter()
+                .map(|(row, arrivals)| ((key.clone(), row), arrivals))
+        })
+    }
+
     fn remark(&mut self, updates: &[StoredUpdate]) {
         let bodies = &self.bodies;
         self.leaf_keys
@@ -642,13 +653,10 @@ impl StoredConversation {
 
     pub(crate) fn literal_leaf(
         &mut self,
-        key: &BodyKey,
         source: &StoredSource,
         ordinal: usize,
     ) -> LiteralPreparation {
-        let leaf_key = format!("{}:{}:leaf:{ordinal}", key.item, key.slot);
-        self.literal
-            .prepare(&self.owner, &leaf_key, source, ordinal)
+        self.literal.prepare(&self.owner, source, ordinal)
     }
 
     pub fn block_count(&self, key: &BodyKey) -> Option<usize> {
@@ -720,13 +728,14 @@ impl StoredConversation {
         }
         let updates = self.owner.drain();
         let literal_changed = self.literal.drain(&self.owner);
-        let mut media_changed = false;
+        let mut media_changed = !self.wake.0.borrow_mut().drain().is_empty();
         for body in self.bodies.values_mut() {
             media_changed |= body.presenter.drain_media();
         }
         let mut projections = Vec::new();
         let mut windows = Vec::new();
-        self.bodies.retain(|key, body| {
+        let mut gone = Vec::new();
+        for (key, body) in &mut self.bodies {
             let valid = conversation
                 .view
                 .as_ref()
@@ -736,9 +745,8 @@ impl StoredConversation {
                     |text| matches!(text, TextContent::Stored(source) if source == &body.source),
                 );
             if !valid {
-                self.owner.release(&body.owner);
-                body.release();
-                return false;
+                gone.push(key.clone());
+                continue;
             }
             if let StoredPreparation::Ready(source) = self.owner.current(&body.owner)
                 && self.owner.source_is_current(&source)
@@ -756,12 +764,14 @@ impl StoredConversation {
                     },
                 ));
             }
-            true
-        });
+        }
+        for body in gone.iter().filter_map(|key| self.bodies.remove(key)) {
+            self.owner.release(&body.owner);
+            self.retired.extend(body.release());
+        }
         for (key, window) in windows {
             self.retire_outside(&key, &window);
         }
-        self.order.retain(|(key, _)| self.bodies.contains_key(key));
         self.remark(&updates);
         let mut changed = recheck || !updates.is_empty() || media_changed || literal_changed;
         changed |= conversation.publish_projections(core, &scope, projections);

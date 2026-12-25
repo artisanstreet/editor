@@ -752,3 +752,68 @@ fn send_message_that_resumes_a_local_agent_records_a_running_subagent() {
         "task_notification must complete the resumed agent with its summary: {done:?}"
     );
 }
+
+#[test]
+fn a_workflow_reports_each_change_in_its_phases_and_agents_until_it_settles() {
+    use artisan_api::Status::{Done, Running};
+    use artisan_api::WorkflowAgentState::{Done as Finished, Failed, Running as Busy};
+    let text = crate::transcript_tests::read("claude", "workflow-progress");
+    let mut decoder = ClaudeDecoder::default();
+    let mut states = Vec::new();
+    for line in text.lines() {
+        for event in decoder.feed(line).unwrap() {
+            if let crate::EngineEvent::Item {
+                status,
+                kind:
+                    artisan_api::ItemKind::Tool {
+                        tool: artisan_api::ToolKind::Workflow { progress, .. },
+                        ..
+                    },
+                ..
+            } = event
+            {
+                let summary = progress.map(|progress| {
+                    progress
+                        .phases
+                        .into_iter()
+                        .map(|phase| {
+                            let agents = phase
+                                .agents
+                                .into_iter()
+                                .map(|agent| agent.state)
+                                .collect::<Vec<_>>();
+                            (phase.title, agents)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                states.push((status, summary));
+            }
+        }
+    }
+    let wide = |states: [artisan_api::WorkflowAgentState; 6]| ("Wide".to_owned(), states.to_vec());
+    let broken = |states: &[artisan_api::WorkflowAgentState]| ("Break".to_owned(), states.to_vec());
+    assert_eq!(states.first(), Some(&(Running, None)));
+    assert_eq!(
+        states.last(),
+        Some(&(Done, Some(vec![wide([Finished; 6]), broken(&[Failed])]))),
+        "the notification settles the workflow with its final snapshot"
+    );
+    assert!(
+        states.contains(&(
+            Running,
+            Some(vec![
+                wide([Finished, Finished, Busy, Busy, Busy, Busy]),
+                broken(&[])
+            ])
+        )),
+        "agents still sleeping show as running while the quick ones are done: {states:#?}"
+    );
+    let snapshots: Vec<_> = states
+        .iter()
+        .filter(|(_, progress)| progress.is_some())
+        .collect();
+    assert!(
+        snapshots.windows(2).all(|pair| pair[0] != pair[1]),
+        "an unchanged snapshot is not reported again: {snapshots:#?}"
+    );
+}

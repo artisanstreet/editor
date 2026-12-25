@@ -554,3 +554,86 @@ async fn agent_threads_and_agent_tree_stay_flat_at_500_2000_and_5000_threads() {
         );
     }
 }
+
+#[tokio::test]
+async fn resuming_a_workspace_skips_unchanged_threads_and_rejects_a_future_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = store.create_project(project("/work/first")).await.unwrap();
+    let shown = store.create_thread(thread(&first.id)).await.unwrap();
+    let before = store.state_compact().await.unwrap();
+    let second = store.create_project(project("/work/second")).await.unwrap();
+    let (metadata, cursor) = store.resume_state(before.head).await.unwrap();
+    assert_eq!(cursor, Some(before.head));
+    assert!(metadata.threads.is_empty() && metadata.projects.is_empty());
+    assert!(
+        store
+            .transcript_unchanged(&shown.id, before.head)
+            .await
+            .unwrap()
+    );
+    let events = store
+        .changes_since_scoped(before.head, 10, true, Some(shown.id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(events.iter().any(|change| matches!(&change.event,
+        artisan_api::Event::Project { project } if project.id == second.id)));
+    store
+        .upsert_item(forge_store::NewItem {
+            id: artisan_api::ItemId::new(),
+            thread_id: shown.id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::Done,
+            kind: artisan_api::ItemKind::AssistantMessage {
+                text: "Hello".into(),
+                phase: artisan_api::Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let after_message = store.head();
+    assert!(
+        !store
+            .transcript_unchanged(&shown.id, before.head)
+            .await
+            .unwrap()
+    );
+    store
+        .update_thread(
+            &shown.id,
+            UpdateThread {
+                title: Some("A new title".into()),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .transcript_unchanged(&shown.id, after_message)
+            .await
+            .unwrap(),
+        "a title is not part of the transcript"
+    );
+    assert!(
+        !store
+            .transcript_unchanged(&ThreadId::new(), after_message)
+            .await
+            .unwrap()
+    );
+    let future = store.head() + 1;
+    assert!(!store.transcript_unchanged(&shown.id, future).await.unwrap());
+    assert!(
+        store
+            .changes_since_scoped(future, 10, true, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (recovered, cursor) = store.resume_state(future).await.unwrap();
+    assert_eq!(cursor, None);
+    assert_eq!(recovered.threads[0].id, shown.id);
+}

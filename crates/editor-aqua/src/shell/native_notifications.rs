@@ -14,6 +14,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+mod push;
 #[cfg(target_arch = "wasm32")]
 #[path = "native_notifications/web.rs"]
 mod web;
@@ -50,6 +52,8 @@ pub struct ActivateError(#[source] aqua_protocol::window::WindowError);
 
 pub struct NativeNotifications {
     center: NotificationCenter,
+    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    push: push::Push,
     wake: aqua::mailbox::Mailbox<()>,
     responses: Arc<Mutex<VecDeque<NotificationResponse>>>,
 }
@@ -83,12 +87,21 @@ impl NativeNotifications {
                     }
                 }
             }),
+            #[cfg(target_arch = "wasm32")]
+            &wake.sender(),
         )?;
         Ok(Self {
             center,
+            #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+            push: push::Push::default(),
             wake,
             responses,
         })
+    }
+
+    #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+    pub(crate) fn suspend(&mut self) {
+        self.push.suspend();
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -111,11 +124,20 @@ impl NativeNotifications {
         window: AquaWindowId,
     ) -> Result<(), BadgeError> {
         for tag in effects.withdraw {
+            #[cfg(target_os = "ios")]
+            self.center.withdraw_remote(&tag);
+            #[cfg(target_arch = "wasm32")]
+            self.center.withdraw(&tag);
+            #[cfg(not(target_arch = "wasm32"))]
             if let Err(error) = self.center.withdraw(&tag) {
                 tracing::warn!(%error, "could not withdraw notification");
             }
         }
         for notification in effects.show {
+            #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+            if self.push.registered(shell, &notification.tag) {
+                continue;
+            }
             if let Err(error) = self.center.show(notification) {
                 tracing::warn!(%error, "could not show notification");
             }
@@ -147,8 +169,12 @@ impl NativeNotifications {
     ) -> Result<bool, ActivateError> {
         self.wake.drain();
         #[cfg(target_arch = "wasm32")]
-        self.center
-            .want(shell.core.settings().preferences().notifications.on());
+        self.center.want(
+            shell.core.settings().preferences().notifications.on(),
+            shell.core.screen(),
+        );
+        #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+        self.push.drain(shell, ctx, window, &self.center);
         let responses = std::mem::take(
             &mut *self
                 .responses
@@ -171,7 +197,8 @@ impl NativeNotifications {
 pub fn activation(shell: &Shell, tag: &str) -> Option<Screen> {
     match parse_tag(tag) {
         Some((host, thread))
-            if shell.entry.workspace().is_some() && shell.core.host(&host).is_some() =>
+            if (shell.entry.workspace().is_some() && shell.core.host(&host).is_some())
+                || shell.core.account().has_machine(&host.0) =>
         {
             Some(Screen::Thread { host, thread })
         }

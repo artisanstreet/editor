@@ -70,7 +70,7 @@ fn an_idle_gateway_sleeps_until_its_generation_or_an_upgrade_needs_it() {
         let serve = forge_http::upgrade::serve(
             forge_http::ServeConfig {
                 data_dir: data.clone(),
-                listen: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+                listen: "127.0.0.1:0".parse().unwrap(),
             },
             test_support::built_binary!("forge"),
             None,
@@ -85,7 +85,7 @@ fn an_idle_gateway_sleeps_until_its_generation_or_an_upgrade_needs_it() {
         tokio::select! {
             served = &mut serve => panic!(
                 "the gateway stopped before recording itself: {}",
-                served.map_or_else(|error| diagnostics::chain(&error), |()| "no error".to_owned())
+                served.map_or_else(|error| diagnostics::chain(&error), |ended| format!("{ended:?}"))
             ),
             () = recorded(&data) => {}
         }

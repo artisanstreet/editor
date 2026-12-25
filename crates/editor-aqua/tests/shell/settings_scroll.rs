@@ -6,6 +6,15 @@ use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
 use editor_aqua::ui::{dialog::DialogHost, theme::ArtisanTheme};
 use std::rc::Rc;
 
+fn wheel_notch(at: Point) -> InputEvent {
+    InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
+        at,
+        delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+    }
+}
+
 fn settings_scroll(viewport: Size, scale: f32) {
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
@@ -56,8 +65,10 @@ fn settings_scroll(viewport: Size, scale: f32) {
     let close = keyed_node(app, "settings-close").unwrap();
     let header = app.tree().visual_rect(close).unwrap();
     app.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-        delta: ScrollDelta { x: 0.0, y: 120.0 },
+        delta: ScrollDelta::Pixels { x: 0.0, y: 120.0 },
     });
     app.build_frame().unwrap();
     assert!(
@@ -157,10 +168,10 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
     assert_eq!(
         glides.offer(
             app,
-            &InputEvent::Scroll {
-                at: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-                delta: ScrollDelta { x: 0.0, y: 16.0 },
-            },
+            &wheel_notch(Point::new(
+                bounds.x + bounds.w / 2.0,
+                bounds.y + bounds.h / 2.0
+            )),
             now,
         ),
         Some(Surface::SettingsPage)
@@ -281,10 +292,7 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
     assert_eq!(
         glides.offer(
             app,
-            &InputEvent::Scroll {
-                at: Point::new(scroller_rect.x + 12.0, scroller_rect.y + 12.0),
-                delta: ScrollDelta { x: 0.0, y: 16.0 },
-            },
+            &wheel_notch(Point::new(scroller_rect.x + 12.0, scroller_rect.y + 12.0)),
             now,
         ),
         Some(Surface::SettingsPage)

@@ -135,8 +135,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -158,8 +160,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -181,8 +185,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -196,8 +202,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo approved && echo denied",
+                            command: Full(
+                                Inline(
+                                    "echo approved && echo denied",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -227,8 +235,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -242,8 +252,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo approved && echo denied",
+                            command: Full(
+                                Inline(
+                                    "echo approved && echo denied",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -267,8 +279,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -282,8 +296,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo approved && echo denied",
+                            command: Full(
+                                Inline(
+                                    "echo approved && echo denied",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -307,8 +323,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo approved && echo denied",
+                    command: Full(
+                        Inline(
+                            "echo approved && echo denied",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -319,8 +337,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "approved\r\ndenied\r\n",
+                        text: Full(
+                            Inline(
+                                "approved\r\ndenied\r\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -331,8 +351,10 @@ expression: "replay(\"approval\", Permissions::Auto)"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo approved && echo denied",
+                            command: Full(
+                                Inline(
+                                    "echo approved && echo denied",
+                                ),
                             ),
                             cwd: None,
                         },

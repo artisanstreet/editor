@@ -61,7 +61,7 @@ fn migrating_a_session_keeps_it_across_restarts_until_sign_out() {
     fs::write(&path, migrated).expect("restore an old copy of the metadata");
     assert!(matches!(
         open(files).account().phase(),
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
     ));
 }
 
@@ -93,12 +93,12 @@ fn a_copied_configuration_cannot_forward_credentials_to_another_server_or_profil
         })
         .account()
         .phase(),
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
     ));
     fs::write(&path, metadata.replace("127.0.0.1:1", "127.0.0.1:2")).unwrap();
     assert!(matches!(
         open(files).account().phase(),
-        AccountPhase::SignedOut
+        AccountPhase::SignedOut { .. }
     ));
     signed_in.account_mut().sign_out();
     assert!(signed_in.account().last_error().is_none());

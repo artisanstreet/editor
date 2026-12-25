@@ -327,8 +327,29 @@ async fn a_backend_that_dies_is_replaced_before_anyone_connects() {
     });
     assert_ne!(restarted.pid, gateway.backend.pid);
     let serving = upgrade::health(&running.data).await.unwrap();
-    assert_eq!(serving.backend.id, restarted.id);
+    assert_eq!(serving.gateway.backend.id, restarted.id);
     upgrade::stop(&running.data).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_gateway_outlives_the_backend_that_settles_its_runs() {
+    let (directory, mut running, gateway) = start().await;
+    let mut child = running.child.take().unwrap();
+    signal("-TERM", &[gateway.pid]);
+
+    let (status, backend_left) = tokio::task::spawn_blocking(move || {
+        let status = child.wait().unwrap();
+        (status, alive(gateway.backend.pid))
+    })
+    .await
+    .unwrap();
+
+    let log = std::fs::read_to_string(directory.path().join("forge.log")).unwrap();
+    assert!(status.success(), "{status}: {log}");
+    assert!(
+        !backend_left,
+        "the gateway exited while its backend was still settling, so systemd would kill it: {log}"
+    );
 }
 
 #[test]

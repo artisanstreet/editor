@@ -1,0 +1,279 @@
+use artisan_api::{
+    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
+    Status, ThreadId, daemon::ENABLED,
+};
+use forge_store::{NewItem, Store};
+
+async fn conversations(store: &Store) -> (ProjectId, ThreadId) {
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/app".into(),
+            name: None,
+        })
+        .await
+        .expect("register the project and both conversations");
+    let ordinary = ThreadId::new();
+    for id in [ordinary.clone(), project.id.conversation()] {
+        store
+            .create_thread(CreateThread {
+                id,
+                project_id: project.id.clone(),
+                config: EngineConfig::new(EngineId::Claude),
+                title: None,
+                parent_thread_id: None,
+                spawned_by: None,
+            })
+            .await
+            .expect("register the project and both conversations");
+    }
+    (project.id, ordinary)
+}
+
+#[tokio::test]
+async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, ordinary) = conversations(&store).await;
+    let chat = project.conversation();
+    store
+        .daemon_post(ordinary, ItemId::new(), "past result".into())
+        .await
+        .unwrap();
+    let start = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert_eq!(store.daemon_start().await.unwrap(), start);
+    let draft = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: chat.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Running,
+            kind: ItemKind::AssistantMessage {
+                text: "draft".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.active_in_project(&project).await.unwrap()[0].id, chat);
+    let id = ItemId::new();
+    let reply = store
+        .daemon_post(chat.clone(), id.clone(), "Time to check in.".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        store
+            .daemon_post(chat.clone(), id, "Time to check in.".into())
+            .await
+            .unwrap()
+    );
+    let head = store.head();
+    assert_eq!(
+        store.daemon_changes(start, head).await.unwrap(),
+        [forge_store::daemon::Observation {
+            input_cutoff: reply.position,
+            item: reply.clone()
+        }]
+    );
+    store
+        .update_daemon(move |board| board.cursor = head)
+        .await
+        .unwrap();
+    store
+        .set_item_status(draft.id.clone(), Status::Done)
+        .await
+        .unwrap();
+    let cursor = store.daemon_board().await.unwrap().cursor;
+    let changes = store.daemon_changes(cursor, store.head()).await.unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].item.id, draft.id);
+    assert_eq!(
+        store.daemon_recent(&chat, reply.position, 8).await.unwrap(),
+        changes
+    );
+    assert!(store.active_in_project(&project).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, ordinary) = conversations(&store).await;
+    let chat = project.conversation();
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    store
+        .daemon_post(chat.clone(), ItemId::new(), "saved".into())
+        .await
+        .unwrap();
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    assert_eq!(store.daemon_start().await.unwrap(), 0);
+    let removed = store
+        .remove_inactive_threads(store.now() + 1_000, std::collections::HashSet::new(), 50)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].id, ordinary);
+    assert!(store.thread(&chat).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn forgetting_a_source_rejects_a_late_checkpoint_and_removes_the_briefing_entry() {
+    use artisan_api::daemon::board::{Entry, Source};
+    use forge_store::memories::{MemoryKind, MemoryScope, NewMemory};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let scope = MemoryScope::Project(project.clone());
+    let memory = NewMemory::new(
+        scope.clone(),
+        "launch",
+        MemoryKind::Project,
+        "Launch",
+        "Launch on Tuesday",
+    )
+    .unwrap();
+    let name = memory.entry().name.clone();
+    store.remember(memory).await.unwrap();
+    let message = store
+        .daemon_post(
+            project.conversation(),
+            ItemId::new(),
+            "Launch on Tuesday".into(),
+        )
+        .await
+        .unwrap();
+    let source = Source {
+        thread: message.thread_id,
+        item: message.id,
+        seq: message.seq,
+    };
+    let now = store.now();
+    let entry = Entry {
+        project: project.clone(),
+        at: now,
+        source: source.clone(),
+        text: "Launch on Tuesday".into(),
+    };
+    store
+        .update_daemon(move |board| board.update(entry, now))
+        .await
+        .unwrap();
+    let checkpoint = forge_store::daemon::Checkpoint {
+        source,
+        text: "Launch on Tuesday".into(),
+        written: now,
+    };
+    assert!(
+        store
+            .save_checkpoint(&project, checkpoint.clone())
+            .await
+            .unwrap()
+    );
+    assert!(store.forget(&scope, &name).await.unwrap());
+    assert!(store.daemon_board().await.unwrap().home().is_empty());
+    assert!(store.checkpoint(&project).await.unwrap().is_none());
+    assert!(!store.save_checkpoint(&project, checkpoint).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_disabled_cancelled_or_rescheduled_reminder_cannot_post_a_stale_message() {
+    use artisan_api::daemon::{
+        HOUR, PROFILE,
+        board::{Condition, Watch},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let id = ItemId::new();
+    let delivered = ItemId(format!("reminder-{id}"));
+    let now = store.now();
+    let old = Watch {
+        project,
+        purpose: "Check the build".to_owned(),
+        condition: Condition::Reminder { at: now - 1000 },
+    };
+    let scheduled = Watch {
+        condition: Condition::Reminder { at: now + HOUR },
+        ..old.clone()
+    };
+    let install = |watch: Watch| {
+        let key = id.clone();
+        store.update_daemon(move |board| {
+            board.watches.insert(key, watch);
+        })
+    };
+    install(old.clone()).await.unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    store
+        .set_setting(ENABLED.to_owned(), true.into())
+        .await
+        .unwrap();
+    install(scheduled.clone()).await.unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    store
+        .deliver_daemon_reminder(&id, &scheduled)
+        .await
+        .unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    let key = id.clone();
+    store
+        .update_daemon(move |board| board.remove_watch(&key))
+        .await
+        .unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    install(old.clone()).await.unwrap();
+    let hour = now.div_euclid(HOUR) % 24;
+    store
+        .set_setting(
+            PROFILE.to_owned(),
+            serde_json::json!({"quiet":{"start_utc":hour,"end_utc":(hour+2)%24}}),
+        )
+        .await
+        .unwrap();
+    store.deliver_daemon_reminder(&id, &old).await.unwrap();
+    assert!(store.item(&delivered).await.unwrap().is_none());
+    assert!(
+        store
+            .daemon_board()
+            .await
+            .unwrap()
+            .watches
+            .contains_key(&id)
+    );
+    store
+        .set_setting(PROFILE.to_owned(), serde_json::json!({}))
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        store.deliver_daemon_reminder(&id, &old),
+        store.deliver_daemon_reminder(&id, &old)
+    );
+    first.unwrap();
+    second.unwrap();
+    assert!(
+        !store
+            .daemon_board()
+            .await
+            .unwrap()
+            .watches
+            .contains_key(&id)
+    );
+    assert_eq!(
+        store.item(&delivered).await.unwrap().unwrap().thread_id,
+        old.project.conversation()
+    );
+}

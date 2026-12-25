@@ -2,6 +2,7 @@ mod agents;
 mod approvals;
 mod beneath;
 mod claude_memories;
+pub mod daemon;
 mod disk;
 pub mod error;
 mod extensions;
@@ -29,9 +30,10 @@ pub mod wsl;
 
 pub use agents::{
     AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,
-    CancelAgentError, MessageAgentError, RemoteAgent, RemoteAgentMovedError, SendAsAgentError,
-    SendFromPeerError, SettleAgentError, SpawnAgent, SpawnAgentError, StartThreadError,
-    TrackRemoteAgentError, WatchThreadError, WatchedAgent,
+    CancelAgentError, ConfigChange, MessageAgentError, MessageThreadError, ReconfigureThreadError,
+    RemoteAgent, RemoteAgentMovedError, SendAsAgentError, SendFromPeerError, SettleAgentError,
+    SpawnAgent, SpawnAgentError, StartThreadError, ThreadMessage, TrackRemoteAgentError,
+    WatchThreadError, WatchedAgent,
 };
 pub use approvals::ApprovalError;
 pub use claude_memories::{ImportClaudeMemoriesError, Imported};
@@ -43,7 +45,6 @@ pub use extensions::{
     ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError, SetSkillEnabledError,
     SkillCatalogError, UndoSkillsError,
 };
-pub use gateway::COMPUTER_USE_KEY;
 pub use gateway::{Acting, CallEditorError, GatewayCaller, GatewayRefusal};
 pub use mcp_auth::{
     Mcp, McpAuthError, McpSignInFinishError, McpSignInStartError, McpStoreError,
@@ -118,6 +119,7 @@ struct Inner {
     generation: Option<runtime::Generation>,
     store: Store,
     engines: Engines,
+    catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     paths: artisan_paths::Paths,
     harness_for: HarnessFor,
     turns: Mutex<turns::Turns>,
@@ -127,6 +129,8 @@ struct Inner {
     shutdown: CancellationToken,
     tasks: TaskTracker,
     dispatch: Notify,
+    daemon: Notify,
+    notes: tokio::sync::Mutex<()>,
     admission: tokio::sync::Mutex<()>,
     gateway: gateway::Gateway,
     agents: agents::AgentWatch,
@@ -139,6 +143,7 @@ struct Inner {
 }
 
 struct Surroundings {
+    catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     disk: disk::Probe,
     stop_deadline: std::time::Duration,
 }
@@ -146,6 +151,7 @@ struct Surroundings {
 impl Surroundings {
     fn system() -> Self {
         Self {
+            catalog: Engines::status,
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         }
@@ -296,6 +302,7 @@ impl Hub {
         generation: Option<runtime::Generation>,
     ) -> Self {
         let Surroundings {
+            catalog,
             disk,
             stop_deadline,
         } = surroundings;
@@ -308,6 +315,7 @@ impl Hub {
                 generation,
                 store,
                 engines,
+                catalog,
                 paths,
                 harness_for,
                 turns: Mutex::new(turns::Turns::default()),
@@ -317,6 +325,8 @@ impl Hub {
                 shutdown: CancellationToken::new(),
                 tasks: TaskTracker::new(),
                 dispatch: Notify::new(),
+                daemon: Notify::new(),
+                notes: tokio::sync::Mutex::new(()),
                 admission: tokio::sync::Mutex::new(()),
                 gateway: gateway::Gateway::default(),
                 agents: agents::AgentWatch::default(),
@@ -331,6 +341,7 @@ impl Hub {
         hub.hear_residents(news);
         hub.forward_engine_status();
         hub.start_dispatcher();
+        hub.start_daemon();
         hub
     }
 
@@ -445,12 +456,19 @@ impl Hub {
         }
     }
 
-    fn end_parked_session(&self, thread: &ThreadId) {
-        let parked = self
-            .parked_gateways()
+    fn parked_lodging(&self, thread: &ThreadId) -> Option<forge_engines::Lodging> {
+        self.parked_gateways()
             .get(thread)
-            .map(|(lodging, _)| *lodging);
-        if let Some(lodging) = parked {
+            .map(|(lodging, _)| *lodging)
+    }
+
+    pub(crate) fn holds_parked_session(&self, thread: &ThreadId, engine: EngineId) -> bool {
+        self.parked_lodging(thread)
+            .is_some_and(|lodging| (self.inner.harness_for)(engine).lodges(thread, lodging))
+    }
+
+    fn end_parked_session(&self, thread: &ThreadId) {
+        if let Some(lodging) = self.parked_lodging(thread) {
             tracing::info!(%thread, "stopping the thread ends its parked session and the background work in it");
             for engine in EngineId::ALL {
                 let harness = (self.inner.harness_for)(engine);
@@ -611,7 +629,7 @@ impl Hub {
     async fn accept_and_dispatch(
         &self,
         thread_id: &ThreadId,
-        message: SendMessage,
+        mut message: SendMessage,
         mut acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
         let thread =
@@ -621,6 +639,12 @@ impl Hub {
                 .ok_or_else(|| SendError::ThreadNotFound {
                     thread: thread_id.clone(),
                 })?;
+        if thread.is_daemon() {
+            message.config = None;
+            message.steer = artisan_api::Steer::Queue;
+            acceptance.title = None;
+            acceptance.remember_config = false;
+        }
         let requested = message
             .config
             .as_ref()
@@ -640,7 +664,7 @@ impl Hub {
                     thread: thread_id.clone(),
                     source,
                 })?;
-        if !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+        if !thread.is_daemon() && !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
             let already_saved =
                 self.store()
                     .item(&message.id)
@@ -691,7 +715,10 @@ impl Hub {
             .lock()
             .get(thread_id)
             .map(|run| (run.inbox.clone(), run.engine.unwrap_or(saved_engine)));
-        if let Some((inbox, engine)) = live {
+        if thread_id.is_daemon() {
+            self.lock().undefer(thread_id);
+            self.resume_pending();
+        } else if let Some((inbox, engine)) = live {
             let input = self.user_input(item, engine).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
@@ -915,7 +942,11 @@ impl Hub {
         if update.title.is_some() {
             self.inner.side.titled(thread_id);
         }
+        let archiving = update.archived == Some(true);
         let thread = self.store().update_thread(thread_id, update).await?;
+        if archiving && thread.is_some() {
+            self.end_parked_session(thread_id);
+        }
         if let Some(thread) = &thread
             && before.is_some_and(|before| before != thread.config.permissions)
         {
@@ -1473,6 +1504,7 @@ impl Hub {
                 hub.agent_attention(&thread_id).await;
             }
             if status == Some(artisan_api::RunStatus::Done)
+                && !thread_id.is_daemon()
                 && !hub.inner.shutdown.is_cancelled()
                 && !hub.is_agent_thread(&thread_id).await
             {
@@ -1813,6 +1845,7 @@ fn snapshot_key(event: &Event) -> (Option<&ThreadId>, Option<&LiveTarget>, Optio
         | Event::EngineDiscovery { .. }
         | Event::EngineSignIn { .. }
         | Event::Browsers { .. }
+        | Event::Activity { .. }
         | Event::SettledThreads { .. }
         | Event::Reset => (event.thread_id(), None, None),
     }

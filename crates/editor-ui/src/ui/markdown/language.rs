@@ -1,7 +1,61 @@
+use aqua::prelude::AquaWindowId;
+use aqua_core::{NodeId, SemanticNode};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use whatlang::Lang;
 
-#[must_use]
-pub(crate) fn detected(text: &str) -> Option<&'static str> {
+pub(crate) const UNREAD: &str = "und";
+
+struct Reading {
+    text: u64,
+    language: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub struct SpokenLanguages(RefCell<HashMap<AquaWindowId, HashMap<NodeId, Reading>>>);
+
+impl std::fmt::Debug for SpokenLanguages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpokenLanguages").finish_non_exhaustive()
+    }
+}
+
+impl SpokenLanguages {
+    pub fn close(&self, window: AquaWindowId) {
+        self.0.borrow_mut().remove(&window);
+    }
+
+    pub fn read<'a>(
+        &self,
+        window: AquaWindowId,
+        nodes: impl IntoIterator<Item = &'a mut SemanticNode>,
+    ) {
+        let mut windows = self.0.borrow_mut();
+        let readings = windows.entry(window).or_default();
+        let mut current = HashMap::with_capacity(readings.len());
+        for semantic in nodes {
+            if semantic.language.as_deref() != Some(UNREAD) {
+                continue;
+            }
+            let mut hasher = DefaultHasher::new();
+            semantic.label.hash(&mut hasher);
+            let text = hasher.finish();
+            let reading = readings
+                .remove(&semantic.node)
+                .filter(|reading| reading.text == text)
+                .unwrap_or_else(|| Reading {
+                    text,
+                    language: detected(&semantic.label),
+                });
+            semantic.language = reading.language.map(str::to_owned);
+            current.insert(semantic.node, reading);
+        }
+        *readings = current;
+    }
+}
+
+fn detected(text: &str) -> Option<&'static str> {
     whatlang::detect(text)
         .filter(whatlang::Info::is_reliable)
         .map(|info| tag(info.lang()))
@@ -81,3 +135,7 @@ const fn tag(lang: Lang) -> &'static str {
         Lang::Cym => "cy",
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/markdown/language.rs"]
+mod tests;

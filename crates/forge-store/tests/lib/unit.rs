@@ -413,3 +413,162 @@ async fn a_rebuild_step_gives_up_on_a_write_lock_held_elsewhere_and_carries_on_o
         "user writes wait the full busy timeout again after the rebuild's short waits"
     );
 }
+
+#[tokio::test]
+async fn a_write_that_is_rolled_back_publishes_nothing_and_gives_its_seq_to_the_next_one() {
+    let dir = tempfile::tempdir().expect("create the data folder");
+    let store = Store::open(dir.path()).expect("open the store");
+    let start = store.head();
+    let changes = store.subscribe();
+
+    let refused: Result<(), crate::WriteFailure> = store
+        .write(|tx| {
+            tx.save_setting("refused".into(), true.into())?;
+            Err(crate::StorageError::WriterStopped.into())
+        })
+        .await;
+    refused.expect_err("the write fails after it saved a setting");
+    assert!(changes.is_empty());
+    assert_eq!(store.head(), start);
+
+    store
+        .set_setting("kept".into(), true.into())
+        .await
+        .expect("the next write commits");
+    let kept = changes
+        .try_recv()
+        .expect("the committed setting is published");
+    assert_eq!(kept.seq, Some(start + 1));
+    assert!(matches!(&kept.event, artisan_api::Event::Setting { key, .. } if key == "kept"));
+    assert!(changes.is_empty());
+}
+
+struct Compiled {
+    _dir: tempfile::TempDir,
+    _lock: DataLock,
+    store: Store,
+    thread: artisan_api::ThreadId,
+    reads: Arc<AtomicUsize>,
+    item_saves: Arc<AtomicUsize>,
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only compiled reads and item saves are counted"
+)]
+async fn counting_compiled_statements() -> Compiled {
+    let dir = tempfile::tempdir().expect("create the data folder");
+    let thread = ledger_to_rebuild(dir.path(), 3).await;
+    drop(Store::open(dir.path()).expect("build the recall index"));
+    let (reads, item_saves) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let connections = Connections::new({
+        let (reads, item_saves) = (Arc::clone(&reads), Arc::clone(&item_saves));
+        move |path| {
+            let mut conn = rusqlite::Connection::open(path)?;
+            let (reads, item_saves) = (Arc::clone(&reads), Arc::clone(&item_saves));
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                match context.action {
+                    AuthAction::Read { .. } => reads.fetch_add(1, Ordering::SeqCst),
+                    AuthAction::Insert {
+                        table_name: "items",
+                    } => item_saves.fetch_add(1, Ordering::SeqCst),
+                    _ => 0,
+                };
+                Authorization::Allow
+            }))?;
+            Ok(conn)
+        }
+    });
+    let lock = DataLock::acquire(dir.path()).expect("hold the data folder");
+    let store = Store::open_restoring_in(
+        &lock,
+        Environment {
+            connections,
+            ..Environment::system()
+        },
+    )
+    .expect("open the counted store");
+    let mut index = store.recall_index();
+    tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        index.wait_for(|index| *index == crate::RecallIndex::Built),
+    )
+    .await
+    .expect("the recall index is ready in time")
+    .expect("the recall index is ready");
+    test_support::wait::wait_until(
+        "the readers opened ahead of the first read",
+        test_support::wait::LIVENESS,
+        || store.inner.readers.count() == crate::READERS_KEPT,
+    );
+    Compiled {
+        _dir: dir,
+        _lock: lock,
+        store,
+        thread,
+        reads,
+        item_saves,
+    }
+}
+
+#[tokio::test]
+async fn the_first_transcript_pages_after_a_start_compile_no_statement() {
+    let counted = counting_compiled_statements().await;
+    let compiled_at_start = counted.reads.load(Ordering::SeqCst);
+    let page = |after| {
+        counted.store.transcript_rows(
+            &counted.thread,
+            artisan_api::ItemsQuery {
+                before: None,
+                after,
+                limit: Some(40),
+            },
+        )
+    };
+
+    for after in [None, Some(1), None, Some(1)] {
+        let (one, other) = tokio::join!(page(after), page(after));
+        assert_eq!(one.expect("the page reads").items.len(), 3);
+        assert_eq!(other.expect("the same page reads beside it").items.len(), 3);
+    }
+    assert_eq!(counted.reads.load(Ordering::SeqCst), compiled_at_start);
+}
+
+async fn save_running_then_done(counted: &Compiled, number: usize) {
+    let mut entry = ledger_entry(&counted.thread, format!("entry {number}"));
+    for status in [artisan_api::Status::Running, artisan_api::Status::Done] {
+        entry.status = status;
+        counted
+            .store
+            .upsert_item(entry.clone())
+            .await
+            .expect("the item saves");
+    }
+    counted
+        .store
+        .set_setting(format!("setting-{number}"), true.into())
+        .await
+        .expect("a setting saves between items");
+}
+
+#[tokio::test]
+async fn saving_more_of_the_same_items_compiles_no_statement() {
+    let counted = counting_compiled_statements().await;
+    save_running_then_done(&counted, 0).await;
+    let compiled = (
+        counted.reads.load(Ordering::SeqCst),
+        counted.item_saves.load(Ordering::SeqCst),
+    );
+
+    for number in 1..10 {
+        save_running_then_done(&counted, number).await;
+    }
+
+    assert_eq!(
+        (
+            counted.reads.load(Ordering::SeqCst),
+            counted.item_saves.load(Ordering::SeqCst),
+        ),
+        compiled
+    );
+}

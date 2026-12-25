@@ -73,6 +73,7 @@ fn seeded_workspace(
         host: config.id.clone(),
         project: Some(project_id),
     });
+    core.set_sidebar_visible(true);
     let resources = ShellResources::new(1.0).unwrap();
     let (workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
     (
@@ -85,185 +86,100 @@ fn seeded_workspace(
     )
 }
 
+fn renamed(host: &HostId, thread: &str) -> CoreEvent {
+    CoreEvent::Host {
+        host: host.clone(),
+        event: HostEvent::ThreadChanged {
+            thread_id: ThreadId::from(thread),
+            change: ThreadChange::Title,
+        },
+    }
+}
+
 #[test]
-fn burst_of_256_non_live_events_coalesces_titles_and_sidebar_sync() {
+fn a_burst_of_renames_syncs_the_list_once_and_looks_only_at_the_renamed_threads() {
     let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(500);
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
+    let titles = workspace.titles.observe_calls();
+    let syncs = workspace.sidebar.sync_count();
 
-    let before_titles = workspace.titles.observe_calls();
-    let before_sidebar = workspace.sidebar.sync_count();
-    let before_settings = workspace.settings_sidebar.sync_count();
-    assert_eq!(
-        before_settings, 0,
-        "hidden settings_sidebar must not sync on initial non-settings tick"
-    );
-
-    let events: Vec<CoreEvent> = (0..256)
-        .map(|i| CoreEvent::Host {
-            host: host_id.clone(),
-            event: HostEvent::ThreadChanged {
-                thread_id: ThreadId::from(format!("thread-{i:04}")),
-            },
-        })
-        .collect();
-
-    for event in &events {
-        workspace.handle_domain_event(&mut core, event, true, &mut ui);
+    for index in (0..40).chain(0..40) {
+        let event = renamed(&host_id, &format!("thread-{index:04}"));
+        workspace.handle_domain_event(&mut core, &event, true, &mut ui);
     }
-    assert_eq!(
-        workspace.titles.observe_calls(),
-        before_titles,
-        "handle_domain_event must defer Titles::observe until drain_domains"
-    );
-    assert_eq!(
-        workspace.sidebar.sync_count(),
-        before_sidebar,
-        "handle_domain_event must defer sidebar.sync until drain_domains"
-    );
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        before_settings,
-        "handle_domain_event must not sync hidden settings_sidebar"
-    );
+    assert_eq!(workspace.titles.observe_calls(), titles);
+    assert_eq!(workspace.sidebar.sync_count(), syncs);
 
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
-
     assert_eq!(
-        workspace.titles.observe_calls() - before_titles,
-        500,
-        "Titles::observe must scan active host threads once per drain tick"
+        workspace.titles.observe_calls() - titles,
+        40,
+        "each renamed thread is looked at once, the other 460 not at all"
     );
-    assert_eq!(
-        workspace.sidebar.sync_count() - before_sidebar,
-        1,
-        "sidebar.sync must run at most once per drain tick"
-    );
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        0,
-        "settings_sidebar.sync must not run while outside Screen::Settings"
-    );
+    assert_eq!(workspace.sidebar.sync_count() - syncs, 1);
 }
 
 #[test]
-fn hidden_settings_sidebar_syncs_immediately_on_entering_settings() {
-    let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(25);
+fn events_that_leave_the_list_alone_never_sync_it() {
+    let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(50);
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
-    assert_eq!(workspace.settings_sidebar.sync_count(), 0);
+    let syncs = workspace.sidebar.sync_count();
+    let titles = workspace.titles.observe_calls();
 
-    let event = CoreEvent::Host {
-        host: host_id,
-        event: HostEvent::ThreadChanged {
-            thread_id: ThreadId::from("thread-0001"),
+    let thread_id = ThreadId::from("thread-0001");
+    let events = [
+        HostEvent::ImagesChanged,
+        HostEvent::Changed(HostChange::EngineUsage),
+        HostEvent::Changed(HostChange::Settings),
+        HostEvent::Changed(HostChange::Activity),
+        HostEvent::ThreadSummaryChanged {
+            thread_id: thread_id.clone(),
+            change: crate::core::SummaryChange::Work,
         },
-    };
-    workspace.handle_domain_event(&mut core, &event, true, &mut ui);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-    assert_eq!(workspace.settings_sidebar.sync_count(), 0);
-
-    core.navigate(Screen::Settings(SettingsPage::General));
-    workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
+        HostEvent::ThreadChanged {
+            thread_id: thread_id.clone(),
+            change: ThreadChange::Usage,
+        },
+        HostEvent::ThreadChanged {
+            thread_id,
+            change: ThreadChange::Tools,
+        },
+    ];
+    for event in events {
+        let event = CoreEvent::Host {
+            host: host_id.clone(),
+            event,
+        };
+        workspace.handle_domain_event(&mut core, &event, true, &mut ui);
+    }
     workspace.finish_events(&mut core, &mut ui);
     let causes = workspace.drain_domains(&mut core, &images);
-
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        1,
-        "entering Screen::Settings must sync settings_sidebar before rendering"
-    );
-    assert_eq!(
-        workspace.settings_sidebar.lists, workspace.sidebar.lists,
-        "settings_sidebar lists must match the main sidebar on entry"
-    );
+    assert_eq!(workspace.sidebar.sync_count(), syncs);
+    assert_eq!(workspace.titles.observe_calls(), titles);
     assert!(
-        !causes.is_empty(),
-        "entering settings and syncing settings_sidebar must report invalidation"
+        !causes.labels().contains(&Cause::SidebarState.label()),
+        "{:?}",
+        causes.labels()
     );
 }
 
 #[test]
-fn idle_frames_skip_sidebar_and_settings_sidebar_sync() {
-    let (_dir, mut core, _host_id, mut workspace, mut ui, images) = seeded_workspace(50);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-
-    let sidebar_syncs = workspace.sidebar.sync_count();
-    let settings_syncs = workspace.settings_sidebar.sync_count();
-    let causes = workspace.drain_domains(&mut core, &images);
-    assert_eq!(
-        workspace.sidebar.sync_count(),
-        sidebar_syncs,
-        "idle frame must not rebuild sidebar lists"
-    );
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        settings_syncs,
-        "idle frame must not rebuild hidden settings_sidebar lists"
-    );
-    assert!(
-        !causes
-            .labels()
-            .contains(&crate::shell::refresh::Cause::SidebarState.label()),
-        "idle frame must not report SidebarState: {:?}",
-        causes.labels()
-    );
-    let now = workspace.clock.timestamp();
-    assert!(!workspace.sidebar.drain(&mut core, now));
-    assert!(!workspace.settings_sidebar.drain_hidden(&mut core));
-    assert_eq!(workspace.sidebar.sync_count(), sidebar_syncs);
-    assert_eq!(workspace.settings_sidebar.sync_count(), settings_syncs);
-
-    core.navigate(Screen::Settings(SettingsPage::General));
-    workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-
-    let sidebar_syncs = workspace.sidebar.sync_count();
-    let settings_syncs = workspace.settings_sidebar.sync_count();
-    let causes = workspace.drain_domains(&mut core, &images);
-    assert_eq!(workspace.sidebar.sync_count(), sidebar_syncs);
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        settings_syncs,
-        "idle frame on settings screen must not rebuild settings_sidebar lists"
-    );
-    assert!(
-        !causes
-            .labels()
-            .contains(&crate::shell::refresh::Cause::SidebarState.label()),
-        "idle frame on settings screen must not report SidebarState: {:?}",
-        causes.labels()
-    );
-    let now = workspace.clock.timestamp();
-    assert!(!workspace.sidebar.drain(&mut core, now));
-    assert!(!workspace.settings_sidebar.drain(&mut core, now));
-    assert_eq!(workspace.sidebar.sync_count(), sidebar_syncs);
-    assert_eq!(workspace.settings_sidebar.sync_count(), settings_syncs);
-}
-
-#[test]
-fn repository_pending_coalesces_into_drain_domains() {
+fn a_changed_host_list_syncs_the_sidebar_once_however_often_it_is_reported() {
     let (_dir, mut core, _host_id, mut workspace, mut ui, images) = seeded_workspace(10);
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
-
-    let before_sidebar = workspace.sidebar.sync_count();
-    workspace.handle_event(&core, &CoreEvent::HostsChanged, true);
+    let syncs = workspace.sidebar.sync_count();
+    for _ in 0..8 {
+        workspace.handle_event(&core, &CoreEvent::HostsChanged, true);
+        workspace.handle_domain_event(&mut core, &CoreEvent::HostsChanged, true, &mut ui);
+    }
     workspace.finish_events(&mut core, &mut ui);
-    assert_eq!(
-        workspace.sidebar.sync_count(),
-        before_sidebar,
-        "finish_events must mark sidebar dirty instead of running a duplicate sync"
-    );
-    assert_eq!(workspace.settings_sidebar.sync_count(), 0);
-
+    assert_eq!(workspace.sidebar.sync_count(), syncs);
     workspace.drain_domains(&mut core, &images);
-    assert_eq!(workspace.sidebar.sync_count(), before_sidebar + 1);
-    assert_eq!(workspace.settings_sidebar.sync_count(), 0);
+    assert_eq!(workspace.sidebar.sync_count(), syncs + 1);
 }
 
 #[test]
@@ -277,7 +193,6 @@ fn next_tick_rollover_triggers_sidebar_drain_sync() {
             .get_mut(&ThreadId::from("thread-0000"))
             .unwrap();
         thread.activity_at = now - 1_000;
-        thread.settled_seq = thread.activity_seq;
     }
     workspace.finish_events(&mut core, &mut ui);
     workspace.drain_domains(&mut core, &images);
@@ -285,7 +200,7 @@ fn next_tick_rollover_triggers_sidebar_drain_sync() {
     let due = workspace
         .sidebar
         .next_tick()
-        .expect("recent settled thread should schedule a next_tick age rollover");
+        .expect("a recently active thread should schedule the moment it leaves the list");
     let before = workspace.sidebar.sync_count();
     assert!(
         !workspace.sidebar.drain(&mut core, due - 1),
@@ -295,58 +210,9 @@ fn next_tick_rollover_triggers_sidebar_drain_sync() {
 
     assert!(
         workspace.sidebar.drain(&mut core, due),
-        "drain at next_tick must sync and update visible age buckets"
+        "drain at next_tick must take the aged thread off the list"
     );
     assert_eq!(workspace.sidebar.sync_count(), before + 1);
-}
-
-#[test]
-fn hidden_settings_sidebar_drains_async_completions_without_sync() {
-    let (_dir, mut core, host_id, mut workspace, mut ui, images) = seeded_workspace(5);
-    core.navigate(Screen::Settings(SettingsPage::General));
-    workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-    let syncs_after_open = workspace.settings_sidebar.sync_count();
-    assert_eq!(syncs_after_open, 1);
-
-    core.navigate(Screen::NewThread {
-        host: host_id,
-        project: None,
-    });
-    workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-    assert_eq!(workspace.settings_sidebar.sync_count(), syncs_after_open);
-
-    workspace
-        .settings_sidebar
-        .settle(&mut core, &ThreadId::from("missing-thread"), 1);
-
-    test_support::wait::wait_until(
-        "hidden settings_sidebar drains its pending completion",
-        std::time::Duration::from_secs(5),
-        || {
-            workspace.drain_domains(&mut core, &images);
-            workspace.settings_sidebar.error.is_some()
-        },
-    );
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        syncs_after_open,
-        "draining completions while hidden must not call settings_sidebar.sync"
-    );
-
-    core.navigate(Screen::Settings(SettingsPage::General));
-    workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
-    workspace.finish_events(&mut core, &mut ui);
-    workspace.drain_domains(&mut core, &images);
-    assert_eq!(
-        workspace.settings_sidebar.sync_count(),
-        syncs_after_open + 1,
-        "re-entering settings must sync settings_sidebar"
-    );
-    assert!(workspace.settings_sidebar.error.is_some());
 }
 
 #[test]
@@ -360,6 +226,7 @@ fn benchmark_burst_256_events_500_threads() {
             host: host_id.clone(),
             event: HostEvent::ThreadChanged {
                 thread_id: ThreadId::from(format!("thread-{i:04}")),
+                change: ThreadChange::Title,
             },
         })
         .collect();
@@ -402,4 +269,25 @@ fn benchmark_burst_256_events_500_threads() {
         with_search < std::time::Duration::from_millis(100),
         "256-event burst with search regressed: {with_search:?}"
     );
+}
+
+#[test]
+fn the_phone_title_follows_the_new_thread_while_the_sidebar_is_closed() {
+    let (_dir, mut core, host, mut workspace, mut ui, images) = seeded_workspace(5);
+    workspace.finish_events(&mut core, &mut ui);
+    workspace.drain_domains(&mut core, &images);
+    let syncs = workspace.sidebar.sync_count();
+    core.set_sidebar_visible(false);
+    for name in ["thread-0002", "thread-0004"] {
+        let thread = ThreadId(name.to_owned());
+        core.navigate(Screen::Thread {
+            host: host.clone(),
+            thread: thread.clone(),
+        });
+        workspace.handle_domain_event(&mut core, &CoreEvent::ScreenChanged, true, &mut ui);
+        workspace.finish_events(&mut core, &mut ui);
+        workspace.drain_domains(&mut core, &images);
+        assert_eq!(workspace.sidebar.open, Some(thread));
+        assert_eq!(workspace.sidebar.sync_count(), syncs);
+    }
 }

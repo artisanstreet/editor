@@ -11,17 +11,6 @@ pub(crate) struct ImageCompare {
     #[serde(flatten)]
     hint: SizeHint,
 }
-impl ImageCompare {
-    pub(crate) fn resident_bytes(&self) -> usize {
-        use crate::ui::rich::kit::retained_optional;
-        size_of::<Self>()
-            + self.before.src.resident_bytes()
-            + self.after.src.resident_bytes()
-            + retained_optional(self.before.label.as_ref())
-            + retained_optional(self.after.label.as_ref())
-    }
-}
-
 #[derive(Clone, Debug, Deserialize)]
 struct Side {
     src: MediaSource,

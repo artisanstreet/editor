@@ -1,4 +1,6 @@
-SELECT json_extract(body,'$.kind.kind.state'),json_quote(json_extract(body,'$.kind.text')) FROM items INDEXED BY items_thread_kind_position
-    WHERE thread_id=?1 AND parent_id IS NULL
-    AND kind_type='notice' AND json_extract(body,'$.kind.kind.type')='goal'
-    ORDER BY seq DESC LIMIT 1
+SELECT json_extract(i.body,'$.kind.kind.state'), json_quote(json_extract(i.body,'$.kind.text'))
+FROM entries e INDEXED BY entries_notices CROSS JOIN items i INDEXED BY items_thread_position
+    ON i.thread_id=?1 AND i.position=(e.key & ?4)
+WHERE e.kind='notice' AND e.parent_id IS NULL AND e.key>?2 AND e.key<?3 AND (e.version<>?5 OR e.activity IS NOT NULL)
+    AND json_extract(i.body,'$.kind.kind.type')='goal'
+ORDER BY i.seq DESC LIMIT 1

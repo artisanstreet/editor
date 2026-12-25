@@ -1,4 +1,4 @@
-use super::disclosure::DisclosureState;
+use super::disclosure::{DisclosureState, Turn, Turning};
 use super::fold::{self, Row, RowKey, RunSummary};
 use super::shared::Shared;
 use super::thread::{self, AnswerRequest, ItemAnswer, ThreadView};
@@ -6,8 +6,8 @@ use super::viewport::{Effect, Fetch, Input, Jump};
 use artisan_api::{Answer, Item, ItemId, ItemKind, ItemsPage, RunId, Seq, ThreadId, Timestamp};
 use editor_core::runtime::AbortOnDropHandle;
 use editor_core::{
-    Core, CoreEvent, HostEvent, HostId, HostInstance, Problem, Screen, client::CallError,
-    delivery::Delivery, runtime::runtime,
+    Core, CoreEvent, HostChange, HostEvent, HostId, HostInstance, Problem, Screen, ThreadChange,
+    client::CallError, delivery::Delivery, runtime::runtime,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -94,6 +94,7 @@ struct ParkedThread {
     view: ThreadView,
     projections: super::projection::Projections,
     row_heights: HashMap<RowKey, f32>,
+    _hold: Option<editor_core::ThreadHold>,
 }
 
 impl ParkedThread {
@@ -120,6 +121,7 @@ enum Completion {
     Page {
         origin: Origin,
         fetch: Fetch,
+        validated: Option<Seq>,
         asked: Instant,
         result: Result<ItemsPage, CallError>,
     },
@@ -150,6 +152,8 @@ enum Completion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScrollAction {
     End,
+    Hold,
+    Stay,
     Tail,
     To(Seq),
     Row(RowKey),
@@ -195,10 +199,50 @@ pub struct Conversation {
     delivery: Delivery<Completion>,
     scroll: Vec<ScrollAction>,
     parked: super::parked::Shelf<ParkedKey, ParkedThread>,
+    hold: Option<editor_core::ThreadHold>,
     pending: Option<Pending>,
     pub(crate) reply_tail: Option<super::announce::ReplyTail>,
     pub(crate) settle: super::announce::SettleWatch,
     clock: editor_core::Clock,
+    unfolded: Unfolded,
+    mentioned: Mentioned,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Unfolded {
+    #[default]
+    Nothing,
+    Rows,
+    StoredItems,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Mentioned {
+    skills: bool,
+    threads: bool,
+}
+
+impl Mentioned {
+    fn learn<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) {
+        for item in items {
+            if self.skills && self.threads {
+                return;
+            }
+            let ItemKind::UserMessage { text, .. } = &item.kind else {
+                continue;
+            };
+            match text {
+                artisan_api::TextContent::Inline(text) => {
+                    self.skills |= text.split_whitespace().any(|word| word.starts_with('$'));
+                    self.threads |= text.contains('@');
+                }
+                artisan_api::TextContent::Stored(_) => {
+                    self.skills = true;
+                    self.threads = true;
+                }
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Conversation {
@@ -213,6 +257,41 @@ fn unread_after(core: &Core, host: &HostId, thread: &ThreadId) -> Option<Seq> {
         .get(thread)
         .filter(|summary| summary.is_unread())
         .map(|summary| summary.read_seq)
+}
+
+fn finished_run<'a>(
+    shown: &BTreeMap<RunId, RunSummary>,
+    next: &'a BTreeMap<RunId, RunSummary>,
+) -> Option<(&'a RunId, Turn)> {
+    next.iter()
+        .rev()
+        .filter(|(_, summary)| !summary.live())
+        .find_map(|(run, summary)| {
+            let before = shown.get(run).filter(|before| before.live())?;
+            Some((
+                run,
+                Turn::Finish {
+                    folds: before.open && !summary.open,
+                },
+            ))
+        })
+}
+
+fn end_hold(view: &ThreadView, shown: &[(Row, u64)], next: &[(Row, u64)]) -> Option<ScrollAction> {
+    (view.viewport.state().is_following() && folds_above_kept_rows(shown, next))
+        .then_some(ScrollAction::Hold)
+}
+
+fn folds_above_kept_rows(shown: &[(Row, u64)], next: &[(Row, u64)]) -> bool {
+    if next.len() >= shown.len() {
+        return false;
+    }
+    let kept: HashSet<RowKey> = next.iter().map(|(row, _)| row.key()).collect();
+    shown
+        .iter()
+        .rev()
+        .skip_while(|(row, _)| !kept.contains(&row.key()))
+        .any(|(row, _)| !kept.contains(&row.key()))
 }
 
 fn next_rows_epoch() -> u64 {
@@ -292,14 +371,18 @@ impl Conversation {
             ),
             scroll: Vec::new(),
             parked: super::parked::Shelf::new(PARKED_THREADS, PARKED_BYTES),
+            hold: None,
             pending: None,
             reply_tail: None,
             settle: super::announce::SettleWatch::Unwatched,
             clock: core.clock().clone(),
+            unfolded: Unfolded::Nothing,
+            mentioned: Mentioned::default(),
         }
     }
 
     pub fn sync_screen(&mut self, core: &mut Core) {
+        self.finish_events(core);
         match core.workspace_screen().clone() {
             Screen::Thread { host, thread } => {
                 let current = core.host(&host).map(editor_core::HostData::instance);
@@ -354,6 +437,14 @@ impl Conversation {
         if let Some(parked) = self.parked.take(&(host.clone(), instance, thread.clone())) {
             self.close(core);
             self.resume(core, host, thread, instance, parked);
+        } else if let Some((head, page)) = core.cached_conversation(&host, &thread) {
+            self.close(core);
+            let (mut view, _) = ThreadView::open(thread.clone());
+            drop(view.apply_page(Fetch::Tail, page));
+            view.validated = Some(head);
+            let effects = view.resume();
+            self.install(core, host, thread, instance, view, None);
+            self.land_at_latest(core, effects);
         } else if self.holds()
             && !core
                 .host_if_instance(&host, instance)
@@ -382,7 +473,11 @@ impl Conversation {
             return;
         };
         host_data.observe_thread(Some(thread.clone()));
+        self.hold = Some(host_data.hold_thread(&thread));
         view.sync_live(host_data);
+        self.unfolded = Unfolded::Nothing;
+        self.mentioned = Mentioned::default();
+        self.mentioned.learn(view.items.values().map(Arc::as_ref));
         self.open = Some((host, thread));
         self.host_instance = Some(instance);
         self.view = Some(view);
@@ -403,6 +498,7 @@ impl Conversation {
             mut view,
             projections,
             row_heights,
+            _hold,
         } = parked;
         let effects = view.resume();
         self.projections = projections;
@@ -525,6 +621,7 @@ impl Conversation {
             view,
             projections: std::mem::take(&mut self.projections),
             row_heights: std::mem::take(&mut self.row_heights),
+            _hold: self.hold.take(),
         };
         let bytes = parked.bytes();
         self.parked
@@ -534,6 +631,7 @@ impl Conversation {
     fn close(&mut self, core: &mut Core) {
         self.pending = None;
         self.park();
+        self.hold = None;
         self.generation = self.generation.wrapping_add(1);
         self.page_task = None;
         self.awaiting_thread = None;
@@ -607,28 +705,12 @@ impl Conversation {
     pub fn wants_skill_catalog(&self) -> Option<(&HostId, HostInstance)> {
         let (host, _) = self.open.as_ref()?;
         let instance = self.host_instance?;
-        let needs = self.view.as_ref().is_some_and(|view| {
-            view.items.values().any(|item| match &item.kind {
-                ItemKind::UserMessage {
-                    text: artisan_api::TextContent::Inline(text),
-                    ..
-                } => text.split_whitespace().any(|word| word.starts_with('$')),
-                ItemKind::UserMessage {
-                    text: artisan_api::TextContent::Stored(_),
-                    ..
-                } => true,
-                ItemKind::AssistantMessage { .. }
-                | ItemKind::Tool { .. }
-                | ItemKind::Agent { .. }
-                | ItemKind::Question { .. }
-                | ItemKind::Plan { .. }
-                | ItemKind::Image { .. }
-                | ItemKind::Compaction { .. }
-                | ItemKind::Notice { .. }
-                | ItemKind::Error { .. } => false,
-            })
-        });
-        needs.then_some((host, instance))
+        self.mentioned.skills.then_some((host, instance))
+    }
+
+    #[must_use]
+    pub const fn mentions_threads(&self) -> bool {
+        self.mentioned.threads
     }
 
     pub(crate) fn work_idle(&self) -> bool {
@@ -737,6 +819,7 @@ impl Conversation {
     fn rebuild(&mut self, core: &Core) {
         let caller_line = std::panic::Location::caller().line();
         let _span = editor_core::diagnostics::rebuild_stats::span("conv_rebuild");
+        self.catch_up(core);
         let run = self
             .open
             .as_ref()
@@ -770,6 +853,14 @@ impl Conversation {
             let fold_started = Instant::now();
             let folded = fold::fold(view, run.as_ref(), self.agent.as_ref());
             let fold_time = fold_started.elapsed();
+            if self.landing.is_none()
+                && view.viewport.state().is_following()
+                && let Some((run, turn)) = finished_run(&self.runs, &folded.runs)
+            {
+                self.disclosures
+                    .toggle(self.rows.clone(), run.clone(), turn, self.clock.now());
+            }
+            let sections = fold::sections(&folded.rows, &self.disclosures.runs());
             let expand_started = Instant::now();
             let fold::Expansion {
                 rows: expanded,
@@ -782,30 +873,21 @@ impl Conversation {
             };
             let expand_time = expand_started.elapsed();
             let project_started = Instant::now();
-            self.body_versions.clear();
-            for (row, version) in &expanded {
-                if let Row::Text { id, slot, .. } = row {
-                    self.body_versions.insert(
-                        super::presentation::BodyKey {
-                            item: id.clone(),
-                            slot: *slot,
-                        },
-                        *version,
-                    );
-                }
-            }
+            self.body_versions = body_versions(&expanded);
             let projected = self.projections.expand(
                 expanded,
                 |id, slot| slot.inline_text(view.item(id)?).map(str::to_owned),
                 |id, slot| shape_source(view, id, slot),
             );
-            let rows = self.disclosures.retain_disclosure_rows(projected);
+            let rows =
+                self.disclosures
+                    .arrange(projected, &sections, &self.row_heights, self.clock.now());
             if self.rows != rows {
+                self.scroll.extend(end_hold(view, &self.rows, &rows));
                 self.rows = Shared::new(rows);
                 self.rows_epoch = next_rows_epoch();
                 self.retain_row_heights();
             }
-            self.disclosures.index_disclosure_rows(&self.rows);
             self.frozen_at = if self.reachable(core) {
                 None
             } else {
@@ -1062,11 +1144,11 @@ impl Conversation {
         published
     }
 
-    pub(crate) fn body_shape_count(&self, key: &super::presentation::BodyKey) -> Option<usize> {
-        self.projections
-            .shaped(key)
-            .then(|| self.projections.leaf_count(key))
-            .flatten()
+    pub(crate) fn body_shape(
+        &self,
+        key: &super::presentation::BodyKey,
+    ) -> Option<&Arc<editor_ui::markdown::ShapedSource>> {
+        self.projections.shape_of(key)
     }
 
     pub fn body_version(&self, key: &super::presentation::BodyKey) -> Option<u64> {
@@ -1118,6 +1200,10 @@ impl Conversation {
         fetch: Fetch,
     ) -> Option<AbortOnDropHandle<()>> {
         let host = core.host_if_instance(&origin.host, origin.instance)?;
+        let validated = host.snapshot_head();
+        let cached = (fetch == Fetch::Refresh && self.agent.is_none())
+            .then(|| core.cached_conversation(&origin.host, thread))
+            .flatten();
         let client = host.client.clone();
         let thread = thread.clone();
         let agent = self.agent.clone();
@@ -1135,6 +1221,12 @@ impl Conversation {
                                 .agent_items(&thread, &agent, &thread::query(fetch, thread::PAGE))
                                 .await
                         }
+                        None if let Some((since, previous)) = cached => client
+                            .refresh_transcript(&thread, &thread::query(fetch, limit), since)
+                            .await
+                            .map(|fresh| {
+                                fresh.map_or(previous, |page| thread::contiguous_page(fetch, page))
+                            }),
                         None => client
                             .transcript(&thread, &thread::query(fetch, limit))
                             .await
@@ -1144,6 +1236,7 @@ impl Conversation {
                         .offer(Completion::Page {
                             origin,
                             fetch,
+                            validated,
                             asked,
                             result,
                         })
@@ -1152,6 +1245,18 @@ impl Conversation {
                 span,
             ),
         )))
+    }
+
+    pub fn load_activity(&mut self, core: &Core) {
+        if self.load_error.is_none()
+            && self.work_idle()
+            && let Some(view) = &self.view
+            && view.thread == artisan_api::ProjectId::scratch().conversation()
+            && let Some((&first, span)) = view.work.last_key_value()
+            && view.items.range(span.last..).take(100).count() < 100
+        {
+            self.load_work(core, first);
+        }
     }
 
     pub(crate) fn load_work(&mut self, core: &Core, first: Seq) {
@@ -1358,68 +1463,67 @@ impl Conversation {
         reduce_motion: bool,
         now: Instant,
     ) {
+        let turn = if open { Turn::Open } else { Turn::Close };
         if !reduce_motion {
-            let headers: Vec<_> = self
-                .rows
-                .iter()
-                .filter_map(|(row, _)| match row {
-                    Row::Work {
-                        run: Some(row_run), ..
-                    }
-                    | Row::WorkHeader(row_run)
-                        if row_run == run =>
-                    {
-                        Some(row.key())
-                    }
-                    Row::Projected { .. }
-                    | Row::Work { .. }
-                    | Row::WorkHeader(_)
-                    | Row::WorkEntry { .. }
-                    | Row::Chain { .. }
-                    | Row::Text { .. }
-                    | Row::Prompt(_)
-                    | Row::Compaction(_)
-                    | Row::Failure(..)
-                    | Row::Notice(..)
-                    | Row::Image(_)
-                    | Row::Unread
-                    | Row::Status(_)
-                    | Row::AgentResult(_)
-                    | Row::AgentStatus(..) => None,
-                })
-                .collect();
-            for header in headers {
-                self.disclosures
-                    .start_disclosure(&self.rows, &self.row_heights, header, open, now);
-            }
+            self.disclosures
+                .toggle(self.rows.clone(), run.clone(), turn, now);
         }
+        let in_place = open
+            && self.runs.get(run).is_some_and(|summary| !summary.live())
+            && self.read_in_place(core);
+        self.disclosures.turning = if in_place {
+            Turning::InPlace
+        } else {
+            Turning::Moving
+        };
         if let Some(view) = &mut self.view {
             view.work_open.make_mut().insert(run.clone(), open);
             self.rebuild(core);
         }
+        if in_place {
+            self.scroll.push(ScrollAction::Stay);
+        }
     }
 
-    pub(crate) fn toggle_chain(
-        &mut self,
-        core: &Core,
-        id: &ItemId,
-        open: bool,
-        reduce_motion: bool,
-        now: Instant,
-    ) {
-        if !reduce_motion {
-            self.disclosures.start_disclosure(
-                &self.rows,
-                &self.row_heights,
-                RowKey::Chain(id.clone()),
-                open,
-                now,
-            );
+    fn read_in_place(&mut self, core: &Core) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        let visible = || {
+            self.visible_items
+                .iter()
+                .filter_map(|id| view.position_of(id))
+        };
+        let (Some(anchor), Some(through)) = (visible().min(), visible().max()) else {
+            return false;
+        };
+        let following = view.viewport.state().is_following();
+        if following {
+            self.viewport(core, Input::ScrolledAway { anchor, through });
         }
-        if let Some(view) = &mut self.view {
-            view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(open);
-            self.rebuild(core);
+        following || self.turns_in_place()
+    }
+
+    #[must_use]
+    pub fn turns_in_place(&self) -> bool {
+        self.disclosures.turning == Turning::InPlace
+    }
+
+    #[must_use]
+    pub fn take_turned(&mut self) -> bool {
+        if self.disclosures.turning == Turning::Settled
+            || self.disclosures.moving()
+            || self
+                .work_boundaries
+                .iter()
+                .any(|boundary| boundary.demand == fold::WorkDemand::Visible)
+        {
+            return false;
         }
+        self.disclosures.turning = Turning::Settled;
+        self.view
+            .as_ref()
+            .is_some_and(|view| !view.viewport.state().is_following())
     }
 
     pub(crate) fn toggle_item(&mut self, core: &Core, id: &ItemId, open: bool) {
@@ -1497,6 +1601,45 @@ impl Conversation {
         }
     }
 
+    pub fn finish_events(&mut self, core: &Core) {
+        if self.unfolded != Unfolded::Nothing {
+            self.rebuild(core);
+        }
+    }
+
+    fn catch_up(&mut self, core: &Core) {
+        let unfolded = std::mem::take(&mut self.unfolded);
+        let (Some((host_id, thread)), Some(view)) = (&self.open, &mut self.view) else {
+            return;
+        };
+        let Some(host) = self
+            .host_instance
+            .and_then(|instance| core.host_if_instance(host_id, instance))
+        else {
+            return;
+        };
+        match unfolded {
+            Unfolded::Nothing => {}
+            Unfolded::Rows => view.sync_live(host),
+            Unfolded::StoredItems => {
+                view.sync_live(host);
+                if self.agent.is_none()
+                    && let Some(page) = view.latest_page()
+                {
+                    core.remember_conversation(host_id, thread, view.validated, page);
+                }
+            }
+        }
+    }
+
+    fn unfold(&mut self, change: Unfolded) {
+        self.unfolded = match (self.unfolded, change) {
+            (Unfolded::StoredItems, _) | (_, Unfolded::StoredItems) => Unfolded::StoredItems,
+            (Unfolded::Rows, _) | (_, Unfolded::Rows) => Unfolded::Rows,
+            (Unfolded::Nothing, Unfolded::Nothing) => Unfolded::Nothing,
+        };
+    }
+
     fn fetch_once_created(&mut self, core: &Core, changed: &ThreadId) {
         if let (Some((host_id, thread)), Some(instance)) = (&self.open, self.host_instance)
             && changed == thread
@@ -1512,7 +1655,7 @@ impl Conversation {
 
     fn connection_changed(&mut self, core: &Core) {
         if self.reachable(core) == self.frozen_at.is_some() {
-            self.rebuild(core);
+            self.unfold(Unfolded::Rows);
         }
     }
 
@@ -1526,8 +1669,12 @@ impl Conversation {
             })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive list of the host events a conversation follows"
+    )]
     fn host_event(&mut self, core: &Core, event: &HostEvent, watched: bool) {
-        if let HostEvent::ThreadChanged { thread_id } = event {
+        if let HostEvent::ThreadChanged { thread_id, .. } = event {
             self.fetch_once_created(core, thread_id);
         }
         let Some((host_id, thread)) = &self.open else {
@@ -1564,7 +1711,6 @@ impl Conversation {
                 if !changed {
                     return;
                 }
-                view.sync_live(host);
                 let sent = matches!(
                     item.kind,
                     ItemKind::UserMessage {
@@ -1579,7 +1725,8 @@ impl Conversation {
                 if sent {
                     self.reveal.borrow_mut().rush(item.position);
                 }
-                self.rebuild(core);
+                self.mentioned.learn([item.as_ref()]);
+                self.unfold(Unfolded::StoredItems);
             }
             HostEvent::Live { thread_id, target } if thread_id == &thread => {
                 let text = host
@@ -1589,13 +1736,17 @@ impl Conversation {
                     if watched && let artisan_api::LiveTarget::Text { item_id } = target {
                         self.observe_live_prose_arrival(item_id);
                     }
-                    self.rebuild(core);
+                    self.unfold(Unfolded::Rows);
                 }
             }
-            HostEvent::ThreadChanged { thread_id } if thread_id == &thread => {
-                view.sync_live(host);
-                self.rebuild(core);
-            }
+            HostEvent::ThreadChanged {
+                thread_id,
+                change:
+                    ThreadChange::Run
+                    | ThreadChange::BackgroundWork
+                    | ThreadChange::Presence
+                    | ThreadChange::Sending,
+            } if thread_id == &thread => self.unfold(Unfolded::Rows),
             HostEvent::Reset => {
                 self.parked.retain(|(parked, _, _)| parked != host_id);
                 self.generation = self.generation.wrapping_add(1);
@@ -1609,15 +1760,33 @@ impl Conversation {
                 self.perform(core, effects);
                 self.rebuild(core);
             }
-            HostEvent::Changed => self.connection_changed(core),
-            HostEvent::ImagesChanged
+            HostEvent::Changed(HostChange::Connection | HostChange::Metadata) => {
+                self.connection_changed(core);
+            }
+            HostEvent::Changed(
+                HostChange::Settings
+                | HostChange::Activity
+                | HostChange::Projects
+                | HostChange::Repository
+                | HostChange::Threads
+                | HostChange::Engines
+                | HostChange::EngineUsage
+                | HostChange::Skills
+                | HostChange::Prompt
+                | HostChange::Browsers
+                | HostChange::Wsl
+                | HostChange::Preferences
+                | HostChange::Rollback
+                | HostChange::ForgeUpdate
+                | HostChange::Icons,
+            )
+            | HostEvent::ImagesChanged
             | HostEvent::EngineInstall { .. }
             | HostEvent::ThreadSummaryChanged { .. }
             | HostEvent::WslDistro { .. }
             | HostEvent::ThreadChanged { .. }
             | HostEvent::Live { .. }
-            | HostEvent::EditorCall { .. }
-            | HostEvent::Snapshot(_) => {}
+            | HostEvent::EditorCall { .. } => {}
         }
     }
 
@@ -1678,6 +1847,7 @@ impl Conversation {
                 Completion::Page {
                     origin,
                     fetch,
+                    validated,
                     asked,
                     result,
                 } if self.accepts(core, &origin) => {
@@ -1706,6 +1876,7 @@ impl Conversation {
                                     since: self.clock.now(),
                                 });
                             }
+                            self.mentioned.learn(&page.items);
                             let (items, spans) = (page.items.len(), page.work.len());
                             if let Some(host) =
                                 core.host_mut_if_instance(&origin.host, origin.instance)
@@ -1721,6 +1892,18 @@ impl Conversation {
                             if let Some(host) = core.host_if_instance(&origin.host, origin.instance)
                             {
                                 view.sync_live(host);
+                            }
+                            if self.agent.is_none() && matches!(fetch, Fetch::Tail | Fetch::Refresh)
+                            {
+                                view.validated = validated;
+                                if let Some(page) = view.latest_page() {
+                                    core.remember_conversation(
+                                        &origin.host,
+                                        &view.thread,
+                                        view.validated,
+                                        page,
+                                    );
+                                }
                             }
                             applied = Some((items, spans, apply_started.elapsed()));
                             effects
@@ -1776,6 +1959,7 @@ impl Conversation {
                                 host.adopt_runs(&page.runs);
                             }
                             retire_echoes(core, &origin, &view.thread, &page.items);
+                            self.mentioned.learn(&page.items);
                             if view.apply_work(first, page) {
                                 self.rebuild(core);
                             }
@@ -1890,6 +2074,22 @@ fn answer_failure(error: &CallError) -> String {
     format!("Couldn't send the answer: {why}")
 }
 
+fn body_versions(rows: &[(Row, u64)]) -> HashMap<super::presentation::BodyKey, u64> {
+    let mut versions = HashMap::new();
+    for (row, version) in rows {
+        if let Row::Text { id, slot, .. } = row {
+            versions.insert(
+                super::presentation::BodyKey {
+                    item: id.clone(),
+                    slot: *slot,
+                },
+                *version,
+            );
+        }
+    }
+    versions
+}
+
 fn shape_source<'a>(
     view: &'a ThreadView,
     id: &ItemId,
@@ -1904,12 +2104,7 @@ fn shape_source<'a>(
             item.seq.hash(&mut hasher);
             hasher.finish()
         }
-        fold::Slot::Prose
-        | fold::Slot::Plain(_)
-        | fold::Slot::Text(_)
-        | fold::Slot::Output
-        | fold::Slot::Answer
-        | fold::Slot::Preview => 0,
+        fold::Slot::Prose | fold::Slot::Plain(_) | fold::Slot::Text(_) | fold::Slot::Answer => 0,
     };
     let saved = ShapeRevision::Saved(item.seq);
     match (slot, &item.kind) {
@@ -1955,7 +2150,6 @@ fn shape_source<'a>(
             seq,
             running: false,
         }),
-        (fold::Slot::Text(fold::TextSection::ToolImage), _) => None,
         (fold::Slot::Text(_), _) => slot.inline_text(item).map(|source| ShapeSource {
             text: ShapeText::Inline(source),
             revision: saved,
@@ -1978,6 +2172,10 @@ mod agent_tests;
 #[cfg(test)]
 #[path = "../../tests/conversation/controller/switch.rs"]
 mod switch_tests;
+
+#[cfg(test)]
+#[path = "../../tests/conversation/controller/batch.rs"]
+mod batch_tests;
 
 #[cfg(test)]
 #[path = "../../tests/conversation/controller/arrival.rs"]

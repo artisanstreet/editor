@@ -10,6 +10,7 @@ use crate::wire::Failure;
 use artisan_account::ReachableMachine;
 use artisan_api::{BrowserConnection, BrowserId, ThreadId};
 use forge_mcp::machines::{Machines, MachinesError};
+use futures::StreamExt as _;
 use route::{Peer, Routes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,12 +18,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+const BACKGROUND_REQUESTS: usize = 3;
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 const LIST_WITHIN: Duration = Duration::from_secs(15);
 const RELAY_MARGIN: Duration = Duration::from_secs(45);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 const LOST_POLLS: u32 = 3;
 const LIST_LIMIT: usize = 1 << 20;
+
+enum Discovery {
+    Background,
+    Requested,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerBrowser {
@@ -164,7 +171,7 @@ impl Peers {
         }
         loop {
             tokio::select! {
-                () = self.look() => {}
+                () = self.discover(Discovery::Background) => {}
                 () = stop.cancelled() => return,
             }
             tokio::select! {
@@ -175,6 +182,10 @@ impl Peers {
     }
 
     pub async fn look(&self) {
+        self.discover(Discovery::Requested).await;
+    }
+
+    async fn discover(&self, discovery: Discovery) {
         let machines = match self.0.machines.others().await {
             Ok(machines) => machines,
             Err(error) => {
@@ -185,11 +196,19 @@ impl Peers {
                 return;
             }
         };
-        let found = futures::future::join_all(machines.iter().map(|machine| self.ask(machine)))
-            .await
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+        let limit = match discovery {
+            Discovery::Background => BACKGROUND_REQUESTS,
+            Discovery::Requested => machines.len().max(1),
+        };
+        let found = futures::stream::iter(
+            machines
+                .into_iter()
+                .map(|machine| async move { self.ask(&machine).await }),
+        )
+        .buffered(limit)
+        .flat_map(futures::stream::iter)
+        .collect::<Vec<_>>()
+        .await;
         self.0.broker.offer_elsewhere(!found.is_empty());
         self.routes().learn(found);
     }

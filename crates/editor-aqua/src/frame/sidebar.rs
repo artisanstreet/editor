@@ -272,13 +272,23 @@ impl Sidebar {
         self.search.target() > 0.5 || self.search.running()
     }
 
-    pub(crate) fn thread_viewport(&self, height: f32) -> crate::sidebar::view::ThreadViewport {
+    pub(crate) fn inbox<'a>(
+        &self,
+        core: &'a crate::core::Core,
+        now: Instant,
+    ) -> super::inbox::Pane<'a> {
+        if self.blend(now) < 0.0
+            && !self.searching()
+            && let Some(host) = core.daemon_host()
+        {
+            return super::inbox::Pane::Rail(host);
+        }
         let (left, top) = if self.searching() {
             (0.0, crate::frame::search::RESULTS_INSET)
         } else {
             (crate::frame::view::TREE_LEFT, 0.0)
         };
-        crate::sidebar::view::ThreadViewport { height, left, top }
+        super::inbox::Pane::List(crate::sidebar::view::ThreadViewport { left, top })
     }
 
     pub(crate) fn take_search_focus(&mut self) -> bool {

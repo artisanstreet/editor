@@ -29,7 +29,11 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         text,
     };
     match label {
-        "notices/editor.txt" | "notices/ae.txt" | "notices/forge.txt" => Section::Crates(text),
+        "notices/editor.txt"
+        | "notices/ae.txt"
+        | "notices/forge.txt"
+        | "notices/desktop.txt"
+        | "notices/computer.txt" => Section::Crates(text),
         "LICENSE.md" => named("Artisan Editor"),
         "crates/editor-assets/licenses/aqua-BSD.txt" => named("Aqua"),
         "crates/editor-assets/licenses/aqua-taffy-MIT.txt" => named("Taffy"),
@@ -41,7 +45,11 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         "crates/editor-assets/licenses/svgl-svelte-LICENSE.txt" => named("SVGL"),
         "crates/editor-assets/licenses/tabler-MIT.txt" => named("Tabler Icons"),
         "vendor/mermaid-rs-renderer/LICENSE" => named("mermaid-rs-renderer"),
+        "notices/cua-MIT.txt" => named("Cua Driver"),
+        "notices/cua-driver-THIRD-PARTY.md" => named("Cua Driver (third-party)"),
         "notices/fff-MIT.txt" => named("fff"),
+        "notices/ffmpeg-LGPL-2.1.txt" => named("FFmpeg"),
+        "notices/dav1d-BSD.txt" => named("dav1d"),
         "notices/aws-lc-LICENSE.txt" => named("AWS-LC (upstream)"),
         _ if file.ends_with("NOTES.md")
             || file.ends_with("README.md")

@@ -76,6 +76,7 @@ pub(super) fn finish_tail(conversation: &mut Conversation, core: &mut Core) {
     enqueue(
         conversation,
         Completion::Page {
+            validated: None,
             origin: origin(conversation),
             fetch: Fetch::Tail,
             asked: Instant::now(),
@@ -105,6 +106,7 @@ fn reset_rejects_queued_pages_and_preserves_the_new_tail_until_it_loads() {
         enqueue(
             &conversation,
             Completion::Page {
+                validated: None,
                 origin: previous.clone(),
                 fetch,
                 asked: Instant::now(),
@@ -113,6 +115,7 @@ fn reset_rejects_queued_pages_and_preserves_the_new_tail_until_it_loads() {
         );
 
         conversation.host_event(&core, &HostEvent::Reset, false);
+        conversation.finish_events(&core);
 
         assert_ne!(conversation.generation, previous.generation);
         assert!(!conversation.drain(&mut core));
@@ -133,6 +136,7 @@ fn mismatched_fetch_in_current_generation_does_not_cancel_the_active_tail() {
     enqueue(
         &conversation,
         Completion::Page {
+            validated: None,
             origin: origin(&conversation),
             fetch: Fetch::Older { before: 10 },
             asked: Instant::now(),
@@ -156,6 +160,7 @@ fn reset_rejects_queued_work_even_when_the_new_span_reuses_its_position() {
             origin: previous,
             first: 10,
             result: Err(CallError {
+                forge: editor_core::client::ForgeName::Unnamed,
                 method: "GET".parse().expect("GET is an HTTP method"),
                 path: "/threads/thread/work".into(),
                 failure: Box::new(editor_core::client::CallFailure::Inconsistent {
@@ -165,6 +170,7 @@ fn reset_rejects_queued_work_even_when_the_new_span_reuses_its_position() {
         },
     );
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
     conversation.work_reading = Some(10);
     conversation.work_task = Some(AbortOnDropHandle::new(
         runtime().spawn(std::future::pending()),
@@ -214,6 +220,7 @@ fn reset_restarts_pending_agent_context_without_accepting_its_old_completion() {
     );
 
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
 
     assert_ne!(conversation.generation, previous.generation);
     assert_eq!(conversation.agent, Some(ItemId("agent".into())));
@@ -241,6 +248,7 @@ fn the_landing_lock_holds_until_the_first_page_arrives() {
         Some(Landing::Settling { .. })
     ));
     conversation.host_event(&core, &HostEvent::Reset, false);
+    conversation.finish_events(&core);
     assert_eq!(conversation.landing, Some(Landing::Loading));
     clock.advance(an_hour);
     assert!(!conversation.expire_landing());

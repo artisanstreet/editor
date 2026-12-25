@@ -10,7 +10,7 @@ use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::Style;
 use std::rc::Rc;
 
-const LAYER: &str = "image-preview-layer";
+pub(super) const LAYER: &str = "image-preview-layer";
 
 impl RootViews {
     pub(super) fn image_preview_stale(&self, shell: &Shell) -> bool {
@@ -53,6 +53,8 @@ impl RootViews {
                 | ComposerEffect::RetryQuestionPage
                 | ComposerEffect::CloseNote
                 | ComposerEffect::RetryThreadSettings => None,
+                #[cfg(not(target_arch = "wasm32"))]
+                ComposerEffect::ChooseFiles { .. } => None,
             })
             .last();
         let Some((host, instance, image, opener_key)) = opened else {

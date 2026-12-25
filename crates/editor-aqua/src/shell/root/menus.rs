@@ -5,15 +5,11 @@ use std::rc::Rc;
 
 impl RootViews {
     pub(super) fn warm_browser(&mut self, shell: &Shell) {
-        let preferred = match &shell.core.settings().preferences().browser {
-            crate::core::Browser::SystemDefault => None,
-            crate::core::Browser::Named(name) => Some(name.clone()),
-        };
-        if self
-            .browser_lookup
-            .browser
-            .as_ref()
-            .is_some_and(|resolved| resolved.preferred == preferred)
+        let returned = shell.window_active && !self.browser_lookup.window_active;
+        self.browser_lookup.window_active = shell.window_active;
+        if self.browser_lookup.browser.is_some()
+            && self.browser_lookup.browser_task.is_none()
+            && !returned
         {
             return;
         }
@@ -21,8 +17,7 @@ impl RootViews {
             .browser_lookup
             .browser_task
             .as_ref()
-            .filter(|(wanted, _)| *wanted == preferred)
-            .map(|(_, found)| found.try_recv());
+            .map(std::sync::mpsc::Receiver::try_recv);
         match pending {
             Some(Ok((browser, icon))) => {
                 let icon = icon.and_then(|icon| {
@@ -42,24 +37,19 @@ impl RootViews {
                     }
                 });
                 self.browser_lookup.browser_task = None;
-                self.browser_lookup.browser = Some(ResolvedBrowser {
-                    preferred,
-                    browser,
-                    icon,
-                });
+                self.browser_lookup.browser = Some(ResolvedBrowser { browser, icon });
             }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.browser_lookup.browser_task = None;
                 self.browser_lookup.browser = Some(ResolvedBrowser {
-                    preferred,
                     browser: None,
                     icon: None,
                 });
             }
-            None => match crate::shell::browser::look_up(preferred.clone()) {
+            None => match crate::shell::browser::look_up() {
                 Ok(receiver) => {
-                    self.browser_lookup.browser_task = Some((preferred, receiver));
+                    self.browser_lookup.browser_task = Some(receiver);
                 }
                 Err(error) => tracing::warn!(%error, "could not start the browser lookup"),
             },
@@ -73,7 +63,14 @@ impl RootViews {
         ctx: &AppCtx<'_>,
     ) -> bool {
         use crate::ui::rich::actions::{CopyEntry, ShowCopyMenu};
-        let Some((position, text)) = self.menus.selection_menu.take() else {
+        let touched =
+            self.menus.touch_selection.replace(false) && self.media_views.image_preview.is_none();
+        let requested = self
+            .menus
+            .selection_menu
+            .take()
+            .or_else(|| touched.then(|| selection_anchor(ui)).flatten());
+        let Some((position, text)) = requested else {
             return false;
         };
         self.menus.dispose(ui);
@@ -122,4 +119,10 @@ impl RootViews {
             }
         }
     }
+}
+
+fn selection_anchor(ui: &UiApp) -> Option<(aqua_core::Point, String)> {
+    let text = ui.selected_text().filter(|text| !text.trim().is_empty())?;
+    let last = ui.selection_rects().into_iter().next_back()?;
+    Some((aqua_core::Point::new(last.x, last.bottom()), text))
 }

@@ -30,7 +30,7 @@ fn portable_context_retains_lists_tasks_quotes_and_table_identity() {
     assert_eq!(first.context.quote_depth, 1);
     assert_eq!(first.context.lists[0].number, Some(7));
     assert_eq!(first.context.lists[0].task, Some(true));
-    let last = index.record(index.leaves().len() - 1).unwrap();
+    let last = index.record(index.len() - 1).unwrap();
     assert_eq!(
         last.context.table_alignments,
         vec![TableAlignment::Left, TableAlignment::Right]
@@ -122,12 +122,12 @@ fn tight_list_item_followed_by_blockquote_table_or_rule_stays_balanced() {
         "     After rule\n",
     );
     let index = MarkdownIndex::build(source).unwrap();
-    for ordinal in 0..index.leaves().len() {
+    for ordinal in 0..index.len() {
         let record = index.record(ordinal).unwrap();
         let events = record.replay(0, source).unwrap();
         assert_balanced(&events);
     }
-    let quoted = (0..index.leaves().len())
+    let quoted = (0..index.len())
         .map(|ordinal| index.record(ordinal).unwrap())
         .find(|record| {
             record
@@ -140,7 +140,7 @@ fn tight_list_item_followed_by_blockquote_table_or_rule_stays_balanced() {
     assert_eq!(quoted.context.lists.len(), 2);
     assert!(!quoted.context.lists[1].first);
 
-    let table_header = (0..index.leaves().len())
+    let table_header = (0..index.len())
         .map(|ordinal| index.record(ordinal).unwrap())
         .find(|record| record.is_table_header() == Some(true))
         .expect("table header leaf exists");
@@ -156,8 +156,11 @@ fn tight_list_item_followed_by_blockquote_table_or_rule_stays_balanced() {
         "     > Zero code ever leaves your machine.\n",
         "   - Bonus item.\n",
     );
-    let (streamed, _) = MarkdownIndex::build(prefix).unwrap().append(full).unwrap();
-    for ordinal in 0..streamed.leaves().len() {
+    let (streamed, _) = MarkdownIndex::build(prefix)
+        .unwrap()
+        .append(full.strip_prefix(prefix).unwrap())
+        .unwrap();
+    for ordinal in 0..streamed.len() {
         let events = streamed.record(ordinal).unwrap().replay(0, full).unwrap();
         assert_balanced(&events);
     }
@@ -167,7 +170,7 @@ fn tight_list_item_followed_by_blockquote_table_or_rule_stays_balanced() {
 fn galleries_replay_in_order_without_crossing_explanations_or_other_media() {
     let source = "Intro\n\n[One](a.jpg)\n\n![Two](b.webp)\n\nDetails\n\n[Three](c.png)\n\n[Clip](d.mp4)\n\n[Four](e.png)\n\n---\n\n[Five](f.png)";
     let index = MarkdownIndex::build(source).unwrap();
-    assert_eq!(index.leaves().len(), 7);
+    assert_eq!(index.len(), 7);
     let gallery: LeafRecord =
         serde_json::from_slice(&serde_json::to_vec(&index.record(1).unwrap()).unwrap()).unwrap();
     let range = gallery.leaf.source_range();
@@ -209,7 +212,7 @@ fn streaming_records_preserves_table_continuations_galleries_and_list_context() 
         std::convert::identity,
     )
     .unwrap();
-    assert_eq!(records.len(), full.leaves().len());
+    assert_eq!(records.len(), full.len());
     for (i, record) in records.into_iter().enumerate() {
         assert_eq!(
             record,
@@ -222,8 +225,9 @@ fn streaming_records_preserves_table_continuations_galleries_and_list_context() 
 fn a_dense_report_can_be_extended_and_replayed_at_its_tail() {
     let mut text = "## Entry\n\n**Status** checked.\n\n".repeat(18_000);
     let initial = MarkdownIndex::build(&text).unwrap();
-    text.push_str("Final result &amp; notes.\n");
-    let (index, kept) = initial.append(&text).unwrap();
+    let appended = "Final result &amp; notes.\n";
+    text.push_str(appended);
+    let (index, kept) = initial.append(appended).unwrap();
     assert!(kept > 0);
     let final_row = index.record(36_000).unwrap();
     let range = final_row.leaf.source_range();

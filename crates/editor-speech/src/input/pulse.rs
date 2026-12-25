@@ -1,9 +1,10 @@
 use super::{Device, DeviceId, Input, Interruption, Resampler, until_interrupted};
 use crate::voice::Feed;
 use crossbeam_channel::Receiver;
+use editor_audio::pulse::{ConnectError, connect};
 use futures::executor::block_on;
 use pulseaudio::{
-    Client, ClientError,
+    ClientError,
     protocol::{ChannelMap, RecordStreamParams, SampleFormat, SampleSpec, stream::BufferAttr},
 };
 use std::{convert::Infallible, ffi::CString, num::NonZeroU32};
@@ -11,13 +12,13 @@ use std::{convert::Infallible, ffi::CString, num::NonZeroU32};
 #[derive(Debug, thiserror::Error)]
 pub enum ListError {
     #[error("Can’t reach the system audio service.")]
-    Connect(#[source] ClientError),
+    Connect(#[source] ConnectError),
     #[error("Couldn’t list microphones.")]
     Sources(#[source] ClientError),
 }
 
 pub fn devices() -> Result<Vec<Device>, ListError> {
-    let client = Client::from_env(c"Artisan Editor").map_err(ListError::Connect)?;
+    let client = connect().map_err(ListError::Connect)?;
     let sources = block_on(client.list_sources()).map_err(ListError::Sources)?;
     Ok(sources
         .into_iter()
@@ -37,7 +38,7 @@ pub fn devices() -> Result<Vec<Device>, ListError> {
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
     #[error("Can’t reach the system audio service.")]
-    Connect(#[source] ClientError),
+    Connect(#[source] ConnectError),
     #[error("The saved microphone is unavailable.")]
     InvalidId(#[source] std::ffi::NulError),
     #[error("Couldn’t open the microphone. Check your microphone permissions.")]
@@ -49,7 +50,7 @@ pub enum CaptureError {
 }
 
 pub(crate) fn record(input: &Input, stop: &Receiver<()>, feed: &Feed) -> Result<(), CaptureError> {
-    let client = Client::from_env(c"Artisan Editor").map_err(CaptureError::Connect)?;
+    let client = connect().map_err(CaptureError::Connect)?;
     let source_name = match input {
         Input::System => None,
         Input::Device(id) => Some(CString::new(id.0.as_bytes()).map_err(CaptureError::InvalidId)?),

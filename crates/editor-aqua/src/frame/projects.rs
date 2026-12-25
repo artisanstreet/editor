@@ -1,3 +1,4 @@
+use crate::sidebar::view::Typing;
 use artisan_api::ThreadId;
 use editor_ui::motion::Typewriter;
 use std::collections::HashMap;
@@ -41,6 +42,26 @@ impl Titles {
             }
         });
         refresh
+    }
+
+    pub(crate) fn typing(&self, now: Instant, reduced: bool) -> HashMap<ThreadId, Typing> {
+        self.pending
+            .iter()
+            .filter_map(|(id, phase)| match phase {
+                Phase::Typing(typing) if !reduced => {
+                    let mut shown = typing.text().to_owned();
+                    typing.reveal(&mut shown, now);
+                    Some((
+                        id.clone(),
+                        Typing {
+                            title: typing.text().to_owned(),
+                            shown,
+                        },
+                    ))
+                }
+                Phase::Typing(_) | Phase::Waiting => None,
+            })
+            .collect()
     }
 
     pub(crate) fn reveal(&self, id: &ThreadId, text: &mut String, now: Instant, reduced: bool) {

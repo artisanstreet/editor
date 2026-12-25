@@ -1,8 +1,8 @@
 use editor_aqua::frame::overview::{
-    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, GOAL_KEY, Overview,
-    OverviewPanel, ShellKind, Subagent, agents_edge_color, background_shells, card,
+    AGENTS_EDGE_BOTTOM, AGENTS_EDGE_TOP, AGENTS_KEY, BackgroundShell, Overview, OverviewPanel,
+    ShellKind, Subagent, agents_edge_color, background_shells, card,
 };
-use editor_aqua::inspector::agent_card;
+use editor_aqua::inspector::{AgentTarget, InspectorAction, agent_card};
 use editor_aqua::ui::scroll_edge::{EdgePaint, EdgeSurface, ScrollEdges};
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
@@ -21,7 +21,7 @@ fn overview_of(count: usize) -> Overview {
             .expect("an inspector agent");
             Subagent {
                 id: agent.id.clone(),
-                thread: None,
+                target: AgentTarget::of(&agent),
                 label: agent.label.clone(),
                 task: format!("Task {index}"),
                 status: agent.status,
@@ -36,13 +36,15 @@ fn overview_of(count: usize) -> Overview {
         branch: Some("master".into()),
         context: None,
         goal: None,
+        plan: artisan_api::Collection::default(),
+        workflows: Vec::new(),
         agents,
         shells: Vec::new(),
     }
 }
 
 fn mounted_card(overview: &Overview, edges: &ScrollEdges, width: f32, height: f32) -> aqua::UiApp {
-    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = Rc::new(|_| {});
+    let emit: Rc<dyn Fn(InspectorAction)> = Rc::new(|_| {});
     mounted_card_emitting(overview, edges, width, height, &emit)
 }
 
@@ -51,7 +53,7 @@ fn mounted_card_emitting(
     edges: &ScrollEdges,
     width: f32,
     height: f32,
-    emit: &Rc<dyn Fn(editor_aqua::inspector::InspectorAction)>,
+    emit: &Rc<dyn Fn(InspectorAction)>,
 ) -> aqua::UiApp {
     let element = card(
         &ArtisanTheme::resolved(),
@@ -204,6 +206,8 @@ fn a_thread_with_only_background_shells_still_shows_the_overview() {
         branch: None,
         context: None,
         goal: None,
+        plan: artisan_api::Collection::default(),
+        workflows: Vec::new(),
         agents: Vec::new(),
         shells: vec![shell("shell-0", "pnpm dev")],
     };
@@ -256,11 +260,13 @@ fn only_background_terminals_list_and_clicking_one_does_nothing() {
         branch: None,
         context: None,
         goal: None,
+        plan: artisan_api::Collection::default(),
+        workflows: Vec::new(),
         agents: Vec::new(),
         shells,
     };
     let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let emit: Rc<dyn Fn(editor_aqua::inspector::InspectorAction)> = {
+    let emit: Rc<dyn Fn(InspectorAction)> = {
         let opened = Rc::clone(&opened);
         Rc::new(move |action| opened.borrow_mut().push(action))
     };
@@ -284,7 +290,7 @@ fn an_active_goal_appears_between_the_facts_and_the_agents() {
     });
     let edges = ScrollEdges::default();
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    node_with_key(&app, GOAL_KEY);
+    node_with_key(&app, "artisan-overview-goal-0");
     let texts = test_support::editor::ui::painted_texts(&app);
     let branch = position(&texts, "master");
     let goal = position(
@@ -310,6 +316,8 @@ fn a_thread_with_only_a_goal_still_shows_the_overview() {
             summary: "Ship the goal row".into(),
             state: artisan_api::ThreadGoalState::Active,
         }),
+        plan: artisan_api::Collection::default(),
+        workflows: Vec::new(),
         agents: Vec::new(),
         shells: Vec::new(),
     };
@@ -317,4 +325,134 @@ fn a_thread_with_only_a_goal_still_shows_the_overview() {
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
     let texts = test_support::editor::ui::painted_texts(&app);
     position(&texts, "Ship the goal row");
+}
+
+#[test]
+fn clicking_an_agent_opens_it_on_the_computer_that_runs_it() {
+    let place = |fields: serde_json::Value| {
+        let mut agent = serde_json::json!({
+            "id": "agent",
+            "label": "Solveig",
+            "description": "Port the parser",
+            "status": "running",
+        });
+        for (field, value) in fields.as_object().expect("the agent's place") {
+            agent[field] = value.clone();
+        }
+        let agent: artisan_api::InspectorAgent =
+            serde_json::from_value(agent).expect("an inspector agent");
+        let mut overview = overview_of(1);
+        overview.agents[0].id = agent.id.clone();
+        overview.agents[0].target = AgentTarget::of(&agent);
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let emit: Rc<dyn Fn(InspectorAction)> = {
+            let opened = Rc::clone(&opened);
+            Rc::new(move |action| opened.borrow_mut().push(action))
+        };
+        let mut app =
+            mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
+        test_support::editor::ui::click(&mut app, "artisan-overview-agent-agent");
+        opened.take()
+    };
+    let thread = artisan_api::ThreadId::from("thread-b");
+    assert_eq!(
+        place(serde_json::json!({})),
+        [InspectorAction::OpenAgent(AgentTarget::WithinThread(
+            "agent".into()
+        ))]
+    );
+    assert_eq!(
+        place(serde_json::json!({"thread": "thread-b"})),
+        [InspectorAction::OpenAgent(AgentTarget::Thread(
+            thread.clone()
+        ))]
+    );
+    assert_eq!(
+        place(serde_json::json!({
+            "thread": "thread-b",
+            "machine": {"id": "mch_studio", "label": "Studio"},
+        })),
+        [InspectorAction::OpenAgent(AgentTarget::ThreadElsewhere {
+            host: editor_aqua::core::HostId("mch_studio".into()),
+            thread,
+        })]
+    );
+}
+
+fn workflow(value: serde_json::Value) -> artisan_api::InspectorWorkflow {
+    serde_json::from_value(value).expect("an inspector workflow")
+}
+
+#[test]
+fn goal_checklist_and_workflow_each_get_a_heading_with_their_steps_under_it_before_the_agents() {
+    let mut overview = overview_of(1);
+    overview.goal = Some(artisan_api::ThreadGoal {
+        objective: artisan_api::TextContent::Inline("Fix every cut corner".into()),
+        summary: "Fix every cut corner".into(),
+        state: artisan_api::ThreadGoalState::Active,
+    });
+    overview.plan = serde_json::from_value(serde_json::json!([
+        {"text": "Read the audit", "status": "done"},
+        {"text": "Open the PRs", "status": "in_progress"},
+    ]))
+    .expect("a checklist");
+    overview.workflows = vec![workflow(serde_json::json!({
+        "id": "wf",
+        "name": "aqua-parity-swarm",
+        "status": "running",
+        "progress": {"phases": [
+            {"title": "Implement", "agents": [
+                {"label": "impl:metal", "state": "running"},
+                {"label": "impl:webgpu", "state": "done"},
+            ]},
+            {"title": "Review"},
+        ]},
+    }))];
+    let app = mounted_card(&overview, &ScrollEdges::default(), 400.0, 900.0);
+    let texts = test_support::editor::ui::painted_texts(&app);
+    let order = [
+        "master",
+        "Goal",
+        "Fix every cut corner",
+        "Checklist",
+        "Read the audit",
+        "Open the PRs",
+        "aqua-parity-swarm",
+        "Implement",
+        "impl:metal",
+        "impl:webgpu",
+        "Review",
+        "Agent 0",
+    ]
+    .map(|text| position(&texts, text));
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "facts, then each heading followed by its steps, then the agents: {texts:?}"
+    );
+}
+
+#[test]
+fn a_stored_checklist_step_opens_the_checklist() {
+    let overview = Overview {
+        project: None,
+        machine: None,
+        branch: None,
+        context: None,
+        goal: None,
+        plan: artisan_api::Collection::Stored(artisan_api::CollectionRef {
+            source: artisan_api::ContentRef::from_text("forty steps"),
+            count: 40,
+        }),
+        workflows: Vec::new(),
+        agents: Vec::new(),
+        shells: Vec::new(),
+    };
+    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let emit: Rc<dyn Fn(InspectorAction)> = {
+        let opened = Rc::clone(&opened);
+        Rc::new(move |action| opened.borrow_mut().push(action))
+    };
+    let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
+    test_support::editor::ui::click(&mut app, "artisan-overview-checklist-0");
+    assert_eq!(*opened.borrow(), vec![InspectorAction::OpenPlan]);
 }

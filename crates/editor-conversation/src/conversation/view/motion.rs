@@ -59,6 +59,7 @@ pub struct RowMotion {
     entrances: HashMap<crate::conversation::fold::RowKey, EntranceState>,
     status: Option<StatusLabel>,
     arrivals: HashMap<String, (bool, Option<Instant>)>,
+    typing_since: Option<Instant>,
     animating: bool,
     refit: Option<Rc<dyn Fn()>>,
 }
@@ -80,6 +81,7 @@ impl RowMotion {
             self.compactions.clear();
             self.entrances.clear();
             self.status = None;
+            self.typing_since = None;
             self.arrivals.clear();
             self.animating = false;
             self.scope = Some(scope.clone());
@@ -170,10 +172,24 @@ impl RowMotion {
         }
         self.animating = true;
         Some(EntranceFrame {
-            grow: MotionCurve::SmoothOut.sample_f32(elapsed.as_secs_f64() / 0.25),
+            grow: MotionCurve::EaseInOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             reveal: MotionCurve::EaseOut.sample_f32(elapsed.as_secs_f64() / 0.25),
             height,
             settling: elapsed < std::time::Duration::from_millis(205),
+        })
+    }
+
+    pub fn typing(&mut self, now: Instant, reduced_motion: bool) -> [f32; 3] {
+        if reduced_motion {
+            return [0.75; 3];
+        }
+        self.animating = true;
+        let elapsed = now
+            .saturating_duration_since(*self.typing_since.get_or_insert(now))
+            .as_secs_f32();
+        [0.0, 0.15, 0.30].map(|delay| {
+            let phase = (elapsed - delay).rem_euclid(1.2);
+            (phase.min(0.5) * std::f32::consts::TAU).sin().max(0.0)
         })
     }
 
@@ -289,11 +305,12 @@ impl EntranceFrame {
         self.settling
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the entrance collapses the gap above the row while it grows; the negative margin is motion, not spacing"
-    )]
-    pub fn wrap(self, element: Element, gap: f32, invalidate: Rc<dyn Fn()>) -> Element {
+    #[must_use]
+    pub fn gap(&self, settled: f32) -> f32 {
+        settled * self.grow
+    }
+
+    pub fn wrap(self, element: Element, invalidate: Rc<dyn Fn()>) -> Element {
         use aqua_ui::element::{Canvas, Container};
         use aqua_ui::style::{Length, Style};
         let measured = Rc::clone(&self.height);
@@ -334,11 +351,7 @@ impl EntranceFrame {
                     } else {
                         Length::Px(self.height.get() * self.grow)
                     })
-                    .clip(true)
-                    .margin_insets(aqua_core::Insets {
-                        top: -gap * (1.0 - self.grow),
-                        ..Default::default()
-                    }),
+                    .clip(true),
             )
             .child(content)
             .build()

@@ -1,21 +1,20 @@
-use std::collections::VecDeque;
+use std::cell::OnceCell;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, OnceLock};
 
 use mermaid_rs_renderer::ir::Graph;
 use mermaid_rs_renderer::{
-    LayoutConfig, Theme, compute_layout, measure_svg_dimensions, parse_mermaid_strict, render_svg,
+    Layout, LayoutConfig, ParseOutput, Theme, compute_layout, measure_svg_dimensions,
+    parse_mermaid_strict, render_svg,
 };
 
 use aqua_fonts_system::{FaceBytes, FontDatabase, Query, Stretch, Style, Weight};
 
-use super::{DiagramInks, DiagramSvg};
+use super::worker::{Late, Services};
 use crate::ui::theme::{ArtisanTheme, Contrast, Oklch, ThemeMode};
 
 pub(super) mod view;
 
-const MEMO_CAPACITY: usize = 12;
-const MAX_MEMO_BYTES: usize = 2 * 1024 * 1024;
 const FONT_FAMILY: &str = "Spline Sans";
 const FONT_SIZE_PX: f32 = 14.0;
 const FALLBACK_SAMPLES: [char; 7] = ['日', 'あ', '한', 'ع', 'א', 'Ж', 'क'];
@@ -95,114 +94,223 @@ impl From<&usvg::Error> for OutlineFailure {
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct DiagramCache {
-    entries: VecDeque<(String, Option<Arc<DiagramSvg>>)>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Palette {
+    Dark,
+    Light,
+    DarkHigh,
+    LightHigh,
 }
 
-impl DiagramCache {
-    pub(super) fn get(&mut self, source: &str) -> Option<Arc<DiagramSvg>> {
-        if let Some(position) = self.entries.iter().position(|(key, _)| key == source) {
-            let entry = self
-                .entries
-                .remove(position)
-                .expect("invariant: a diagram cache hit has a position");
-            let diagram = entry.1.clone();
-            self.entries.push_back(entry);
-            return diagram;
+const PALETTES: usize = Palette::LightHigh as usize + 1;
+
+impl Palette {
+    const fn of(theme: &ArtisanTheme) -> Self {
+        match (theme.colors.mode, theme.colors.contrast) {
+            (ThemeMode::Dark, Contrast::Standard) => Self::Dark,
+            (ThemeMode::Light, Contrast::Standard) => Self::Light,
+            (ThemeMode::Dark, Contrast::High) => Self::DarkHigh,
+            (ThemeMode::Light, Contrast::High) => Self::LightHigh,
         }
-        let diagram = render(source).map(Arc::new);
-        self.entries.push_back((source.to_owned(), diagram.clone()));
-        let mut remaining = MAX_MEMO_BYTES;
-        let mut slots = MEMO_CAPACITY;
-        for index in (0..self.entries.len()).rev() {
-            let (key, cached) = &self.entries[index];
-            if cached
-                .as_ref()
-                .is_some_and(|svg| Arc::strong_count(svg) > 1)
-            {
-                continue;
-            }
-            let bytes = key.len() + cached.as_ref().map_or(0, |svg| svg.inks.bytes());
-            if slots == 0 || bytes > remaining {
-                self.entries.remove(index);
-            } else {
-                remaining -= bytes;
-                slots -= 1;
-            }
-        }
-        diagram
+    }
+
+    fn theme(self) -> Theme {
+        let (mode, contrast) = match self {
+            Self::Dark => (ThemeMode::Dark, Contrast::Standard),
+            Self::Light => (ThemeMode::Light, Contrast::Standard),
+            Self::DarkHigh => (ThemeMode::Dark, Contrast::High),
+            Self::LightHigh => (ThemeMode::Light, Contrast::High),
+        };
+        diagram_theme(ArtisanTheme::for_mode_and_contrast(mode, contrast))
     }
 }
 
-fn render(source: &str) -> Option<DiagramSvg> {
+pub(super) struct Drawing {
+    summary: String,
+    layout: Layout,
+    width: f32,
+    height: f32,
+}
+
+type LateDrawing = Late<Option<Arc<Drawing>>>;
+type LateInk = Late<Option<Arc<str>>>;
+
+pub(super) enum Shown<'a> {
+    Pending,
+    Failed,
+    Ready {
+        drawing: &'a Arc<Drawing>,
+        ink: Option<&'a Arc<str>>,
+    },
+}
+
+pub(super) struct Diagram {
+    source: Arc<str>,
+    drawing: LateDrawing,
+    inks: [OnceCell<LateInk>; PALETTES],
+}
+
+impl Diagram {
+    pub(super) fn new(source: &Arc<str>) -> Self {
+        Self {
+            source: Arc::clone(source),
+            drawing: Late::default(),
+            inks: Default::default(),
+        }
+    }
+
+    pub(super) const fn source(&self) -> &Arc<str> {
+        &self.source
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.drawing.get(), Some(None))
+            || self
+                .inks
+                .iter()
+                .any(|ink| matches!(ink.get().and_then(Late::get), Some(None)))
+    }
+
+    pub(super) fn drawn(&self) -> Option<bool> {
+        if self.failed() {
+            return Some(false);
+        }
+        self.drawing.get().map(Option::is_some)
+    }
+
+    pub(super) fn arrivals(&self) -> usize {
+        usize::from(self.drawing.get().is_some())
+            + self
+                .inks
+                .iter()
+                .filter(|ink| ink.get().is_some_and(|ink| ink.get().is_some()))
+                .count()
+    }
+
+    pub(super) fn show(&self, theme: &ArtisanTheme, services: Services<'_>) -> Shown<'_> {
+        let palette = Palette::of(theme);
+        let ink = self.inks[palette as usize].get_or_init(|| self.draw(palette, services));
+        if self.failed() {
+            return Shown::Failed;
+        }
+        match self.drawing.get() {
+            Some(Some(drawing)) => Shown::Ready {
+                drawing,
+                ink: ink.get().and_then(Option::as_ref),
+            },
+            Some(None) | None => Shown::Pending,
+        }
+    }
+
+    fn draw(&self, palette: Palette, services: Services<'_>) -> LateInk {
+        let ink = LateInk::default();
+        let promised = ink.promise(services.wake);
+        let drawing = self.drawing.promise(services.wake);
+        let source = Arc::clone(&self.source);
+        let started = services.engine.run(move || async move {
+            if !promised.wanted() {
+                return;
+            }
+            let known = if let Some(known) = drawing.known() {
+                known
+            } else {
+                let drawn = lay_out(&source).map(Arc::new);
+                drawing.keep(drawn.clone());
+                drawn
+            };
+            promised.keep(known.and_then(|known| paint(&source, &known, palette)));
+        });
+        if let Err(error) = started {
+            tracing::error!(
+                bytes = self.source.len(),
+                error = %diagnostics::chain(&error),
+                "draw a diagram; it shows as its source"
+            );
+            ink.promise(services.wake).keep(None);
+        }
+        ink
+    }
+}
+
+fn report(source: &str, error: &LayoutError) {
+    match error {
+        LayoutError::Panicked { .. } => tracing::error!(
+            bytes = source.len(),
+            error = %diagnostics::chain(error),
+            "the diagram shows as its source"
+        ),
+        LayoutError::Parse(_) | LayoutError::Outline(_) => tracing::debug!(
+            bytes = source.len(),
+            error = %diagnostics::chain(error),
+            "the diagram shows as its source"
+        ),
+    }
+}
+
+fn guarded<T>(work: impl FnOnce() -> Result<T, LayoutError>) -> Result<T, LayoutError> {
+    diagnostics::crash::catch(AssertUnwindSafe(work)).map_err(|caught| LayoutError::Panicked {
+        location: caught.location,
+    })?
+}
+
+fn layout_config() -> LayoutConfig {
+    LayoutConfig {
+        fast_text_metrics: true,
+        ..LayoutConfig::default()
+    }
+}
+
+fn parsed(source: &str) -> Result<ParseOutput, LayoutError> {
+    parse_mermaid_strict(source).map_err(|error| LayoutError::Parse(ParseFailure::from(&error)))
+}
+
+pub(super) fn parses(source: &str) -> bool {
+    !source.trim().is_empty() && guarded(|| parsed(source)).is_ok()
+}
+
+fn lay_out(source: &str) -> Option<Drawing> {
     if source.trim().is_empty() {
         return None;
     }
-    let themes = [
-        (ThemeMode::Dark, Contrast::Standard),
-        (ThemeMode::Light, Contrast::Standard),
-        (ThemeMode::Dark, Contrast::High),
-        (ThemeMode::Light, Contrast::High),
-    ]
-    .map(|(mode, contrast)| diagram_theme(ArtisanTheme::for_mode_and_contrast(mode, contrast)));
-    let ([dark, light, dark_high, light_high], width, height, summary) =
-        match layout_svg(source, &themes) {
-            Ok(laid_out) => laid_out,
-            Err(error) => {
-                match &error {
-                    LayoutError::Panicked { .. } => tracing::error!(
-                        bytes = source.len(),
-                        error = %diagnostics::chain(&error),
-                        "the diagram shows as its source"
-                    ),
-                    LayoutError::Parse(_) | LayoutError::Outline(_) => {
-                        tracing::debug!(
-                            bytes = source.len(),
-                            error = %diagnostics::chain(&error),
-                            "the diagram shows as its source"
-                        );
-                    }
-                }
-                return None;
-            }
-        };
-    let inks = DiagramInks {
-        dark: Arc::from(dark),
-        light: Arc::from(light),
-        dark_high: Arc::from(dark_high),
-        light_high: Arc::from(light_high),
-    };
-    (width.is_finite() && height.is_finite() && width >= 1.0 && height >= 1.0).then(|| DiagramSvg {
-        inks,
-        width_bits: width.to_bits(),
-        height_bits: height.to_bits(),
-        summary: Arc::from(summary),
-    })
+    let laid_out = guarded(|| {
+        let parsed = parsed(source)?;
+        let config = layout_config();
+        let layout = compute_layout(&parsed.graph, &Palette::Dark.theme(), &config);
+        let size = measure_svg_dimensions(&layout, &config, None);
+        Ok(Drawing {
+            summary: summary(&parsed.graph),
+            layout,
+            width: size.width,
+            height: size.height,
+        })
+    });
+    match laid_out {
+        Ok(drawing) => {
+            let drawable = |length: f32| length.is_finite() && length >= 1.0;
+            (drawable(drawing.width) && drawable(drawing.height)).then_some(drawing)
+        }
+        Err(error) => {
+            report(source, &error);
+            None
+        }
+    }
 }
 
-fn layout_svg(
-    source: &str,
-    themes: &[Theme; 4],
-) -> Result<([String; 4], f32, f32, String), LayoutError> {
-    diagnostics::crash::catch(AssertUnwindSafe(|| {
-        let parsed = parse_mermaid_strict(source)
-            .map_err(|error| LayoutError::Parse(ParseFailure::from(&error)))?;
-        let config = LayoutConfig {
-            fast_text_metrics: true,
-            ..LayoutConfig::default()
-        };
-        let layout = compute_layout(&parsed.graph, &themes[0], &config);
-        let size = measure_svg_dimensions(&layout, &config, None);
-        let mut svgs: [String; 4] = Default::default();
-        for (svg, theme) in svgs.iter_mut().zip(themes) {
-            *svg = outline_text(&render_svg(&layout, theme, &config))?;
+fn paint(source: &str, drawing: &Drawing, palette: Palette) -> Option<Arc<str>> {
+    let painted = guarded(|| {
+        outline_text(&render_svg(
+            &drawing.layout,
+            &palette.theme(),
+            &layout_config(),
+        ))
+    });
+    match painted {
+        Ok(svg) => Some(Arc::from(svg)),
+        Err(error) => {
+            report(source, &error);
+            None
         }
-        Ok((svgs, size.width, size.height, summary(&parsed.graph)))
-    }))
-    .map_err(|caught| LayoutError::Panicked {
-        location: caught.location,
-    })?
+    }
 }
 
 fn summary(graph: &Graph) -> String {

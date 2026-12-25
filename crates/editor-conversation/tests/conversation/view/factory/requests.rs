@@ -4,7 +4,7 @@ use crate::conversation::thread::ItemAnswer;
 use crate::conversation::view::factory::realize::harness::{Transcript, deliver};
 use artisan_api::{
     Approval, ApprovalRequest, Decision, EngineId, Event, Item, ItemId, ItemKind, Run, RunId,
-    RunOutcome, RunState, Seq, Status, TextContent, ThreadId, Usage,
+    RunOutcome, RunState, Seq, Status, ThreadId, Usage,
 };
 use editor_core::{Core, CoreEvent, HostEvent, Screen};
 use test_support::editor::core::StubbedHost;
@@ -51,7 +51,7 @@ fn asked(thread: &ThreadId, status: Status, seq: Seq) -> Item {
     if let ItemKind::Tool { approval, .. } = &mut asked.kind {
         *approval = Some(Approval {
             request: ApprovalRequest::Command {
-                command: TextContent::Inline("cargo test".into()),
+                command: "cargo test".into(),
                 cwd: None,
             },
             reason: None,
@@ -112,6 +112,7 @@ impl Approving {
             self.core.drain_with(|core, event| {
                 self.conversation.core_event(core, &event, false);
             });
+            self.conversation.finish_events(&self.core);
             self.conversation
                 .open
                 .as_ref()

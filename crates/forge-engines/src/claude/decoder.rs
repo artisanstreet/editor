@@ -31,6 +31,12 @@ pub enum DecodeError {
     Fallback(#[source] serde_json::Error),
     #[error("read the MCP servers Claude reports")]
     McpServers(#[source] serde_json::Error),
+    #[error("read the progress Claude reports for workflow {tool}")]
+    WorkflowProgress {
+        tool: String,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -284,6 +290,21 @@ fn goal_notice(message: &Value, parent: Option<String>) -> Option<EngineEvent> {
 }
 
 impl ClaudeDecoder {
+    pub(super) async fn resume(path: &std::path::Path, session: &str) -> Self {
+        let session_cost_usd = match super::cost::previous(path, session).await {
+            Ok(Some(amount)) => amount,
+            Ok(None) => 0.0,
+            Err(error) => {
+                tracing::warn!(session, error = %diagnostics::chain(&error), "using Claude's full reported cost after resume");
+                0.0
+            }
+        };
+        Self {
+            session_cost_usd,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn feed(&mut self, line: &str) -> Result<Vec<EngineEvent>, DecodeError> {
         let frame: Value = serde_json::from_str(line).map_err(DecodeError::Json)?;
         if !frame.is_object() {
@@ -609,6 +630,15 @@ impl ClaudeDecoder {
         }
     }
 
+    #[must_use]
+    pub(crate) fn succeeded(&self) -> Self {
+        Self {
+            session_cost_usd: self.session_cost_usd,
+            counter: self.counter,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn start_next_run(&mut self) {
         self.said_since_work.clear();
         self.usage = Usage {
@@ -744,8 +774,18 @@ impl ClaudeDecoder {
                     RefusalFallback::deserialize(frame).map_err(DecodeError::Fallback)?;
                 self.reroute(&fallback, out);
             }
-            "task_started" => self.task_started(frame, out),
-            "task_updated" if frame["patch"]["is_backgrounded"].as_bool() == Some(true) => {
+            "task_started" | "task_updated" | "task_progress" | "task_notification" => {
+                self.task(frame, out)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn task(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) -> Result<(), DecodeError> {
+        match str_at(frame, "subtype") {
+            Some("task_started") => self.task_started(frame, out),
+            Some("task_updated") if frame["patch"]["is_backgrounded"].as_bool() == Some(true) => {
                 if let Some(tool) = str_at(frame, "task_id")
                     .and_then(|task| self.task_tools.get(task))
                     .cloned()
@@ -753,7 +793,15 @@ impl ClaudeDecoder {
                     self.backgrounded(&tool, out);
                 }
             }
-            "task_notification" => self.task_notification(frame, out),
+            Some("task_progress") => out.extend(self.workflow_progress(frame)?),
+            Some("task_notification") => {
+                let progressed = self.workflow_progress(frame)?;
+                let before = out.len();
+                self.task_notification(frame, out);
+                if out.len() == before {
+                    out.extend(progressed);
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -845,6 +893,37 @@ impl ClaudeDecoder {
             }
             out.push(tool.event());
         }
+    }
+
+    fn workflow_progress(&mut self, frame: &Value) -> Result<Option<EngineEvent>, DecodeError> {
+        let Some(entries) = frame
+            .get("workflow_progress")
+            .filter(|entries| entries.is_array())
+        else {
+            return Ok(None);
+        };
+        let Some((id, tool)) = str_at(frame, "tool_use_id")
+            .and_then(|id| self.tools.get_mut(id).map(|tool| (id, tool)))
+        else {
+            return Ok(None);
+        };
+        let ItemKind::Tool {
+            tool: ToolKind::Workflow { progress, .. },
+            ..
+        } = &mut tool.kind
+        else {
+            return Ok(None);
+        };
+        let next =
+            super::workflow::progress(entries).map_err(|source| DecodeError::WorkflowProgress {
+                tool: id.to_owned(),
+                source,
+            })?;
+        if progress.as_ref() == Some(&next) {
+            return Ok(None);
+        }
+        *progress = Some(next);
+        Ok(Some(tool.event()))
     }
 
     fn task_notification(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
@@ -1375,7 +1454,11 @@ impl ClaudeDecoder {
             Some(self.usage.cache_write.unwrap_or_default() + count("cache_creation_input_tokens"));
         self.note_cache_ttl(usage);
         if let Some(session_cost) = frame["total_cost_usd"].as_f64() {
-            let turn_cost = (session_cost - self.session_cost_usd).max(0.0);
+            let turn_cost = if session_cost < self.session_cost_usd {
+                session_cost
+            } else {
+                session_cost - self.session_cost_usd
+            };
             self.session_cost_usd = session_cost;
             self.usage.cost_usd = Some(self.usage.cost_usd.unwrap_or_default() + turn_cost);
         }
@@ -1624,6 +1707,13 @@ impl ClaudeDecoder {
 
     fn control_response(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) {
         let response = &frame["response"];
+        if str_at(response, "subtype") == Some("error") {
+            tracing::warn!(
+                request = str_at(response, "request_id"),
+                error = str_at(response, "error"),
+                "Claude refused a control request"
+            );
+        }
         if !matches!(self.title, Title::Requested)
             || str_at(response, "request_id") != Some(TITLE_REQUEST_ID)
         {
@@ -1878,7 +1968,7 @@ struct LimitReached {
     resets_at: Option<Timestamp>,
 }
 
-fn usage_limit_text(message: &str) -> bool {
+pub(super) fn usage_limit_text(message: &str) -> bool {
     let message = message.to_lowercase();
     message.contains("usage limit") || message.contains("hit your limit")
 }

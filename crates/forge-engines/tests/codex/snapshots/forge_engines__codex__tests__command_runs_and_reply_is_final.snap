@@ -46,8 +46,10 @@ expression: "replay(\"command\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -69,8 +71,10 @@ expression: "replay(\"command\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: Some(
                         "/work",
@@ -81,8 +85,10 @@ expression: "replay(\"command\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "notes.txt\nsrc\n",
+                        text: Full(
+                            Inline(
+                                "notes.txt\nsrc\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

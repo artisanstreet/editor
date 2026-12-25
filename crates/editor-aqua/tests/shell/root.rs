@@ -1,5 +1,13 @@
 #[path = "root/computers.rs"]
 mod computers;
+#[path = "root/desktop_session.rs"]
+mod desktop_session;
+#[path = "root/project_icons.rs"]
+mod project_icons;
+#[path = "root/refreshes.rs"]
+mod refreshes;
+#[path = "root/touch.rs"]
+mod touch;
 #[path = "root/transcript.rs"]
 mod transcript;
 
@@ -8,6 +16,7 @@ use editor_aqua::conversation::fold::{Row, Slot};
 use editor_aqua::conversation::presentation::BodyKey;
 use editor_aqua::core::Screen;
 use editor_aqua::shell::application::SectionViews;
+use editor_aqua::shell::refresh::{Outcome, Section};
 use editor_aqua::shell::root::RootViews;
 use std::sync::Arc;
 use test_support::clock::ManualClock;
@@ -16,14 +25,18 @@ use test_support::editor::ui::text_opacity;
 use test_support::items::{assistant_reply, item, user_message};
 
 fn replies(opened: &mut ThreadShell, count: u64) {
+    show_replies(opened, (0..count).map(|index| format!("Reply {index}.")));
+}
+
+fn show_replies(opened: &mut ThreadShell, texts: impl IntoIterator<Item = String>) {
     let thread = opened.thread.clone();
     let conversation = opened.workspace().conversation_mut();
-    for index in 0..count {
+    for (index, text) in (0..).zip(texts) {
         let reply = Arc::new(item(
             format!("reply-{index}"),
             thread.clone(),
             index + 1,
-            assistant_reply(format!("Reply {index}.")),
+            assistant_reply(text),
         ));
         conversation.rows.make_mut().push((
             Row::Text {
@@ -136,9 +149,10 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             resources.ui.build_frame().unwrap();
             test_support::assert_near!(transcript_opacity(&mut resources.ui), 0.0);
         }
-        assert!(
-            !root.refresh_transcript(&mut shell, &mut resources.ui, &window),
-            "a landing transition must rebuild the outer frame, not only the inner list"
+        assert_eq!(
+            root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+            Outcome::Structural(Section::Page),
+            "a landing transition must rebuild the page, not only the inner list"
         );
         let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
         resources.ui.refresh(vec![element]).unwrap();
@@ -148,8 +162,9 @@ fn landing_completion_rebuilds_hidden_transcript_before_subtree_refresh() {
             1.0,
             "the next rebuilt scene must expose loaded rows"
         );
-        assert!(
-            root.refresh_transcript(&mut shell, &mut resources.ui, &window),
+        assert_eq!(
+            root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+            Outcome::Refreshed,
             "visible transcripts must still allow ordinary subtree refreshes"
         );
         resources.ui.build_frame().unwrap();
@@ -276,8 +291,96 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
     }
 }
 
+fn selection_work_of_leaving(lines: usize) -> (usize, usize) {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers};
+
+    let code: Vec<_> = (0..lines)
+        .map(|line| format!("let value_{line} = {line};"))
+        .collect();
+    let mut opened = ThreadShell::open("code-host", "code-thread", Motion::Reduced);
+    show_replies(&mut opened, [format!("```rust\n{}\n```", code.join("\n"))]);
+    opened.workspace().conversation_mut().landing = None;
+    let window = opened.window("code");
+    let ThreadShell {
+        mut shell,
+        mut resources,
+        ..
+    } = opened;
+    let ui = &mut resources.ui;
+    ui.set_editing_conventions(aqua_core::EditingConventions::Mac);
+    let mut root = RootViews::default();
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.mount(|_| element).unwrap();
+    ui.build_frame().unwrap();
+
+    let line = ui
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                ui.tree().get(*node).map(|record| &record.kind),
+                Some(aqua_ui::tree::NodeKind::Text(text)) if text.text().contains("value_0 ")
+            )
+        })
+        .expect("the first line of code is on screen");
+    assert!(ui.select_text(line, 0..3));
+    ui.handle_input(&InputEvent::KeyDown(KeyEvent {
+        key: Key::Char('a'),
+        modifiers: Modifiers::LOGO,
+        repeat: false,
+    }));
+    let copied = ui
+        .selected_text()
+        .expect("the whole code block is selected");
+    assert_eq!(copied.lines().count(), lines);
+    ui.build_frame().unwrap();
+
+    shell.core.navigate(Screen::Home);
+    let element = root.build(&mut shell, ui, &window).unwrap();
+    ui.refresh(vec![element]).unwrap();
+    ui.build_frame().unwrap();
+    assert_eq!(ui.selected_text(), None);
+    let work = ui.frame_work();
+    (work.selection_order_updates, work.selection_paints)
+}
+
 #[test]
-fn tail_controls_force_full_refresh_only_when_visibility_changes() {
+fn leaving_a_thread_releases_thousands_of_code_lines_in_one_pass() {
+    let long = selection_work_of_leaving(4_000);
+    assert_eq!(long.0, 1);
+    assert_eq!(long, selection_work_of_leaving(1));
+}
+
+#[test]
+fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+    use editor_aqua::core::{EditorFiles, SettingsPage};
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    let mut opened = ThreadShell::open("settings-host", "settings-thread", Motion::Reduced);
+    opened
+        .shell
+        .core
+        .navigate(Screen::Settings(SettingsPage::General));
+    let mut runtime = headless(opened.window("settings"));
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: opened.directory.path().join("editor"),
+        },
+        opened.resources,
+        RootViews::default(),
+    );
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell = opened.shell;
+    app.initial = None;
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert!(keyed(app.ui.ui(), "settings-dialog").is_some());
+}
+
+#[test]
+fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
     let mut opened = ThreadShell::open("root-host", "root-thread", Motion::Reduced);
     opened.workspace().conversation_mut().landing = None;
     replies(&mut opened, 40);
@@ -293,7 +396,10 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
     resources.ui.layout().unwrap();
     let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("jump-latest"));
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
-    assert!(root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Refreshed
+    );
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
         &shell.core,
@@ -302,7 +408,10 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
             through: 20,
         },
     );
-    assert!(!root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Structural(Section::Page)
+    );
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
     resources.ui.refresh(vec![element]).unwrap();
     resources.ui.layout().unwrap();
@@ -315,13 +424,19 @@ fn tail_controls_force_full_refresh_only_when_visibility_changes() {
             through: 21,
         },
     );
-    assert!(root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Refreshed
+    );
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
         &shell.core,
         editor_aqua::conversation::viewport::Input::BottomReached,
     );
-    assert!(!root.refresh_transcript(&mut shell, &mut resources.ui, &window));
+    assert_eq!(
+        root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
+        Outcome::Structural(Section::Page)
+    );
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
     resources.ui.refresh(vec![element]).unwrap();
     resources.ui.layout().unwrap();
@@ -635,7 +750,12 @@ fn assert_stable_prepend(
     }
     if let Some(initial) = initial_label {
         assert_ne!(initial, <[(String, f32); 0]>::default());
-        assert!(bounds(ui, tail).is_none(), "the old tail was virtualized");
+        assert!(ui.scroll_collection_to("conversation-transcript", aqua_core::Point::ZERO));
+        ui.build_frame().unwrap();
+        assert!(
+            bounds(ui, tail).is_none(),
+            "the tail unmounts once the reader is far above it"
+        );
         assert!(editor_aqua::conversation::scroll::enter_tail(ui));
         ui.build_frame().unwrap();
         assert_eq!(
@@ -673,6 +793,7 @@ fn a_delayed_image_holds_the_landing_until_its_size_or_retry_control_is_ready() 
                     ItemKind::Image {
                         blob: BlobHash("picture".into()),
                         caption: None,
+                        source: artisan_api::ImageSource::Reply,
                     },
                 )],
                 runs: Vec::new(),
@@ -815,8 +936,10 @@ fn a_short_work_only_tail_waits_for_an_upward_wheel_and_stays_put_as_history_arr
             },
             window_id(),
             &InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                phase: aqua_core::ScrollPhase::NotReported,
                 at,
-                delta: ScrollDelta { x: 0.0, y },
+                delta: ScrollDelta::Pixels { x: 0.0, y },
             },
         );
         let conversation = scene
@@ -870,7 +993,7 @@ fn every_workspace_route_mounts_its_screen() {
     ] {
         let mut palette = editor_aqua::shell::palette::Palette::default();
         palette.set_query(query.into());
-        palette.refresh(Some(&host.id), &[]);
+        palette.refresh(Some(&host.id), false, &[]);
         assert_eq!(
             palette.selected(),
             Some(&screen),
@@ -1215,7 +1338,7 @@ fn a_reveal_whose_row_disappeared_does_not_hold_back_jumping_to_the_latest_messa
 }
 
 #[test]
-fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_present() {
+fn a_turns_work_animates_and_refolds_without_waiting_for_identical_frames_to_present() {
     use editor_aqua::conversation::adapter::{Action, ScopedAction};
     use editor_aqua::conversation::fold::{self, RowKey};
     use editor_aqua::conversation::stored::StoredConversation;
@@ -1223,8 +1346,11 @@ fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_pre
     use editor_aqua::core::EditorFiles;
     use editor_aqua::shell::application::{NotificationStart, ShellApplication};
     use std::time::Duration;
-    use test_support::items::read_tool;
 
+    let commentary = |text: &str| artisan_api::ItemKind::AssistantMessage {
+        text: text.into(),
+        phase: artisan_api::Phase::Commentary,
+    };
     let clock = ManualClock::starting_at(1_700_000_000_000);
     let mut opened = ThreadShell::open_at("tools", "reads", Motion::Full, clock.clock());
     let window = opened.window("reads");
@@ -1241,23 +1367,33 @@ fn a_tool_chain_animates_and_refolds_without_waiting_for_identical_frames_to_pre
     let conversation = app.shell.entry.workspace_mut().unwrap().conversation_mut();
     conversation.landing = None;
     let view = conversation.view.as_mut().unwrap();
+    let run = artisan_api::RunId::from("run");
     for (seq, id) in [(1, "first"), (2, "second")] {
-        assert!(view.apply_item(item(id, opened.thread.clone(), seq, read_tool(id)), None));
+        assert!(view.apply_item(
+            artisan_api::Item {
+                run_id: Some(run.clone()),
+                ..item(id, opened.thread.clone(), seq, commentary(id))
+            },
+            None
+        ));
     }
     let folded = fold::fold(view, None, None);
     *conversation.rows.make_mut() = fold::expanded(view, folded.rows, &folded.runs);
     let id = ItemId::from("first");
-    let action = Action::ToggleChain {
-        id: id.clone(),
-        open: true,
-    };
-    assert!(ScopedAction::new(conversation, action).unwrap().dispatch(
-        conversation,
-        &mut StoredConversation::default(),
-        &app.shell.core,
-        false,
-        app.shell.core.clock().now(),
-    ));
+    for (open, reduce_motion) in [(false, true), (true, false)] {
+        let run = run.clone();
+        assert!(
+            ScopedAction::new(conversation, Action::ToggleWork { run, open })
+                .unwrap()
+                .dispatch(
+                    conversation,
+                    &mut StoredConversation::default(),
+                    &app.shell.core,
+                    reduce_motion,
+                    app.shell.core.clock().now(),
+                )
+        );
+    }
     let ui = app.ui.ui_mut();
     let element = app.views.build(&mut app.shell, ui, &window).unwrap();
     ui.mount(|_| element).unwrap();
@@ -1389,11 +1525,13 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
     let start = offset(ui);
     let notch = InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
         at: Point::new(
             transcript.x + transcript.w / 2.0,
             transcript.y + transcript.h / 2.0,
         ),
-        delta: ScrollDelta {
+        delta: ScrollDelta::Pixels {
             x: 0.0,
             y: if start > 0.0 { -16.0 } else { 16.0 },
         },
@@ -1439,7 +1577,7 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
     use artisan_api::{
         EngineConfig, EngineId, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
-    use editor_aqua::shell::refresh::Refresh;
+    use editor_aqua::shell::refresh::Invalidation;
     use std::time::Duration;
     use test_support::editor::ui::painted_texts;
 
@@ -1453,7 +1591,7 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &'a mut editor_aqua::shell::host::Shell,
         ui: &'a mut aqua::UiApp,
         mode: Drive,
-        changed: bool,
+        changed: Invalidation,
     }
 
     impl aqua::Application for Driver<'_> {
@@ -1570,18 +1708,21 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &mut shell,
         ui: &mut resources.ui,
         mode: Drive::Wake,
-        changed: false,
+        changed: Invalidation::default(),
     };
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(!driver.changed, "arming a warm watch must not rebuild");
+    assert!(
+        driver.changed.is_empty(),
+        "arming a warm watch must not rebuild"
+    );
 
     clock.advance(Duration::from_secs(300));
     driver.mode = Drive::Animate;
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(driver.changed, "crossing cache TTL must trigger a rebuild");
-    assert_eq!(
-        driver.root.take_invalidation().refresh(),
-        Refresh::Workspace
+    let refresh = driver.changed.refresh();
+    assert!(
+        refresh.covers(Section::Page) && !refresh.covers(Section::Workspace),
+        "crossing cache TTL must rebuild the page and no more: {refresh:?}"
     );
 
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
@@ -1604,10 +1745,14 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
         shell: &mut shell,
         ui: &mut resources.ui,
         mode: Drive::Wake,
-        changed: false,
+        changed: Invalidation::default(),
     };
     runtime.dispatch_wake(&mut driver, window_id());
-    assert!(driver.changed, "dismissing the warning must rebuild");
+    let refresh = driver.changed.refresh();
+    assert!(
+        refresh.covers(Section::Page) && !refresh.covers(Section::Workspace),
+        "dismissing the warning must rebuild the page and no more: {refresh:?}"
+    );
     let warned = |root: &mut RootViews,
                   shell: &mut editor_aqua::shell::host::Shell,
                   ui: &mut aqua::UiApp| {

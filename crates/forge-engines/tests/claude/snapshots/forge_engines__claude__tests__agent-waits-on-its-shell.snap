@@ -154,8 +154,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 60 && echo finished",
+                    command: Full(
+                        Inline(
+                            "sleep 60 && echo finished",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -177,8 +179,10 @@ expression: "(events, outcome)"
             status: Failed,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 60 && echo finished",
+                    command: Full(
+                        Inline(
+                            "sleep 60 && echo finished",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -189,8 +193,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "<tool_use_error>Blocked: sleep 60 followed by: echo finished. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>",
+                        text: Full(
+                            Inline(
+                                "<tool_use_error>Blocked: sleep 60 followed by: echo finished. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -271,8 +277,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 60 && echo finished",
+                    command: Full(
+                        Inline(
+                            "sleep 60 && echo finished",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -294,8 +302,10 @@ expression: "(events, outcome)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 60 && echo finished",
+                    command: Full(
+                        Inline(
+                            "sleep 60 && echo finished",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -306,8 +316,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Command running in background with ID: bj0xrafr4. Output is being written to: /tmp/claude-1001/-tmp-rec-cap/8d966a0f-b135-4d40-8fd3-a04a54ddab42/tasks/bj0xrafr4.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+                        text: Full(
+                            Inline(
+                                "Command running in background with ID: bj0xrafr4. Output is being written to: /tmp/claude-1001/-tmp-rec-cap/8d966a0f-b135-4d40-8fd3-a04a54ddab42/tasks/bj0xrafr4.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -441,8 +453,10 @@ expression: "(events, outcome)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "sleep 60 && echo finished",
+                    command: Full(
+                        Inline(
+                            "sleep 60 && echo finished",
+                        ),
                     ),
                     cwd: None,
                     background: true,
@@ -453,8 +467,10 @@ expression: "(events, outcome)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Command running in background with ID: bj0xrafr4. Output is being written to: /tmp/claude-1001/-tmp-rec-cap/8d966a0f-b135-4d40-8fd3-a04a54ddab42/tasks/bj0xrafr4.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+                        text: Full(
+                            Inline(
+                                "Command running in background with ID: bj0xrafr4. Output is being written to: /tmp/claude-1001/-tmp-rec-cap/8d966a0f-b135-4d40-8fd3-a04a54ddab42/tasks/bj0xrafr4.output. You will be notified when it completes. To check interim output, use Read on that file path.",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

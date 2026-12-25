@@ -30,7 +30,10 @@ pub enum SideQueryError {
         exit: Exit,
     },
     #[error("the Claude fork failed: {reason}")]
-    Failed { reason: String },
+    Failed {
+        reason: String,
+        retry: Option<crate::Retry>,
+    },
     #[error(
         "the Claude fork's prompt is over the model's context limit ({terminal_reason}): {reason}"
     )]
@@ -210,7 +213,17 @@ fn reply_of(frame: &Value) -> Result<SideReply, SideQueryError> {
                 terminal_reason: "blocking_limit",
                 reason,
             },
-            _ => SideQueryError::Failed { reason },
+            _ => {
+                let status = frame["api_error_status"].as_u64();
+                let retry = match status {
+                    None | Some(429) if super::decoder::usage_limit_text(&reason) => {
+                        Some(crate::Retry::UsageLimit { resets_at: None })
+                    }
+                    Some(429 | 500..=599) => Some(crate::Retry::Overloaded),
+                    None | Some(_) => None,
+                };
+                SideQueryError::Failed { reason, retry }
+            }
         });
     }
     let usage = &frame["usage"];
@@ -227,6 +240,9 @@ fn reply_of(frame: &Value) -> Result<SideReply, SideQueryError> {
                 .to_owned()
         },
         usage: SideUsage {
+            cost: frame["total_cost_usd"]
+                .as_f64()
+                .and_then(artisan_api::daemon::board::Usd::reported),
             input: tokens("input_tokens") + tokens("cache_creation_input_tokens") + cached,
             cached_input: cached,
             output: tokens("output_tokens"),

@@ -1,7 +1,7 @@
 use super::{Item, ItemKind, Row, TextSection, ThreadView, expanded, fold, mark_unread};
 use artisan_api::{
-    ContentId, ContentRef, Continuation, EngineId, ErrorKind, ItemId, Run, RunId, RunOutcome,
-    RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
+    ContentId, ContentRef, Continuation, EngineId, ErrorKind, ImageSource, ItemId, Run, RunId,
+    RunOutcome, RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
 };
 
 fn agent(name: &str, description: TextContent, prompt: Option<TextContent>) -> Item {
@@ -540,55 +540,40 @@ fn scrolling_above_a_resumed_reply_reaches_the_prompt_and_can_expand_the_work() 
 }
 
 #[test]
-fn extending_a_chain_backwards_keeps_its_scroll_key_and_disclosure() {
+fn extending_a_chain_backwards_keeps_its_scroll_key() {
     use crate::conversation::viewport::{Fetch, Input};
-    for open in [false, true] {
-        let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
-        let live = run("live", RunStatus::Running, 1_000, false);
-        let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
-            items: range
-                .map(|position| tool_in("live", position, Status::Done))
-                .collect(),
-            runs: vec![live.clone()],
-            more: true,
-            work: Vec::new(),
-        };
-        view.apply_page(Fetch::Tail, page(41..=60));
-        let key = super::RowKey::Chain(ItemId::from("tool-41"));
-        if open {
-            view.ui
-                .make_mut()
-                .entry(ItemId::from("tool-41"))
-                .or_default()
-                .chain_open = Some(true);
-        }
-        for before in [41, 21] {
-            view.handle(&Input::TopReached);
-            view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
-            let rows = expanded_rows(&view, Some(&live));
-            let chains: Vec<_> = rows
-                .iter()
-                .filter(|row| matches!(row, Row::Chain { .. }))
-                .collect();
-            assert_eq!(chains.len(), 1);
-            assert_eq!(chains[0].key(), key);
-            assert_eq!(
-                chains[0].anchor(),
-                Some(&ItemId::from(format!("tool-{}", before - 20)))
-            );
-            assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
-            assert_eq!(
-                rows.iter().any(
-                    |row| matches!(row, Row::WorkEntry { id, .. } if id.as_str() == "tool-49")
-                ),
-                open
-            );
-        }
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    let live = run("live", RunStatus::Running, 1_000, false);
+    let page = |range: std::ops::RangeInclusive<u64>| artisan_api::ItemsPage {
+        items: range
+            .map(|position| tool_in("live", position, Status::Done))
+            .collect(),
+        runs: vec![live.clone()],
+        more: true,
+        work: Vec::new(),
+    };
+    view.apply_page(Fetch::Tail, page(41..=60));
+    let key = super::RowKey::Chain(ItemId::from("tool-41"));
+    for before in [41, 21] {
+        view.handle(&Input::TopReached);
+        view.apply_page(Fetch::Older { before }, page(before - 20..=before - 1));
+        let rows = expanded_rows(&view, Some(&live));
+        let chains: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row, Row::Chain { .. }))
+            .collect();
+        assert_eq!(chains.len(), 1);
+        assert_eq!(chains[0].key(), key);
+        assert_eq!(
+            chains[0].anchor(),
+            Some(&ItemId::from(format!("tool-{}", before - 20)))
+        );
+        assert_eq!(chains[0].last_anchor(), Some(&ItemId::from("tool-60")));
     }
 }
 
 #[test]
-fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expansion() {
+fn a_summarized_activity_keeps_its_counts_after_its_middle_is_dropped() {
     use crate::conversation::activity::chain_clause;
     use crate::conversation::viewport::{Effect, Fetch, Input, Jump};
     let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
@@ -652,34 +637,6 @@ fn a_folded_activity_keeps_its_counts_and_restores_its_middle_in_order_on_expans
     assert_eq!(first_group(&folded), group);
     assert!(!view.items.contains_key(&218));
     assert_eq!(view.jump(Jump::To(218)), [Effect::ScrollTo(218)]);
-    let super::RowKey::Chain(id) = &group.0 else {
-        unreachable!()
-    };
-    view.ui.make_mut().entry(id.clone()).or_default().chain_open = Some(true);
-    for (range, more) in [(187..=286, true), (102..=186, false)] {
-        let open = rows(&view);
-        assert_eq!(first_group(&open), group);
-        assert_eq!(open.work.len(), 1);
-        assert_eq!(open.work[0].demand == super::WorkDemand::Visible, more);
-        let first = open.work[0].first;
-        assert_eq!(first, 102);
-        assert_eq!(view.work[&first].last, *range.end());
-        assert!(view.apply_work(first, page(range, more)));
-    }
-    let restored = rows(&view);
-    assert!(restored.work.is_empty());
-    assert_eq!(first_group(&restored), group);
-    let tools: Vec<_> = restored
-        .rows
-        .iter()
-        .filter_map(|(row, _)| {
-            let Row::WorkEntry { id, .. } = row else {
-                return None;
-            };
-            view.position_of(id)
-        })
-        .collect();
-    assert_eq!(tools, (101..=287).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1310,6 +1267,7 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             kind: ItemKind::Image {
                 blob: artisan_api::BlobHash("banner".into()),
                 caption: Some(caption),
+                source: ImageSource::Reply,
             },
             run_id: None,
             ..reply_in("run-a", 1)
@@ -1320,6 +1278,64 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             expanded_rows(&view, None).as_slice(),
             [Row::Image(id)] if *id == image_id
         ));
+    }
+}
+
+#[test]
+fn pictures_an_agent_took_of_the_screen_stay_with_its_work() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let picture = Item {
+        kind: ItemKind::Image {
+            blob: artisan_api::BlobHash("window".into()),
+            caption: Some("Invoice".into()),
+            source: ImageSource::Screen,
+        },
+        ..reply_in("run-a", 1)
+    };
+    let id = picture.id.clone();
+    assert!(view.apply_item(picture, None));
+    assert!(view.apply_item(reply_in("run-a", 2), None));
+    let is_picture = |row: &Row| matches!(row, Row::Image(shown) if *shown == id);
+    assert!(
+        !fold(&view, None, None).rows.iter().any(is_picture),
+        "closed work hides the picture"
+    );
+    assert!(expanded_rows(&view, None).iter().any(is_picture));
+}
+
+#[test]
+fn only_the_matching_usage_limit_echo_disappears() {
+    let limit = ErrorKind::UsageLimit { resets_at: None };
+    for (run, kind, message, hidden) in [
+        ("a", limit, "Weekly limit reached", true),
+        ("b", limit, "Weekly limit reached", false),
+        ("a", ErrorKind::Api, "Weekly limit reached", false),
+        ("a", limit, "Different diagnostic", false),
+    ] {
+        for phase in [artisan_api::Phase::Commentary, artisan_api::Phase::Final] {
+            let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+            let reply = Item {
+                kind: ItemKind::AssistantMessage {
+                    text: "Weekly limit reached".into(),
+                    phase,
+                },
+                ..reply_in("a", 1)
+            };
+            let failure = Item {
+                kind: ItemKind::Error {
+                    kind,
+                    message: message.into(),
+                    retryable: true,
+                },
+                ..reply_in(run, 2)
+            };
+            let id = failure.id.clone();
+            assert!(view.apply_item(reply, None));
+            assert!(view.apply_item(failure, None));
+            let rows = fold(&view, None, None).rows;
+            assert!(rows.contains(&Row::Failure(id, super::Recovery::Failed)));
+            assert_eq!(rows.len() == 1, hidden, "{rows:?}");
+        }
     }
 }
 
@@ -1497,7 +1513,7 @@ fn notices_keep_their_meaning_when_work_is_collapsed() {
                 state: "complete".into(),
             },
             "Verify the layout",
-            Some(SystemNotice::Goal(super::GoalEvent::Complete)),
+            None,
         ),
         (NoticeKind::Safety, "Safety check", None),
         (NoticeKind::Info, "  ", None),
@@ -1578,4 +1594,153 @@ fn only_receipts_disappear_from_peer_messages() {
     let rows = expanded_rows(&view, None);
     assert!(rows.iter().any(|row| row.anchor() == Some(&keep)));
     assert!(!rows.iter().any(|row| row.anchor() == Some(&hide)));
+}
+
+#[test]
+fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let goal = Item {
+        id: ItemId("goal".into()),
+        kind: ItemKind::Notice {
+            kind: artisan_api::NoticeKind::Goal {
+                state: "active".into(),
+            },
+            text: "Fix every cut corner".into(),
+        },
+        ..reply_in("swarm", 1)
+    };
+    assert!(view.apply_item(goal, None));
+    assert!(view.apply_item(tool_in("swarm", 2, Status::Done), None));
+    assert!(view.apply_item(reply_in("swarm", 3), None));
+    let folded = fold(&view, None, None);
+    assert!(
+        !folded.rows.iter().any(|row| matches!(row, Row::Notice(..))),
+        "the goal is not a row of its own"
+    );
+    assert_eq!(
+        row_shape(&folded.rows),
+        ["work swarm#0", "reply-3"],
+        "the goal and the command share one activity group before the reply"
+    );
+}
+
+#[test]
+fn daemon_posts_complete_messages_and_decisions_without_leaking_worker_traffic() {
+    let id = artisan_api::ProjectId::scratch().conversation();
+    let (mut view, _) = ThreadView::open(id.clone());
+    let turn = "work";
+    let mut commentary = reply_in(turn, 2);
+    commentary.kind = ItemKind::AssistantMessage {
+        text: "Reading the repository".into(),
+        phase: artisan_api::Phase::Commentary,
+    };
+    let mut reply = reply_in(turn, 7);
+    reply.status = Status::Running;
+    reply.thread_id = id.clone();
+    for mut item in [
+        prompt_in(turn, 1),
+        commentary,
+        tool_in(turn, 3, Status::Done),
+        report_in(turn, 4),
+        reply_in(turn, 5),
+        tool_in(turn, 6, Status::AwaitingUser),
+        reply.clone(),
+    ] {
+        item.thread_id = id.clone();
+        assert!(view.apply_item(item, None));
+    }
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-5", "tool-6"]
+    );
+    reply.status = Status::Done;
+    reply.seq = 8;
+    assert!(view.apply_item(reply, None));
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-5", "tool-6", "reply-7"]
+    );
+}
+
+#[test]
+fn a_daemon_chat_shows_the_acknowledgement_and_correction_while_the_reply_is_in_flight() {
+    let chat = artisan_api::ProjectId::scratch().conversation();
+    let (mut view, _) = ThreadView::open(chat.clone());
+    let mut thinking = reply_in("task", 4);
+    let ItemKind::AssistantMessage { phase, .. } = &mut thinking.kind else {
+        unreachable!()
+    };
+    *phase = artisan_api::Phase::Commentary;
+    let mut correction = prompt_in("task", 6);
+    let ItemKind::UserMessage { steer, .. } = &mut correction.kind else {
+        unreachable!()
+    };
+    *steer = true;
+    let mut reply = reply_in("task", 7);
+    reply.thread_id = chat.clone();
+    reply.status = Status::Running;
+    for mut item in [
+        prompt_in("task", 1),
+        reply_in("task", 2),
+        tool_in("task", 3, Status::Done),
+        thinking,
+        report_in("task", 5),
+        correction,
+        reply.clone(),
+    ] {
+        item.thread_id = chat.clone();
+        assert!(view.apply_item(item, None));
+    }
+    let mut live = run("task", RunStatus::Running, 1_000, false);
+    live.thread_id = chat;
+    assert_eq!(
+        row_shape(&fold(&view, Some(&live), None).rows),
+        ["prompt-1", "reply-2", "prompt-6", "status task"]
+    );
+    reply.seq += 1;
+    reply.status = Status::Done;
+    assert!(view.apply_item(reply, None));
+    assert_eq!(
+        row_shape(&fold(&view, None, None).rows),
+        ["prompt-1", "reply-2", "prompt-6", "reply-7"]
+    );
+}
+
+#[test]
+fn a_server_warning_sits_above_its_turn_instead_of_splitting_the_work() {
+    use artisan_api::{McpServerIssue, McpServerOrigin, McpServerProblem, NoticeKind};
+
+    let asked = Item {
+        kind: test_support::items::user_message("Check every result."),
+        ..reply_in("a", 1)
+    };
+    let warning = Item {
+        kind: ItemKind::Notice {
+            kind: NoticeKind::McpServers {
+                servers: vec![McpServerIssue {
+                    name: "linear".into(),
+                    origin: McpServerOrigin::Artisan,
+                    problem: McpServerProblem::NeedsSignIn,
+                }],
+            },
+            text: String::new().into(),
+        },
+        ..reply_in("a", 2)
+    };
+    let step = tool_in("a", 3, Status::Done);
+    for opening in [Some(asked), None] {
+        let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+        for item in opening.into_iter().chain([warning.clone(), step.clone()]) {
+            assert!(view.apply_item(item, None));
+        }
+        let rows = fold(&view, None, None).rows;
+        assert!(
+            matches!(
+                rows.as_slice(),
+                [.., Row::Notice(id, _), Row::Work { segment: 0, members, .. }]
+                    if *id == warning.id && members.entries() == std::slice::from_ref(&step.id)
+            ),
+            "{rows:?}"
+        );
+    }
 }

@@ -23,15 +23,11 @@ use editor_ui::{
     select::{Select, SelectEntry, SelectMenu},
     theme::ArtisanTheme,
 };
-#[cfg(not(target_arch = "wasm32"))]
 mod microphone;
-#[cfg(not(target_arch = "wasm32"))]
 pub use microphone::microphone_menu;
 
 use super::ui;
-#[cfg(not(target_arch = "wasm32"))]
 use super::{microphone::KeptAction, search::Detail, ui::Ink};
-#[cfg(not(target_arch = "wasm32"))]
 use editor_ui::carved::download::{Stage, download_button};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,10 +182,7 @@ fn tongue(
         Some(chosen) if Some(chosen) == predicted => "Is that correct?",
         Some(_) => "Because you said so.",
     };
-    #[cfg(not(target_arch = "wasm32"))]
     let input = Some(microphone::picker(controller, core, theme, emit));
-    #[cfg(target_arch = "wasm32")]
-    let input = None;
     ui::language_card(theme, select, language.is_some(), body, input)
 }
 
@@ -254,7 +247,6 @@ fn model_row(
         .child(detail(theme, model, tongue));
     let emit = Rc::clone(emit);
     let key = format!("speech-download-{}", model.file);
-    #[cfg(not(target_arch = "wasm32"))]
     let (text, button) = {
         let downloads = &controller.downloads;
         let download = {
@@ -314,19 +306,6 @@ fn model_row(
             ),
         }
     };
-    #[cfg(target_arch = "wasm32")]
-    let (_controller, _selected) = (controller, selected);
-    #[cfg(target_arch = "wasm32")]
-    let button = ui::carved(
-        theme,
-        key,
-        Tone::Horizon,
-        Content::Icon(Icon::Download, format!("Download {}", model.name)),
-        false,
-        move || emit(ViewAction::OpenUrl(model.browser_url())),
-    );
-    #[cfg(target_arch = "wasm32")]
-    let text = text.build();
     Row::custom(
         model.name,
         "transcription download",
@@ -341,14 +320,8 @@ pub(super) fn body(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
     let language = controller.speech.language(core);
-    #[cfg(not(target_arch = "wasm32"))]
     let models = ranked(language, |model| controller.downloads.eligible(model));
-    #[cfg(target_arch = "wasm32")]
-    let models = ranked(language, |_| true);
-    #[cfg(not(target_arch = "wasm32"))]
     let selected = super::microphone::selected(core, &controller.downloads);
-    #[cfg(target_arch = "wasm32")]
-    let selected = None;
     let mut rows = Vec::new();
     if models.is_empty() {
         rows.push(Row::Accompanying(ui::row(
@@ -380,13 +353,10 @@ pub(super) fn body(
             emit,
         ));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     let problem = controller
         .microphone
         .input_problem()
         .map(|problem| ui::typed(theme, ui::DESC, Ink::Danger, problem));
-    #[cfg(target_arch = "wasm32")]
-    let problem: Option<Element> = None;
     vec![
         Section::new(
             None,
@@ -409,10 +379,7 @@ pub(super) fn page(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
-    let sections = body(controller, core, theme, emit);
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut sections = sections;
-    #[cfg(not(target_arch = "wasm32"))]
+    let mut sections = body(controller, core, theme, emit);
     {
         let change = Rc::clone(emit);
         let enabled = core

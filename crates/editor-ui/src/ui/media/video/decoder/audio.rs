@@ -14,9 +14,9 @@ enum ExtractAudioError {
     Copy(std::process::ExitStatus),
 }
 
-async fn extract(video: &NamedTempFile) -> Result<NamedTempFile, ExtractAudioError> {
+async fn extract(video: &super::Input) -> Result<NamedTempFile, ExtractAudioError> {
     let audio = NamedTempFile::new().map_err(ExtractAudioError::Output)?;
-    let status = super::command("ffmpeg", video)
+    let status = super::command(super::Tool::Ffmpeg, video)
         .map_err(ExtractAudioError::Input)?
         .args([
             "-nostdin", "-i", "fd:", "-map", "0:a:0", "-c:a", "copy", "-f", "matroska", "-fd", "1",
@@ -47,13 +47,13 @@ impl AudioTrack {
         }
     }
 
-    pub(super) async fn prepare(&self, video: &NamedTempFile) {
+    pub(super) async fn prepare(&self, video: &super::Input) {
         self.file
             .get_or_init(|| async {
                 match extract(video).await {
                     Ok(file) => Some(file),
                     Err(error) => {
-                        tracing::warn!(file = ?video.path(), error = %diagnostics::chain(&error), "play video without sound");
+                        tracing::warn!(file = ?video.file.path(), error = %diagnostics::chain(&error), "play video without sound");
                         None
                     }
                 }

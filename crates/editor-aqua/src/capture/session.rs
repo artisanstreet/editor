@@ -153,6 +153,7 @@ pub struct Session {
 
 fn pointer(at: Point, buttons: u8) -> PointerEvent {
     PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: PointerKind::Mouse,
         position: at,
@@ -260,12 +261,17 @@ impl Session {
                 .iter()
                 .find(|machine| machine.host() == id)
                 .and_then(|machine| machine.desktop)
+                && host.desktop != desktop
             {
                 host.desktop = desktop;
+                self.app
+                    .views
+                    .note_staged(crate::core::HostChange::Metadata);
             }
             for status in &stage.engines {
                 if host.engines.get(&status.engine) != Some(status) {
                     host.engines.insert(status.engine, status.clone());
+                    self.app.views.note_staged(crate::core::HostChange::Engines);
                 }
             }
         }
@@ -536,8 +542,10 @@ impl Session {
                 self.dispatch(&[
                     InputEvent::PointerMove(pointer(*at, 0)),
                     InputEvent::Scroll {
+                        source: aqua_core::ScrollSource::Wheel,
+                        phase: aqua_core::ScrollPhase::NotReported,
                         at: *at,
-                        delta: ScrollDelta {
+                        delta: ScrollDelta::Pixels {
                             x: 0.0,
                             y: -*pixels,
                         },

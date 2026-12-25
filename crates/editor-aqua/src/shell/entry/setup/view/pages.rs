@@ -15,7 +15,6 @@ impl Feature {
             Self::Notifications => "Notifications",
             Self::Suggestions => "Suggestions",
             Self::Resume => "Continue after restart",
-            Self::ComputerUse => "Computer use",
             Self::Usage => "Usage analytics",
             Self::Crashes => "Crash reports",
         }
@@ -25,7 +24,8 @@ impl Feature {
 impl Entry {
     pub(super) fn features(&self, core: &Core, theme: &ArtisanTheme) -> Body {
         let rows = Feature::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .map(|feature| {
                 let label = feature.label();
                 let target = Rc::clone(&self.setup.action);
@@ -59,14 +59,11 @@ impl Entry {
         self.primary(theme, label, Action::ConfirmVoice(choice))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn speech(&self, core: &Core, theme: &ArtisanTheme) -> Body {
-        #[cfg(not(target_arch = "wasm32"))]
-        let proceed = self.speech_proceed(core, theme);
-        #[cfg(target_arch = "wasm32")]
-        let proceed = self.primary(theme, "Continue", Action::Next);
         Body::Step {
             content: view::setup_speech(&self.controller, core, theme, &self.emit()),
-            proceed,
+            proceed: self.speech_proceed(core, theme),
         }
     }
 

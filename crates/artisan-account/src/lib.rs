@@ -12,6 +12,7 @@ mod pop;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod punch;
 pub mod relay_client;
+pub mod remote;
 mod session_credential;
 mod signin;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,19 +23,22 @@ pub use enrollment::{
     normalise_code, sign_enrollment_proof, verify_enrollment_proof,
 };
 pub use frames::{
-    AuthenticateFrame, ChannelId, Frame, FrameError, FrameKind, HelloFrame, RelayErrorCode,
-    RelayHop, RelayRole, ServerFrame,
+    AuthenticateFrame, ChannelId, DirectTicketHash, Frame, FrameError, FrameKind, HelloFrame,
+    RelayErrorCode, RelayHop, RelayRole, ServerFrame,
 };
 pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
     MachineProof, MachineProofError, ProofHeadersError, machine_proof_headers, verify_machine_proof,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use network::RemoteRedeemed;
 pub use network::{
     AccountProfile, CoreMachineClient, CoreSessionClient, MachineCredential, ReachableMachine,
     SessionToken,
 };
 pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
 pub use pop::sign_relay_admission;
+pub use remote::{AUTH_ORIGIN, RemoteSignIn};
 pub use session_credential::SessionCredential;
 
 pub const PROTOCOL_VERSION: u32 = 1;

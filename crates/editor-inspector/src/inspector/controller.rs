@@ -77,19 +77,19 @@ impl Inspector {
                     self.sync_summary(core);
                     true
                 }
-                HostEvent::ThreadSummaryChanged { thread_id } if thread_id == thread => {
+                HostEvent::ThreadSummaryChanged { thread_id, .. } if thread_id == thread => {
                     self.sync_summary(core);
                     true
                 }
-                HostEvent::Changed | HostEvent::ThreadChanged { .. } => true,
-                HostEvent::ImagesChanged
+                HostEvent::Changed(_)
+                | HostEvent::ThreadChanged { .. }
+                | HostEvent::ImagesChanged
                 | HostEvent::EngineInstall { .. }
                 | HostEvent::ThreadSummaryChanged { .. }
                 | HostEvent::WslDistro { .. }
                 | HostEvent::Item(_)
                 | HostEvent::Live { .. }
-                | HostEvent::EditorCall { .. }
-                | HostEvent::Snapshot(_) => changed,
+                | HostEvent::EditorCall { .. } => changed,
             },
             CoreEvent::ScreenChanged
             | CoreEvent::HostsChanged
@@ -136,8 +136,7 @@ impl Inspector {
         &self,
         core: &mut Core,
         conversation: &mut Conversation,
-        id: artisan_api::ItemId,
-        thread: Option<ThreadId>,
+        target: super::AgentTarget,
     ) {
         let Some((host, _)) = &self.open else {
             return;
@@ -148,13 +147,15 @@ impl Inspector {
         if core.host_if_instance(host, instance).is_none() {
             return;
         }
-        if let Some(thread) = thread {
-            core.navigate(Screen::Thread {
+        match target {
+            super::AgentTarget::WithinThread(id) => conversation.open_agent(core, Some(id)),
+            super::AgentTarget::Thread(thread) => core.navigate(Screen::Thread {
                 host: host.clone(),
                 thread,
-            });
-        } else {
-            conversation.open_agent(core, Some(id));
+            }),
+            super::AgentTarget::ThreadElsewhere { host, thread } => {
+                core.navigate(Screen::Thread { host, thread });
+            }
         }
     }
 

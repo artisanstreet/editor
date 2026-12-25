@@ -2,13 +2,15 @@ use super::decoder::Decoder;
 use super::{AgentsDir, Api};
 use crate::process::EngineProcess;
 pub(super) use crate::resident::{
-    Handover, Heard, Launched, Leaving, Pool, Stay, hand_over, settled_statuses,
+    Change, Claim, Departure, Handover, Heard, Leaving, Opening, Pool, RECOVERY_PROMPT, Stay,
+    Tenancy, hand_over, outlasts, settled_statuses,
 };
 use crate::{EngineEvent, Lodging, Residency, ResidentNews};
-use artisan_api::{EngineId, Status, ThreadId};
+use artisan_api::{EngineId, ThreadId};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 static POOL: LazyLock<Pool<Held>> = LazyLock::new(|| Pool::new(EngineId::OpenCode));
 
@@ -23,11 +25,11 @@ pub(super) struct Live {
 
 pub(super) struct Held {
     pub(super) live: Live,
-    pub(super) launched: Launched,
+    pub(super) tenancy: Tenancy,
     pub(super) heard: Vec<EngineEvent>,
 }
 
-fn heard(decoder: &Decoder) -> Heard {
+pub(super) fn heard(decoder: &Decoder) -> Heard {
     Heard {
         turn_active: decoder.turn_open(),
         background: decoder.has_background_work(),
@@ -52,7 +54,7 @@ pub(super) fn park(
     ));
 }
 
-pub(super) async fn claim(thread: &ThreadId) -> Option<Held> {
+pub(super) async fn claim(thread: &ThreadId) -> Claim<Held> {
     POOL.claim(thread).await
 }
 
@@ -86,7 +88,7 @@ async fn keep(
             claim = claims.recv() => match claim {
                 Some(reply) => {
                     held.live.server.note("a new run takes over the parked OpenCode session");
-                    hand_over(EngineId::OpenCode, reply, held);
+                    hand_over(EngineId::OpenCode, reply, Handover::Held(Box::new(held)));
                     return;
                 }
                 None => break Leaving::Released,
@@ -140,24 +142,16 @@ async fn keep(
             }, if settle.is_some() => break Leaving::Settled,
         }
     };
-    if !POOL.forget(&thread, lodging) {
-        match (leaving, claims.recv().await) {
-            (Leaving::Settled, Some(reply)) => {
-                held.live
-                    .server
-                    .note("a new run takes over the parked OpenCode session as it settled");
-                hand_over(EngineId::OpenCode, reply, held);
-                return;
-            }
-            (Leaving::Exited | Leaving::Broken | Leaving::Released, Some(reply)) => {
-                if reply.send(Handover::Gone).is_err() {
-                    tracing::debug!(%thread, "the run that claimed the closing OpenCode session stopped waiting");
-                }
-            }
-            (_, None) => {}
-        }
-    }
-    let settled = close(&thread, &mut held, leaving).await;
+    let departure = Departure {
+        leaving,
+        owed: leaving.owes(stay),
+    };
+    let closing = residency.closing();
+    let departed = depart(&thread, lodging, held, departure, &mut claims, closing).await;
+    let Some(held) = departed else {
+        return;
+    };
+    let settled = settled_statuses(held.heard);
     residency.tell(ResidentNews::Closed {
         thread,
         lodging,
@@ -166,17 +160,49 @@ async fn keep(
     });
 }
 
-async fn close(thread: &ThreadId, held: &mut Held, leaving: Leaving) -> Vec<(String, Status)> {
-    match leaving {
-        Leaving::Exited => held.live.server.finish().await,
-        Leaving::Settled | Leaving::Broken | Leaving::Released => {
-            held.live.server.kill().await;
-            held.live.server.finish().await;
-        }
+async fn depart(
+    thread: &ThreadId,
+    lodging: Lodging,
+    mut held: Held,
+    Departure { leaving, owed }: Departure,
+    claims: &mut mpsc::Receiver<oneshot::Sender<Handover<Held>>>,
+    closing: &CancellationToken,
+) -> Option<Held> {
+    if matches!(leaving, Leaving::Exited | Leaving::Broken) {
+        close(thread, &mut held, leaving).await;
     }
-    let heard = std::mem::take(&mut held.heard);
+    let claim = POOL
+        .last_claim(thread, lodging, owed, closing, claims)
+        .await;
+    match (leaving, claim) {
+        (Leaving::Settled, Some(reply)) => {
+            held.live
+                .server
+                .note("a new run takes over the parked OpenCode session as it settled");
+            hand_over(EngineId::OpenCode, reply, Handover::Held(Box::new(held)));
+            None
+        }
+        (Leaving::Exited | Leaving::Broken, Some(reply)) => {
+            hand_over(EngineId::OpenCode, reply, Handover::Lost(Box::new(held)));
+            None
+        }
+        (Leaving::Released, Some(reply)) => {
+            hand_over(EngineId::OpenCode, reply, Handover::Gone);
+            close(thread, &mut held, leaving).await;
+            Some(held)
+        }
+        (Leaving::Settled | Leaving::Released, None) => {
+            close(thread, &mut held, leaving).await;
+            Some(held)
+        }
+        (Leaving::Exited | Leaving::Broken, None) => Some(held),
+    }
+}
+
+async fn close(thread: &ThreadId, held: &mut Held, leaving: Leaving) {
+    held.live.server.kill().await;
+    held.live.server.finish().await;
     let finished = held.live.decoder.finish();
-    let settled = settled_statuses(heard.into_iter().chain(finished));
-    tracing::info!(%thread, ?leaving, settled = settled.len(), "the parked OpenCode session closed");
-    settled
+    held.heard.extend(finished);
+    tracing::info!(%thread, ?leaving, "the parked OpenCode session closed");
 }

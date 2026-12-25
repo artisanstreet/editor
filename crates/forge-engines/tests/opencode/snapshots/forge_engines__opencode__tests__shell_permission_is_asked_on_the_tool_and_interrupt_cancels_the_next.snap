@@ -42,8 +42,10 @@ expression: "replay(\"permission\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo hello-probe",
+                    command: Full(
+                        Inline(
+                            "echo hello-probe",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -72,8 +74,10 @@ expression: "replay(\"permission\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo hello-probe",
+                    command: Full(
+                        Inline(
+                            "echo hello-probe",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -85,8 +89,10 @@ expression: "replay(\"permission\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo hello-probe",
+                            command: Full(
+                                Inline(
+                                    "echo hello-probe",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -109,8 +115,10 @@ expression: "replay(\"permission\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo hello-probe",
+                    command: Full(
+                        Inline(
+                            "echo hello-probe",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -122,8 +130,10 @@ expression: "replay(\"permission\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo hello-probe",
+                            command: Full(
+                                Inline(
+                                    "echo hello-probe",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -159,8 +169,10 @@ expression: "replay(\"permission\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "echo hello-probe",
+                    command: Full(
+                        Inline(
+                            "echo hello-probe",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -169,8 +181,10 @@ expression: "replay(\"permission\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "hello-probe\n",
+                        text: Full(
+                            Inline(
+                                "hello-probe\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -181,8 +195,10 @@ expression: "replay(\"permission\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "echo hello-probe",
+                            command: Full(
+                                Inline(
+                                    "echo hello-probe",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -257,8 +273,10 @@ expression: "replay(\"permission\")"
                 tool: Other {
                     name: "execute",
                     input: Some(
-                        Inline(
-                            "{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}",
+                        Full(
+                            Inline(
+                                "{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}",
+                            ),
                         ),
                     ),
                 },
@@ -278,16 +296,20 @@ expression: "replay(\"permission\")"
                 tool: Other {
                     name: "execute",
                     input: Some(
-                        Inline(
-                            "{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}",
+                        Full(
+                            Inline(
+                                "{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}",
+                            ),
                         ),
                     ),
                 },
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Invalid input for tool 'search': SchemaError(Expected object)",
+                        text: Full(
+                            Inline(
+                                "Invalid input for tool 'search': SchemaError(Expected object)",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -341,8 +363,10 @@ expression: "replay(\"permission\")"
                 tool: Other {
                     name: "execute",
                     input: Some(
-                        Inline(
-                            "{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}",
+                        Full(
+                            Inline(
+                                "{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}",
+                            ),
                         ),
                     ),
                 },
@@ -362,16 +386,20 @@ expression: "replay(\"permission\")"
                 tool: Other {
                     name: "execute",
                     input: Some(
-                        Inline(
-                            "{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}",
+                        Full(
+                            Inline(
+                                "{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}",
+                            ),
                         ),
                     ),
                 },
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "{\n  \"items\": [],\n  \"remaining\": 0,\n  \"next\": null\n}",
+                        text: Full(
+                            Inline(
+                                "{\n  \"items\": [],\n  \"remaining\": 0,\n  \"next\": null\n}",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -423,8 +451,10 @@ expression: "replay(\"permission\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls -la",
+                    command: Full(
+                        Inline(
+                            "ls -la",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -444,8 +474,10 @@ expression: "replay(\"permission\")"
             status: AwaitingUser,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls -la",
+                    command: Full(
+                        Inline(
+                            "ls -la",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -457,8 +489,10 @@ expression: "replay(\"permission\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "ls -la",
+                            command: Full(
+                                Inline(
+                                    "ls -la",
+                                ),
                             ),
                             cwd: None,
                         },
@@ -481,8 +515,10 @@ expression: "replay(\"permission\")"
             status: Cancelled,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls -la",
+                    command: Full(
+                        Inline(
+                            "ls -la",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -491,8 +527,10 @@ expression: "replay(\"permission\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Tool execution interrupted",
+                        text: Full(
+                            Inline(
+                                "Tool execution interrupted",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -501,8 +539,10 @@ expression: "replay(\"permission\")"
                 approval: Some(
                     Approval {
                         request: Command {
-                            command: Inline(
-                                "ls -la",
+                            command: Full(
+                                Inline(
+                                    "ls -la",
+                                ),
                             ),
                             cwd: None,
                         },

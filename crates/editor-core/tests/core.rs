@@ -4,6 +4,8 @@ mod account;
 mod agent_calls;
 #[path = "core/host/browsers.rs"]
 mod browsers;
+#[path = "core/host/change.rs"]
+mod change;
 #[path = "core/client.rs"]
 mod client;
 #[path = "core/client/error.rs"]
@@ -14,6 +16,8 @@ mod connection;
 mod database_rollback;
 #[path = "core/delivery.rs"]
 mod delivery;
+#[path = "core/desktop.rs"]
+mod desktop;
 #[path = "core/display.rs"]
 mod display;
 #[path = "core/settings.rs"]

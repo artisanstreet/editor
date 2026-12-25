@@ -54,6 +54,8 @@ mod settings_frame;
 mod settings_scroll;
 #[path = "shell/shortcuts.rs"]
 mod shortcuts;
+#[path = "shell/application/spoken.rs"]
+mod spoken;
 #[path = "shell/stopwatch.rs"]
 mod stopwatch;
 #[path = "shell/wheel.rs"]

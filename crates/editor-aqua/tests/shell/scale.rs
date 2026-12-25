@@ -5,6 +5,7 @@ use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
     application::{SectionViews, ShellApplication},
     host::{Shell, ShellResources},
+    refresh::Invalidation,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -40,12 +41,18 @@ impl SectionViews for Probe {
         _: AquaWindowId,
         _: &InputEvent,
         _: bool,
-    ) -> bool {
-        false
+    ) -> Invalidation {
+        Invalidation::default()
     }
 
-    fn wake(&mut self, _: &mut Shell, _: &mut UiApp, _: &mut AppCtx<'_>, _: AquaWindowId) -> bool {
-        false
+    fn wake(
+        &mut self,
+        _: &mut Shell,
+        _: &mut UiApp,
+        _: &mut AppCtx<'_>,
+        _: AquaWindowId,
+    ) -> Invalidation {
+        Invalidation::default()
     }
 }
 

@@ -1,35 +1,12 @@
-use artisan_api::desktop::{Failure, Reply, Request, Support};
-use axum::{Extension, Json};
+pub(crate) mod computer;
+pub(crate) mod place;
+pub(crate) mod session;
 
-#[cfg(any(test, target_os = "macos"))]
-mod mac;
-
-fn helper_path() -> Option<std::path::PathBuf> {
-    std::env::home_dir()
-        .map(|home| home.join("Applications/Artisan Screen.app/Contents/MacOS/Artisan Screen"))
-}
-
-pub(crate) async fn support() -> Support {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Support::Unsupported;
-    }
-    match helper_path() {
-        Some(path) => mac_support(&path).await,
-        None => Support::Unreported,
-    }
-}
-
-async fn mac_support(path: &std::path::Path) -> Support {
-    match tokio::fs::metadata(path).await {
-        Ok(metadata) if metadata.is_file() => Support::Mac,
-        Ok(_) => Support::MacSetupRequired,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Support::MacSetupRequired,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), error = diagnostics::chain(&error), "check Artisan Screen installation");
-            Support::Unreported
-        }
-    }
-}
+use crate::core::RemoteDesktop;
+use crate::routes::{App, TunnelAuth};
+use artisan_api::desktop::{Failure, Reply, Request};
+use axum::{Extension, Json, extract::State};
+use place::Desktop;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Access {
@@ -38,43 +15,48 @@ pub(crate) enum Access {
     Restricted,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Allowed,
+    PlanRequired,
+}
+
 impl Access {
-    pub(crate) fn for_tunnel(hosted: bool, plus: bool) -> Self {
-        match (hosted, plus) {
+    pub(crate) fn for_tunnel(hosted: bool, remote_desktop: RemoteDesktop) -> Self {
+        match (hosted, remote_desktop) {
             (false, _) => Self::Direct,
-            (true, true) => Self::Subscriber,
-            (true, false) => Self::Restricted,
+            (true, RemoteDesktop::Included) => Self::Subscriber,
+            (true, RemoteDesktop::Excluded) => Self::Restricted,
+        }
+    }
+
+    const fn entry(
+        tunnel: Option<&Extension<TunnelAuth>>,
+        grant: Option<Extension<Self>>,
+    ) -> Entry {
+        match (tunnel, grant) {
+            (None, _) | (Some(_), Some(Extension(Self::Direct | Self::Subscriber))) => {
+                Entry::Allowed
+            }
+            (Some(_), None | Some(Extension(Self::Restricted))) => Entry::PlanRequired,
         }
     }
 }
 
 pub(crate) async fn handle(
+    State(app): State<App>,
     Extension(device): Extension<artisan_api::DeviceId>,
-    tunnel: Option<Extension<crate::routes::TunnelAuth>>,
+    tunnel: Option<Extension<TunnelAuth>>,
     grant: Option<Extension<Access>>,
     Json(request): Json<Request>,
 ) -> Json<Reply> {
-    let access = match (tunnel, grant) {
-        (None, _) => Access::Direct,
-        (Some(_), Some(Extension(access))) => access,
-        (Some(_), None) => Access::Restricted,
-    };
-    if matches!(access, Access::Restricted) {
-        return Json(Reply::Failed(Failure::PlusRequired));
-    }
-    Json(serve(device, request).await)
-}
-
-#[cfg(not(any(test, target_os = "macos")))]
-fn serve(_device: artisan_api::DeviceId, _request: Request) -> std::future::Ready<Reply> {
-    std::future::ready(Reply::Failed(Failure::Unsupported))
-}
-
-#[cfg(any(test, target_os = "macos"))]
-async fn serve(device: artisan_api::DeviceId, request: Request) -> Reply {
-    mac::serve(device, request)
-        .await
-        .unwrap_or_else(Reply::Failed)
+    Json(match Access::entry(tunnel.as_ref(), grant) {
+        Entry::PlanRequired => Reply::Failed(Failure::PlusRequired),
+        Entry::Allowed => match app.desktop.as_ref() {
+            Desktop::Here(here) => here.serve_older(&device, request).await,
+            Desktop::InWsl(_) => Reply::Failed(Failure::Unsupported),
+        },
+    })
 }
 
 #[cfg(test)]

@@ -1,15 +1,18 @@
+use super::super::diagram::{Diagram, Shown, view};
+use super::super::leaf::{LeafBody, RichBlock, fence_key};
 use super::super::visual::{BodyContext, BodyTone, LeafKind, Sources, interactive_leaf, raw_leaf};
-use super::super::{Block, DiagramSvg};
+use super::super::worker::Services;
+use super::super::{Block, Span};
 use super::{
-    BodyServices, MarkdownPresenter, PreparationProof, PresenterError, RenderedMarkdown,
-    RetainedRich, RichCall, SelectionPlace, fence_key,
+    BodyServices, MarkdownPresenter, PreparationProof, PresenterError, RenderedMarkdown, RichCall,
+    SelectionPlace, code_card,
 };
 use crate::ui::kit::TextRole;
 use crate::ui::rich::charts::{self};
 use crate::ui::rich::{Prepared, RichFence};
 use crate::ui::theme::{ArtisanTheme, ProseTypography};
 use aqua_core::Insets;
-use aqua_text::document::SelectionSourceId;
+use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceId};
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
 use std::cell::RefCell;
@@ -17,7 +20,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-type RichQueues<'a> = HashMap<u64, VecDeque<&'a RetainedRich>>;
+type RichQueues<'a> = HashMap<u64, VecDeque<&'a RichBlock>>;
 
 #[derive(Clone, Copy)]
 struct Flow<'a> {
@@ -70,13 +73,15 @@ impl MarkdownPresenter {
         let mut previous_bottom: f32 = 0.0;
         let mut previous_zeroes_follower = false;
         let mut rich_fences: RichQueues<'_> = HashMap::new();
-        for entry in self.rich.iter().flatten() {
-            rich_fences
-                .entry(fence_key(&entry.source))
-                .or_default()
-                .push_back(entry);
+        for leaf in &document.leaves {
+            if let LeafBody::Rich(rich) = &leaf.body {
+                rich_fences
+                    .entry(rich.identity.fence)
+                    .or_default()
+                    .push_back(rich);
+            }
         }
-        for (index, block) in document.blocks().iter().enumerate() {
+        for (index, block) in document.document.blocks().iter().enumerate() {
             let (spacing, element) =
                 self.render_block(flow, index, block, &mut sources, &mut rich_fences)?;
             let gap = if index == 0 {
@@ -116,24 +121,21 @@ impl MarkdownPresenter {
     ) -> Result<(Spacing, Element), PresenterError> {
         let mut order = flow.order.to_vec();
         order.push(index as u64);
+        let mut text = |spans: &[Span], body: BodyContext<'_>, kind: LeafKind| {
+            let prepared = sources.inline(spans, body.theme, order.clone(), "\n\n");
+            interactive_leaf(prepared, body, sources.document, kind, Vec::new())
+                .map_err(PresenterError::Inline)
+        };
         Ok(match block {
             Block::Paragraph { spans, .. } => {
-                let leaf = interactive_leaf(
-                    spans,
-                    flow.body,
-                    sources.leaf(order, "\n\n"),
-                    LeafKind::Prose,
-                    Vec::new(),
-                )
-                .map_err(PresenterError::Inline)?;
-                sources.collected.push(leaf.source);
+                let element = text(spans, flow.body, LeafKind::Prose)?;
                 (
                     Spacing::even(ProseTypography::PARAGRAPH_MARGIN_PX),
                     self.linked_media(
                         flow.id,
                         index,
                         Some(spans),
-                        leaf.element,
+                        element,
                         flow.body.theme,
                         flow.services,
                     )?,
@@ -152,39 +154,25 @@ impl MarkdownPresenter {
                 )
             }
             Block::Heading { level, spans, .. } => {
-                let leaf = interactive_leaf(
+                let element = text(
                     spans,
                     flow.body.with_tone(BodyTone::Foreground),
-                    sources.leaf(order, "\n\n"),
                     LeafKind::Heading(*level),
-                    Vec::new(),
-                )
-                .map_err(PresenterError::Inline)?;
-                sources.collected.push(leaf.source);
+                )?;
                 let heading = ProseTypography::heading(*level);
                 (
                     Spacing {
                         top: heading.margin_top_px,
                         bottom: heading.margin_bottom_px,
                     },
-                    leaf.element,
+                    element,
                 )
             }
             Block::Html { source } => {
-                let place = sources.leaf(order, "\n");
-                let leaf = raw_leaf(
-                    source,
-                    flow.body.theme,
-                    flow.body.tone,
-                    place.document,
-                    place.id,
-                    place.order,
-                    place.separator,
-                );
-                sources.collected.push(leaf.source);
+                let source = sources.raw(source, order, "\n");
                 (
                     Spacing::even(ProseTypography::PARAGRAPH_MARGIN_PX),
-                    leaf.element,
+                    raw_leaf(&source, flow.body.theme, flow.body.tone, sources.document),
                 )
             }
             Block::List {
@@ -203,31 +191,74 @@ impl MarkdownPresenter {
         })
     }
 
-    pub(super) fn render_diagram(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a block leaf needs its place, its sources and both the drawing and the worker services"
+    )]
+    pub(super) fn render_block_leaf(
         &self,
-        id: &str,
-        index: usize,
-        diagram: &Arc<DiagramSvg>,
+        leaf: &LeafBody,
+        (id, row): (&str, usize),
+        body: BodyContext<'_>,
+        document: SelectionDocumentId,
+        sources: &[SelectionSource],
+        services: BodyServices<'_>,
+        worker: Services<'_>,
+    ) -> Result<Element, PresenterError> {
+        let code = |fence, note| {
+            code_card(
+                fence,
+                &format!("{id}-code-{row}"),
+                body,
+                document,
+                sources,
+                services.code,
+                note,
+            )
+        };
+        match leaf {
+            LeafBody::Code { fence, note } => code(fence, note.as_ref()),
+            LeafBody::Rich(rich) => self.render_rich(rich, id, body, services),
+            LeafBody::Diagram { diagram, .. } => match leaf.fence() {
+                Some(fence) => code(fence, None),
+                None => Ok(self.render_diagram(
+                    (id, row),
+                    diagram,
+                    body.theme,
+                    services.invalidate,
+                    worker,
+                )),
+            },
+            LeafBody::Flow => Err(PresenterError::Unavailable("projected rich or code block")),
+        }
+    }
+
+    fn render_diagram(
+        &self,
+        (id, row): (&str, usize),
+        diagram: &Diagram,
         theme: &ArtisanTheme,
         invalidate: &Rc<dyn Fn()>,
+        worker: Services<'_>,
     ) -> Element {
-        let block_id = format!("{id}-diagram-{index}");
+        let block_id = format!("{id}-diagram-{row}");
         let state = Rc::clone(
             self.diagrams
                 .borrow_mut()
-                .entry(block_id.clone())
-                .or_insert_with(|| {
-                    Rc::new(RefCell::new(
-                        super::super::diagram::view::DiagramState::new(),
-                    ))
-                }),
+                .entry((id.to_owned(), row))
+                .or_insert_with(|| Rc::new(RefCell::new(view::DiagramState::new()))),
         );
-        super::super::diagram::view::view(theme, &block_id, diagram, &state, invalidate)
+        match diagram.show(theme, worker) {
+            Shown::Ready { drawing, ink } => {
+                view::view(theme, &block_id, drawing, ink, &state, invalidate)
+            }
+            Shown::Pending | Shown::Failed => view::pending(theme, &block_id, diagram.source()),
+        }
     }
 
     pub(super) fn render_rich(
         &self,
-        entry: &RetainedRich,
+        entry: &RichBlock,
         id: &str,
         body: BodyContext<'_>,
         services: BodyServices<'_>,
@@ -259,7 +290,7 @@ impl MarkdownPresenter {
                 .insert(id.to_owned(), Rc::clone(services.invalidate));
         }
         let call = RichCall {
-            entry,
+            entry: &entry.identity,
             envelope,
             id,
             theme,

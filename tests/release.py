@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("release", Path(__file__).resolve().parents[1] / "src/release.py")
 release = importlib.util.module_from_spec(SPEC)
@@ -76,18 +77,31 @@ class Release(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.public_key(key)
 
+    def test_the_programs_that_check_updates_trust_the_key_that_signs_them(self):
+        source = (Path(__file__).resolve().parents[1] / "crates/desktop-service/src/broker/admission.rs").read_text(encoding="utf-8")
+        compiled = re.search(r"pub const RELEASE_KEY: &str = .*?=> \"([0-9a-f]{64})\",\n\};", source, re.DOTALL)
+        self.assertIsNotNone(compiled)
+        self.assertEqual(compiled.group(1), release.ANCHOR)
+
     def fixture(self, root, anchor=release.ANCHOR, version="1.2.3"):
         (root / "scripts").mkdir(parents=True)
         (root / "bin").mkdir()
         (root / "input").mkdir()
         (root / "input" / release.DISK_IMAGE).write_bytes(b"mac installer")
+        fixture_sources = {}
+        for name, (base, _) in release.VIDEO_SOURCES.items():
+            path = root / "input" / name
+            path.write_bytes(name.encode())
+            fixture_sources[name] = (base, release.digest(path))
+        self.enterContext(patch.object(release, "VIDEO_SOURCES", fixture_sources))
         installer = INSTALLER.read_text()
         installer = installer.replace(release.allowed_signer(release.ANCHOR), release.allowed_signer(anchor))
         installer = installer.replace(release.pem_public(release.ANCHOR), release.pem_public(anchor))
         (root / "scripts/install.sh").write_text(installer)
         (root / "bin/ae").write_bytes(FIXTURE_AE)
+        (root / "bin/ae.exe").write_bytes(b"MZ Windows installer carrying Forge")
         (root / "bin/editor-aqua.exe").write_bytes(b"native fixture editor")
-        release.attach(root / "bin/editor-aqua.exe", root / "bin/ae", root / "bin/ae")
+        release.attach(root / "bin/editor-aqua.exe", root / "bin/ae.exe", root / "bin/ae")
         (root / "bin/editor-aqua").write_bytes(b"mac fixture editor")
         for asset in release.MAC_ASSETS:
             (root / asset).parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +112,23 @@ class Release(unittest.TestCase):
         release.attach(root / "bin/editor-aqua", root / "bin/ae")
         for crate in release.SBOMS:
             write_sbom(root, crate, version)
+        for app, system, arch in release.EXPECTED:
+            if app == "ae":
+                self.record(root, system, arch)
+
+    def record(self, root, system, arch):
+        built = root / "built" / system
+        built.mkdir(parents=True, exist_ok=True)
+        forge = built / release.executable("forge", system)
+        forge.write_bytes(f"forge for {system}".encode())
+        for program, _ in release.DESKTOP_PROGRAMS:
+            (built / release.executable(program, system)).write_bytes(f"{program} for {system}".encode())
+        if system == "macos":
+            with patch.object(release, "seal"):
+                release.desktop_bundle(root, built, built, "1.2.3", "-", None, None)
+        else:
+            release.desktop_archive(built, built, system)
+        release.record_programs(forge, built / release.DESKTOP_ARCHIVE, root / "input", system, arch)
 
     def seal(self, app):
         (app / release.SEAL).parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +176,7 @@ class Release(unittest.TestCase):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             manifest = json.loads((root / "dist/release.json").read_text())
-            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-linux-x86_64", "Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64"])
+            self.assertEqual(sorted(entry["file"] for entry in manifest["artifacts"]), ["Artisan-Editor-linux-x86_64", "Artisan-Editor-macos-aarch64.tar.gz", "Artisan-Editor-x86_64.exe", "ae-linux-x86_64", "ae-macos-aarch64", "ae-windows-x86_64.exe"])
             self.assertIn(release.LATEST, (root / "dist/install.sh").read_text())
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.sign(root / "dist", key, "00" * 32)
@@ -161,6 +192,29 @@ class Release(unittest.TestCase):
             (root / "input" / artifact).write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 release.assemble(root, root / "input", root / "broken", "1.2.3", "a" * 40, release.ANCHOR)
+
+    def test_a_signed_release_lists_the_forge_and_computer_programs_of_every_platform(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            listed = release.verify(root / "dist", public, "a" * 40)["programs"]
+            expected = {
+                (app, system, hashlib.sha256(f"{app} for {system}".encode()).hexdigest())
+                for app in ("forge", "artisan-computer")
+                for system in ("linux", "macos", "windows")
+            }
+            self.assertEqual({(entry["app"], entry["os"], entry["sha256"]) for entry in listed}, expected)
+
+    def test_a_release_without_every_program_is_not_assembled(self):
+        for damage in (lambda path: path.unlink(), lambda path: path.write_text(json.dumps(json.loads(path.read_text()) * 2))):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.fixture(root)
+                for app, system, arch in release.EXPECTED:
+                    release.package(root / "bin", root / "input", app, system, arch)
+                damage(root / "input/windows-x86_64.programs")
+                with self.assertRaisesRegex(ValueError, "once for every platform"):
+                    release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
 
     def test_a_release_lists_readable_names(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -206,6 +260,25 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SBOM changed"):
                 release.verify(root / "dist", public, "a" * 40)
 
+    def test_both_decoder_sources_are_verified_and_shipped_with_every_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            dist = root / "dist"
+            assets = {line.rsplit("#", 1)[0] for line in release.assets(dist)}
+            for archive in release.VIDEO_SOURCES:
+                target = dist / archive
+                self.assertIn(str(target), assets)
+                self.assertEqual(target.read_bytes(), (root / "input" / archive).read_bytes())
+                target.write_bytes(b"other version")
+                with self.assertRaisesRegex(ValueError, "source checksum mismatch"):
+                    release.verify(dist, public, "a" * 40)
+                shutil.copyfile(root / "input" / archive, target)
+                (root / "input" / archive).unlink()
+                with self.assertRaisesRegex(ValueError, "expected one video source"):
+                    release.assemble(root, root / "input", root / archive, "1.2.3", "a" * 40, public)
+                shutil.copyfile(target, root / "input" / archive)
+
     def test_the_mac_installer_is_required_and_signed_separately_from_the_update(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -216,6 +289,44 @@ class Release(unittest.TestCase):
             (root / "dist" / release.DISK_IMAGE).write_bytes(b"changed installer")
             with self.assertRaisesRegex(ValueError, "disk image changed"):
                 release.verify(root / "dist", public, "a" * 40)
+
+    def test_a_standalone_windows_installer_must_be_present_and_signed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            manifest = release.verify(root / "dist", public, "a" * 40)
+            windows = next(item for item in manifest["artifacts"] if item["app"] == "ae" and item["os"] == "windows")
+            program = root / "dist" / windows["file"]
+            self.assertEqual(program.suffix, ".exe")
+            self.assertEqual(program.read_bytes(), (root / "bin/ae.exe").read_bytes())
+            (root / "input" / (program.name + ".json")).unlink()
+            with self.assertRaisesRegex(ValueError, "missing platform"):
+                release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)
+            program.write_bytes((root / "bin/ae").read_bytes())
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
+                release.verify(root / "dist", public, "a" * 40)
+
+    def test_linux_download_includes_the_update_binary_and_instructions_under_the_signature(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _, public = self.signed_release(root)
+            dist = root / "dist"
+            manifest = release.verify(dist, public, "a" * 40)
+            archive = dist / manifest["linux_installer"]["file"]
+            self.assertIn(str(archive), {line.rsplit("#", 1)[0] for line in release.assets(dist)})
+            update = dist / "Artisan-Editor-linux-x86_64"
+            with tarfile.open(archive) as tar:
+                tar.extractall(root / "extracted", filter="data")
+            instructions, = (root / "extracted").rglob("INSTALL.txt")
+            program = instructions.with_name("artisan-editor")
+            self.assertTrue(os.access(program, os.X_OK))
+            self.assertEqual(program.read_bytes(), update.read_bytes())
+            self.assertIn(f"./{program.name}", instructions.read_text())
+            update.chmod(0o644)
+            self.assertEqual(release.linux_installer(dist), manifest["linux_installer"])
+            archive.write_bytes(b"different archive")
+            with self.assertRaisesRegex(ValueError, "Linux installer changed"):
+                release.verify(dist, public, "a" * 40)
 
     def test_the_linux_editor_is_required_and_covered_by_the_release_signature(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -263,6 +374,29 @@ class Release(unittest.TestCase):
             self.assertEqual(info["CFBundleShortVersionString"], "1.2.4")
             self.assertEqual(info["CFBundleIconFile"], "artisan-editor")
             self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["artisan"])
+
+    def test_an_updated_remote_desktop_app_keeps_the_identity_that_people_gave_permissions_to(self):
+        signer = 'certificate leaf = H"00112233445566778899aabbccddeeff00112233"'
+        signed = {}
+        for version in ("1.2.3", "1.2.4"):
+            with tempfile.TemporaryDirectory() as temporary, patch.object(release, "run") as codesign:
+                root = Path(temporary)
+                for asset in release.MAC_ASSETS:
+                    (root / asset).parent.mkdir(parents=True, exist_ok=True)
+                    (root / asset).write_bytes(b"asset")
+                (root / "bin").mkdir()
+                for program, _ in release.DESKTOP_PROGRAMS:
+                    (root / "bin" / program).write_bytes(version.encode())
+                app = release.desktop_bundle(root, root / "bin", root / "out", version, "identity", signer, None)
+                signed[version] = [
+                    (Path(call.args[-1]).relative_to(root / "out"), next(word for word in call.args if word.startswith("=designated")))
+                    for call in codesign.call_args_list if "--sign" in call.args
+                ]
+                self.assertEqual(release.plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"], version)
+        self.assertEqual(signed["1.2.3"], signed["1.2.4"])
+        last, requirement = signed["1.2.3"][-1]
+        self.assertEqual(last, Path(release.DESKTOP_BUNDLE), "signing a program inside the app after the app would break its signature")
+        self.assertEqual(requirement, f'=designated => identifier "st.artisan.desktop" and ({signer})')
 
     def test_the_editor_ships_only_with_the_ae_attached_after_it_was_built(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -371,6 +505,7 @@ class Release(unittest.TestCase):
             bundle.mkdir()
             (bundle / "editor_aqua.js").write_text("export default async () => {};")
             (bundle / "editor_aqua_bg.wasm").write_bytes(b"\0asm")
+            (bundle / "sw.js").write_text("self.skipWaiting();")
             output = Path(temporary) / "web"
             release.web(root, bundle, output, "1.2.4")
             manifest = json.loads((output / "editor-web.json").read_text())

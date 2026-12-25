@@ -1,4 +1,5 @@
 use super::{Highlight, Hover, Material, glass::Glass, highlight::Pose};
+use crate::ui::kit::tokens::concentric;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{CornerRadii, DisplayItem, NodeId, Rect};
 use aqua_ui::element::{Canvas, Element, Key};
@@ -12,6 +13,7 @@ use web_time::Instant;
 
 const LAYER: &str = "kit-hover-layer";
 const SELECTED: &str = "kit-hover-layer-selected";
+const RIM_INSET: f32 = 1.0;
 
 thread_local! {
     static LIVE: RefCell<HashMap<NodeId, Highlight>> = RefCell::default();
@@ -27,13 +29,22 @@ fn key_of(name: &str) -> KeyHash {
     hash_key(Key::from(name))
 }
 
-fn light(owner: NodeId, hovered: bool) {
+pub fn light(owner: NodeId, hovered: bool) {
     let now = Instant::now();
     LIVE.with(|live| {
         let mut live = live.borrow_mut();
         let highlight = live.entry(owner).or_default();
         *highlight = highlight.light(hovered, now, false);
     });
+}
+
+fn concentric_corners(corners: CornerRadii) -> CornerRadii {
+    CornerRadii {
+        top_left: concentric(corners.top_left, RIM_INSET),
+        top_right: concentric(corners.top_right, RIM_INSET),
+        bottom_right: concentric(corners.bottom_right, RIM_INSET),
+        bottom_left: concentric(corners.bottom_left, RIM_INSET),
+    }
 }
 
 enum Surface {
@@ -43,9 +54,11 @@ enum Surface {
 
 impl Surface {
     fn draw(&self, bounds: Rect, corners: CornerRadii, pose: Pose) -> Vec<DisplayItem> {
-        let corners = corners.clamp_to(bounds);
+        let transform = pose.transform(bounds);
+        let corners = concentric_corners(corners.clamp_to(bounds));
+        let bounds = bounds.inflate(-RIM_INSET);
         let mut items = Vec::with_capacity(6);
-        items.push(DisplayItem::PushTransform(pose.transform(bounds)));
+        items.push(DisplayItem::PushTransform(transform));
         items.push(DisplayItem::PushOpacity(pose.opacity));
         match self {
             Self::Glass(glass) => items.push(glass.draw(bounds, corners)),
@@ -96,14 +109,13 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
             };
             observed.set(pose.map(|pose| {
                 let paint = layer.paint();
-                let corners = paint
-                    .corners
-                    .unwrap_or_else(|| CornerRadii::uniform(paint.radius));
-                (pose, corners)
+                (pose, paint.corners, paint.radius)
             }));
         })
         .on_paint(move |bounds| match visible.get() {
-            Some((pose, corners)) if bounds.w > 1.0 && bounds.h > 1.0 => {
+            Some((pose, corners, radius)) if bounds.w.min(bounds.h) > 2.0 * RIM_INSET => {
+                let corners =
+                    corners.unwrap_or_else(|| CornerRadii::uniform(radius.resolve(bounds.size())));
                 surface.draw(bounds, corners, pose)
             }
             _ => Vec::new(),
@@ -115,9 +127,16 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
 
 #[must_use]
 pub fn track(element: Element) -> Element {
+    track_unless(element, Rc::default())
+}
+
+#[must_use]
+pub fn track_unless(element: Element, passing: Rc<Cell<bool>>) -> Element {
     element
-        .on_input(InputKind::PointerEnter, EventPhase::Capture, |event| {
-            light(event.current_target, true);
+        .on_input(InputKind::PointerEnter, EventPhase::Capture, move |event| {
+            if !passing.get() {
+                light(event.current_target, true);
+            }
             InputResponse::default()
         })
         .on_input(InputKind::PointerLeave, EventPhase::Capture, |event| {

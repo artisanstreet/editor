@@ -1,6 +1,7 @@
 use super::attachment::{PendingUpload, ReadImageError, UploadImageError};
 use super::controller::SendRefusal;
 use super::draft_body::{DraftBody, EMPTY_BODY, RemoteBody};
+use super::image_marks::{self, Position};
 use super::spool::BesideSlot;
 use artisan_api::{
     BlobHash, CreateThread, DraftRevision, DraftSnapshot, DraftWriteResult, ErrorCode, Failure,
@@ -263,6 +264,8 @@ pub struct KeptDraft {
     #[serde(default)]
     pub(crate) post: Option<UnsentPost>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) positions: Vec<Vec<Position>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) lost: Vec<KeptLostImage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) set_aside: Vec<Submission>,
@@ -362,9 +365,43 @@ enum Upload {
 #[derive(Debug)]
 struct Adoption {
     key: AdoptionKey,
+    positions: Vec<Position>,
     name: String,
     image: AdoptedImage,
     upload: Upload,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArrivedImage {
+    pub hash: BlobHash,
+    placement: Option<Placement>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Placement {
+    before: String,
+    positions: Vec<Position>,
+}
+
+impl ArrivedImage {
+    pub(super) const fn inline(&self) -> bool {
+        self.placement.is_some()
+    }
+
+    pub(super) fn include(&self, edit: &mut DraftBody) {
+        let index = edit.add_image(self.hash.clone());
+        if let Some(placement) = &self.placement {
+            let mut positions = placement.positions.clone();
+            super::draft_body::move_positions(
+                &placement.before,
+                &edit.text,
+                std::iter::once(&mut positions),
+            );
+            for at in positions.into_iter().rev() {
+                image_marks::insert(&mut edit.text, at.byte, index);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -773,15 +810,19 @@ impl Draft {
         if self.body == body {
             Arrival::Kept
         } else {
-            self.body = body;
+            self.replace_body(body);
             Arrival::Replaced
         }
     }
 
-    fn adopt(&mut self, image: PendingUpload) {
+    fn adopt(&mut self, mut image: PendingUpload) {
+        let mut positions = std::mem::take(&mut image.positions);
+        positions.retain(|position| self.body.text.is_char_boundary(position.byte));
+        positions.sort_unstable();
         let key = AdoptionKey(self.next_key());
         self.adopting.push(Adoption {
             key,
+            positions,
             name: image.name().to_owned(),
             image: AdoptedImage::Unread(image),
             upload: Upload::Queued,
@@ -801,13 +842,36 @@ impl Draft {
         }
     }
 
-    fn merge_image(&mut self, hash: BlobHash) {
-        let mut body = self.body.clone();
-        body.add_image(hash);
-        if body != self.body {
-            self.body = body;
-            self.edits.edit();
+    fn merge_image(&mut self, hash: BlobHash, positions: &[Position]) {
+        let before = self.body.images.len();
+        let ordinal = self.body.add_image(hash);
+        if ordinal < before && positions.is_empty() {
+            return;
         }
+        for &position in positions.iter().rev() {
+            let added = image_marks::insert(&mut self.body.text, position.byte, ordinal);
+            for other in self
+                .adopting
+                .iter_mut()
+                .flat_map(|image| &mut image.positions)
+            {
+                if *other > position {
+                    other.byte += added;
+                }
+            }
+        }
+        self.edits.edit();
+    }
+
+    fn replace_body(&mut self, body: DraftBody) {
+        if !self.adopting.is_empty() {
+            super::draft_body::move_positions(
+                &self.body.text,
+                &body.text,
+                self.adopting.iter_mut().map(|image| &mut image.positions),
+            );
+        }
+        self.body = body;
     }
 
     fn fail_adoption(&mut self, scope: &str, index: usize, source: AdoptImageError) {
@@ -1189,6 +1253,13 @@ impl DraftSession {
                     sent: outgoing.sent.clone(),
                     released: outgoing.stage == Stage::Released,
                 }),
+            positions: self.draft().map_or_else(Vec::new, |draft| {
+                draft
+                    .adopting
+                    .iter()
+                    .map(|image| image.positions.clone())
+                    .collect()
+            }),
             lost: self.draft().map_or_else(Vec::new, |draft| {
                 draft
                     .lost
@@ -1280,7 +1351,7 @@ impl DraftSession {
         &mut self,
         key: AdoptionKey,
         result: Result<BlobHash, AdoptImageError>,
-    ) -> Option<BlobHash> {
+    ) -> Option<ArrivedImage> {
         let State::Open(draft) = &mut self.state else {
             self.dropped("a handed-over image's upload result");
             return None;
@@ -1293,9 +1364,16 @@ impl DraftSession {
         );
         match result {
             Ok(hash) => {
-                draft.adopting.remove(index);
-                draft.merge_image(hash.clone());
-                Some(hash)
+                let image = draft.adopting.remove(index);
+                let before = (!image.positions.is_empty()).then(|| draft.body.text.clone());
+                draft.merge_image(hash.clone(), &image.positions);
+                Some(ArrivedImage {
+                    hash,
+                    placement: before.map(|before| Placement {
+                        before,
+                        positions: image.positions,
+                    }),
+                })
             }
             Err(source) => {
                 draft.fail_adoption(&self.scope, index, source);
@@ -1313,8 +1391,17 @@ impl DraftSession {
             .is_some_and(|draft| draft.in_flight().is_some())
     }
 
-    pub(crate) fn sending_text(&self) -> Option<&str> {
-        Some(self.draft()?.in_flight()?.sent.text.as_str())
+    pub(crate) fn sending_draft(&self) -> Option<&DraftBody> {
+        Some(&self.draft()?.in_flight()?.sent)
+    }
+
+    pub(crate) fn awaiting_inline_image(&self) -> bool {
+        self.draft().is_some_and(|draft| {
+            draft
+                .adopting
+                .iter()
+                .any(|image| !image.positions.is_empty())
+        })
     }
 
     pub(crate) fn sendable(&self) -> bool {
@@ -1396,7 +1483,7 @@ impl DraftSession {
             && draft
                 .snapshot()
                 .is_some_and(|snapshot| !snapshot.body.is_empty() && !snapshot.body.matches(&body));
-        draft.body = body;
+        draft.replace_body(body);
         draft.edits.edit();
         draft.clear_failure();
         if unseen {
@@ -1748,7 +1835,7 @@ impl DraftSession {
                     } else {
                         let mut next = waiting.remove(0);
                         next.follow_ups = waiting;
-                        draft.body = next;
+                        draft.replace_body(next);
                         draft.edits.edit();
                         replaced = true;
                     }

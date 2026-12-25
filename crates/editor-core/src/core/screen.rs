@@ -31,13 +31,19 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
     General,
+    Experiments,
+    Daemon,
+    DaemonModels,
+    DaemonActivity,
     Section(SettingsSection),
     Hosts,
     About,
     Threads,
     GlobalPrompt,
+    Memory,
     Extensions,
     Speech,
+    RemoteDesktops,
     Account,
     Engine(EngineId),
 }
@@ -46,6 +52,7 @@ pub enum SettingsPage {
 pub enum SettingsSection {
     Appearance,
     Streaming,
+    ModelOptions,
     Notifications,
     Performance,
     Automation,
@@ -63,9 +70,11 @@ impl SettingsSection {
     #[must_use]
     const fn parent(self) -> SettingsPage {
         match self {
-            Self::Appearance | Self::Streaming | Self::Notifications | Self::Performance => {
-                SettingsPage::General
-            }
+            Self::Appearance
+            | Self::Streaming
+            | Self::ModelOptions
+            | Self::Notifications
+            | Self::Performance => SettingsPage::General,
             Self::Automation | Self::Assistance | Self::Archive => SettingsPage::Threads,
             Self::Installation(engine) | Self::Behaviour(engine) | Self::Account(engine) => {
                 SettingsPage::Engine(engine)
@@ -79,6 +88,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "appearance",
             Self::Streaming => "streaming",
+            Self::ModelOptions => "model-options",
             Self::Notifications => "notifications",
             Self::Performance => "performance",
             Self::Automation => "automation",
@@ -98,6 +108,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "Appearance",
             Self::Streaming => "Text Streaming",
+            Self::ModelOptions => "Model options",
             Self::Notifications => "Notifications",
             Self::Performance => "Performance",
             Self::Automation => "Recovery & continuation",
@@ -115,16 +126,59 @@ impl SettingsSection {
 
 impl SettingsPage {
     #[must_use]
+    pub const fn available(self, daemon: bool) -> bool {
+        match self {
+            Self::Daemon | Self::DaemonModels | Self::DaemonActivity => daemon,
+            Self::Threads
+            | Self::GlobalPrompt
+            | Self::Section(
+                SettingsSection::Streaming
+                | SettingsSection::Automation
+                | SettingsSection::Archive
+                | SettingsSection::Assistance,
+            ) => !daemon,
+            Self::General
+            | Self::Memory
+            | Self::RemoteDesktops
+            | Self::Hosts
+            | Self::About
+            | Self::Experiments
+            | Self::Extensions
+            | Self::Speech
+            | Self::Account
+            | Self::Engine(_)
+            | Self::Section(
+                SettingsSection::Appearance
+                | SettingsSection::ModelOptions
+                | SettingsSection::Notifications
+                | SettingsSection::Performance
+                | SettingsSection::Installation(_)
+                | SettingsSection::Behaviour(_)
+                | SettingsSection::Account(_)
+                | SettingsSection::McpServers
+                | SettingsSection::Skills
+                | SettingsSection::Browser,
+            ) => true,
+        }
+    }
+
+    #[must_use]
     pub const fn parent(self) -> Self {
         match self {
             Self::Section(section) => section.parent(),
             Self::GlobalPrompt => Self::Threads,
             page @ (Self::General
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::Threads
+            | Self::Memory
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_)) => page,
         }
@@ -137,6 +191,7 @@ impl SettingsPage {
             Self::General => vec![
                 S::Appearance,
                 S::Streaming,
+                S::ModelOptions,
                 S::Notifications,
                 S::Performance,
             ],
@@ -151,10 +206,16 @@ impl SettingsPage {
             }
             Self::Extensions => vec![S::McpServers, S::Skills, S::Browser],
             Self::Section(_)
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::GlobalPrompt
+            | Self::Memory
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account => Vec::new(),
         }
     }
@@ -164,26 +225,39 @@ impl SettingsPage {
         match self {
             Self::Section(selected) => selected == section,
             Self::General
+            | Self::Experiments
+            | Self::Daemon
+            | Self::DaemonModels
+            | Self::DaemonActivity
             | Self::Hosts
             | Self::About
             | Self::Threads
             | Self::GlobalPrompt
+            | Self::Memory
             | Self::Extensions
             | Self::Speech
+            | Self::RemoteDesktops
             | Self::Account
             | Self::Engine(_) => true,
         }
     }
 
-    pub(crate) const ALL: [(Self, &'static str); 9] = [
+    pub(crate) const ALL: &[(Self, &'static str)] = &[
         (Self::General, "general"),
+        (Self::Experiments, "experiments"),
+        (Self::Daemon, "daemon"),
+        (Self::DaemonModels, "daemon-models"),
+        (Self::DaemonActivity, "daemon-activity"),
         (Self::Account, "account"),
         (Self::Hosts, "hosts"),
         (Self::About, "about"),
         (Self::Threads, "threads"),
         (Self::GlobalPrompt, "global-prompt"),
+        (Self::Memory, "memory"),
         (Self::Extensions, "extensions"),
+        #[cfg(not(target_arch = "wasm32"))]
         (Self::Speech, "speech"),
+        (Self::RemoteDesktops, "remote-desktops"),
         (Self::Engine(EngineId::ALL[0]), "engines"),
     ];
 
@@ -191,14 +265,20 @@ impl SettingsPage {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Experiments => "Experiments",
+            Self::Daemon => "Assistant",
+            Self::DaemonModels => "Models",
+            Self::DaemonActivity => "Activity",
             Self::Section(section) => section.label(),
             Self::Hosts => "Computers",
             Self::About => "About",
             Self::Account => "Account",
             Self::Threads => "Threads",
             Self::GlobalPrompt => "Global Prompt",
+            Self::Memory => "Memory",
             Self::Extensions => "Extensions",
             Self::Speech => "Speech",
+            Self::RemoteDesktops => "Remote Desktops",
             Self::Engine(engine) => engine.display_name(),
         }
     }
@@ -215,8 +295,8 @@ impl SettingsPage {
                 .split_once('/')
                 .map_or((name, None), |(parent, section)| (parent, Some(section)));
             let page = Self::ALL
-                .into_iter()
-                .find_map(|(page, page_name)| (page_name == parent).then_some(page))?;
+                .iter()
+                .find_map(|(page, page_name)| (*page_name == parent).then_some(*page))?;
             (page, section)
         };
         if parent == Self::Engine(EngineId::Claude) && section == Some("claude-ai") {

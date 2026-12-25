@@ -1,4 +1,4 @@
-use super::{HostCompletion, HostData, HostMessage};
+use super::{HostChange, HostCompletion, HostData, HostMessage, project_icons::ICON_EDGE};
 use crate::core::runtime::AbortOnDropHandle;
 use aqua::images::{
     DecodedImage, ImageAssets, ImageHandle, ImageStatus, MediaError, WeakImageHandle,
@@ -416,6 +416,9 @@ impl HostData {
             }
         };
         let shown = (request.hash, edge);
+        if edge == ICON_EDGE && self.project_icons.shows(&shown.0) {
+            self.pending_events.changed(HostChange::Icons);
+        }
         if edge == Edge::SMALLEST && matches!(image, BlobImage::Failed(_)) {
             self.images.thumbnails.remove(&shown.0);
         }

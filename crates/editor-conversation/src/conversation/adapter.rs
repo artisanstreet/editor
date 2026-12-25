@@ -11,16 +11,13 @@ use web_time::Instant;
 #[derive(Debug, Clone)]
 pub enum Action {
     OpenAgent(ItemId),
+    OpenAgentThread(artisan_api::ThreadId),
     OpenThread {
         host: editor_core::HostId,
         thread: artisan_api::ThreadId,
     },
     ToggleWork {
         run: RunId,
-        open: bool,
-    },
-    ToggleChain {
-        id: ItemId,
         open: bool,
     },
     ToggleItem {
@@ -44,6 +41,7 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct ActionScope {
     scope: String,
+    host: editor_core::HostId,
     instance: editor_core::HostInstance,
 }
 
@@ -51,6 +49,7 @@ impl ActionScope {
     pub fn new(conversation: &Conversation) -> Option<Self> {
         Some(Self {
             scope: conversation.selection_scope()?,
+            host: conversation.open.as_ref()?.0.clone(),
             instance: conversation.host_instance()?,
         })
     }
@@ -58,6 +57,7 @@ impl ActionScope {
     pub fn bind(&self, action: Action) -> ScopedAction {
         ScopedAction {
             scope: self.scope.clone(),
+            host: self.host.clone(),
             instance: self.instance,
             action,
         }
@@ -67,6 +67,7 @@ impl ActionScope {
 #[derive(Debug)]
 pub struct ScopedAction {
     scope: String,
+    host: editor_core::HostId,
     instance: editor_core::HostInstance,
     action: Action,
 }
@@ -83,6 +84,10 @@ impl ScopedAction {
                 host: host.clone(),
                 thread: thread.clone(),
             }),
+            Action::OpenAgentThread(thread) => Some(editor_core::Screen::Thread {
+                host: self.host.clone(),
+                thread: thread.clone(),
+            }),
             Action::OpenMcpSettings => Some(editor_core::Screen::Settings(
                 editor_core::SettingsPage::Extensions,
             )),
@@ -91,7 +96,6 @@ impl ScopedAction {
             )),
             Action::OpenAgent(_)
             | Action::ToggleWork { .. }
-            | Action::ToggleChain { .. }
             | Action::ToggleItem { .. }
             | Action::Answer { .. }
             | Action::Jump(_)
@@ -115,9 +119,10 @@ impl ScopedAction {
             return false;
         }
         match self.action {
-            Action::OpenThread { .. } | Action::OpenMcpSettings | Action::OpenEngineSettings(_) => {
-                false
-            }
+            Action::OpenThread { .. }
+            | Action::OpenAgentThread(_)
+            | Action::OpenMcpSettings
+            | Action::OpenEngineSettings(_) => false,
             Action::OpenAgent(id) => {
                 let before = conversation.agent.clone();
                 conversation.open_agent(core, Some(id));
@@ -128,22 +133,6 @@ impl ScopedAction {
                 conversation.toggle_work(core, &run, open, reduce_motion, now);
                 before != conversation.runs.get(&run).map(|run| run.open)
             }
-            Action::ToggleChain { id, open } => {
-                let before = conversation
-                    .view
-                    .as_ref()
-                    .and_then(|view| view.ui.get(&id))
-                    .and_then(|ui| ui.chain_open)
-                    .unwrap_or(false);
-                conversation.toggle_chain(core, &id, open, reduce_motion, now);
-                let after = conversation
-                    .view
-                    .as_ref()
-                    .and_then(|view| view.ui.get(&id))
-                    .and_then(|ui| ui.chain_open)
-                    .unwrap_or(false);
-                before != after
-            }
             Action::ToggleItem { id, expanded } => {
                 let before = conversation
                     .view
@@ -151,23 +140,6 @@ impl ScopedAction {
                     .and_then(|view| view.ui.get(&id))
                     .and_then(|ui| ui.expanded)
                     .unwrap_or(false);
-                if !reduce_motion
-                    && before != expanded
-                    && conversation
-                        .view
-                        .as_ref()
-                        .and_then(|view| view.item(&id))
-                        .and_then(super::activity::image_path)
-                        .is_some()
-                {
-                    conversation.disclosures.start_disclosure(
-                        &conversation.rows,
-                        &conversation.row_heights,
-                        RowKey::Item(id.clone()),
-                        expanded,
-                        now,
-                    );
-                }
                 conversation.toggle_item(core, &id, expanded);
                 let after = conversation
                     .view
@@ -373,6 +345,8 @@ fn row_model_from(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollDirective {
     FollowEnd,
+    HoldEnd,
+    Stay,
     EaseToEnd,
     ToRow { index: usize, animate: bool },
 }
@@ -397,6 +371,8 @@ pub fn resolve_scroll(
         ScrollAction::End | ScrollAction::Tail => {
             ScrollResolution::Ready(ScrollDirective::FollowEnd)
         }
+        ScrollAction::Hold => ScrollResolution::Ready(ScrollDirective::HoldEnd),
+        ScrollAction::Stay => ScrollResolution::Ready(ScrollDirective::Stay),
         ScrollAction::To(position) => conversation
             .jump_row(*position)
             .map_or(ScrollResolution::AwaitingRows, |index| {

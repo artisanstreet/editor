@@ -13,6 +13,32 @@ use std::time::Duration;
 
 const CONNECT_WITHIN: Duration = crate::wait::LIVENESS;
 
+pub fn signed_out_core(
+    core_url: &str,
+    prompt: editor_core::account::passkeys::PasskeyPrompt,
+    dir: &Path,
+) -> Core {
+    Core::with_services(
+        EditorFiles {
+            dir: dir.to_owned(),
+        },
+        Services::new(
+            core_url,
+            Ae::new(ScriptedAe::new(|args| {
+                Err(editor_core::AeError::Failed {
+                    command: args.join(" "),
+                    detail: "no ae".to_owned(),
+                })
+            })),
+            RelayRoute::Off,
+            Clock::system(),
+            Wsl::new(RecordedWsl),
+        )
+        .with_passkeys(prompt),
+    )
+    .expect("open the editor core")
+}
+
 pub fn test_core(directory: &Path) -> Core {
     test_core_with_clock(directory, Clock::system())
 }
@@ -36,11 +62,38 @@ fn test_core_with(
         dir: directory.to_owned(),
     };
     let (account, saved) = sign_in(&files);
+    restore(files, ae(&account), clock, wsl, &saved)
+}
+
+pub fn reopen_core(directory: &Path) -> Core {
+    let path = directory.join("account.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read the saved test account"))
+            .expect("decode the saved test account");
+    let session = saved["profile"]["account_id"]
+        .as_str()
+        .expect("an existing test session")
+        .to_owned();
+    saved["session_token"] = session.into();
+    std::fs::write(path, saved.to_string())
+        .expect("import the session into the fresh isolated vault");
+    restore(
+        EditorFiles {
+            dir: directory.to_owned(),
+        },
+        Ae::new(ScriptedAe(unenrolled_ae)),
+        Clock::system(),
+        RecordedWsl,
+        &[],
+    )
+}
+
+fn restore(files: EditorFiles, ae: Ae, clock: Clock, wsl: RecordedWsl, saved: &[HostId]) -> Core {
     let mut core = Core::with_services(
         files,
         Services::new(
             account_url(),
-            ae(&account),
+            ae,
             RelayRoute::dial(StubRelay),
             clock,
             Wsl::new(wsl),

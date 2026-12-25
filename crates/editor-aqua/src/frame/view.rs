@@ -19,8 +19,8 @@ pub const SHEET_PADDING: f32 = Space::S12.px();
 pub(crate) const PHONE_PADDING: f32 = Space::S4.px();
 pub const SIDEBAR: &str = "artisan-frame-sidebar";
 pub const MENU: &str = "artisan-frame-menu";
-const DRAWER: &str = "artisan-frame-drawer";
-const PAGE: &str = "artisan-frame-page";
+pub(crate) const DRAWER: &str = "artisan-frame-drawer";
+pub(crate) const PAGE: &str = "artisan-frame-page";
 const PAGE_SHEET: &str = "artisan-frame-page-sheet";
 const DRAWER_DIM: f32 = 0.5;
 const TREE_GAP: f32 = Space::S24.px();
@@ -47,7 +47,7 @@ pub(crate) struct Sidebar {
     pub drawer: Option<f32>,
     pub sheet_lead: f32,
     pub on_duo: bool,
-    pub local: bool,
+    pub dest: crate::frame::search::Destinations,
     pub wordmark: Rows,
     pub emit: Rc<dyn Fn(Event)>,
     pub footer: Option<Element>,
@@ -67,13 +67,13 @@ pub(crate) fn body(
     overlay: Element,
     content: Vec<Element>,
     seam: crate::frame::seam::Seam,
-    artwork: Option<&std::sync::Arc<aqua::images::ImageHandle>>,
+    artwork: Option<Element>,
     reduced: bool,
 ) -> Element {
     let edge = crate::frame::seam::drawer_edge(theme, Rc::clone(&seam.motion));
     let sheet = Container::column()
         .style(grow())
-        .children(artwork.map(crate::frame::imprint::layer))
+        .children(artwork)
         .children(content)
         .build()
         .debug_selector(crate::frame::seam::SHEET);
@@ -151,7 +151,7 @@ pub(crate) fn menu_button(theme: &ArtisanTheme, emit: Rc<dyn Fn(Event)>) -> Elem
         .build()
 }
 
-fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
+pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32) -> Element {
     let cover = || Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     let width = sidebar.width;
     let on_duo = sidebar.on_duo;
@@ -256,6 +256,11 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
     } else {
         wordmark(theme, &sidebar)
     };
+    let (tree, shortcuts) = if sidebar.dest.daemon && sidebar.blend < 0.0 {
+        (None, sidebar.tree)
+    } else {
+        (sidebar.tree, None)
+    };
     let form = sidebar.form;
     let mark_top = match form {
         Form::Desktop => wordmark_origin().1,
@@ -305,10 +310,11 @@ pub(crate) fn sidebar_view(theme: &ArtisanTheme, sidebar: Sidebar) -> Element {
                 TREE_GAP
             },
             sidebar.search,
-            sidebar.tree,
+            tree,
         ))
         .children(
-            (!form.phone()).then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.local)),
+            (!form.phone())
+                .then(|| rail_view(theme, sidebar.blend, &sidebar.emit, sidebar.dest, shortcuts)),
         )
         .child(
             Container::new()
@@ -355,16 +361,27 @@ fn tree_view(blend: f32, gap: f32, search: Option<Element>, tree: Option<Element
     }
 }
 
-fn rail_view(theme: &ArtisanTheme, blend: f32, emit: &Rc<dyn Fn(Event)>, local: bool) -> Element {
+fn rail_view(
+    theme: &ArtisanTheme,
+    blend: f32,
+    emit: &Rc<dyn Fn(Event)>,
+    dest: crate::frame::search::Destinations,
+    shortcuts: Option<Element>,
+) -> Element {
     let shown = (-blend).max(0.0);
     let anchor = search_anchor();
-    let rail = Container::new().style(
-        Style::new()
-            .absolute_at(Some(anchor.left), Some(anchor.top), None, None)
-            .opacity(shown),
-    );
+    let bottom = shortcuts.as_ref().map(|_| anchor.bottom);
+    let rail = Container::column()
+        .width(crate::frame::search::rail_width())
+        .spaced(Space::S16)
+        .style(
+            Style::new()
+                .absolute_at(Some(anchor.left), Some(anchor.top), None, bottom)
+                .opacity(shown),
+        );
     if shown > 0.0 {
-        rail.child(crate::frame::search::rail(theme, emit, local))
+        rail.child(crate::frame::search::rail(theme, emit, dest))
+            .children(shortcuts)
             .build()
     } else {
         rail.build().exclude_from_hit_testing()

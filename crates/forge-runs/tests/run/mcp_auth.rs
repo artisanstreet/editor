@@ -217,7 +217,7 @@ async fn sign_in(fixture: &Fixture) {
     fixture
         .hub
         .mcp()
-        .sign_in_finish(&started.state, "code")
+        .sign_in_finish(&started.state, "code", &artisan_api::CallbackIssuer::Absent)
         .await
         .unwrap();
 }
@@ -373,7 +373,7 @@ async fn signing_out_cancels_a_waiting_sign_in() {
     let finished = fixture
         .hub
         .mcp()
-        .sign_in_finish(&started.state, "code")
+        .sign_in_finish(&started.state, "code", &artisan_api::CallbackIssuer::Absent)
         .await;
     assert!(
         matches!(finished, Err(McpSignInFinishError::Expired)),
@@ -400,7 +400,7 @@ async fn signing_out_during_a_token_exchange_stays_signed_out() {
             fixture
                 .hub
                 .mcp()
-                .sign_in_finish(&started.state, "code")
+                .sign_in_finish(&started.state, "code", &artisan_api::CallbackIssuer::Absent)
                 .await
         }
     });
@@ -555,7 +555,9 @@ async fn removing_a_server_ends_its_waiting_sign_in_before_it_is_added_again() {
     })
     .await
     .unwrap();
-    let finished = mcp.sign_in_finish(&started.state, "code").await;
+    let finished = mcp
+        .sign_in_finish(&started.state, "code", &artisan_api::CallbackIssuer::Absent)
+        .await;
     assert!(
         matches!(finished, Err(McpSignInFinishError::Expired)),
         "a sign-in started before the server was removed signed the new one in: {finished:?}"
@@ -564,4 +566,29 @@ async fn removing_a_server_ends_its_waiting_sign_in_before_it_is_added_again() {
     let again = mcp.sign_in_start("linear", REDIRECT).await.unwrap();
     assert_ne!(again.state, started.state);
     assert_eq!(provider.registrations.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_from_another_authorization_server_is_never_exchanged() {
+    let (provider, _stub) = provider().await;
+    let fixture = mcp_fixture(&provider).await;
+    let mcp = fixture.hub.mcp();
+    let started = mcp.sign_in_start("linear", REDIRECT).await.unwrap();
+    let finished = mcp
+        .sign_in_finish(
+            &started.state,
+            "code",
+            &artisan_api::CallbackIssuer::Named("https://attacker.example".into()),
+        )
+        .await;
+    assert!(
+        matches!(finished, Err(McpSignInFinishError::Callback { .. })),
+        "{finished:?}"
+    );
+    assert_eq!(
+        provider.rotation.load(Ordering::SeqCst),
+        0,
+        "the code reached the token endpoint"
+    );
+    assert_eq!(status(&fixture).await, Some(McpAuthStatus::NeedsSignIn));
 }

@@ -1,12 +1,22 @@
-use artisan_api::{ApprovalRequest, Collection, ContentRef, ItemKind, TextContent, ToolKind};
+use artisan_api::{
+    ApprovalRequest, Collection, ContentRef, ItemKind, TextContent, ToolBody, ToolKind,
+};
 
+macro_rules! body_text {
+    ($body:expr, $visit:ident) => {
+        match $body {
+            ToolBody::Full(text) => $visit(text)?,
+            ToolBody::Elided { .. } => {}
+        }
+    };
+}
 macro_rules! approval_texts {
     ($approval:expr, $visit:ident $(,$mutable:tt)?) => {{
         let approval = $approval;
-        for text in &$($mutable)? approval.reason { $visit(text)?; }
+        for body in &$($mutable)? approval.reason { body_text!(body, $visit); }
         match &$($mutable)? approval.request {
-            ApprovalRequest::Command { command, .. } => $visit(command)?,
-            ApprovalRequest::Action { description } => $visit(description)?,
+            ApprovalRequest::Command { command, .. } => body_text!(command, $visit),
+            ApprovalRequest::Action { description } => body_text!(description, $visit),
             ApprovalRequest::FileChange => {}
         }
     }};
@@ -25,13 +35,13 @@ macro_rules! item_texts {
             ItemKind::Tool { tool, output, approval, .. } => {
                 match tool {
                     ToolKind::AgentMessage { text, .. } => $visit(text)?,
-                    ToolKind::Shell { command, .. } => $visit(command)?,
+                    ToolKind::Shell { command, .. } => body_text!(command, $visit),
                     ToolKind::Mcp { input, .. } | ToolKind::Workflow { input, .. } | ToolKind::Other { input, .. } => {
-                        for text in input { $visit(text)?; }
+                        for body in input { body_text!(body, $visit); }
                     }
                     ToolKind::Edit { changes: Collection::Inline(changes) } => {
                         for change in changes {
-                            for text in &$($mutable)? change.diff { $visit(text)?; }
+                            for body in &$($mutable)? change.diff { body_text!(body, $visit); }
                         }
                     }
                     ToolKind::Edit { changes: Collection::Stored(_) }
@@ -42,7 +52,7 @@ macro_rules! item_texts {
                     | ToolKind::WebSearch { .. }
                     | ToolKind::ViewImage { .. } => {}
                 }
-                for output in output { $visit(&$($mutable)? output.text)?; }
+                for output in output { body_text!(&$($mutable)? output.text, $visit); }
                 for approval in approval { approval_texts!(approval, $visit $(,$mutable)?); }
             }
             ItemKind::Question { questions, answer_text, .. } => {

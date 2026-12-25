@@ -40,18 +40,17 @@ enum Feature {
     Notifications,
     Suggestions,
     Resume,
-    ComputerUse,
     Usage,
     Crashes,
 }
 
 impl Feature {
-    const ALL: [Self; 7] = [
+    const ALL: &[Self] = &[
+        #[cfg(not(target_arch = "wasm32"))]
         Self::Voice,
         Self::Notifications,
         Self::Suggestions,
         Self::Resume,
-        Self::ComputerUse,
         Self::Usage,
         Self::Crashes,
     ];
@@ -62,7 +61,6 @@ impl Feature {
             Self::Notifications => "notifications",
             Self::Suggestions => "suggestions",
             Self::Resume => "continue_after_restart",
-            Self::ComputerUse => "computer_use",
             Self::Usage => editor_core::telemetry::USAGE_KEY,
             Self::Crashes => editor_core::telemetry::CRASHES_KEY,
         }
@@ -143,7 +141,7 @@ impl Setup {
                     feature = "qualification"
                 )) || !matches!(
                     core.account().phase(),
-                    crate::core::AccountPhase::SignedOut
+                    crate::core::AccountPhase::SignedOut { .. }
                 ) =>
             {
                 Page::SignIn
@@ -246,6 +244,10 @@ impl Setup {
             .unwrap_or_else(|| feature.read(core))
     }
 
+    fn dictates(&self, core: &Core) -> bool {
+        cfg!(not(target_arch = "wasm32")) && self.feature(core, Feature::Voice)
+    }
+
     fn signing_in_here(&self) -> impl Iterator<Item = EngineId> + '_ {
         self.selected
             .iter()
@@ -270,7 +272,7 @@ impl Setup {
         match self.page {
             Page::SignIn => Page::Choice,
             Page::Features => Page::Engines,
-            Page::Defaults if self.feature(core, Feature::Voice) => Page::Speech,
+            Page::Defaults if self.dictates(core) => Page::Speech,
             Page::Speech | Page::Defaults => Page::Features,
             Page::Engines
             | Page::Accounts
@@ -286,7 +288,7 @@ impl Setup {
         match self.page {
             Page::Choice => Page::SignIn,
             Page::Engines => Page::Features,
-            Page::Features if self.feature(core, Feature::Voice) => Page::Speech,
+            Page::Features if self.dictates(core) => Page::Speech,
             Page::Features | Page::Speech => Page::Defaults,
             Page::Accounts | Page::Defaults => Page::Workspace,
             Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => {

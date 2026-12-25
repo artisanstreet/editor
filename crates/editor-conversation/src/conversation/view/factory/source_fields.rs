@@ -71,7 +71,6 @@ impl RowFactory {
             | crate::conversation::content::SourceField::Text(_)
             | crate::conversation::content::SourceField::Prose
             | crate::conversation::content::SourceField::Notice
-            | crate::conversation::content::SourceField::Output
             | crate::conversation::content::SourceField::AnswerText
             | crate::conversation::content::SourceField::ApprovalCommand
             | crate::conversation::content::SourceField::ApprovalDescription

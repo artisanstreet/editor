@@ -10,7 +10,9 @@ use aqua_ui::input::{
 use aqua_ui::style::{Axis, Style, pct, px};
 use aqua_ui::tree::UiCommand;
 
-use super::editor::{CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, utf8_range_to_utf16};
+use super::editor::{
+    CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, TokenGlyph, utf8_range_to_utf16,
+};
 use super::metrics::EditorMetrics;
 use crate::ui::theme::ArtisanTheme;
 
@@ -35,6 +37,7 @@ pub enum EditorEvent {
 pub struct EditorController {
     state: Rc<RefCell<Editor>>,
     event: Rc<dyn Fn(EditorEvent)>,
+    clipboard_text: Rc<dyn Fn(&str) -> String>,
     text_key: Rc<RefCell<Option<aqua_ui::element::Key>>>,
     theme: Rc<RefCell<Option<ArtisanTheme>>>,
     native_follow_caret: Rc<std::cell::Cell<bool>>,
@@ -58,6 +61,7 @@ struct Framing {
 struct NativeEditorModel {
     state: std::rc::Weak<RefCell<Editor>>,
     event: Rc<dyn Fn(EditorEvent)>,
+    clipboard_text: Rc<dyn Fn(&str) -> String>,
     follow_caret: Rc<std::cell::Cell<bool>>,
 }
 
@@ -78,6 +82,10 @@ impl aqua_ui::tree::NativeTextModel for NativeEditorModel {
         let state = self.state.upgrade()?;
         let state = state.borrow();
         (!state.is_disabled()).then(|| state.selection())
+    }
+
+    fn clipboard_text(&self, selected: &str) -> String {
+        (self.clipboard_text)(selected)
     }
 
     fn replace_utf16(&self, text: &str, selected: Option<std::ops::Range<usize>>) {
@@ -130,12 +138,19 @@ impl EditorController {
         Self {
             state,
             event: Rc::new(event),
+            clipboard_text: Rc::new(str::to_owned),
             text_key: Rc::new(RefCell::new(None)),
             theme: Rc::new(RefCell::new(None)),
             native_follow_caret: Rc::new(std::cell::Cell::new(false)),
             password: false,
             purpose: aqua_core::TextPurpose::default(),
         }
+    }
+
+    #[must_use]
+    pub fn clipboard_text(mut self, plain: impl Fn(&str) -> String + 'static) -> Self {
+        self.clipboard_text = Rc::new(plain);
+        self
     }
 
     #[must_use]
@@ -293,7 +308,7 @@ impl EditorController {
             )),
             RoutedInput::Native(InputEvent::Ime(ime)) => match ime {
                 ImeEvent::Start => Some(CommandOutcome::Ignored),
-                ImeEvent::Update { marked, cursor } => {
+                ImeEvent::Update { marked, cursor, .. } => {
                     let selected = cursor
                         .and_then(|(start, end)| utf8_range_to_utf16(marked, start..end))
                         .or_else(|| utf8_range_to_utf16(marked, marked.len()..marked.len()));
@@ -739,6 +754,7 @@ impl EditorController {
             .native_text_model(Rc::new(NativeEditorModel {
                 state: Rc::downgrade(&self.state),
                 event: Rc::clone(&self.event),
+                clipboard_text: Rc::clone(&self.clipboard_text),
                 follow_caret: Rc::clone(&self.native_follow_caret),
             }))
             .initial_external_selection(selection, marked)
@@ -834,19 +850,26 @@ fn token_presentation(
         .glyphs
         .into_iter()
         .map(|glyph| {
-            let asset = editor_assets::get(glyph.asset);
-            let tint = match asset.presentation {
-                editor_assets::Presentation::Tinted => Some(glyph.color.to_reference_paint()),
-                editor_assets::Presentation::FullColor => None,
+            let content = match glyph.glyph {
+                TokenGlyph::Icon(id) => {
+                    let asset = editor_assets::get(id);
+                    aqua_ui::tree::TextInlinePaintContent::FixedSvg {
+                        source: asset.source.into(),
+                        tint: match asset.presentation {
+                            editor_assets::Presentation::Tinted => {
+                                Some(glyph.color.to_reference_paint())
+                            }
+                            editor_assets::Presentation::FullColor => None,
+                        },
+                        size: 15.0,
+                        intrinsic: asset.intrinsic_dimensions(),
+                    }
+                }
+                TokenGlyph::Image(image) => super::tokens::image_paint(image, style.size_px, theme),
             };
             aqua_ui::tree::TextInlinePaint {
                 bytes: glyph.range,
-                content: aqua_ui::tree::TextInlinePaintContent::FixedSvg {
-                    source: asset.source.into(),
-                    tint,
-                    size: 15.0,
-                    intrinsic: asset.intrinsic_dimensions(),
-                },
+                content,
             }
         })
         .collect();
@@ -890,10 +913,10 @@ fn wrap_prompt_scroll(
     let mut hint = Container::new().style(
         Style::new()
             .absolute(aqua_ui::style::Absolute {
-                left: Some(metrics.padding_x),
-                top: Some(metrics.padding_y),
-                right: Some(metrics.padding_x),
-                bottom: None,
+                left: aqua_ui::style::Offset::Px(metrics.padding_x),
+                top: aqua_ui::style::Offset::Px(metrics.padding_y),
+                right: aqua_ui::style::Offset::Px(metrics.padding_x),
+                bottom: aqua_ui::style::Offset::Auto,
             })
             .height(px(metrics.line_height))
             .align(aqua_ui::AlignItems::CENTER)

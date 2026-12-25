@@ -1,4 +1,4 @@
-use super::{HostCompletion, HostData, HostEvent, HostMessage};
+use super::{HostChange, HostCompletion, HostData, HostMessage};
 use crate::core::Problem;
 use crate::core::client::CallError;
 use crate::core::hosts::{self, HostKind};
@@ -130,7 +130,7 @@ impl HostData {
     pub fn dismiss_browser_pairing(&mut self) {
         if !matches!(self.browsers.pairing, Pairing::Idle) {
             self.browsers.pairing = Pairing::Idle;
-            self.pending_events.push(HostEvent::Changed);
+            self.pending_events.changed(HostChange::Browsers);
         }
     }
 
@@ -154,7 +154,7 @@ impl HostData {
             generation,
             _task: AbortOnDropHandle::new(task),
         };
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Browsers);
     }
 
     pub fn remove_browser(&mut self, browser: &BrowserId) {
@@ -178,7 +178,7 @@ impl HostData {
                 _task: AbortOnDropHandle::new(task),
             },
         );
-        self.pending_events.push(HostEvent::Changed);
+        self.pending_events.changed(HostChange::Browsers);
     }
 
     pub(super) fn forget_browsers(&mut self) {

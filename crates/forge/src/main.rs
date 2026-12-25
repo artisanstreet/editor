@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(target_os = "macos")]
-mod screen;
+#[cfg(not(unix))]
+mod restart;
 
 use artisan_paths::App;
 use clap::Parser;
@@ -31,12 +31,6 @@ const LOG_LIMIT: diagnostics::Limit = diagnostics::Limit {
 #[derive(Parser)]
 #[command(name = "forge", version = LONG_VERSION, about = "Artisan Forge")]
 struct Cli {
-    #[cfg(target_os = "macos")]
-    #[arg(
-        long,
-        help = "Install Artisan Screen for paired Editors and request macOS permissions"
-    )]
-    install_screen: bool,
     #[arg(
         long,
         value_name = "DIR",
@@ -46,7 +40,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "ADDRESS",
-        help = "Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900)"
+        help = "Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900, or 127.0.0.1:27900 when that is taken)"
     )]
     listen: Option<SocketAddr>,
     #[arg(
@@ -57,6 +51,9 @@ struct Cli {
     log: Option<PathBuf>,
     #[arg(long, hide = true)]
     schema_version: bool,
+    #[cfg(not(unix))]
+    #[arg(long, hide = true, value_name = "PID")]
+    restart_after: Option<u32>,
     #[cfg(unix)]
     #[arg(long, hide = true)]
     backend: bool,
@@ -73,16 +70,6 @@ struct Cli {
 
 fn main() -> std::process::ExitCode {
     let mut cli = Cli::parse();
-    #[cfg(target_os = "macos")]
-    if cli.install_screen {
-        return match screen::install() {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => {
-                report(format_args!("{}", diagnostics::chain(&error)));
-                std::process::ExitCode::FAILURE
-            }
-        };
-    }
     if cli.schema_version {
         use std::io::Write as _;
         let version = serde_json::to_string(&forge_store::admin::StorageVersion::this_forge())
@@ -109,6 +96,10 @@ fn main() -> std::process::ExitCode {
     if cfg!(windows) && cli.log.is_none() {
         cli.log = Some(paths.state().join("forge.log"));
     }
+    #[cfg(not(unix))]
+    if let Some(forge) = cli.restart_after {
+        return restart_after_a_crash(forge, &cli, &paths);
+    }
     let recent = match init_tracing(cli.log.as_deref()) {
         Ok(recent) => recent,
         Err(error) => {
@@ -133,6 +124,63 @@ fn main() -> std::process::ExitCode {
             tracing::error!(error = chain, "Forge stopped");
             report(format_args!("{chain}"));
             std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restart_options(cli: &Cli) -> restart::Options {
+    restart::Options {
+        data: cli.data.clone(),
+        listen: cli.listen,
+        log: cli.log.clone(),
+    }
+}
+
+#[cfg(not(unix))]
+fn failed(error: &impl std::error::Error) -> std::process::ExitCode {
+    report(format_args!("{}", diagnostics::chain(error)));
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(not(unix))]
+fn restart_after_a_crash(
+    forge: u32,
+    cli: &Cli,
+    paths: &artisan_paths::Paths,
+) -> std::process::ExitCode {
+    let decision = restart::ended(forge, paths.data());
+    if matches!(decision, Ok(restart::Verdict::Leave)) {
+        return std::process::ExitCode::SUCCESS;
+    }
+    if let Err(error) = init_tracing(cli.log.as_deref()) {
+        if let Err(cause) = decision {
+            report(format_args!("{}", diagnostics::chain(&cause)));
+        }
+        return failed(&error);
+    }
+    if let Err(error) = decision {
+        tracing::error!(
+            forge,
+            error = diagnostics::chain(&error),
+            "check whether to restart Forge"
+        );
+        return failed(&error);
+    }
+    tracing::warn!(
+        forge,
+        "Forge stopped unexpectedly; starting it again in {} seconds",
+        restart::DELAY.as_secs()
+    );
+    match restart::restart(forge, paths.data(), &restart_options(cli)) {
+        Ok(restart::Verdict::Restart) => std::process::ExitCode::SUCCESS,
+        Ok(restart::Verdict::Leave) => {
+            tracing::info!(forge, "Forge was started or stopped meanwhile; leaving it");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!(error = diagnostics::chain(&error), "restart Forge");
+            failed(&error)
         }
     }
 }
@@ -190,6 +238,18 @@ enum PlatformError {
 #[cfg(not(unix))]
 #[derive(Debug, thiserror::Error)]
 enum PlatformError {
+    #[error("create the data folder {}", path.display())]
+    DataFolder {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("wait for the previous Forge to stop")]
+    Previous(#[from] forge_store::WaitForDataError),
+    #[error("read the address Forge listens on")]
+    Address(#[source] std::io::Error),
+    #[error(transparent)]
+    Record(#[from] artisan_paths::RecordError),
     #[error("remove {}", path.display())]
     Remove {
         path: PathBuf,
@@ -222,7 +282,7 @@ enum TracingError {
 fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
     let data_dir = paths.data().to_owned();
     let listen = match cli.listen {
-        Some(listen) => listen,
+        Some(listen) => listen.into(),
         None => artisan_paths::forge_listen(&data_dir)?,
     };
     tracing::info!(version = LONG_VERSION, data = %data_dir.display(), %listen, "starting Forge");
@@ -297,7 +357,7 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                     })?;
                 let public = match cli.public {
                     Some(public) => public,
-                    None => artisan_paths::forge_listen(&config.data_dir)?,
+                    None => artisan_paths::forge_listen(&config.data_dir)?.expected(),
                 };
                 let server = forge_http::start_generation(config, registry, public).await?;
                 let ready = cli
@@ -318,7 +378,6 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                 })?;
                 server.maintain_engines();
                 server.run_until(stop).await;
-                Ok(())
             } else {
                 let log = cli
                     .log
@@ -327,28 +386,88 @@ fn run(cli: &Cli, paths: &artisan_paths::Paths) -> Result<(), RunError> {
                 let binary = std::env::current_exe()
                     .and_then(|binary| binary.canonicalize())
                     .map_err(PlatformError::Executable)?;
-                forge_http::upgrade::serve(config, binary, cli.handoff.clone(), log, stop)
-                    .await
-                    .map_err(|error| PlatformError::from(error).into())
+                let ended =
+                    forge_http::upgrade::serve(config, binary, cli.handoff.clone(), log, stop)
+                        .await
+                        .map_err(PlatformError::from)?;
+                tracing::info!(?ended, "the gateway stopped");
+                #[cfg(target_os = "linux")]
+                match ended {
+                    forge_http::upgrade::Ended::Forge => end_leftover_workers(),
+                    forge_http::upgrade::Ended::GatewayOnly => {}
+                }
             }
+            Ok(())
         })
     }
     #[cfg(not(unix))]
     {
-        runtime.block_on(serve_recorded(config, stop))
+        runtime.block_on(serve_recorded(config, stop, &restart_options(cli)))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn end_leftover_workers() {
+    if let Err(error) = forge_isolation::end_engines(forge_http::upgrade::LEFTOVERS_DEADLINE) {
+        tracing::warn!(
+            error = diagnostics::chain(&error),
+            "end the workers the engines left running"
+        );
+    }
+}
+
+#[cfg(not(unix))]
+const PREVIOUS_FORGE_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(not(unix))]
+fn wait_for_the_previous_forge(data: &std::path::Path) -> Result<(), PlatformError> {
+    std::fs::create_dir_all(data).map_err(|source| PlatformError::DataFolder {
+        path: data.to_owned(),
+        source,
+    })?;
+    let patience = forge_store::Patience::system(PREVIOUS_FORGE_GRACE);
+    let lock = forge_store::DataLock::acquire_waiting(data, &patience, || {
+        tracing::info!(
+            grace = ?PREVIOUS_FORGE_GRACE,
+            "the previous Forge is still stopping; waiting for it"
+        );
+    })?;
+    drop(lock);
+    Ok(())
 }
 
 #[cfg(not(unix))]
 async fn serve_recorded(
     config: forge_http::ServeConfig,
     stop: impl Future<Output = ()>,
+    restart: &restart::Options,
 ) -> Result<(), RunError> {
     let stop_file = config.data_dir.join("forge.stop");
     let pid_file = config.data_dir.join("forge.pid");
     let own = std::process::id();
+    wait_for_the_previous_forge(&config.data_dir)?;
     let forge = forge_http::start(config).await?;
     let stop_watch = StopWatch::start(&stop_file)?;
+    let watcher = match restart::watch(own, restart) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "Forge won't start again by itself if it crashes"
+            );
+            None
+        }
+    };
+    artisan_paths::Listening {
+        pid: own,
+        address: forge.local_addr().map_err(PlatformError::Address)?,
+    }
+    .record(
+        stop_file
+            .parent()
+            .expect("invariant: the stop file is in the data folder"),
+    )
+    .map_err(PlatformError::Record)?;
     std::fs::write(&pid_file, own.to_string()).map_err(|source| PlatformError::WritePid {
         path: pid_file.clone(),
         source,
@@ -364,6 +483,7 @@ async fn serve_recorded(
         .await;
     remove_if_present(&pid_file)?;
     remove_if_present(&stop_file)?;
+    drop(watcher);
     Ok(())
 }
 

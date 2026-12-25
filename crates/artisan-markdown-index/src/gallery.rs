@@ -1,21 +1,45 @@
+use super::build::{BuiltLeaf, Parsed};
+use super::window::Window;
 use super::{
     Event, IndexedEvent, IndexedLeaf, Kind, LeafContext, MarkdownIndex, Tag, TagEnd, Text, Token,
 };
 use artisan_api::media::{MediaKind, MediaLink};
+use std::borrow::Cow;
+use std::ops::Range;
 
 const LIMIT: usize = 16;
 
-fn count(leaf: &IndexedLeaf, source: &str) -> Option<usize> {
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "pulldown-cmark's events: only image labels and plain formatting keep a gallery"
+)]
+fn count<'a>(
+    leaf: &IndexedLeaf,
+    source: impl Fn(Range<usize>) -> Option<Cow<'a, str>>,
+) -> Option<usize> {
     if leaf.kind != Kind::Paragraph {
         return None;
     }
     let mut labels = 0;
     let mut images = 0;
     for event in &leaf.events {
-        match &event.token {
-            Token::Structural(Event::Start(
-                tag @ (Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }),
-            )) => {
+        let structure = match &event.token {
+            Token::Structural(structure) => structure.as_ref(),
+            Token::Text(text) if labels == 0 => {
+                let blank = match text {
+                    Text::Range(range) => source(range.clone())?.trim().is_empty(),
+                    Text::Decoded(text) => text.trim().is_empty(),
+                };
+                if !blank {
+                    return None;
+                }
+                continue;
+            }
+            Token::Code(_) | Token::Html(_) | Token::InlineHtml(_) if labels == 0 => return None,
+            Token::Text(_) | Token::Code(_) | Token::Html(_) | Token::InlineHtml(_) => continue,
+        };
+        match structure {
+            Event::Start(tag @ (Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })) => {
                 if labels == 0 {
                     let media = if matches!(tag, Tag::Image { .. }) {
                         MediaLink::image(dest_url)
@@ -32,26 +56,13 @@ fn count(leaf: &IndexedLeaf, source: &str) -> Option<usize> {
                 }
                 labels += 1;
             }
-            Token::Structural(Event::End(TagEnd::Image | TagEnd::Link)) => labels -= 1,
+            Event::End(TagEnd::Image | TagEnd::Link) => labels -= 1,
             _ if labels != 0 => {}
-            Token::Structural(
-                Event::Start(Tag::Paragraph | Tag::Emphasis | Tag::Strong)
-                | Event::End(TagEnd::Paragraph | TagEnd::Emphasis | TagEnd::Strong)
-                | Event::SoftBreak
-                | Event::HardBreak,
-            ) => {}
-            Token::Text(text) => {
-                let content = match text {
-                    Text::Range(range) => source.get(range.clone())?,
-                    Text::Decoded(text) => text,
-                };
-                if !content.trim().is_empty() {
-                    return None;
-                }
-            }
-            Token::Structural(_) | Token::Code(_) | Token::Html(_) | Token::InlineHtml(_) => {
-                return None;
-            }
+            Event::Start(Tag::Paragraph | Tag::Emphasis | Tag::Strong)
+            | Event::End(TagEnd::Paragraph | TagEnd::Emphasis | TagEnd::Strong)
+            | Event::SoftBreak
+            | Event::HardBreak => {}
+            _ => return None,
         }
     }
     (images > 0).then_some(images)
@@ -75,34 +86,31 @@ fn neighbors(left: &LeafContext, right: &LeafContext, gap: &str) -> bool {
 }
 
 impl MarkdownIndex {
-    pub(crate) fn gallery_tail(&self, kept: usize, source: &str) -> bool {
-        kept.checked_sub(1)
-            .and_then(|at| self.leaves.get(at))
-            .and_then(|leaf| count(leaf, source))
-            .is_some_and(|images| images < LIMIT)
+    pub(crate) fn gallery_tail(&self, leaf: &IndexedLeaf) -> bool {
+        count(leaf, |range| self.text.slice(range)).is_some_and(|images| images < LIMIT)
     }
+}
 
-    pub(crate) fn push_paragraph(&mut self, mut leaf: IndexedLeaf, source: &str) {
+impl Parsed {
+    pub(crate) fn push_paragraph(&mut self, mut next: BuiltLeaf, window: Window<'_>) {
+        let source = |range: Range<usize>| window.get(range).map(Cow::Borrowed);
         if let Some(previous) = self.leaves.last_mut()
-            && let Some(gap) = source.get(previous.range.end..leaf.range.start)
-            && neighbors(
-                &self.contexts[previous.context],
-                &self.contexts[leaf.context],
-                gap,
-            )
-            && let Some(new) = count(&leaf, source)
-            && count(previous, source).is_some_and(|old| old + new <= LIMIT)
+            && let Some(gap) = window.get(previous.leaf.range.end..next.leaf.range.start)
+            && neighbors(&previous.context, &next.context, gap)
+            && let Some(new) = count(&next.leaf, source)
+            && count(&previous.leaf, source).is_some_and(|old| old + new <= LIMIT)
         {
+            let previous = &mut previous.leaf;
             previous
                 .events
                 .pop()
                 .expect("invariant: a complete image paragraph has a closing event");
             previous.events.push(IndexedEvent {
-                token: Token::Structural(Event::SoftBreak),
-                range: previous.range.end..leaf.range.start,
+                token: Token::structural(Event::SoftBreak),
+                range: previous.range.end..next.leaf.range.start,
             });
-            previous.range.end = leaf.range.end;
-            previous.events.extend(leaf.events.drain(1..));
+            previous.range.end = next.leaf.range.end;
+            previous.events.extend(next.leaf.events.drain(1..));
             if self
                 .items
                 .last()
@@ -111,7 +119,7 @@ impl MarkdownIndex {
                 self.items.pop();
             }
         } else {
-            self.leaves.push(leaf);
+            self.leaves.push(next);
         }
     }
 }

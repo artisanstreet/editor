@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
-#[cfg(unix)]
 const SCHEMA_PROBE_DEADLINE: Duration = Duration::from_secs(30);
 const DATA_RELEASE_DEADLINE: Duration = Duration::from_secs(120);
 const LEGACY_INSTALL_LOCK: &str = ".install.lock";
@@ -137,6 +136,8 @@ pub(crate) enum WindowsTempError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HandOverError {
     #[error(transparent)]
+    Signed(#[from] release::SignedReleaseError),
+    #[error(transparent)]
     WindowsTemp(#[from] WindowsTempError),
     #[error(transparent)]
     Carrier(#[from] FetchCarrierError),
@@ -228,7 +229,7 @@ pub(crate) enum InstallAppError {
     Busy,
     #[error(transparent)]
     Activity(#[from] forge_runs::maintenance::LockError),
-    #[error("check whether Forge was running before the automatic update")]
+    #[error("check whether Forge runs before replacing it")]
     Running(#[source] service::RunningError),
     #[error(transparent)]
     Locate(#[from] LocateError),
@@ -239,6 +240,12 @@ pub(crate) enum InstallAppError {
         data: PathBuf,
         #[source]
         source: forge_store::admin::StorageVersionError,
+    },
+    #[error("copy Forge's database in {} before stopping it", data.display())]
+    CopyDatabase {
+        data: PathBuf,
+        #[source]
+        source: Box<forge_store::CopyAheadError>,
     },
     #[error("create {}", path.display())]
     CreateDir {
@@ -442,15 +449,8 @@ impl std::fmt::Display for Settled {
     }
 }
 
-#[cfg(unix)]
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum UpgradeOnlineError {
-    #[error(transparent)]
-    Locate(#[from] LocateError),
-    #[error("check whether Forge is running")]
-    Running(#[source] service::RunningError),
-    #[error("check whether Forge hands over to a new version")]
-    Gateway(#[source] forge_http::upgrade::GatewayRecordError),
+pub(crate) enum IncomingSchemaError {
     #[error("run {} --schema-version", forge.display())]
     Probe {
         forge: PathBuf,
@@ -465,6 +465,19 @@ pub(crate) enum UpgradeOnlineError {
         #[source]
         source: serde_json::Error,
     },
+}
+
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UpgradeOnlineError {
+    #[error(transparent)]
+    Locate(#[from] LocateError),
+    #[error("check whether Forge is running")]
+    Running(#[source] service::RunningError),
+    #[error("check whether Forge hands over to a new version")]
+    Gateway(#[source] forge_http::upgrade::GatewayRecordError),
+    #[error(transparent)]
+    Incoming(#[from] IncomingSchemaError),
     #[error("start the async runtime")]
     Runtime(#[source] io::Error),
     #[error("hand Forge over to {}", forge.display())]
@@ -570,6 +583,8 @@ pub(crate) enum UpdateError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum UninstallError {
+    #[error("nothing was uninstalled, because remote desktop is still set up here")]
+    Desktop(#[source] Box<crate::desktop::DesktopError>),
     #[error(transparent)]
     Ask(#[from] AskError),
     #[error(transparent)]
@@ -714,6 +729,13 @@ pub(crate) struct InstallArgs {
         help = "Don't ask to confirm the install (conflicts are still asked about in a terminal)"
     )]
     yes: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CHOICE",
+        help = "Set up remote desktop with Forge (asks for administrator rights once), or skip it"
+    )]
+    desktop: Option<crate::desktop::DesktopChoice>,
     #[arg(long, hide = true)]
     feed: Option<String>,
     #[arg(long, hide = true)]
@@ -875,15 +897,25 @@ struct Plan {
 }
 
 impl Plan {
-    fn settle(editor_place: &EditorPlace, forge: &ForgePlace) -> Result<Self, InstalledError> {
+    fn settle(
+        editor_place: &EditorPlace,
+        forge: &ForgePlace,
+        release: &Release,
+    ) -> Result<Self, InstalledError> {
         let editor = match editor_place {
             EditorPlace::Here => EditorTarget::Here,
             EditorPlace::Windows => EditorTarget::Windows,
             EditorPlace::Keep => {
-                if installed(App::Editor)?.is_present() {
-                    EditorTarget::Here
-                } else {
-                    EditorTarget::Nowhere
+                match (
+                    installed(App::Editor)?.is_present(),
+                    release.has(App::Editor, os()),
+                ) {
+                    (true, true) => EditorTarget::Here,
+                    (true, false) => {
+                        ui::info("This installer doesn't carry the Editor; yours stays as it is.");
+                        EditorTarget::Nowhere
+                    }
+                    (false, _) => EditorTarget::Nowhere,
                 }
             }
             EditorPlace::Skip => EditorTarget::Nowhere,
@@ -1301,7 +1333,7 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
         None if args.apply => return Err(ui::needs_flag("where Forge goes", "--forge").into()),
         None => choose_forge(&release, &version)?,
     };
-    let plan = Plan::settle(&editor, &forge)?;
+    let plan = Plan::settle(&editor, &forge, &release)?;
     plan.check(&release, &version)?;
 
     if !args.apply {
@@ -1349,9 +1381,23 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
             &placement.replaceable,
         )?;
     }
+    conclude(args, &plan);
+    Ok(())
+}
 
+fn conclude(args: &InstallArgs, plan: &Plan) {
     let editor_somewhere = plan.editor != EditorTarget::Nowhere;
     let forge_somewhere = plan.forge_here || !plan.distros.is_empty();
+    if plan.forge_here && (!args.apply || args.desktop.is_some()) {
+        crate::desktop::after_install(
+            args.desktop,
+            if args.apply || args.yes || !ui::interactive() {
+                crate::desktop::Person::Absent
+            } else {
+                crate::desktop::Person::Asked
+            },
+        );
+    }
     if forge_somewhere && !args.apply {
         crate::firewall::run_after_install();
     }
@@ -1366,7 +1412,6 @@ pub(crate) fn install(args: &InstallArgs) -> Result<(), InstallError> {
     } else {
         "Done."
     });
-    Ok(())
 }
 
 fn confirmed(question: &str) -> Result<bool, AskError> {
@@ -1539,7 +1584,9 @@ fn hand_over(
     }
     let staging = staging_in(&paths::dir(App::Ae)?, ".installer-")?;
     let carrier = runtime.block_on(feed.fetch_carrier(os(), staging.path()))?;
+    feed.write_signed(staging.path())?;
     let mut command = std::process::Command::new(&carrier);
+    command.env(release::SIGNED_RELEASE, staging.path());
     if cfg!(windows) {
         command.arg("--install");
     } else {
@@ -1745,26 +1792,66 @@ fn choose_forge(release: &Release, version: &str) -> Result<ForgePlace, InstallE
         .map_err(ui::prompt_error)?)
 }
 
-#[cfg(unix)]
-fn incoming_schema(forge: &Path) -> Result<StorageVersion, UpgradeOnlineError> {
+fn incoming_schema(forge: &Path) -> Result<StorageVersion, IncomingSchemaError> {
     let output = sys::output_within(
         std::process::Command::new(forge).arg("--schema-version"),
         SCHEMA_PROBE_DEADLINE,
     )
-    .map_err(|source| UpgradeOnlineError::Probe {
+    .map_err(|source| IncomingSchemaError::Probe {
         forge: forge.to_owned(),
         source,
     })?;
     if !output.status.success() {
-        return Err(UpgradeOnlineError::ProbeFailed {
+        return Err(IncomingSchemaError::ProbeFailed {
             forge: forge.to_owned(),
             status: output.status,
         });
     }
-    serde_json::from_slice(&output.stdout).map_err(|source| UpgradeOnlineError::ProbeOutput {
+    serde_json::from_slice(&output.stdout).map_err(|source| IncomingSchemaError::ProbeOutput {
         forge: forge.to_owned(),
         source,
     })
+}
+
+fn copy_database_ahead(
+    stored: StoredBefore,
+    incoming: &Path,
+    progress: &ui::Progress,
+) -> Result<Option<forge_store::HeldCopy>, InstallAppError> {
+    let StoredBefore::Schema(stored) = stored else {
+        return Ok(None);
+    };
+    if !service::is_running().map_err(InstallAppError::Running)? {
+        return Ok(None);
+    }
+    match incoming_schema(&incoming.join(App::Forge.binary_name())) {
+        Ok(version) if version.schema > stored => {}
+        Ok(_same_or_older) => return Ok(None),
+        Err(error) => {
+            ui::warning(format!(
+                "Couldn't tell whether this version changes Forge's database: {}",
+                diagnostics::chain(&error)
+            ));
+            return Ok(None);
+        }
+    }
+    progress.message("Copying Forge's database while Forge keeps running");
+    let data = paths::data(App::Forge)?;
+    match forge_store::admin::copy_ahead_of_upgrade(&data, stored) {
+        Ok(forge_store::CopiedAhead::Held(copy)) => Ok(Some(copy)),
+        Ok(forge_store::CopiedAhead::Unneeded) => Ok(None),
+        Err(error) if error.is_bad_timing() => {
+            ui::warning(format!(
+                "Forge stays down longer during this upgrade, because its database couldn't be copied while it ran: {}",
+                diagnostics::chain(&error)
+            ));
+            Ok(None)
+        }
+        Err(source) => Err(InstallAppError::CopyDatabase {
+            data,
+            source: Box::new(source),
+        }),
+    }
 }
 
 #[cfg(unix)]
@@ -1913,15 +2000,7 @@ fn put_in_place(
         }
         App::Editor | App::Ae => None,
     };
-    write_beside(incoming, "LICENSE.md", LICENSE)?;
-    if let Some(notices) = crate::bundle::notices(app) {
-        let path = incoming.join("NOTICES.txt");
-        notices
-            .write(&path)
-            .map_err(|source| InstallAppError::Notices { path, source })?;
-    }
-    write_beside(incoming, ORIGIN_FILE, &origin.record())?;
-    write_beside(incoming, "version", &format!("{version}\n"))?;
+    describe_incoming(origin, app, version, incoming)?;
     let previous = previous(&binary)?;
     let activation = match database {
         #[cfg(unix)]
@@ -1931,12 +2010,19 @@ fn put_in_place(
         Some(database) => Activation::Restart(StoredBefore::of(database)),
         None => Activation::Files,
     };
-    let _pause = if matches!(mode, Mode::Automatic) && matches!(activation, Activation::Restart(_))
-    {
-        Some(
-            forge_runs::maintenance::pause_if_idle(&paths::data(App::Forge)?)?
-                .ok_or(InstallAppError::Busy)?,
-        )
+    let waits_for_idle =
+        matches!(mode, Mode::Automatic) && matches!(activation, Activation::Restart(_));
+    if waits_for_idle {
+        drop(paused()?);
+    }
+    let copied = match activation {
+        Activation::Restart(stored) => copy_database_ahead(stored, incoming, progress)?,
+        Activation::Files => None,
+        #[cfg(unix)]
+        Activation::Online => None,
+    };
+    let _pause = if waits_for_idle {
+        Some(paused()?)
     } else {
         None
     };
@@ -1950,22 +2036,21 @@ fn put_in_place(
         Activation::Online => Before::Files,
     };
     if matches!(activation, Activation::Restart(_)) {
-        progress.message("Stopping Forge");
-        if matches!(mode, Mode::Manual(_)) {
-            service::prepare_bootstrap_stop().map_err(InstallAppError::PrepareStop)?;
-        }
-        service::stop()?;
+        stop_replaced_forge(mode, progress)?;
     }
-    let replaced = match replace(dir, incoming, before) {
+    let replaced = match replace(dir, incoming, retired(app), before) {
         Ok(replaced) => replaced,
         Err(Unreplaced::Undone { failed, undone }) => {
+            drop(copied);
             return Err(put_back((*failed).into(), undone, progress));
         }
         Err(Unreplaced::Broken { failed, restore }) => {
             return Err(ReplaceError::Restore { failed, restore }.into());
         }
     };
-    match finish(app, version, activation, mode, progress) {
+    let finished = finish(app, version, activation, mode, progress);
+    drop(copied);
+    match finished {
         Ok(message) => {
             replaced.keep().map_err(InstallAppError::Settle)?;
             Ok(message)
@@ -1990,6 +2075,38 @@ fn put_in_place(
             Err(withdrawn(previous, app, failed))
         }
     }
+}
+
+fn describe_incoming(
+    origin: &Origin,
+    app: App,
+    version: &str,
+    incoming: &Path,
+) -> Result<(), InstallAppError> {
+    write_beside(incoming, "LICENSE.md", LICENSE)?;
+    if let Some(notices) = crate::bundle::notices(app) {
+        let path = incoming.join("NOTICES.txt");
+        notices
+            .write(&path)
+            .map_err(|source| InstallAppError::Notices { path, source })?;
+    }
+    write_beside(incoming, ORIGIN_FILE, &origin.record())?;
+    write_beside(incoming, "version", &format!("{version}\n"))
+}
+
+fn stop_replaced_forge(mode: Mode<'_>, progress: &ui::Progress) -> Result<(), InstallAppError> {
+    progress.message("Stopping Forge");
+    match mode {
+        Mode::Manual(_) => service::prepare_bootstrap_stop(),
+        Mode::Automatic => service::prepare_automatic_stop(),
+    }
+    .map_err(InstallAppError::PrepareStop)?;
+    service::stop()?;
+    Ok(())
+}
+
+fn paused() -> Result<std::fs::File, InstallAppError> {
+    forge_runs::maintenance::pause_if_idle(&paths::data(App::Forge)?)?.ok_or(InstallAppError::Busy)
 }
 
 fn previous(binary: &Path) -> Result<Previous, InstallAppError> {
@@ -2170,6 +2287,7 @@ fn finish(
             ),
         },
         App::Forge if matches!(mode, Mode::Automatic) => {
+            service::finish_automatic_stop().map_err(InstallAppError::Autostart)?;
             if matches!(activation, Activation::Restart(_)) {
                 service::start(service::Readiness::Recorded)?;
             }
@@ -2197,6 +2315,17 @@ fn finish(
             format!("Editor {version} installed")
         }
     })
+}
+
+const fn retired(app: App) -> &'static [&'static str] {
+    match app {
+        App::Forge => &[
+            crate::desktop::ARCHIVE,
+            release::MANIFEST,
+            release::MANIFEST_SIGNATURE,
+        ],
+        App::Ae | App::Editor => &[],
+    }
 }
 
 fn write_beside(dir: &Path, name: &str, contents: &str) -> Result<(), InstallAppError> {
@@ -2438,6 +2567,9 @@ pub(crate) fn update(yes: bool) -> Result<(), UpdateError> {
             replace_ae: placement.agreed,
         },
     )?;
+    if installed(App::Forge)?.is_present() {
+        crate::desktop::after_install(None, crate::desktop::Person::Absent);
+    }
     ui::outro("Up to date.");
     Ok(())
 }
@@ -2608,6 +2740,10 @@ pub(crate) fn uninstall(apps: &[App], purge: bool, yes: bool) -> Result<(), Unin
         }
     }
     let kept = kept_data(&chosen, &with_data, purge);
+    if chosen.contains(&App::Forge) {
+        crate::desktop::remove_with_forge()
+            .map_err(|error| UninstallError::Desktop(Box::new(error)))?;
+    }
     remove_chosen(chosen, purge)?;
     say_uninstalled(kept);
     Ok(())
@@ -2650,6 +2786,7 @@ fn remove_chosen(mut chosen: Vec<App>, purge: bool) -> Result<(), RemoveChosenEr
             remaining.push(app);
         }
     }
+    let removes_forge = chosen.contains(&App::Forge);
     let mut deferred = false;
     for app in chosen {
         deferred |= ui::task(
@@ -2660,6 +2797,9 @@ fn remove_chosen(mut chosen: Vec<App>, purge: bool) -> Result<(), RemoveChosenEr
         .map_err(|source| RemoveChosenError::App { app, source })?;
     }
     drop(installing);
+    if removes_forge {
+        crate::firewall::run_after_uninstall();
+    }
     if purges_claude_ai_browser(purge, &remaining) {
         ui::task(
             "Removing the claude.ai browser profile",
@@ -2701,7 +2841,6 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
             platform::close_processes(&[paths::binary(app)?, paths::launcher(app)?])
                 .map_err(RemoveAppError::Close)?;
             platform::remove_editor_integration()?;
-            #[cfg(target_os = "macos")]
             if purge {
                 forget_editor_session()?;
             }
@@ -2764,12 +2903,12 @@ fn remove_app(app: App, purge: bool) -> Result<bool, RemoveAppError> {
     Ok(false)
 }
 
-#[cfg(target_os = "macos")]
 fn forget_editor_session() -> Result<(), LocateError> {
     let data = paths::data(App::Editor)?;
     if let Err(error) = platform::keychain::forget_session(&data) {
         ui::warning(format!(
-            "The Editor's saved sign-in may still be in your Keychain: {}",
+            "The Editor's saved sign-in may still be in {}: {}",
+            platform::keychain::STORE,
             diagnostics::chain(&error)
         ));
     }

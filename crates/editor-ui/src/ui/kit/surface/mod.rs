@@ -5,10 +5,10 @@ mod depth;
 pub use depth::Depth;
 
 use crate::ui::carved::face::Outline;
-use crate::ui::chrome::card::{Surfaces, outlined};
+use crate::ui::chrome::card::{Surfaces, outlined, soft};
 use crate::ui::kit::Spaced;
 use crate::ui::kit::tokens::{Corner, Elevation, Inset, Radius, Space};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Cast, Oklch, Opacity};
 use aqua::style::BackgroundPaint;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
@@ -23,6 +23,7 @@ pub enum Tooltip {
 pub enum Picker {
     List,
     Sheet,
+    Group,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -88,17 +89,17 @@ impl Surface {
     const fn corner(self) -> Corner {
         match self {
             Self::Menu
-            | Self::Picker(Picker::List)
+            | Self::Picker(Picker::List | Picker::Sheet)
             | Self::Tooltip(_)
             | Self::Inset
             | Self::Code
             | Self::Callout(_)
             | Self::Media(Media::Frame) => Corner::Fixed(Radius::Panel),
-            Self::Dialog | Self::Picker(Picker::Sheet) | Self::Card | Self::Bubble => {
-                Corner::Fixed(Radius::Shell)
-            }
+            Self::Dialog | Self::Card | Self::Bubble => Corner::Fixed(Radius::Shell),
             Self::Composer => Corner::Fixed(Radius::Well),
-            Self::Field | Self::Media(Media::Thumb) => Corner::Fixed(Radius::Field),
+            Self::Picker(Picker::Group) | Self::Field | Self::Media(Media::Thumb) => {
+                Corner::Fixed(Radius::Field)
+            }
             Self::Pill(_) => Corner::Full,
         }
     }
@@ -109,28 +110,30 @@ impl Surface {
             Self::Menu | Self::Picker(Picker::List) | Self::Inset | Self::Pill(_) => {
                 Some(Space::S6)
             }
+            Self::Picker(Picker::Sheet) => Some(Space::S4),
             Self::Tooltip(Tooltip::Brief)
             | Self::Dialog
-            | Self::Picker(Picker::Sheet)
             | Self::Card
             | Self::Code
             | Self::Composer
             | Self::Field => Some(Space::S8),
             Self::Callout(_) | Self::Bubble => Some(Space::S12),
             Self::Tooltip(Tooltip::Card) => Some(Space::S16),
-            Self::Media(_) => None,
+            Self::Picker(Picker::Group) | Self::Media(_) => None,
         }
     }
 
     #[must_use]
     const fn material(self, surfaces: &Surfaces, frame: Oklch) -> Material {
         match self {
-            Self::Menu | Self::Pill(_) | Self::Tooltip(Tooltip::Brief) => {
-                Material::Floating(Underlay::Inset)
-            }
-            Self::Picker(_) | Self::Tooltip(Tooltip::Card) | Self::Dialog | Self::Composer => {
-                Material::Floating(Underlay::Card)
-            }
+            Self::Menu
+            | Self::Picker(Picker::Sheet)
+            | Self::Pill(_)
+            | Self::Tooltip(Tooltip::Brief) => Material::Floating(Underlay::Inset),
+            Self::Picker(Picker::List | Picker::Group)
+            | Self::Tooltip(Tooltip::Card)
+            | Self::Dialog
+            | Self::Composer => Material::Floating(Underlay::Card),
             Self::Card => Material::Outlined(Depth::Raised, surfaces.bg),
             Self::Inset => Material::Outlined(Depth::Recessed, surfaces.inner),
             Self::Code => Material::Outlined(Depth::Recessed, frame),
@@ -268,6 +271,11 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 #[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
+}
+
+#[must_use]
+pub fn stack_shadow(theme: &ArtisanTheme) -> Style {
+    Style::new().shadows(soft(theme, Cast::STACK))
 }
 
 #[must_use]

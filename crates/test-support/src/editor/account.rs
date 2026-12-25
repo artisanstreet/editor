@@ -17,10 +17,14 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 struct Session {
     profile: AccountProfile,
     clients: HashMap<String, ForgeClient>,
+    next_ticket_refusal: Option<TicketRefusal>,
     refused_dials: HashMap<String, u32>,
     sync: SyncReply,
     pairing: Pairing,
     fleet: Fleet,
+    fleet_writes: Vec<Vec<String>>,
+    refused_fleet_keys: Vec<String>,
+    failing_fleet_writes: Option<(StatusCode, u32)>,
 }
 
 #[derive(Clone)]
@@ -160,7 +164,10 @@ async fn read_fleet(headers: HeaderMap) -> Response {
     }
 }
 
-async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>) -> Response {
+async fn write_fleet(
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
     let Some(token) = bearer(&headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -168,6 +175,35 @@ async fn write_fleet(headers: HeaderMap, axum::Json(update): axum::Json<Update>)
     let Some(session) = sessions.get_mut(&token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let keys: Vec<String> = body["preferences"]
+        .as_object()
+        .expect("the Editor writes fleet preferences as an object")
+        .keys()
+        .cloned()
+        .collect();
+    session.fleet_writes.push(keys.clone());
+    if let Some((status, remaining)) = &mut session.failing_fleet_writes
+        && *remaining > 0
+    {
+        *remaining -= 1;
+        return status.into_response();
+    }
+    if keys
+        .iter()
+        .any(|key| session.refused_fleet_keys.contains(key))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": {
+                "code": "bad_request",
+                "message": "invalid request",
+                "request_id": "stub",
+            }})),
+        )
+            .into_response();
+    }
+    let update: Update =
+        serde_json::from_value(body).expect("the Editor writes a fleet update Core can read");
     if !update.initialize || session.fleet.revision == 0 {
         session.fleet.preferences.extend(update.preferences);
         session.fleet.revision += 1;
@@ -184,13 +220,18 @@ async fn me(headers: HeaderMap) -> Response {
     match session {
         None => StatusCode::UNAUTHORIZED.into_response(),
         Some((profile, SyncReply::Answer)) => axum::Json(profile).into_response(),
-        Some((_, SyncReply::Fail(status))) => (
-            status,
-            axum::Json(
-                serde_json::json!({"error": {"code": "internal", "message": "stub failure"}}),
-            ),
-        )
-            .into_response(),
+        Some((_, SyncReply::Fail(status))) => {
+            let code = match status {
+                StatusCode::UNAUTHORIZED => "unauthorized",
+                StatusCode::GONE => "gone",
+                _ => "internal",
+            };
+            (
+                status,
+                axum::Json(serde_json::json!({"error": {"code": code, "message": "stub failure", "request_id": "stub"}})),
+            )
+                .into_response()
+        }
         Some((_, SyncReply::Hold(held))) => {
             let (request, answer) =
                 HeldRequest::hold(axum::http::Method::GET, "/v1/me".to_owned(), Bytes::new());
@@ -284,6 +325,23 @@ fn session<R>(account_id: &str, change: impl FnOnce(&mut Session) -> R) -> R {
     change(session)
 }
 
+pub fn refuse_fleet_key(account_id: &str, key: &str) {
+    session(account_id, |session| {
+        session.refused_fleet_keys.push(key.to_owned());
+    });
+}
+
+pub fn fail_fleet_writes(account_id: &str, status: StatusCode, times: u32) {
+    session(account_id, |session| {
+        session.failing_fleet_writes = Some((status, times));
+    });
+}
+
+#[must_use]
+pub fn fleet_writes(account_id: &str) -> Vec<Vec<String>> {
+    session(account_id, |session| session.fleet_writes.clone())
+}
+
 pub fn fail_syncs(account_id: &str, status: StatusCode) {
     session(account_id, |session| session.sync = SyncReply::Fail(status));
 }
@@ -312,11 +370,35 @@ impl HeldSyncs {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum TicketRefusal {
+    Quota,
+    Forbidden,
+}
+
+pub fn refuse_next_ticket(account_id: &str, refusal: TicketRefusal) {
+    session(account_id, |session| {
+        session.next_ticket_refusal = Some(refusal);
+    });
+}
+
 async fn relay_ticket(headers: HeaderMap) -> Response {
-    match bearer(&headers).filter(|token| sessions().contains_key(token)) {
-        Some(_) => axum::Json(serde_json::json!({"ticket": "rtk_stub"})).into_response(),
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
+    let mut accounts = sessions();
+    let Some(account) = bearer(&headers).and_then(|token| accounts.get_mut(&token)) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (status, code) = match account.next_ticket_refusal.take() {
+        Some(TicketRefusal::Quota) => (StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"),
+        Some(TicketRefusal::Forbidden) => (StatusCode::FORBIDDEN, "forbidden"),
+        None => return axum::Json(serde_json::json!({"ticket": "rtk_stub"})).into_response(),
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "error": {"code": code, "message": "ticket refused", "request_id": "ticket"}
+        })),
+    )
+        .into_response()
 }
 
 async fn relay_quota(headers: HeaderMap) -> Response {
@@ -378,6 +460,7 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
         Session {
             profile: profile.clone(),
             clients: HashMap::new(),
+            next_ticket_refusal: None,
             refused_dials: HashMap::new(),
             sync: SyncReply::Answer,
             pairing: Pairing::default(),
@@ -385,6 +468,9 @@ pub(crate) fn open_account(machines: Vec<MachineEntry>) -> AccountProfile {
                 revision: 0,
                 preferences: Preferences::default(),
             },
+            fleet_writes: Vec::new(),
+            refused_fleet_keys: Vec::new(),
+            failing_fleet_writes: None,
         },
     );
     profile

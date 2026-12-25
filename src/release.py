@@ -2,11 +2,13 @@ import argparse
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
@@ -16,7 +18,7 @@ import tomllib
 ANCHOR = "400a4b35cffdfa088227b9824176affb37b807fb26eb3c59b48ae56fbf5e4d8b"
 SPKI = "302a300506032b6570032100"
 NAMESPACE = "artisan-release"
-EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("editor", "linux", "x86_64"), ("editor", "macos", "aarch64"), ("editor", "windows", "x86_64")}
+EXPECTED = {("ae", "linux", "x86_64"), ("ae", "macos", "aarch64"), ("ae", "windows", "x86_64"), ("editor", "linux", "x86_64"), ("editor", "macos", "aarch64"), ("editor", "windows", "x86_64")}
 SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
@@ -25,19 +27,67 @@ STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LATEST = "releases/latest/download/release.json"
 NOTES_LIMIT = 125000
 DISK_IMAGE = "Artisan-Editor-macos-aarch64.dmg"
+LINUX_INSTALLER = "Artisan-Editor-linux-x86_64.tar.gz"
+LINUX_FOLDER = "Artisan-Editor-linux-x86_64"
+LINUX_STEPS = b"""Install Artisan Editor on Linux
+
+Use a Wayland desktop on an x86-64-v3 computer (Intel or AMD with AVX2).
+Extract the entire archive into a folder where you can run programs.
+
+Open a terminal in the extracted folder and run
+
+    ./artisan-editor
+
+Choose where to install Artisan Editor and Forge, then follow the prompts.
+Use your regular account. If the file manager removed the executable bit,
+run chmod +x artisan-editor first.
+
+To install from a terminal without opening the setup window, run
+
+    ./artisan-editor --install --yes
+"""
 BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
 ICON = "artisan-editor"
+DESKTOP_BUNDLE = "Artisan Remote Desktop.app"
+DESKTOP_ARCHIVE = "desktop.tar"
+DESKTOP_IDENTIFIER = "st.artisan.desktop"
+DESKTOP_PROGRAMS = (
+    ("artisan-computer", "st.artisan.desktop.computer"),
+    ("artisan-desktop-service", "st.artisan.desktop.service"),
+    ("artisan-desktop-helper", DESKTOP_IDENTIFIER),
+)
 MAC_ASSETS = ("crates/editor-assets/app/macos/artisan-editor.icns", "crates/editor-assets/app/macos/Assets.car")
+PROGRAMS = ("forge", "artisan-computer")
+PROGRAM_RECORD = "programs"
 SEAL = "Contents/_CodeSignature/CodeResources"
 CARRIED = "Contents/Resources/carried-programs"
 CARRIED_MARK = b"artisan-carried1"
+FFMPEG = "ffmpeg-9.1.tar.xz"
+DAV1D = "dav1d-1.5.5.tar.xz"
+VIDEO_SOURCES = {
+    FFMPEG: ("https://ffmpeg.org/releases/", "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"),
+    DAV1D: ("https://download.videolan.org/pub/videolan/dav1d/1.5.5/", "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"),
+}
+VIDEO_CONFIGURATION = (
+    "--disable-autodetect", "--disable-everything", "--disable-doc", "--disable-debug", "--disable-network",
+    "--disable-devices", "--disable-ffplay", "--disable-avdevice", "--disable-shared", "--enable-static",
+    "--disable-symver", "--enable-small", "--enable-ffmpeg", "--enable-ffprobe", "--enable-protocol=fd,pipe",
+    "--enable-demuxer=mov,matroska,avi,ogg", "--enable-libdav1d", "--pkg-config=pkg-config", "--pkg-config-flags=--static",
+    "--enable-parser=h263,h264,hevc,vp8,vp9,mpeg4video,mpegvideo,av1,mjpeg,mpegaudio,aac,opus,vorbis",
+    "--enable-decoder=h263,h264,hevc,mpeg4,vp8,vp9,libdav1d,theora,prores,mjpeg,mpeg1video,mpeg2video,"
+    "msmpeg4v3,dvvideo,rawvideo,aac,mp3,opus,vorbis,alac,flac,pcm_s16le,pcm_s24le,pcm_f32le",
+    "--enable-encoder=rawvideo", "--enable-muxer=rawvideo,matroska",
+    "--enable-filter=scale,trim,tpad,format,transpose,hflip,vflip,rotate,null,aresample,atrim",
+    "--enable-bsf=aac_adtstoasc,vp9_superframe,extract_extradata",
+)
 
 
 def filename(app, system, arch):
     if app == "ae":
-        return f"ae-{system}-{arch}"
+        suffix = ".exe" if system == "windows" else ""
+        return f"ae-{system}-{arch}{suffix}"
     if system == "linux":
         return f"Artisan-Editor-linux-{arch}"
     if system == "macos":
@@ -182,6 +232,55 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def video_source(directory, name):
+    path = directory / name
+    if digest(path) != VIDEO_SOURCES[name][1]:
+        raise ValueError(f"video source checksum mismatch for {name}")
+    return path
+
+
+def build_decoder(sources, output, system):
+    sources.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        for name, (base, _) in VIDEO_SOURCES.items():
+            if not (sources / name).is_file():
+                run("curl", "--fail", "--show-error", "--silent", "--location", "--proto", "=https", "--retry", "3",
+                    "--max-time", "180", "--output", str(sources / name), base + name)
+            with tarfile.open(video_source(sources, name), "r:xz") as archive:
+                archive.extractall(root, filter="data")
+        dav1d = root / DAV1D.removesuffix(".tar.xz")
+        ffmpeg = root / FFMPEG.removesuffix(".tar.xz")
+        prefix = root / "static"
+        cross = []
+        options = []
+        suffix = ""
+        if system == "windows":
+            cross = ["--cross-file", str(dav1d / "package/crossfiles/x86_64-w64-mingw32.meson")]
+            options = ["--target-os=mingw32", "--arch=x86_64", "--cross-prefix=x86_64-w64-mingw32-", "--extra-ldflags=-static"]
+            suffix = ".exe"
+        jobs = str(min(os.cpu_count() or 1, 8))
+        run("meson", "setup", "build", "--buildtype=release", "--default-library=static", "--wrap-mode=nodownload",
+            "--prefix", str(prefix), "--libdir=lib", "-Denable_tools=false", "-Denable_tests=false", "-Denable_docs=false",
+            *cross, cwd=dav1d)
+        run("ninja", "-C", "build", "-j", jobs, "install", cwd=dav1d)
+        build_env = os.environ | {"PKG_CONFIG_LIBDIR": str(prefix / "lib/pkgconfig"), "PKG_CONFIG_PATH": ""}
+        config = run("./configure", *VIDEO_CONFIGURATION, *options, cwd=ffmpeg, env=build_env)
+        if "License: LGPL version 2.1 or later" not in config.splitlines():
+            raise ValueError("unexpected FFmpeg licence configuration")
+        tools = [name + suffix for name in ("ffmpeg", "ffprobe")]
+        run("make", "-j", jobs, *tools, cwd=ffmpeg, env=build_env)
+        for tool in tools:
+            program = output / tool
+            shutil.copy2(ffmpeg / tool, program)
+            if system == "macos":
+                run("codesign", "--force", "--sign", "-", "--timestamp=none", str(program))
+                run("codesign", "--verify", "--strict", str(program))
+            if system != "windows":
+                run(str(program.resolve()), "-version")
+
+
 def info_plist(version):
     return plistlib.dumps({
         "CFBundleDevelopmentRegion": "en",
@@ -199,9 +298,129 @@ def info_plist(version):
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
+        "NSAudioCaptureUsageDescription": "Groove follows audio playing on this Mac to animate your Daemon avatar.",
         "NSMicrophoneUsageDescription": "Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.",
         "NSSupportsAutomaticGraphicsSwitching": True,
     })
+
+
+def desktop_plist(version):
+    return plistlib.dumps({
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "Artisan Remote Desktop",
+        "CFBundleExecutable": DESKTOP_PROGRAMS[-1][0],
+        "CFBundleIconFile": ICON,
+        "CFBundleIconName": ICON,
+        "CFBundleIdentifier": DESKTOP_IDENTIFIER,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Artisan Remote Desktop",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": "15.0",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+        "NSPasteboardUsageDescription": "Artisan shares the clipboard with the people you let control this Mac.",
+    })
+
+
+def open_certificate(keychain, certificate, password):
+    guard = secrets.token_hex(32)
+    security = lambda *arguments: run("security", *arguments)
+    security("create-keychain", "-p", guard, str(keychain))
+    security("set-keychain-settings", "-lut", "21600", str(keychain))
+    security("unlock-keychain", "-p", guard, str(keychain))
+    with tempfile.TemporaryDirectory() as folder:
+        carried = Path(folder) / "certificate.p12"
+        carried.touch(mode=0o600)
+        carried.write_bytes(base64.b64decode(certificate))
+        security("import", str(carried), "-k", str(keychain), "-P", password, "-T", "/usr/bin/codesign")
+    security("set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", guard, str(keychain))
+    searched = [line.strip().strip('"') for line in security("list-keychains", "-d", "user").splitlines()]
+    security("list-keychains", "-d", "user", "-s", str(keychain), *searched)
+    identities = set(re.findall(r"\b[0-9A-F]{40}\b", security("find-identity", "-p", "codesigning", str(keychain))))
+    if len(identities) != 1:
+        raise ValueError(f"the signing certificate must hold exactly one code signing identity, not {len(identities)}")
+    return identities.pop()
+
+
+def seal(path, identifier, identity, signer, entitlements=None):
+    arguments = ["codesign", "--force", "--sign", identity, "--identifier", identifier, "--options", "runtime"]
+    requirement = f'identifier "{identifier}" and ({signer})' if signer else f'identifier "{identifier}"'
+    if signer:
+        arguments += ["--requirements", f"=designated => {requirement}"]
+    if signer and "anchor apple" in signer:
+        arguments += ["--timestamp"]
+    else:
+        arguments += ["--timestamp=none"]
+    if entitlements:
+        arguments += ["--entitlements", str(entitlements)]
+    run(*arguments, str(path))
+    run("codesign", "--verify", "--strict", "--deep", f"-R={requirement}", str(path))
+
+
+def desktop_bundle(root, binaries, output, version, identity, signer, entitlements):
+    app = output / DESKTOP_BUNDLE
+    if app.exists():
+        shutil.rmtree(app)
+    contents = app / "Contents"
+    for folder in ("MacOS", "Resources"):
+        (contents / folder).mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(desktop_plist(version))
+    for asset in MAC_ASSETS:
+        shutil.copyfile(root / asset, contents / "Resources" / Path(asset).name)
+    for program, _ in DESKTOP_PROGRAMS:
+        shutil.copyfile(binaries / program, contents / "MacOS" / program)
+        (contents / "MacOS" / program).chmod(0o755)
+    for program, identifier in DESKTOP_PROGRAMS[:-1]:
+        seal(contents / "MacOS" / program, identifier, identity, signer)
+    seal(app, DESKTOP_IDENTIFIER, identity, signer, entitlements)
+    with tarfile.open(output / DESKTOP_ARCHIVE, "w") as tar:
+        tar.add(app, arcname=DESKTOP_BUNDLE, filter=owned_by_nobody)
+    return app
+
+
+def executable(name, system):
+    return f"{name}.exe" if system == "windows" else name
+
+
+def desktop_archive(binaries, output, system):
+    output.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(output / DESKTOP_ARCHIVE, "w") as tar:
+        for program, _ in DESKTOP_PROGRAMS:
+            name = executable(program, system)
+            source = binaries / name
+            entry = owned_by_nobody(tarfile.TarInfo(name))
+            entry.size = source.stat().st_size
+            entry.mode = 0o755
+            with source.open("rb") as content:
+                tar.addfile(entry, content)
+
+
+def computer_path(system):
+    program = executable("artisan-computer", system)
+    return f"{DESKTOP_BUNDLE}/Contents/MacOS/{program}" if system == "macos" else program
+
+
+def record_programs(forge, desktop, output, system, arch):
+    if ("ae", system, arch) not in EXPECTED:
+        raise ValueError("unsupported release platform")
+    with tarfile.open(desktop) as tar:
+        computer = hashlib.sha256(tar.extractfile(computer_path(system)).read()).hexdigest()
+    hashes = {"forge": digest(forge), "artisan-computer": computer}
+    output.mkdir(parents=True, exist_ok=True)
+    entries = [{"app": app, "os": system, "arch": arch, "sha256": hashes[app]} for app in PROGRAMS]
+    (output / f"{system}-{arch}.{PROGRAM_RECORD}").write_text(json.dumps(entries), encoding="utf-8")
+
+
+def check_programs(entries):
+    expected = {(app, system, arch) for app in PROGRAMS for carrier, system, arch in EXPECTED if carrier == "ae"}
+    found = [(entry["app"], entry["os"], entry["arch"]) for entry in entries]
+    if len(found) != len(expected) or set(found) != expected:
+        raise ValueError("release does not list Forge and artisan-computer once for every platform")
+    if any(not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) for entry in entries):
+        raise ValueError("a listed program has no SHA-256")
+    return entries
 
 
 def carried(ae, linux_ae=None):
@@ -247,6 +466,22 @@ def archive(app, path):
         raise ValueError(f"{app} carries no ae to install")
     with tarfile.open(path, "w:gz") as tar:
         tar.add(app, arcname=BUNDLE, filter=owned_by_nobody)
+
+
+def linux_installer(output):
+    editor = output / filename("editor", "linux", "x86_64")
+    target = output / LINUX_INSTALLER
+    with target.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as tar:
+            program = tarfile.TarInfo(f"{LINUX_FOLDER}/{EXECUTABLE}")
+            program.size = editor.stat().st_size
+            program.mode = 0o755
+            with editor.open("rb") as source:
+                tar.addfile(program, source)
+            instructions = tarfile.TarInfo(f"{LINUX_FOLDER}/INSTALL.txt")
+            instructions.size = len(LINUX_STEPS)
+            tar.addfile(instructions, io.BytesIO(LINUX_STEPS))
+    return {"file": LINUX_INSTALLER, "sha256": digest(target)}
 
 
 def package(binaries, output, app, system, arch):
@@ -301,15 +536,26 @@ def assemble(root, source, output, version, sha, anchor):
         entries.append(entry)
     if not EXPECTED <= seen:
         raise ValueError("release is missing platform artifacts")
+    video = []
+    for name, (_, checksum) in VIDEO_SOURCES.items():
+        matches = list(source.rglob(name))
+        if len(matches) != 1:
+            raise ValueError(f"expected one video source archive for {name}")
+        shutil.copyfile(video_source(matches[0].parent, name), output / name)
+        video.append({"file": name, "sha256": checksum})
+    video_sources = json.dumps(video, separators=(",", ":"))
     images = list(source.rglob(DISK_IMAGE))
     if len(images) != 1:
         raise ValueError("expected one macOS disk image")
     shutil.copyfile(images[0], output / DISK_IMAGE)
     installer_image = json.dumps({"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}, separators=(",", ":"))
+    linux = json.dumps(linux_installer(output), separators=(",", ":"))
     bills = [bill(root, output, crate, version) for crate in SBOMS]
+    records = [json.loads(record.read_text(encoding="utf-8")) for record in sorted(source.rglob(f"*.{PROGRAM_RECORD}"))]
+    programs = json.dumps(check_programs([entry for record in records for entry in record]), separators=(",", ":"))
     lines = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in entries)
     sboms = ",\n".join(json.dumps(entry, separators=(",", ":")) for entry in bills)
-    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","macos_installer":{installer_image},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
+    (output / "release.json").write_text(f'{{"version":"{version}","commit":"{sha}","video_sources":{video_sources},"macos_installer":{installer_image},"linux_installer":{linux},"programs":{programs},"artifacts":[\n{lines}\n],"sboms":[\n{sboms}\n]}}\n', encoding="utf-8")
     installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
     if LATEST not in installer:
         raise ValueError("install.sh does not name the release feed")
@@ -320,11 +566,10 @@ def assemble(root, source, output, version, sha, anchor):
 
 WEB_SHELL = {
     "index.html": "crates/editor-aqua/src/web/index.html",
-    "sw.js": "crates/editor-aqua/src/web/sw.js",
     "spline-sans-400.ttf": "crates/editor-assets/fonts/spline-sans-400.ttf",
     "favicon.ico": "crates/editor-assets/app/artisan-editor.ico",
 }
-WEB_BUNDLE = ("editor_aqua.js", "editor_aqua_bg.wasm")
+WEB_BUNDLE = ("editor_aqua.js", "editor_aqua_bg.wasm", "sw.js")
 
 
 def web(root, bundle, output, version):
@@ -341,6 +586,8 @@ def web(root, bundle, output, version):
 def assets(output):
     manifest_data = json.loads((output / "release.json").read_text(encoding="utf-8"))
     labelled = [(entry["file"], label(entry["app"], entry["os"], entry["arch"])) for entry in manifest_data["artifacts"]]
+    labelled.insert(0, (LINUX_INSTALLER, "Artisan Editor and installation instructions for Linux (x86_64)"))
+    labelled += [(entry["file"], f"Video decoder source ({entry['file']})") for entry in manifest_data["video_sources"]]
     labelled.insert(0, (DISK_IMAGE, "Artisan Editor for macOS (Apple Silicon)"))
     labelled += [(entry["file"], f"Software bill of materials for {SBOMS[entry['sbom']]} (CycloneDX)") for entry in manifest_data["sboms"]]
     return [f"{output / name}#{text}" for name, text in labelled + list(SUPPORT.items())]
@@ -358,13 +605,21 @@ def validate(output, sha=None):
         seen.add(identity)
     if not EXPECTED <= seen:
         raise ValueError("signed release is incomplete")
+    expected_sources = [{"file": name, "sha256": checksum} for name, (_, checksum) in VIDEO_SOURCES.items()]
+    if manifest_data.get("video_sources") != expected_sources:
+        raise ValueError("signed video sources do not match the decoder build")
+    for name in VIDEO_SOURCES:
+        video_source(output, name)
     if manifest_data.get("macos_installer") != {"file": DISK_IMAGE, "sha256": digest(output / DISK_IMAGE)}:
         raise ValueError("macOS disk image changed before signing")
+    if manifest_data.get("linux_installer") != {"file": LINUX_INSTALLER, "sha256": digest(output / LINUX_INSTALLER)}:
+        raise ValueError("Linux installer changed before signing")
     bills = manifest_data.get("sboms", [])
     if sorted(entry["sbom"] for entry in bills) != sorted(SBOMS) or any(entry["file"] != f"{entry['sbom']}.cdx.json" for entry in bills):
         raise ValueError("signed release does not carry one SBOM per shipped binary")
     if any(digest(output / entry["file"]) != entry["sha256"] for entry in bills):
         raise ValueError("SBOM changed before signing")
+    check_programs(manifest_data.get("programs", []))
     if sha is not None and manifest_data.get("commit") != sha:
         raise ValueError("manifest commit differs from the release SHA")
     return manifest_data
@@ -412,11 +667,30 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     key = commands.add_parser("key")
     key.add_argument("--value", default=os.environ.get("ARTISAN_RELEASE_PUBLIC_KEY_HEX", ""))
+    decoder = commands.add_parser("decoder")
+    decoder.add_argument("--sources", required=True, type=Path)
+    decoder.add_argument("--output", required=True, type=Path)
+    decoder.add_argument("--os", choices=SYSTEMS, required=True)
     planning = commands.add_parser("plan")
     planning.add_argument("--repository", required=True)
     bundling = commands.add_parser("bundle")
     for name in ("binaries", "ae", "output", "version"):
         bundling.add_argument(f"--{name}", required=True)
+    desktop = commands.add_parser("desktop")
+    for name in ("binaries", "output", "version"):
+        desktop.add_argument(f"--{name}", required=True)
+    desktop.add_argument("--os", choices=SYSTEMS, default="macos")
+    desktop.add_argument("--identity", default="-")
+    desktop.add_argument("--entitlements", type=Path)
+    recording = commands.add_parser("record")
+    for name in ("forge", "desktop", "output", "os", "arch"):
+        recording.add_argument(f"--{name}", required=True)
+    opening = commands.add_parser("open-certificate")
+    opening.add_argument("--keychain", type=Path, required=True)
+    sealing = commands.add_parser("seal")
+    for name in ("program", "identifier"):
+        sealing.add_argument(f"--{name}", required=True)
+    sealing.add_argument("--identity", default="-")
     attaching = commands.add_parser("attach")
     attaching.add_argument("--editor", required=True)
     attaching.add_argument("--ae", required=True)
@@ -453,8 +727,20 @@ def main():
         print(public_key(args.value))
     elif args.command == "plan":
         print(plan(root, args.repository))
+    elif args.command == "decoder":
+        build_decoder(args.sources, args.output, args.os)
     elif args.command == "bundle":
         bundle(root, Path(args.binaries), Path(args.ae), Path(args.output), args.version)
+    elif args.command == "record":
+        record_programs(Path(args.forge), Path(args.desktop), Path(args.output), args.os, args.arch)
+    elif args.command == "desktop" and args.os != "macos":
+        desktop_archive(Path(args.binaries), Path(args.output), args.os)
+    elif args.command == "desktop":
+        desktop_bundle(root, Path(args.binaries), Path(args.output), args.version, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"), args.entitlements)
+    elif args.command == "open-certificate":
+        print("ARTISAN_MAC_IDENTITY=" + open_certificate(args.keychain, os.environ["CERTIFICATE"], os.environ["CERTIFICATE_PASSWORD"]))
+    elif args.command == "seal":
+        seal(Path(args.program), args.identifier, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"))
     elif args.command == "attach":
         attach(Path(args.editor), Path(args.ae), Path(args.linux_ae) if args.linux_ae else None)
     elif args.command == "package":

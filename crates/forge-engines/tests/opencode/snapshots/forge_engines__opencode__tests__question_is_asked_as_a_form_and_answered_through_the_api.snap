@@ -181,8 +181,10 @@ expression: "replay(\"question\")"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls -la",
+                    command: Full(
+                        Inline(
+                            "ls -la",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -211,8 +213,10 @@ expression: "replay(\"question\")"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls -la",
+                    command: Full(
+                        Inline(
+                            "ls -la",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -221,8 +225,10 @@ expression: "replay(\"question\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "total 0\ndrwxrwxr-x 1 user user   8 Oct 21 09:50 .\ndrwxrwxr-x 1 user user 110 Oct 21 09:51 ..\ndrwxrwxr-x 1 user user  82 Oct 21 09:50 .git\n",
+                        text: Full(
+                            Inline(
+                                "total 0\ndrwxrwxr-x 1 user user   8 Oct 21 09:50 .\ndrwxrwxr-x 1 user user 110 Oct 21 09:51 ..\ndrwxrwxr-x 1 user user  82 Oct 21 09:50 .git\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -312,8 +318,10 @@ expression: "replay(\"question\")"
                 title: None,
                 output: Some(
                     Output {
-                        text: Inline(
-                            "Created file successfully: TODO.md",
+                        text: Full(
+                            Inline(
+                                "Created file successfully: TODO.md",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },

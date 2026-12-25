@@ -43,6 +43,8 @@ def verify():
         ["nix", "shell", "--inputs-from", ".", "nixpkgs#cargo-deny", "--command", "cargo", "deny",
          "--locked", "check", "advisories", "licenses", "bans"],
         [*cargo, "clippy", *workspace, "--all-targets", "--", "-D", "warnings"],
+        [*cargo, "clippy", "--locked", "-p", "desktop-service", "-p", "forge-desktop", "--features",
+         "desktop-service/service,forge-desktop/helper", "--all-targets", "--", "-D", "warnings"],
         [*cargo, "nextest", "run", *workspace, "--fail-fast", "-E", "not binary(contract) and not binary(budgets)"],
     ):
         subprocess.run(command, check=True)

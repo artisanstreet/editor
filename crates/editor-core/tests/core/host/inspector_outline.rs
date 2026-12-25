@@ -1,4 +1,6 @@
-use artisan_api::{Event, InspectorSummary, ItemId, OutlineEntry, Seq, Status, ThreadId};
+use artisan_api::{
+    Event, InspectorSummary, Item, ItemId, ItemKind, OutlineEntry, Seq, Status, ThreadId, ToolKind,
+};
 use editor_core::{Core, HostId};
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::empty_state;
@@ -18,9 +20,9 @@ fn entry(position: Seq, label: &str) -> OutlineEntry {
 }
 
 fn shown(core: &Core, host: &HostId) -> Option<(Seq, Vec<String>)> {
-    let summary = core.host(host)?.thread_summary(&thread())?.value.as_ref()?;
+    let summary = core.host(host)?.thread_summary(&thread())?;
     Some((
-        summary.revision,
+        summary.value.as_ref()?.revision,
         summary
             .outline
             .iter()
@@ -39,11 +41,28 @@ fn settle_on(stubbed: &mut StubbedHost, revision: Seq) -> Vec<String> {
 }
 
 fn touch(stubbed: &StubbedHost) -> Seq {
-    stubbed.forge.publish(Event::ItemState {
-        id: ItemId("tool".into()),
-        thread_id: thread(),
-        status: Status::Done,
-        holds_the_turn: Some(false),
+    let seq = stubbed.forge.head() + 1;
+    stubbed.forge.publish(Event::Item {
+        item: Item {
+            id: ItemId("edit".into()),
+            thread_id: thread(),
+            position: 1,
+            seq,
+            run_id: None,
+            parent_id: None,
+            status: Status::Done,
+            created_at: 0,
+            updated_at: 0,
+            kind: ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: Vec::new().into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        },
     })
 }
 
@@ -111,10 +130,11 @@ fn a_large_outline_is_shown_and_survives_a_refresh_that_omits_it() {
     let received = |core: &Core, host: &HostId, revision| {
         core.host(host)
             .and_then(|host| host.thread_summary(&thread()))
-            .and_then(|view| view.value.as_ref())
-            .is_some_and(|value| {
-                value.revision == revision
-                    && value
+            .is_some_and(|view| {
+                view.value
+                    .as_ref()
+                    .is_some_and(|value| value.revision == revision)
+                    && view
                         .outline
                         .last()
                         .is_some_and(|entry| entry.label == "Build complete")

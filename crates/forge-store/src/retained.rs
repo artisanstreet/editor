@@ -1,7 +1,9 @@
-use crate::progress::{self, Progress, Step};
-use artisan_api::{BlobHash, DatabaseRollback};
-use rusqlite::{Connection, OpenFlags};
-use std::collections::HashSet;
+mod images;
+
+pub use images::{KeptFault, ListKeptImagesError, UnreadableKept};
+pub(crate) use images::{KeptImages, kept_images, unreadable};
+
+use artisan_api::DatabaseRollback;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -9,7 +11,10 @@ use std::time::{Duration, SystemTime};
 const BACKUPS_KEPT: usize = 2;
 const BACKUP_DAYS: u64 = 30;
 const ASIDES_KEPT: usize = 2;
-const MANIFEST: &str = "blobs";
+const COMPANIONS: [&str; 3] = ["-wal", "-shm", "-journal"];
+const PARTIAL: &str = ".partial";
+const AHEAD: &str = "copied-ahead";
+const AHEAD_MARK: &str = "copied-ahead.json";
 const ATTEMPT: &str = "upgrading";
 const NOTICE: &str = "rollback";
 
@@ -45,18 +50,6 @@ pub enum RetainedError {
         #[source]
         source: std::io::Error,
     },
-    #[error("open {} to list the images it uses", database.display())]
-    OpenKept {
-        database: PathBuf,
-        #[source]
-        source: Box<rusqlite::Error>,
-    },
-    #[error("list the images {} uses", database.display())]
-    ScanKept {
-        database: PathBuf,
-        #[source]
-        source: Box<rusqlite::Error>,
-    },
     #[error("write {}", path.display())]
     Write {
         path: PathBuf,
@@ -79,6 +72,35 @@ pub enum RetainedError {
     },
     #[error("{} holds {line:?}, which is not an image hash", path.display())]
     Manifest { path: PathBuf, line: String },
+    #[error("{} does not say why a kept database could not be read", path.display())]
+    Unread {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{} does not say which database was copied ahead", path.display())]
+    Ahead {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+impl RetainedError {
+    pub(crate) fn lost_its_source(&self) -> bool {
+        match self {
+            Self::Write { source, .. } => source.kind() == std::io::ErrorKind::NotFound,
+            Self::List { .. }
+            | Self::Age { .. }
+            | Self::Remove { .. }
+            | Self::Read { .. }
+            | Self::Attempt { .. }
+            | Self::Notice { .. }
+            | Self::Manifest { .. }
+            | Self::Unread { .. }
+            | Self::Ahead { .. } => false,
+        }
+    }
 }
 
 fn sibling(database: &Path, suffix: &str) -> PathBuf {
@@ -96,17 +118,18 @@ pub(crate) fn aside(database: &Path, found: usize, attempt: usize) -> PathBuf {
     sibling(database, &format!("rolled-back-from-{found}-{attempt}"))
 }
 
-pub(crate) fn partial(path: &Path) -> PathBuf {
+pub(crate) fn companion(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".partial");
+    name.push(suffix);
     PathBuf::from(name)
 }
 
-fn manifest(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".");
-    name.push(MANIFEST);
-    PathBuf::from(name)
+pub(crate) fn partial(path: &Path) -> PathBuf {
+    companion(path, PARTIAL)
+}
+
+pub(crate) fn ahead(database: &Path) -> PathBuf {
+    sibling(database, AHEAD)
 }
 
 fn kind_of(suffix: &str) -> Option<Kind> {
@@ -120,14 +143,19 @@ fn kind_of(suffix: &str) -> Option<Kind> {
     })
 }
 
-fn folder(database: &Path) -> &Path {
+pub(crate) fn folder(database: &Path) -> &Path {
     database
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn list(database: &Path) -> Result<Vec<Retained>, RetainedError> {
+enum Beside {
+    Kept(Retained),
+    Unfinished(PathBuf),
+}
+
+fn beside(database: &Path) -> Result<Vec<Beside>, RetainedError> {
     let listed = |source| RetainedError::List {
         database: database.to_owned(),
         source,
@@ -137,24 +165,43 @@ fn list(database: &Path) -> Result<Vec<Retained>, RetainedError> {
         .expect("invariant: the database path ends in its file name");
     let mut prefix = name.to_owned();
     prefix.push(".");
-    let mut kept = Vec::new();
+    let mut found = Vec::new();
     for entry in std::fs::read_dir(folder(database)).map_err(listed)? {
         let entry = entry.map_err(listed)?;
         let file_name = entry.file_name();
-        let kind = file_name
+        let Some(suffix) = file_name
             .as_encoded_bytes()
             .strip_prefix(prefix.as_encoded_bytes())
             .and_then(|suffix| std::str::from_utf8(suffix).ok())
-            .and_then(kind_of);
-        if let Some(kind) = kind
-            && entry.file_type().map_err(listed)?.is_file()
-        {
-            kept.push(Retained {
+        else {
+            continue;
+        };
+        let unfinished = suffix
+            .split_once(PARTIAL)
+            .is_some_and(|(kept, _)| kind_of(kept).is_some());
+        let one = match kind_of(suffix) {
+            Some(kind) => Beside::Kept(Retained {
                 kind,
                 path: entry.path(),
-            });
+            }),
+            None if unfinished => Beside::Unfinished(entry.path()),
+            None => continue,
+        };
+        if entry.file_type().map_err(listed)?.is_file() {
+            found.push(one);
         }
     }
+    Ok(found)
+}
+
+fn list(database: &Path) -> Result<Vec<Retained>, RetainedError> {
+    let mut kept: Vec<Retained> = beside(database)?
+        .into_iter()
+        .filter_map(|one| match one {
+            Beside::Kept(retained) => Some(retained),
+            Beside::Unfinished(_) => None,
+        })
+        .collect();
     kept.sort_by_key(|retained| retained.kind);
     Ok(kept)
 }
@@ -182,9 +229,20 @@ fn remove_if_present(path: &Path) -> Result<(), RetainedError> {
     }
 }
 
-pub(crate) fn discard(path: &Path) -> Result<(), RetainedError> {
+pub(crate) fn remove_companions(path: &Path) -> Result<(), RetainedError> {
+    COMPANIONS
+        .into_iter()
+        .try_for_each(|suffix| remove_if_present(&companion(path, suffix)))
+}
+
+pub(crate) fn remove_family(path: &Path) -> Result<(), RetainedError> {
     remove_if_present(path)?;
-    remove_if_present(&manifest(path))
+    remove_companions(path)
+}
+
+pub(crate) fn discard(path: &Path) -> Result<(), RetainedError> {
+    remove_family(path)?;
+    images::forget(path)
 }
 
 #[cfg(unix)]
@@ -275,102 +333,78 @@ pub(crate) fn release_notice(database: &Path) -> Result<(), RetainedError> {
     sync_folder(database)
 }
 
-pub(crate) fn publish(partial: &Path, kept: &Path) -> Result<(), RetainedError> {
-    std::fs::rename(partial, kept).map_err(|source| RetainedError::Write {
-        path: kept.to_owned(),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Mark {
+    bytes: u64,
+    modified: SystemTime,
+}
+
+impl Mark {
+    pub(crate) fn of(file: &std::fs::File) -> std::io::Result<Self> {
+        let metadata = file.metadata()?;
+        Ok(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
+
+    pub(crate) const fn bytes(self) -> u64 {
+        self.bytes
+    }
+
+    pub(crate) fn is_later_than(self, other: Self) -> bool {
+        self.modified > other.modified
+    }
+}
+
+pub(crate) fn ahead_mark(database: &Path) -> Result<Option<Mark>, RetainedError> {
+    let path = sibling(database, AHEAD_MARK);
+    if !ahead(database).is_file() {
+        return Ok(None);
+    }
+    read_if_present(&path)?
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|source| RetainedError::Ahead {
+                path: path.clone(),
+                source,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) fn keep_ahead(database: &Path, copied: Mark) -> Result<(), RetainedError> {
+    let copy = ahead(database);
+    rename(&partial(&copy), &copy)?;
+    let text = serde_json::to_vec(&copied).expect("invariant: a file's mark encodes as JSON");
+    write_durably(&sibling(database, AHEAD_MARK), &text)?;
+    sync_folder(database)
+}
+
+pub(crate) fn take_ahead(database: &Path, target: &Path) -> Result<(), RetainedError> {
+    remove_if_present(&sibling(database, AHEAD_MARK))?;
+    rename(&ahead(database), target)
+}
+
+pub(crate) fn discard_ahead(database: &Path) -> Result<(), RetainedError> {
+    let copy = ahead(database);
+    remove_if_present(&sibling(database, AHEAD_MARK))?;
+    remove_family(&copy)?;
+    remove_family(&partial(&copy))
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), RetainedError> {
+    std::fs::rename(from, to).map_err(|source| RetainedError::Write {
+        path: to.to_owned(),
         source,
-    })?;
+    })
+}
+
+pub(crate) fn publish(partial: &Path, kept: &Path) -> Result<(), RetainedError> {
+    images::forget(kept)?;
+    remove_companions(kept)?;
+    sync_folder(kept)?;
+    rename(partial, kept)?;
     sync_folder(kept)
-}
-
-pub(crate) fn record_images(
-    reading: &Path,
-    kept: &Path,
-    pace: &Progress,
-) -> Result<(), RetainedError> {
-    let opened = |source| RetainedError::OpenKept {
-        database: reading.to_owned(),
-        source: Box::new(source),
-    };
-    let scanned = |source| RetainedError::ScanKept {
-        database: reading.to_owned(),
-        source: Box::new(source),
-    };
-    let mut conn = Connection::open_with_flags(
-        reading,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(opened)?;
-    progress::watch(&mut conn, Step::ListImages, pace).map_err(scanned)?;
-    let hashes = image_hashes(&conn).map_err(scanned);
-    progress::unwatch(&mut conn).map_err(scanned)?;
-    let mut text = String::new();
-    for hash in hashes? {
-        text.push_str(&hash);
-        text.push('\n');
-    }
-    write_durably(&manifest(kept), text.as_bytes())
-}
-
-fn image_hashes(conn: &Connection) -> rusqlite::Result<std::collections::BTreeSet<String>> {
-    let tables: Vec<String> = conn
-        .prepare(include_str!("sql/retained/tables_with_bodies.sql"))?
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut hashes = std::collections::BTreeSet::new();
-    for table in tables {
-        let quoted = table.replace('"', "\"\"");
-        let sql = include_str!("sql/retained/hashes.sql").replace("__TABLE__", &quoted);
-        let mut select = conn.prepare(&sql)?;
-        for hash in select.query_map([], |row| row.get::<_, String>(0))? {
-            let hash = BlobHash(hash?);
-            if hash.is_valid() {
-                hashes.insert(hash.0);
-            }
-        }
-    }
-    Ok(hashes)
-}
-
-pub(crate) fn record_missing_images(database: &Path, pace: &Progress) -> Result<(), RetainedError> {
-    for retained in list(database)? {
-        if manifest(&retained.path).is_file() {
-            continue;
-        }
-        match record_images(&retained.path, &retained.path, pace) {
-            Ok(()) => {}
-            Err(error @ (RetainedError::OpenKept { .. } | RetainedError::ScanKept { .. })) => {
-                tracing::warn!(
-                    kept = %retained.path.display(),
-                    error = %diagnostics::chain(&error),
-                    "a kept database doesn't read, so the images only it uses aren't protected"
-                );
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn kept_images(database: &Path) -> Result<HashSet<String>, RetainedError> {
-    let mut hashes = HashSet::new();
-    for retained in list(database)? {
-        let path = manifest(&retained.path);
-        let Some(text) = read_if_present(&path)? else {
-            continue;
-        };
-        for line in text.lines() {
-            let hash = BlobHash(line.to_owned());
-            if !hash.is_valid() {
-                return Err(RetainedError::Manifest {
-                    path,
-                    line: line.to_owned(),
-                });
-            }
-            hashes.insert(hash.0);
-        }
-    }
-    Ok(hashes)
 }
 
 fn modified(path: &Path) -> Result<SystemTime, RetainedError> {
@@ -389,7 +423,21 @@ fn older_than(path: &Path, limit: Duration, now: SystemTime) -> Result<bool, Ret
     })
 }
 
+pub(crate) fn remove_unfinished(database: &Path) -> Result<(), RetainedError> {
+    for one in beside(database)? {
+        match one {
+            Beside::Unfinished(path) => {
+                remove_if_present(&path)?;
+                tracing::info!(unfinished = %path.display(), "removed what a cut-short copy left");
+            }
+            Beside::Kept(_) => {}
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn prune(database: &Path, now: SystemTime) -> Result<(), RetainedError> {
+    remove_unfinished(database)?;
     let kept = list(database)?;
     let limit = Duration::from_hours(BACKUP_DAYS * 24);
     let mut backups: Vec<&Retained> = kept

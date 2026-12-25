@@ -59,6 +59,16 @@ fn a_greyed_machine_is_headed_by_what_actually_keeps_it_away() {
             ForgeFault::Unresponsive,
             "Studio is unavailable",
         ),
+        (
+            "10.255.255.1:47900",
+            ForgeFault::Removed,
+            "Studio was removed",
+        ),
+        (
+            "10.255.255.1:47900",
+            ForgeFault::OverQuota,
+            "Studio is unavailable",
+        ),
     ];
     for (address, fault, expected) in cases {
         assert_eq!(heading(address, fault), expected, "{fault:?} at {address}");
@@ -79,7 +89,7 @@ fn an_offline_machines_threads_cannot_be_dragged_into_projects_its_forge_cannot_
         thread: thread.clone(),
     });
     let instance = core.host(&id).expect("the machine is connected").instance();
-    let mut sidebar = Sidebar::new(false);
+    let mut sidebar = Sidebar::new();
     sidebar.sync(&core, 0);
     let drag = DraggedThread {
         host: id,

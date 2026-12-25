@@ -173,8 +173,10 @@ expression: "replay(\"tools\", Permissions::Auto)"
             status: Running,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -196,8 +198,10 @@ expression: "replay(\"tools\", Permissions::Auto)"
             status: Done,
             kind: Tool {
                 tool: Shell {
-                    command: Inline(
-                        "ls",
+                    command: Full(
+                        Inline(
+                            "ls",
+                        ),
                     ),
                     cwd: None,
                     background: false,
@@ -208,8 +212,10 @@ expression: "replay(\"tools\", Permissions::Auto)"
                 ),
                 output: Some(
                     Output {
-                        text: Inline(
-                            "a.txt\r\n",
+                        text: Full(
+                            Inline(
+                                "a.txt\r\n",
+                            ),
                         ),
                         omitted_bytes: 0,
                     },
@@ -260,8 +266,10 @@ expression: "replay(\"tools\", Permissions::Auto)"
                                 path: "/work/b.txt",
                                 op: Add,
                                 diff: Some(
-                                    Inline(
-                                        "@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\n",
+                                    Full(
+                                        Inline(
+                                            "@@ -0,0 +1 @@\n+hi\n\\ No newline at end of file\n",
+                                        ),
                                     ),
                                 ),
                             },

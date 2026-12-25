@@ -12,6 +12,7 @@ use editor_ui::text::editor::{Editor, Mode};
 use super::archive::{ArchiveForm, ArchiveRequest};
 use super::engines::{EngineRequest, EnginesForm};
 use super::extensions::{ExtensionsForm, MutationRequest};
+use super::memory::{MemoryForm, MemoryKey, MemoryResult, Operation, Ticket};
 use super::preferences::{
     SaveSettingError, SettingFailure, SettingKey, SettingRequest, SettingWrites,
 };
@@ -64,7 +65,9 @@ impl HostCompletion {
                         });
                 }
             }
-            Completion::Archive(..)
+            Completion::Daemon(..)
+            | Completion::Archive(..)
+            | Completion::Memory(..)
             | Completion::Installed(_, _, Err(_))
             | Completion::Engine(..)
             | Completion::McpSignOut(..)
@@ -77,6 +80,7 @@ impl HostCompletion {
 }
 
 enum Completion {
+    Daemon(u64, Result<artisan_api::daemon::control::Report, Problem>),
     Setting(
         SettingRequest,
         Result<editor_core::client::SettingAck, SaveSettingError>,
@@ -86,6 +90,7 @@ enum Completion {
     Engine(EngineRequest, Result<(), Problem>),
     Installed(EngineId, EngineRequest, Result<(), Problem>),
     Prompt(PromptRequest, Result<GlobalPrompt, Problem>),
+    Memory(Ticket, MemoryResult),
     McpSignOut(String, Result<(), Problem>),
     Skill {
         skill: String,
@@ -99,6 +104,7 @@ pub enum Gear {
     Computer(String),
     Mcp(artisan_api::McpServer),
     Skill(String),
+    Memory(MemoryKey),
     Browser(artisan_api::BrowserId),
     Account(EngineId),
     PooledAccount(EngineId, artisan_api::AccountId),
@@ -112,6 +118,12 @@ impl Gear {
             Self::Computer(id) => format!("settings-gear-computer-{id}"),
             Self::Mcp(server) => format!("settings-gear-mcp-{}", server.name),
             Self::Skill(id) => format!("settings-gear-skill-{id}"),
+            Self::Memory(key) => match &key.scope {
+                artisan_api::MemoryScope::Global => format!("settings-gear-memory-{}", key.name),
+                artisan_api::MemoryScope::Project { project } => {
+                    format!("settings-gear-memory-{project}-{}", key.name)
+                }
+            },
             Self::Browser(id) => format!("settings-gear-browser-{id}"),
             Self::Account(engine) => format!("settings-gear-account-{engine}"),
             Self::PooledAccount(engine, account) => {
@@ -126,12 +138,16 @@ impl Gear {
 pub(crate) enum Menu {
     Version,
     Font,
+    #[cfg(not(target_arch = "wasm32"))]
     Speech,
     #[cfg(not(target_arch = "wasm32"))]
     Microphone,
     Streaming,
+    Desktop,
+    Motion,
     Artwork,
     Subagents,
+    ModelOptions,
     Retention,
     Zoom,
 }
@@ -150,6 +166,7 @@ impl OpenMenus {
 }
 
 pub struct SettingsController {
+    pub(super) daemon: super::daemon::Form,
     pub(crate) reported_prompt_dirty: bool,
     pub(crate) reported_menus: OpenMenus,
     pub mcp_editors: Vec<Rc<RefCell<Editor>>>,
@@ -158,15 +175,19 @@ pub struct SettingsController {
     pub font_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) microphone: super::microphone::Microphone,
+    #[cfg(not(target_arch = "wasm32"))]
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
+    pub desktops: super::desktops::Controls,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
+    pub motion_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub(crate) browser_icons: super::browser_view::Icons,
     pub artwork_thumbnails: HashMap<editor_core::Artwork, aqua_core::ImageRef>,
     pub artwork_select: Rc<RefCell<editor_ui::select::SelectState<editor_core::DisplayedArtwork>>>,
     pub zoom_select: Rc<RefCell<editor_ui::select::SelectState<u32>>>,
     version_selects:
         std::collections::BTreeMap<EngineId, Rc<RefCell<editor_ui::select::SelectState<String>>>>,
-    pub(crate) expanded: std::collections::HashSet<(SettingsPage, Option<&'static str>)>,
+    pub(crate) expanded:
+        std::collections::HashSet<(SettingsPage, Option<std::borrow::Cow<'static, str>>)>,
     searched: String,
     pub(crate) gear: Option<Gear>,
     pub(crate) management: super::management::Form,
@@ -176,6 +197,10 @@ pub struct SettingsController {
     pub extensions: ExtensionsForm,
     pub prompt: PromptForm,
     pub prompt_editor: Rc<RefCell<Editor>>,
+    pub(crate) memory: MemoryForm,
+    pub(crate) model_options: Option<super::model_options::Form>,
+    pub(crate) memory_description: Rc<RefCell<Editor>>,
+    pub(crate) memory_body: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
     pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
@@ -183,6 +208,7 @@ pub struct SettingsController {
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
     pub(crate) skill_pending: std::collections::HashSet<String>,
     pub(crate) skill_error: Option<Problem>,
+    pub(crate) mapping: super::desktops::Mapping,
     pub(crate) editor_setting_error: Option<Problem>,
     parked_prompts: HashMap<String, (PromptForm, String)>,
     setting_writes: SettingWrites,
@@ -191,7 +217,9 @@ pub struct SettingsController {
     completion: OwnedDelivery<HostCompletion>,
     tasks: Vec<runtime::AbortOnDropHandle<()>>,
     active_instance: Option<HostInstance>,
+    unsynced: bool,
     pub display_rate: super::display::DisplayRate,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) speech: super::speech_view::SpeechCache,
 }
 
@@ -201,6 +229,7 @@ impl Default for SettingsController {
             NonZeroUsize::new(64).expect("invariant: the settings delivery capacity is non-zero"),
         );
         Self {
+            daemon: super::daemon::Form::default(),
             reported_prompt_dirty: false,
             reported_menus: OpenMenus::default(),
             mcp_editors: (0..6)
@@ -217,10 +246,15 @@ impl Default for SettingsController {
             ))),
             #[cfg(not(target_arch = "wasm32"))]
             microphone: super::microphone::Microphone::new(completion.mailbox().sender()),
+            #[cfg(not(target_arch = "wasm32"))]
             speech_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
+            desktops: super::desktops::Controls::default(),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
+                web_time::Instant::now(),
+            ))),
+            motion_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
             browser_icons: super::browser_view::Icons::default(),
@@ -248,6 +282,10 @@ impl Default for SettingsController {
             extensions: ExtensionsForm::default(),
             prompt: PromptForm::default(),
             prompt_editor: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
+            memory: MemoryForm::default(),
+            model_options: None,
+            memory_description: Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))),
+            memory_body: Rc::new(RefCell::new(Editor::new("", Mode::Source))),
             search_editor: Rc::new(RefCell::new(
                 Editor::new("", Mode::SingleLine).clearing_on_escape(),
             )),
@@ -257,6 +295,7 @@ impl Default for SettingsController {
             diagnostics_result: None,
             skill_pending: std::collections::HashSet::new(),
             skill_error: None,
+            mapping: super::desktops::Mapping::Idle,
             editor_setting_error: None,
             parked_prompts: HashMap::new(),
             setting_writes: SettingWrites::default(),
@@ -265,7 +304,9 @@ impl Default for SettingsController {
             completion,
             tasks: Vec::new(),
             active_instance: None,
+            unsynced: false,
             display_rate: super::display::DisplayRate::Unknown,
+            #[cfg(not(target_arch = "wasm32"))]
             speech: super::speech_view::SpeechCache::default(),
         }
     }
@@ -343,6 +384,11 @@ impl SettingsController {
         now: web_time::Instant,
     ) -> bool {
         self.reported_menus.0.iter().any(|menu| match menu {
+            Menu::ModelOptions => self
+                .model_options
+                .as_ref()
+                .and_then(super::model_options::Form::active_select)
+                .is_some_and(|(_, select)| select.borrow().advance_edges(ui, theme, reduced, now)),
             Menu::Version => self
                 .version_selects
                 .values()
@@ -351,6 +397,7 @@ impl SettingsController {
                 .font_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
+            Menu::Desktop => self.desktops.advance_edges(ui, theme, reduced, now),
             Menu::Streaming => self
                 .streaming_select
                 .borrow()
@@ -361,8 +408,13 @@ impl SettingsController {
                 .select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
+            #[cfg(not(target_arch = "wasm32"))]
             Menu::Speech => self
                 .speech_select
+                .borrow()
+                .advance_edges(ui, theme, reduced, now),
+            Menu::Motion => self
+                .motion_select
                 .borrow()
                 .advance_edges(ui, theme, reduced, now),
             Menu::Artwork => self
@@ -396,7 +448,18 @@ impl SettingsController {
                 "settings-global-prompt-editor".to_owned(),
                 Rc::clone(&self.prompt_editor),
             ),
+            (
+                "settings-memory-description".to_owned(),
+                Rc::clone(&self.memory_description),
+            ),
+            (
+                "settings-memory-body".to_owned(),
+                Rc::clone(&self.memory_body),
+            ),
         ];
+        if let Some(form) = &self.model_options {
+            editors.extend(form.editors());
+        }
         editors.extend(
             self.management
                 .field
@@ -421,6 +484,7 @@ impl SettingsController {
                 .iter()
                 .map(|editor| ("settings-codex-api-key".to_owned(), Rc::clone(editor))),
         );
+        editors.extend(self.daemon.editor());
         for (key, editor) in editors {
             let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
             if let Some(node) = ui.tree().sole_node_with_key(hash) {
@@ -441,16 +505,49 @@ impl SettingsController {
             self.archive.sync(None);
             self.prompt.sync_host(None);
             self.prompt_editor.borrow_mut().set_text("");
+            self.memory.sync_host(None);
+            self.model_options = None;
         }
     }
 
+    fn sync_model_options(&mut self, core: &mut Core, host: Option<&HostId>) {
+        if matches!(
+            core.screen(),
+            Screen::Settings(SettingsPage::Section(
+                editor_core::SettingsSection::ModelOptions
+            ))
+        ) {
+            if let Some(form) = &mut self.model_options
+                && let Some(host) = host.and_then(|id| core.host_mut(id))
+            {
+                form.sync_catalog(host);
+            }
+        } else {
+            self.model_options = None;
+            self.reported_menus.report(Menu::ModelOptions, false);
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass that starts the loads every settings page needs"
+    )]
     pub fn sync(&mut self, core: &mut Core) {
+        self.unsynced = false;
+        if !self.shows(core, SettingsPage::RemoteDesktops)
+            || core.settings().preferences().remote_desktops.keyboard
+                != artisan_api::desktop::LayoutKeys::Custom
+        {
+            self.mapping = super::desktops::Mapping::Idle;
+        }
+        self.daemon.sync(core);
         let account_shown = self.shows(core, SettingsPage::Account);
         self.management.sync(core, account_shown);
         #[cfg(not(target_arch = "wasm32"))]
         self.sync_speech(core);
         self.sync_instance(core);
         let host = core.active_host().map(|host| host.id.clone());
+        self.sync_model_options(core, host.as_ref());
         let host_name = host.as_ref().map(|host| host.0.clone());
         if self.prompt.host != host_name {
             self.park_prompt();
@@ -497,6 +594,12 @@ impl SettingsController {
         }
         if page.parent() == SettingsPage::Threads || searching {
             self.sync_archive(core, host.as_ref());
+        }
+        if page == SettingsPage::Memory || searching {
+            self.memory.sync_host(host_name.clone());
+            if let Some(work) = self.memory.list() {
+                self.run_memory(core, work);
+            }
         }
         if (searching
             || matches!(
@@ -582,16 +685,25 @@ impl SettingsController {
         core.reload_settings();
     }
 
-    pub fn setup_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+    pub fn finish_events(&mut self, core: &mut Core) {
+        if self.unsynced {
+            self.sync(core);
+        }
+    }
+
+    pub fn finish_setup_events(&mut self, core: &mut Core) {
+        if !self.unsynced {
+            return;
+        }
         let instance = self.active_instance;
         let field = self.engines.api_key.take();
-        self.core_event(core, event);
+        self.sync(core);
         if instance == self.active_instance {
             self.engines.api_key = field;
         }
     }
 
-    pub fn core_event(&mut self, core: &mut Core, event: &editor_core::CoreEvent) {
+    pub fn core_event(&mut self, core: &Core, event: &editor_core::CoreEvent) {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             event,
@@ -611,23 +723,171 @@ impl SettingsController {
             self.engines.errors.clear();
         }
         match event {
-            editor_core::CoreEvent::Host {
-                event:
-                    editor_core::HostEvent::ThreadChanged { .. }
-                    | editor_core::HostEvent::Reset
-                    | editor_core::HostEvent::Changed,
-                ..
+            editor_core::CoreEvent::Host { event, .. } => self.host_event(event),
+            editor_core::CoreEvent::HostsChanged | editor_core::CoreEvent::ScreenChanged => {
+                self.archive.invalidate();
+                self.memory.invalidate();
+                self.unsynced = true;
             }
-            | editor_core::CoreEvent::HostsChanged
-            | editor_core::CoreEvent::ScreenChanged => self.archive.invalidate(),
-            editor_core::CoreEvent::Host { .. }
-            | editor_core::CoreEvent::SettingsChanged
+            editor_core::CoreEvent::SettingsChanged
             | editor_core::CoreEvent::AccessChanged
             | editor_core::CoreEvent::McpSignInChanged
-            | editor_core::CoreEvent::OpenUrl(_)
-            | editor_core::CoreEvent::Account(_) => {}
+            | editor_core::CoreEvent::Account(_) => self.unsynced = true,
+            editor_core::CoreEvent::OpenUrl(_) => {}
         }
-        self.sync(core);
+    }
+
+    fn host_event(&mut self, event: &editor_core::HostEvent) {
+        use editor_core::{HostEvent, ThreadChange};
+        match event {
+            HostEvent::Reset | HostEvent::Changed(_) => {
+                self.archive.invalidate();
+                self.memory.invalidate();
+                self.unsynced = true;
+            }
+            HostEvent::ThreadChanged { change, .. } => match change {
+                ThreadChange::Presence
+                | ThreadChange::Title
+                | ThreadChange::Project
+                | ThreadChange::Archived
+                | ThreadChange::Lineage => {
+                    self.archive.invalidate();
+                    self.memory.invalidate();
+                    self.unsynced = true;
+                }
+                ThreadChange::Activity | ThreadChange::Run => {
+                    self.memory.invalidate();
+                    self.unsynced = true;
+                }
+                ThreadChange::Config
+                | ThreadChange::Reading
+                | ThreadChange::Parked
+                | ThreadChange::BackgroundWork
+                | ThreadChange::Usage
+                | ThreadChange::Waiting
+                | ThreadChange::Tools
+                | ThreadChange::Suggestion
+                | ThreadChange::Sending
+                | ThreadChange::Editing => {}
+            },
+            HostEvent::EngineInstall { .. } => self.unsynced = true,
+            HostEvent::Item(_)
+            | HostEvent::Live { .. }
+            | HostEvent::ThreadSummaryChanged { .. }
+            | HostEvent::ImagesChanged
+            | HostEvent::WslDistro { .. }
+            | HostEvent::EditorCall { .. } => {}
+        }
+    }
+
+    fn memory_host(&self, core: &Core) -> bool {
+        core.active_host().map(editor_core::HostData::instance) == self.active_instance
+            && core.active_host().map(|host| host.id.0.as_str()) == self.memory.host()
+    }
+
+    pub(crate) fn open_memory(&mut self, core: &Core, key: MemoryKey) {
+        if !self.memory_host(core) {
+            return;
+        }
+        if let Some(work) = self.memory.open(key) {
+            self.memory_description.borrow_mut().set_text("");
+            self.memory_body.borrow_mut().set_text("");
+            self.run_memory(core, work);
+        }
+    }
+
+    pub(crate) fn save_memory(&mut self, core: &Core) {
+        if !self.memory_host(core) {
+            return;
+        }
+        let description = self.memory_description.borrow().text().to_owned();
+        let body = self.memory_body.borrow().text().to_owned();
+        if let Some(work) = self.memory.save(&description, &body) {
+            self.run_memory(core, work);
+        }
+    }
+
+    pub(crate) fn forget_memory(&mut self, core: &Core, key: MemoryKey) {
+        if !self.memory_host(core) {
+            return;
+        }
+        if let Some(work) = self.memory.forget(key) {
+            self.run_memory(core, work);
+        }
+    }
+
+    fn complete_memory(&mut self, ticket: &Ticket, result: MemoryResult) {
+        if let Some(memory) = self.memory.complete(ticket, result) {
+            self.memory_description
+                .borrow_mut()
+                .set_text(&memory.summary.description);
+            self.memory_body.borrow_mut().set_text(&memory.body);
+        }
+    }
+
+    pub(crate) fn reload_memories(&mut self, core: &Core) {
+        if !self.memory_host(core) {
+            return;
+        }
+        self.memory.invalidate();
+        if let Some(work) = self.memory.list() {
+            self.run_memory(core, work);
+        }
+    }
+
+    fn run_memory(&mut self, core: &Core, (ticket, operation): (Ticket, Operation)) {
+        let Some(host) = core.host(&HostId(ticket.host.clone())) else {
+            return;
+        };
+        let client = host.client.clone();
+        let instance = host.instance();
+        let id = host.id.clone();
+        let sender = self.completion.sender();
+        let failed = |headline: &'static str| {
+            move |error: editor_core::client::CallError| Problem::calling_forge(headline, &error)
+        };
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = match operation {
+                        Operation::List => MemoryResult::Listed(
+                            client
+                                .memories()
+                                .await
+                                .map_err(failed("Couldn't read the memories.")),
+                        ),
+                        Operation::Read(key) => {
+                            let read = client
+                                .memory(&key.scope, &key.name)
+                                .await
+                                .map_err(failed("Couldn't open the memory."));
+                            MemoryResult::Read(key, read)
+                        }
+                        Operation::Revise(key, revision) => {
+                            let revised = client
+                                .revise_memory(&key.scope, &key.name, &revision)
+                                .await
+                                .map_err(failed("Couldn't save the memory."));
+                            MemoryResult::Revised(key, revised)
+                        }
+                        Operation::Forget(key) => {
+                            let forgot = client
+                                .forget_memory(&key.scope, &key.name)
+                                .await
+                                .map_err(failed("Couldn't delete the memory."));
+                            MemoryResult::Forgot(key, forgot)
+                        }
+                    };
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Memory(ticket, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     pub(crate) fn unarchive(&mut self, core: &mut Core, thread: artisan_api::ThreadId) {
@@ -709,6 +969,35 @@ impl SettingsController {
 
     pub(crate) fn dismiss_setting_failure(&mut self, target: &SettingKey) {
         self.setting_writes.dismiss(target);
+    }
+
+    pub fn manage_daemon(
+        &mut self,
+        host: &editor_core::HostData,
+        command: artisan_api::daemon::control::Manage,
+    ) {
+        let client = host.client.clone();
+        let id = host.id.clone();
+        let instance = host.instance();
+        let generation = self.daemon.begin();
+        let sender = self.completion.sender();
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks
+            .push(runtime::AbortOnDropHandle::new(runtime::runtime().spawn(
+                async move {
+                    let result = client
+                        .manage_daemon(&command)
+                        .await
+                        .map_err(|error| Problem::calling_forge("Couldn’t update Daemon", &error));
+                    sender
+                        .offer(HostCompletion {
+                            host: id,
+                            instance,
+                            result: Completion::Daemon(generation, result),
+                        })
+                        .await;
+                },
+            )));
     }
 
     fn send_setting(&mut self, client: editor_core::ForgeClient, request: SettingRequest) {
@@ -1097,6 +1386,17 @@ impl SettingsController {
         }
     }
 
+    fn resume_setting_writes(&mut self, core: &mut Core) -> bool {
+        self.setting_writes
+            .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
+        let ready = self.setting_writes.ready(core);
+        let changed = !ready.is_empty();
+        for (client, request) in ready {
+            self.send_setting(client, request);
+        }
+        changed
+    }
+
     pub fn drain(&mut self, core: &mut Core) -> bool {
         let completions = self.completion.drain();
         let changed = super::sign_in::finish_approved_upgrade(core)
@@ -1104,8 +1404,7 @@ impl SettingsController {
             | !completions.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
         let changed = self.drain_downloads(core) | self.drain_voice() | changed;
-        self.setting_writes
-            .retain_instances(|id, instance| core.host_if_instance(id, instance).is_some());
+        let changed = self.resume_setting_writes(core) | changed;
         for completion in completions {
             if !same_host_instance(
                 Some((&completion.host, completion.instance)),
@@ -1116,6 +1415,7 @@ impl SettingsController {
             }
             completion.replicate(core);
             match completion.result {
+                Completion::Daemon(generation, result) => self.daemon.complete(generation, result),
                 Completion::Setting(request, result) => {
                     let host =
                         core.host_mut_if_instance(&request.target.host, request.target.instance);
@@ -1126,6 +1426,7 @@ impl SettingsController {
                     }
                 }
                 Completion::Archive(request, result) => self.archive.complete(&request, result),
+                Completion::Memory(ticket, result) => self.complete_memory(&ticket, result),
                 Completion::Mcp(request, result) => {
                     self.extensions.complete(&request, result);
                     self.lock_mcp_fields();

@@ -13,6 +13,7 @@ doctest = false
 [dependencies]
 artisan-account.workspace = true
 artisan-api.workspace = true
+chrono.workspace = true
 diagnostics.workspace = true
 forge-runs.workspace = true
 forge-store.workspace = true
@@ -24,11 +25,14 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 divan.workspace = true
+flate2.workspace = true
 forge-engines.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 tokio-util.workspace = true
-test-support = { workspace = true, features = ["tokio"] }
+test-support = { workspace = true, features = ["http", "tokio"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[bench]]
@@ -40,7 +44,7 @@ name = "integration"
 path = "tests/main.rs"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.4", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
 
 [lints]
 workspace = true
