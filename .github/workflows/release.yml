@@ -66,9 +66,10 @@ jobs:
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519
         with:
           tool: cargo-nextest@0.9.152
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: cache
         with:
-          path: |
+          path: &verify-outputs |
             ~/.cargo/registry
             ~/.cargo/git
             target
@@ -76,26 +77,30 @@ jobs:
           restore-keys: verify-linux-
       - name: Check formatting, repository rules, Clippy and tests
         run: PYTHONPATH=src python3 -c 'import preflight; preflight.verify()'
+      - name: Keep the compiled dependencies, including from a failed check
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: *verify-outputs
+          key: ${{ steps.cache.outputs.cache-primary-key }}${{ job.status == 'failure' && format('-{0}', github.run_id) || '' }}
   programs:
     needs: select
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
-      matrix: &systems
+      matrix: &desktops
         include:
           - os: linux
             runner: blacksmith-8vcpu-ubuntu-2404
             arch: x86_64
             target: x86_64-unknown-linux-gnu
-          - os: macos
-            runner: blacksmith-6vcpu-macos-27
-            arch: aarch64
-            target: aarch64-apple-darwin
+            shell: ''
           - os: windows
-            runner: blacksmith-8vcpu-windows-2025
+            runner: blacksmith-8vcpu-ubuntu-2404
             arch: x86_64
             target: x86_64-pc-windows-msvc
             suffix: .exe
+            shell: nix develop .#release-windows --command
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
@@ -106,7 +111,7 @@ jobs:
       EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
       ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
-    steps:
+    steps: &program-steps
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -121,10 +126,16 @@ jobs:
       - &prepare
         uses: ./.github/actions/release-prepare
       - name: Install the Linux desktop headers
-        if: runner.os == 'Linux'
+        if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libva-dev libwayland-dev libxkbcommon-dev libx11-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxtst-dev
+      - &nix
+        uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
+        if: matrix.os == 'windows'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
       - name: Open the Mac signing certificate
         if: matrix.os == 'macos'
         env:
@@ -137,39 +148,28 @@ jobs:
           done
           python3 src/release.py open-certificate --keychain "$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
           echo "ARTISAN_DESKTOP_REQUIREMENT=$ARTISAN_DESKTOP_REQUIREMENT" >> "$GITHUB_ENV"
-      - name: Build and sign the macOS remote desktop programs
-        if: matrix.os == 'macos'
+      - name: Build the remote desktop programs
         run: |
-          built="target/$RELEASE_TARGET/release"
-          cargo build --locked --release --target "$RELEASE_TARGET" -p desktop-service --features service --bin artisan-desktop-service
-          cargo build --locked --release --target "$RELEASE_TARGET" -p forge-desktop --no-default-features --features helper --bin artisan-desktop-helper
-          cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
-          python3 src/release.py desktop --binaries "$built" --output desktop --version "$RELEASE_VERSION" --identity "$ARTISAN_MAC_IDENTITY"
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p desktop-service --features service --bin artisan-desktop-service
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge-desktop --no-default-features --features helper --bin artisan-desktop-helper
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
+          python3 src/release.py desktop --os ${{ matrix.os }} --binaries "target/$RELEASE_TARGET/release" --output desktop --version "$RELEASE_VERSION" --identity "${ARTISAN_MAC_IDENTITY:--}"
           echo "ARTISAN_DESKTOP_PAYLOAD=$PWD/desktop/desktop.tar" >> "$GITHUB_ENV"
-      - name: Build the Linux and Windows remote desktop programs
-        if: matrix.os != 'macos'
-        run: |
-          root="$PWD" python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")" python=python.exe; fi
-          cargo build --locked --release --target "$RELEASE_TARGET" -p desktop-service --features service --bin artisan-desktop-service
-          cargo build --locked --release --target "$RELEASE_TARGET" -p forge-desktop --no-default-features --features helper --bin artisan-desktop-helper
-          cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
-          "$python" src/release.py desktop --os ${{ matrix.os }} --binaries "target/$RELEASE_TARGET/release" --output desktop --version "$RELEASE_VERSION"
-          echo "ARTISAN_DESKTOP_PAYLOAD=$root/desktop/desktop.tar" >> "$GITHUB_ENV"
       - name: Build Forge and the ae that carries it
         run: |
-          root="$PWD"
-          if [[ "$RUNNER_OS" == Windows ]]; then root="$(cygpath -m "$PWD")"; fi
-          cargo build --locked --release --target "$RELEASE_TARGET" -p forge
+          forge="target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge
           if [[ "$RUNNER_OS" == macOS ]]; then
-            python3 src/release.py seal --program "target/$RELEASE_TARGET/release/forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY"
+            python3 src/release.py seal --program "$forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY"
           fi
-          ARTISAN_FORGE_PAYLOAD="$root/target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}" cargo build --locked --release --target "$RELEASE_TARGET" -p ae
-          actual="$("target/$RELEASE_TARGET/release/ae${{ matrix.suffix }}" --version)"
+          export ARTISAN_FORGE_PAYLOAD="$PWD/$forge"
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p ae
+          python3 src/release.py record --forge "$forge" --desktop desktop/desktop.tar --output programs --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+      - name: Check the version ae reports
+        if: matrix.os != 'windows'
+        run: |
+          actual="$("target/$RELEASE_TARGET/release/ae" --version)"
           [[ "$actual" == "ae $RELEASE_VERSION ($ARTISAN_COMMIT, $RELEASE_TARGET)" ]]
-          python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then python=python.exe; fi
-          "$python" src/release.py record --forge "target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}" --desktop desktop/desktop.tar --output programs --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-hashes-${{ matrix.os }}
@@ -185,6 +185,13 @@ jobs:
         with:
           name: built-ae-${{ matrix.os }}
           path: target/${{ matrix.target }}/release/ae${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.os == 'windows'
+        with:
+          name: check-forge-windows
+          path: target/${{ matrix.target }}/release/forge.exe
           if-no-files-found: error
           retention-days: 1
       - &symbols
@@ -214,16 +221,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: decoder
+        with:
+          path: |
+            video
+            video-source
+          key: decoder-${{ matrix.os }}-${{ matrix.runner }}-${{ hashFiles('src/release.py', '.github/workflows/release.yml') }}
       - name: Install decoder build dependencies
-        if: matrix.os != 'macos'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os != 'macos'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config nasm
       - name: Install the Windows cross compiler
-        if: matrix.os == 'windows'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'windows'
         run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
       - name: Set up the macOS decoder build
-        if: matrix.os == 'macos'
+        if: steps.decoder.outputs.cache-hit != 'true' && matrix.os == 'macos'
         run: |
           python3 -m venv "$RUNNER_TEMP/decoder"
           "$RUNNER_TEMP/decoder/bin/python" -m pip install meson==1.7.2 ninja==1.11.1.4
@@ -231,6 +245,7 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
           command -v pkg-config || brew install pkgconf
       - name: Build FFmpeg and FFprobe from the pinned sources
+        if: steps.decoder.outputs.cache-hit != 'true'
         run: python3 src/release.py decoder --os ${{ matrix.os }} --sources video-source --output video
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -245,35 +260,48 @@ jobs:
           path: video-source/
           if-no-files-found: error
           retention-days: 7
-  editor:
-    needs: [select, decoder]
+  programs-macos:
+    needs: select
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: &mac
+        include:
+          - os: macos
+            runner: blacksmith-6vcpu-macos-27
+            arch: aarch64
+            target: aarch64-apple-darwin
+            suffix: ''
+            shell: ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
     env: *build-env
-    steps:
+    steps: *program-steps
+  editor:
+    needs: [select, decoder]
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix: *desktops
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env: *build-env
+    steps: &editor-steps
       - *checkout
       - *release-cache
       - *prepare
+      - *nix
       - name: Install the Linux desktop build dependencies
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev
-      - name: Locate Windows shader compilers
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'x64\dxc.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\fxc.exe')) } | Select-Object -First 1
-          if (-not $sdk) { throw 'Windows SDK shader compilers are unavailable' }
-          "AQUA_DXC=$(Join-Path $sdk.FullName 'x64\dxc.exe')" >> $env:GITHUB_ENV
-          "AQUA_FXC=$(Join-Path $sdk.FullName 'x64\fxc.exe')" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: video-${{ matrix.os }}
@@ -282,7 +310,7 @@ jobs:
         env:
           ARTISAN_FFMPEG_PAYLOAD: ${{ github.workspace }}/video/ffmpeg${{ matrix.suffix }}
           ARTISAN_FFPROBE_PAYLOAD: ${{ github.workspace }}/video/ffprobe${{ matrix.suffix }}
-        run: cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
+        run: ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p editor-aqua --bin editor-aqua
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: built-editor-${{ matrix.os }}
@@ -290,8 +318,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - *symbols
+  editor-macos:
+    needs: [select, decoder]
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix: *mac
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env: *build-env
+    steps: *editor-steps
   package:
-    needs: [select, programs, editor]
+    needs: [select, programs, programs-macos, editor]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -303,8 +344,12 @@ jobs:
           path: built
       - name: Attach ae to the Linux and Windows Editors and package them
         run: |
-          python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae
-          python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae
+          python3 src/release.py attach --editor built/built-editor-linux/editor-aqua --ae built/built-ae-linux/ae &
+          linux=$!
+          python3 src/release.py attach --editor built/built-editor-windows/editor-aqua.exe --ae built/built-ae-windows/ae.exe --linux-ae built/built-ae-linux/ae &
+          windows=$!
+          wait "$linux"
+          wait "$windows"
           python3 src/release.py package --binaries built/built-ae-linux --output dist --app ae --os linux --arch x86_64
           python3 src/release.py package --binaries built/built-ae-windows --output dist --app ae --os windows --arch x86_64
           python3 src/release.py package --binaries built/built-ae-macos --output dist --app ae --os macos --arch aarch64
@@ -314,10 +359,27 @@ jobs:
         with:
           name: release-programs
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
-  package-macos:
+  check-windows:
     needs: [select, programs, editor]
+    if: github.run_attempt == '1'
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: '{built-*,check-forge}-windows'
+          path: built
+      - name: Run the finished programs on Windows
+        shell: pwsh
+        run: ./src/check_windows.ps1 -Ae built/built-ae-windows/ae.exe -Forge built/check-forge-windows/forge.exe -Editor built/built-editor-windows/editor-aqua.exe -Version $env:VERSION
+  package-macos:
+    needs: [select, programs-macos, editor-macos]
     if: github.run_attempt == '1'
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 15
@@ -346,10 +408,11 @@ jobs:
         with:
           name: release-macos-app
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   assemble:
-    needs: [select, verify, package, package-macos]
+    needs: [select, verify, check-windows, package, package-macos]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
@@ -379,6 +442,7 @@ jobs:
         with:
           name: release-complete-unsigned
           path: dist/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   web:

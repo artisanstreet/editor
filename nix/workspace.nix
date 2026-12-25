@@ -417,6 +417,65 @@ let
       }
     );
   };
+  releaseWindows =
+    let
+      sdk = pkgs.windows.sdk;
+      llvm = pkgs.llvmPackages;
+      headers = [
+        "${sdk}/crt/include"
+        "${sdk}/sdk/include/ucrt"
+        "${sdk}/sdk/include/um"
+        "${sdk}/sdk/include/shared"
+        "${sdk}/sdk/include/winrt"
+      ];
+      system = map (directory: "/imsvc${directory}") (
+        [
+          "${lib.getLib llvm.clang-unwrapped}/lib/clang/${lib.versions.major llvm.clang-unwrapped.version}/include"
+        ]
+        ++ headers
+      );
+      flags = lib.concatStringsSep " " (
+        system
+        ++ [
+          "-msse4.1"
+          "-Wno-unused-command-line-argument"
+        ]
+      );
+    in
+    pkgs.mkShell {
+      nativeBuildInputs = [
+        llvm.clang-unwrapped
+        llvm.lld
+        llvm.llvm
+        pkgs.cmake
+        pkgs.nasm
+        pkgs.ninja
+        pkgs.pkg-config
+      ];
+      AQUA_FXC = "${shaderTools.fxc}/bin/aqua-fxc";
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "lld-link";
+      CC_x86_64_pc_windows_msvc = "clang-cl";
+      CXX_x86_64_pc_windows_msvc = "clang-cl";
+      AR_x86_64_pc_windows_msvc = "llvm-lib";
+      RC_x86_64_pc_windows_msvc = "llvm-rc";
+      CFLAGS_x86_64_pc_windows_msvc = flags;
+      CXXFLAGS_x86_64_pc_windows_msvc = "${flags} /EHsc";
+      CMAKE_ARGS = "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded";
+      CMAKE_GENERATOR = "Ninja";
+      INCLUDE = lib.concatStringsSep ";" headers;
+      LIB = lib.concatStringsSep ";" [
+        "${sdk}/crt/lib/x64"
+        "${sdk}/sdk/lib/um/x64"
+        "${sdk}/sdk/lib/ucrt/x64"
+      ];
+      LD_LIBRARY_PATH = "${pkgs.stdenv.cc.cc.lib}/lib";
+      shellHook = ''
+        export AQUA_FXC_WINEPREFIX="''${XDG_CACHE_HOME:-$HOME/.cache}/aqua-fxc"
+        if [ ! -d "$AQUA_FXC_WINEPREFIX/drive_c" ]; then
+          ${shaderTools.fxc}/bin/aqua-fxc --initialize
+        fi
+      '';
+    };
   dev = import ./dev.nix { inherit pkgs; };
   # Upstream release packaging rejects Nix glibc; build its pinned source here.
   devfast = import ./dev.nix {
@@ -481,6 +540,7 @@ in
       {
         cargo-linux = cargoShells.linux;
         cargo-windows = cargoShells.windows;
+        release-windows = releaseWindows;
       }
     else
       {
