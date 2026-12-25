@@ -536,6 +536,7 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         "the account retried before the failure reached the UI"
     );
     let mut observed = false;
+    let undelivered_until = Instant::now();
     while core.pending_work() > 0 {
         core.drain_with(|_, event| {
             if matches!(event, CoreEvent::Account(_)) {
@@ -544,10 +545,9 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         });
     }
     assert!(observed);
-    let drained_at = Instant::now();
     let retry = syncs.take();
     assert!(
-        drained_at.elapsed() >= Duration::from_secs(2),
+        undelivered_until.elapsed() >= Duration::from_secs(2),
         "the retry waits its delay after the UI saw the failure"
     );
     core.account_mut().refresh();

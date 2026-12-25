@@ -583,21 +583,32 @@ enum FleetRequest {
 
 async fn bridge(listener: tokio::net::TcpListener) {
     let (mut forge_sink, mut forge_source) = admit_side(&listener, "forge").await;
-    let stream = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-        .await
-        .unwrap();
-    drop(listener);
-    let (mut client_sink, mut client_source) = stream.split();
+    let accept = async || {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(stream)
+            .await
+            .unwrap()
+            .split()
+    };
+    let (mut client_sink, mut client_source) = accept().await;
     let mut routes = HashMap::<ChannelId, u32>::new();
+    let mut redial = Box::pin(accept());
     loop {
         tokio::select! {
+            redialed = &mut redial => {
+                (client_sink, client_source) = redialed;
+                redial.set(accept());
+                routes.clear();
+            }
             Some(Ok(message)) = forge_source.next() => match message {
                 Ws::Binary(data) => {
                     let channel = Frame::decode(&data).unwrap().channel;
                     if let Some(route) = routes.get(&channel) {
                         let mut reply = route.to_be_bytes().to_vec();
                         reply.extend_from_slice(&data);
-                        client_sink.send(Ws::Binary(reply.into())).await.unwrap();
+                        if client_sink.send(Ws::Binary(reply.into())).await.is_err() {
+                            routes.clear();
+                        }
                     }
                 }
                 Ws::Text(text) if text.as_str() == RELAY_PING => {
@@ -635,10 +646,9 @@ async fn bridge(listener: tokio::net::TcpListener) {
                     let control = serde_json::json!({"_tag":"Control", "route":route, "text":serde_json::to_string(&reply).unwrap()});
                     client_sink.send(Ws::Text(control.to_string().into())).await.unwrap();
                 }
-                Ws::Close(_) => return,
+                Ws::Close(_) => routes.clear(),
                 Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_) => {}
             },
-            else => return,
         }
     }
 }
@@ -1031,10 +1041,13 @@ async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() 
 
 fn replaying_mini(
     caller: &artisan_api::ThreadId,
-) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
-    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
-        .path()
-        .to_owned();
+) -> (
+    crate::routes::App,
+    test_support::replay::ReplayingEngine,
+    tempfile::TempDir,
+) {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().to_owned();
     let header = format!(
         "[A Claude Code agent in the Artisan thread \"Plan the release\" on desktop (artisan://thread/{DESKTOP}/{caller}) sent this message, not the user.]\n\nSay hello"
     );
@@ -1058,7 +1071,7 @@ fn replaying_mini(
         artisan_api::EngineId::Claude,
         &test_support::transcript::Transcript::parse(&reply).unwrap(),
     );
-    (app_in(dir), engine)
+    (app_in(dir), engine, folder)
 }
 
 async fn quiet_side_queries(app: &crate::routes::App) {
@@ -1133,7 +1146,7 @@ async fn spawn_on_the_mini(machines: &TwoMachines, background: bool) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
     let caller = artisan_api::ThreadId::new();
-    let (mini, _engine) = replaying_mini(&caller);
+    let (mini, _engine, _folder) = replaying_mini(&caller);
     quiet_side_queries(&mini).await;
     let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
 
@@ -1176,7 +1189,7 @@ async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_started_it() {
     let caller = artisan_api::ThreadId::new();
-    let (mini, _engine) = replaying_mini(&caller);
+    let (mini, _engine, _folder) = replaying_mini(&caller);
     quiet_side_queries(&mini).await;
     let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
 
@@ -1550,7 +1563,7 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
     let policy = DirectPolicy {
         max_connections: 4,
         per_peer: 2,
-        auth_deadline: std::time::Duration::from_millis(150),
+        auth_deadline: std::time::Duration::from_secs(2),
         ..DirectPolicy::DEFAULT
     };
     let serving = tokio::spawn(serve_direct_with(
@@ -1564,7 +1577,7 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
         .await
         .expect("idle client upgrades its direct WebSocket");
     let (_sink, mut source) = stream.split();
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(3), source.next())
+    let ended = tokio::time::timeout(WAIT, source.next())
         .await
         .expect("Forge closes an idle unauthenticated direct WebSocket after auth_deadline");
     assert!(

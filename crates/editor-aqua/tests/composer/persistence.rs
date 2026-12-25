@@ -1903,9 +1903,21 @@ fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
         let hash = "a".repeat(64);
         respond(&mut socket, json!({"hash": hash, "bytes": bytes})).await;
         drop(socket);
-        let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
-        assert!(route.starts_with("PUT /drafts/"), "{route}");
-        let draft: Value = serde_json::from_slice(&body).unwrap();
+        let mut revision = 2;
+        let (mut socket, draft) = loop {
+            let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
+            assert!(route.starts_with("PUT /drafts/"), "{route}");
+            let draft: Value = serde_json::from_slice(&body).unwrap();
+            if draft["body"]["text"] != "★ Use this for the cover." {
+                break (socket, draft);
+            }
+            respond(
+                &mut socket,
+                json!({"saved": true, "current": {"revision": revision, "body": draft["body"]}}),
+            )
+            .await;
+            revision += 1;
+        };
         assert_eq!(draft["body"]["text"], "★ Use this [Image 1] for the cover.");
         assert!(matches!(
             composer.send(core.host(&host).unwrap()),
@@ -1919,7 +1931,7 @@ fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
         composer.sync(&core);
         respond(
             &mut socket,
-            json!({"saved": true, "current": {"revision": 2, "body": draft["body"]}}),
+            json!({"saved": true, "current": {"revision": revision, "body": draft["body"]}}),
         )
         .await;
         drop(socket);

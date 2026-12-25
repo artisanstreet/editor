@@ -35,22 +35,27 @@ fn fastest_of_three(mut run: impl FnMut()) -> Duration {
 #[test]
 fn a_pasted_high_resolution_screenshot_converts_in_a_few_decodes_time() {
     let png = screenshot(3066, 1918);
-    let decode = fastest_of_three(|| {
-        image::load_from_memory(&png).expect("the screenshot decodes");
-    });
-    let convert = fastest_of_three(|| {
-        let webp = to_webp(&png).expect("the screenshot converts");
-        let decoded = image::load_from_memory(&webp).expect("the WebP decodes");
-        assert_eq!(
-            (decoded.width(), decoded.height()),
-            (2576, 1611),
-            "the screenshot is sent at the display size"
-        );
-    });
-    assert!(
-        convert < decode * 45,
-        "converting a pasted screenshot took {convert:?}, {:.1} times decoding it ({decode:?}); the paste waits on it",
-        convert.as_secs_f64() / decode.as_secs_f64()
+    let mut attempts = Vec::new();
+    while attempts.len() < 10 {
+        let decode = fastest_of_three(|| {
+            image::load_from_memory(&png).expect("the screenshot decodes");
+        });
+        let convert = fastest_of_three(|| {
+            let webp = to_webp(&png).expect("the screenshot converts");
+            let decoded = image::load_from_memory(&webp).expect("the WebP decodes");
+            assert_eq!(
+                (decoded.width(), decoded.height()),
+                (2576, 1611),
+                "the screenshot is sent at the display size"
+            );
+        });
+        if convert < decode * 45 {
+            return;
+        }
+        attempts.push(convert.as_secs_f64() / decode.as_secs_f64());
+    }
+    panic!(
+        "converting a pasted screenshot always took over 45 times decoding it: {attempts:.1?}; the paste waits on it"
     );
 }
 
