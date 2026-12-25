@@ -88,16 +88,12 @@ jobs:
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
-      matrix: &systems
+      matrix: &desktops
         include:
           - os: linux
             runner: blacksmith-8vcpu-ubuntu-2404
             arch: x86_64
             target: x86_64-unknown-linux-gnu
-          - os: macos
-            runner: blacksmith-6vcpu-macos-27
-            arch: aarch64
-            target: aarch64-apple-darwin
           - os: windows
             runner: blacksmith-8vcpu-windows-2025
             arch: x86_64
@@ -113,7 +109,7 @@ jobs:
       EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
       ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
-    steps:
+    steps: &program-steps
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -151,19 +147,38 @@ jobs:
             target/${{ matrix.target }}/release/*.pdb
           if-no-files-found: error
           retention-days: 90
-  editor:
+  programs-macos:
     needs: select
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
-      matrix: *systems
+      matrix: &mac
+        include:
+          - os: macos
+            runner: blacksmith-6vcpu-macos-27
+            arch: aarch64
+            target: aarch64-apple-darwin
+            suffix: ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
     env: *build-env
-    steps:
+    steps: *program-steps
+  editor:
+    needs: select
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix: *desktops
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env: *build-env
+    steps: &editor-steps
       - *checkout
       - *release-cache
       - *prepare
@@ -189,8 +204,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - *symbols
+  editor-macos:
+    needs: select
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix: *mac
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env: *build-env
+    steps: *editor-steps
   package:
-    needs: [select, programs, editor]
+    needs: [select, programs, programs-macos, editor]
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -215,7 +243,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   package-macos:
-    needs: [select, programs, editor]
+    needs: [select, programs-macos, editor-macos]
     if: github.run_attempt == '1'
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 15
