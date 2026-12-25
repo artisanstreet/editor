@@ -53,29 +53,40 @@ impl Area {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    InPage,
+    Page,
+    Picker,
+    Window,
+    Other,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Row {
     index: Option<u64>,
     parent: Option<u64>,
     frame: Area,
-    in_page: bool,
-    is_page: bool,
-    is_window: bool,
-    is_picker: bool,
+    kind: Kind,
 }
 
 fn row(value: &Value) -> Option<Row> {
     let number = |name| value.get(name).and_then(Value::as_u64);
-    let in_page = value.get("in_web_content") == Some(&Value::Bool(true));
-    let role = value.get("role").and_then(Value::as_str);
+    let kind = if value.get("in_web_content") == Some(&Value::Bool(true)) {
+        Kind::InPage
+    } else {
+        match value.get("role").and_then(Value::as_str) {
+            Some("document web") => Kind::Page,
+            Some("combo box") => Kind::Picker,
+            Some("frame" | "window" | "dialog") => Kind::Window,
+            Some(_) | None => Kind::Other,
+        }
+    };
     Some(Row {
         index: number("element_index"),
         parent: number("parent_index"),
         frame: area(value.get("frame")?, FRAME)?,
-        in_page,
-        is_page: !in_page && role == Some("document web"),
-        is_picker: !in_page && role == Some("combo box"),
-        is_window: !in_page && matches!(role, Some("frame" | "window" | "dialog")),
+        kind,
     })
 }
 
@@ -114,10 +125,10 @@ fn in_a_shadow(outer: Area, inner: Area, window: Area) -> Option<Spot> {
 fn shadow(rows: &[Row], window: Area) -> Option<Spot> {
     let outer = rows
         .iter()
-        .find(|row| row.parent.is_none() && !row.in_page)?
+        .find(|row| row.parent.is_none() && row.kind != Kind::InPage)?
         .frame;
     rows.iter()
-        .filter(|row| !row.in_page && row.parent.is_some())
+        .filter(|row| row.kind != Kind::InPage && row.parent.is_some())
         .find_map(|row| {
             [row.frame.from(outer.corner()), row.frame]
                 .into_iter()
@@ -127,7 +138,7 @@ fn shadow(rows: &[Row], window: Area) -> Option<Spot> {
 
 fn beside_a_title_bar(rows: &[Row], window: Area) -> Option<Spot> {
     rows.iter()
-        .filter(|row| row.is_window)
+        .filter(|row| row.kind == Kind::Window)
         .map(|row| {
             (
                 (window.width - row.frame.width) / 2.0,
@@ -147,13 +158,13 @@ fn in_a_picker(rows: &[Row], row: Row) -> bool {
     };
     std::iter::successors(above(&row), above)
         .take(rows.len())
-        .any(|row| row.is_picker)
+        .any(|row| row.kind == Kind::Picker)
 }
 
 fn native_origin(rows: &[Row], window: Area) -> Spot {
     let frames: Vec<Area> = rows
         .iter()
-        .filter(|row| !row.in_page && !in_a_picker(rows, **row))
+        .filter(|row| row.kind != Kind::InPage && !in_a_picker(rows, **row))
         .map(|row| row.frame)
         .collect();
     let beside_a_shadow = frames
@@ -208,12 +219,12 @@ fn origins(rows: &[Row], window: Area, native: Spot) -> Origins {
         native,
         page: native,
     };
-    let Some(page) = rows.iter().copied().find(|row| row.is_page) else {
+    let Some(page) = rows.iter().copied().find(|row| row.kind == Kind::Page) else {
         return same;
     };
     let within: Vec<Area> = rows
         .iter()
-        .filter(|row| row.in_page)
+        .filter(|row| row.kind == Kind::InPage)
         .map(|row| row.frame)
         .collect();
     let plain = [native, window.corner(), NOWHERE];
@@ -270,7 +281,7 @@ pub(super) fn place(data: &mut Value) {
     let native = native_origin(&rows, window);
     let origins = origins(&rows, window, native);
     each_row(data, |row, value| {
-        let (from, known) = if row.in_page {
+        let (from, known) = if row.kind == Kind::InPage {
             (origins.page, None)
         } else {
             (origins.native, value.get("screenshot_frame"))
