@@ -1529,7 +1529,10 @@ impl<B: Backend> Sitting<'_, B> {
                 Outcome::ByHand => {
                     unreachable!("invariant: delivering an action settles the ones done by hand")
                 }
-                Outcome::Refused(text) => return StepReport::Failed(text),
+                Outcome::Refused(text) => {
+                    let report = StepReport::Failed(text);
+                    return self.finish(view, window, step, next, report).await;
+                }
                 Outcome::Stale if step.by_sight() => {
                     return StepReport::Failed(
                         "The window changed since the picture, so nothing was done. Look at it again."
@@ -1569,7 +1572,14 @@ impl<B: Backend> Sitting<'_, B> {
             return report;
         };
         match report {
-            StepReport::Differs { .. } if role.contains("combo") => {
+            StepReport::Differs { .. }
+            | StepReport::Done {
+                effect: Effect::Unconfirmed,
+                ..
+            }
+            | StepReport::Failed(_)
+                if picks(&role) =>
+            {
                 self.choose(view, window, *on, value, report).await
             }
             StepReport::Done { .. } if next == Next::GoesToFocus && takes_text(&role) => {
@@ -1659,8 +1669,52 @@ impl<B: Backend> Sitting<'_, B> {
         id: Ref,
         next: Next,
     ) -> Result<Ground, String> {
+        let aim = aim(view, Spot::Ref(id)).map_err(|failure| failure.to_string())?;
+        self.press_at(view, window, aim, next)
+            .await?
+            .ok_or_else(|| "The window changed. Look at it again.".to_owned())
+    }
+
+    async fn pick(
+        &self,
+        view: &mut View,
+        window: &Window,
+        (option, name): (Ref, &str),
+        before: &Outline,
+    ) -> Result<Ground, String> {
+        let known = aim(view, Spot::Ref(option)).map_err(|failure| failure.to_string())?;
+        if let Some(ground) = self
+            .press_at(view, window, known, Next::ChoosesFromIt)
+            .await?
+        {
+            return Ok(ground);
+        }
+        self.read_once(view, window, true)
+            .await
+            .map_err(|failure| failure.to_string())?;
+        let place = view.outline.as_ref().and_then(|outline| {
+            let option = outline.find(outline.entry(name, before)?)?;
+            Some(Aim::Pixel(option.area?.centre()))
+        });
+        let pressed = match place {
+            Some(place) => {
+                self.press_at(view, window, place, Next::ChoosesFromIt)
+                    .await?
+            }
+            None => None,
+        };
+        pressed.ok_or_else(|| "The list closed before anything was chosen.".to_owned())
+    }
+
+    async fn press_at(
+        &self,
+        view: &mut View,
+        window: &Window,
+        aim: Aim,
+        next: Next,
+    ) -> Result<Option<Ground>, String> {
         let act = Act::Click {
-            aim: aim(view, Spot::Ref(id)).map_err(|failure| failure.to_string())?,
+            aim,
             button: Button::Left,
             count: 1,
         };
@@ -1669,11 +1723,10 @@ impl<B: Backend> Sitting<'_, B> {
             .await
             .map_err(|failure| DeskFailure::from(failure).to_string())?;
         match done.outcome {
-            Outcome::Done { .. } => Ok(done.ground),
+            Outcome::Done { .. } => Ok(Some(done.ground)),
+            Outcome::Stale => Ok(None),
             Outcome::Protected => Err(Protection::Prompt.reason().to_owned()),
-            Outcome::Stale | Outcome::Incomplete => {
-                Err("The window changed. Look at it again.".to_owned())
-            }
+            Outcome::Incomplete => Err("The window changed. Look at it again.".to_owned()),
             Outcome::NoSuchMenu(text) | Outcome::NoDirectWay(text) | Outcome::Refused(text) => {
                 Err(text)
             }
@@ -1780,7 +1833,7 @@ impl<B: Backend> Sitting<'_, B> {
             self.close_list(view, window).await;
             return unchosen;
         };
-        let ground = match self.press(view, window, option, Next::ChoosesFromIt).await {
+        let ground = match self.pick(view, window, (option, value), &before).await {
             Ok(ground) => ground,
             Err(reason) => return StepReport::Failed(reason),
         };
@@ -2075,6 +2128,10 @@ fn cut_short(view: &View) -> bool {
     view.outline
         .as_ref()
         .is_some_and(|outline| outline.coverage() == Coverage::OutOfTime)
+}
+
+fn picks(role: &str) -> bool {
+    role.contains("combo") || matches!(role, "menu button" | "pop up button")
 }
 
 fn takes_text(role: &str) -> bool {

@@ -51,6 +51,7 @@ struct App {
     prompting: bool,
     unsettable: bool,
     reads_in: u64,
+    fleeting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,8 +165,13 @@ impl App {
                 done(&json!({"effect":"sent"}))
             }
             "click" if self.colour.is_some() => {
-                let token = arguments["element_token"].as_str().expect("a token");
-                let (_, pressed) = token.split_once(':').expect("an index");
+                let pressed = match arguments["element_token"].as_str() {
+                    Some(token) if self.fleeting && token.ends_with(":7") => {
+                        return failed("stale_element_token", "stale");
+                    }
+                    Some(token) => token.split_once(':').expect("an index").1,
+                    None => "7",
+                };
                 self.list = match pressed {
                     "4" => Some(List::Colours),
                     "5" if self.list.is_none() => Some(List::Tools),
@@ -720,6 +726,16 @@ async fn an_option_that_cannot_be_set_directly_is_chosen_from_the_open_list() {
         .act(json!([{"do":"set","on":colour,"value":"Green"}]))
         .await;
     assert!(text.contains("done in the foreground, confirmed"), "{text}");
+    assert_eq!(desk.helper.app().colour, Some("Green"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_option_that_is_new_on_every_read_is_clicked_where_it_stands() {
+    let desk = start(Access::Unattended, None);
+    desk.helper.app().fleeting = true;
+    let colour = desk.looked_at_colours().await;
+    desk.act(json!([{"do":"set","on":colour,"value":"Green"}]))
+        .await;
     assert_eq!(desk.helper.app().colour, Some("Green"));
 }
 

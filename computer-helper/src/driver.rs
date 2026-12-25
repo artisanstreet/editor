@@ -174,10 +174,22 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
     } else {
         None
     };
+    #[cfg(target_os = "macos")]
+    let before = (call.tool == Tool::BringToFront)
+        .then(crate::front::focused)
+        .flatten();
+    #[cfg(target_os = "macos")]
+    let arguments = if call.tool == Tool::BringToFront {
+        crate::front::named(call.arguments.get())
+    } else {
+        call.arguments.get().to_owned()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let arguments = call.arguments.get().to_owned();
     let outcome = match agent {
         Err(text) => failed("session_unavailable", text),
         Ok(session) => match session
-            .call_tool(call.tool.name().to_owned(), call.arguments.get().to_owned())
+            .call_tool(call.tool.name().to_owned(), arguments)
             .await
         {
             Ok(result) => settle(result),
@@ -188,6 +200,12 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
     if let Some(keyboard) = keyboard {
         keyboard.release().await;
     }
+    #[cfg(target_os = "macos")]
+    let outcome = if call.tool == Tool::BringToFront {
+        crate::front::remembering(outcome, before)
+    } else {
+        outcome
+    };
     #[cfg(target_os = "linux")]
     let outcome = if call.tool == Tool::ListWindows {
         crate::linux::programs(outcome)

@@ -174,7 +174,20 @@ fn needs_foreground(system: System, drawn: Drawn, act: &Act) -> bool {
             ) || *button != Button::Left
                 || *count != 1
         }
+        (System::Macos, Act::Keys(chord)) => drawn == Drawn::Web && !chord.plain(),
         (System::Windows, Act::Set { .. }) | (System::Macos | System::Linux, _) => false,
+    }
+}
+
+fn sleeps_while_covered(system: System, drawn: Drawn, act: &Act) -> bool {
+    system == System::Macos && drawn == Drawn::Web && matches!(act, Act::Set { .. })
+}
+
+fn raised_first(system: System, drawn: Drawn, next: Next) -> bool {
+    match system {
+        System::Windows => true,
+        System::Macos => drawn == Drawn::Web || next == Next::ChoosesFromIt,
+        System::Linux => false,
     }
 }
 
@@ -733,12 +746,19 @@ impl Computer for Pilot {
                     {
                         Err(TaskFailure::NeedsForeground)
                     }
-                    Ground::Background => self.take(agent, *target, act, ground).await,
+                    Ground::Background => match self.take(agent, *target, act, ground).await {
+                        Ok((_, Outcome::Refused(_)))
+                            if sleeps_while_covered(self.driver.system(), target.drawn, act) =>
+                        {
+                            Err(TaskFailure::NeedsForeground)
+                        }
+                        taken => taken,
+                    },
                     Ground::Foreground if goes_by_hand(self.driver.system(), act) => {
                         Ok((Effect::Unconfirmed, Outcome::ByHand))
                     }
                     Ground::Foreground => {
-                        if self.driver.system() == System::Windows {
+                        if raised_first(self.driver.system(), target.drawn, *next) {
                             self.raise(agent, *target).await?;
                         }
                         self.take(agent, *target, act, ground).await
