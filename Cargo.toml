@@ -269,6 +269,21 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "none"
 
+[profile.release.package.adler2]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
 [profile.web]
 inherits = "release"
 lto = "off"
@@ -276,6 +291,9 @@ codegen-units = 16
 debug = false
 split-debuginfo = "off"
 strip = "debuginfo"
+
+[profile.release.package.forge-http]
+codegen-units = 16
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
