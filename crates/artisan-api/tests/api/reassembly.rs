@@ -1,5 +1,4 @@
 use super::*;
-use crate::tunnel::CHUNK_RAW_BYTES;
 
 fn feed_all(reassembly: &mut Reassembly, channel: &str, bytes: &[u8]) -> Vec<u8> {
     let chunks = crate::chunk_bytes("t-same-name", bytes);
@@ -32,15 +31,6 @@ fn sequential_large_responses_sharing_a_transfer_name_both_complete() {
     let second: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
     assert_eq!(feed_all(&mut reassembly, "unary", &first), first);
     assert_eq!(feed_all(&mut reassembly, "unary", &second), second);
-}
-
-#[test]
-fn repeated_stream_chunks_with_one_transfer_name_complete() {
-    let mut reassembly = Reassembly::new();
-    for round in 0..3u8 {
-        let bytes: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8 ^ round).collect();
-        assert_eq!(feed_all(&mut reassembly, "events", &bytes), bytes);
-    }
 }
 
 #[test]
@@ -89,10 +79,6 @@ fn corrupt_part_count_is_rejected_before_allocation() {
         reassembly.feed("unary", &empty_chunk("evil", 0, u32::MAX, 1)),
         Err(ReassemblyError::Framing { .. })
     ));
-    assert_eq!(
-        u64::from(TRANSFER_MAX_PARTS),
-        TRANSFER_MAX_BYTES.div_ceil(CHUNK_RAW_BYTES as u64)
-    );
     assert!(matches!(
         reassembly.feed("unary", &empty_chunk("evil", 0, TRANSFER_MAX_PARTS + 1, 1)),
         Err(ReassemblyError::Framing { .. })

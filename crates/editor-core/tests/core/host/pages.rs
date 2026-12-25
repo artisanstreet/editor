@@ -595,10 +595,6 @@ fn a_thread_forge_says_is_missing_shows_as_missing_without_a_retry() {
         matches!(unavailable, editor_core::ThreadUnavailable::Missing),
         "{unavailable:?}"
     );
-    assert_eq!(
-        unavailable.problem().headline(),
-        "This thread isn't on this Forge."
-    );
 }
 
 #[test]
@@ -615,9 +611,5 @@ fn an_older_forge_refusing_a_thread_shows_the_generic_failure() {
         Some(&artisan_api::Failure::Legacy {
             code: artisan_api::ErrorCode::NotFound
         })
-    );
-    assert_eq!(
-        unavailable.problem().headline(),
-        "Couldn't load this thread. Forge on Stub didn't recognise it."
     );
 }

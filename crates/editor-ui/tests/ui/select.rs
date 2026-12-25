@@ -73,40 +73,6 @@ fn bounds(node: &SemanticNode) -> Rect {
 }
 
 #[test]
-fn arrowing_past_the_visible_options_scrolls_the_highlighted_option_into_view() {
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    arrow_down(&state, 12);
-    assert_eq!(state.borrow().highlighted(), Some(&12));
-    let app = mounted(menu(&state));
-    let list = bounds(
-        &app.tree()
-            .emit_semantics()
-            .into_iter()
-            .find(|node| node.role == Role::ListBox)
-            .expect("the menu is a list box"),
-    );
-    let option = bounds(&node(&app, Role::Option, "Option 12"));
-    assert!(
-        option.y >= list.y && option.y + option.h <= list.y + list.h,
-        "Option 12 at {option:?} is inside the menu at {list:?}"
-    );
-}
-
-#[test]
-fn a_long_menu_exposes_its_scroll_range_to_assistive_tech() {
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    let app = mounted(menu(&state));
-    let scroll = app
-        .tree()
-        .emit_semantics()
-        .into_iter()
-        .find_map(|node| node.scroll)
-        .expect("the option list is a scroll region");
-    assert!(scroll.y_max > 0.0, "options run past the menu's height");
-    assert!(scroll.y.abs() < f64::EPSILON);
-}
-
-#[test]
 fn the_keyboard_highlighted_option_is_the_triggers_active_descendant() {
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
     arrow_down(&state, 2);

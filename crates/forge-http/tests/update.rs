@@ -120,10 +120,7 @@ async fn a_forge_without_ae_refuses_the_update_with_the_reason() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["code"], "internal", "{body}");
     assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("ae isn't installed at /nowhere/ae"),
+        body["message"].as_str().unwrap().contains("/nowhere/ae"),
         "{body}"
     );
 

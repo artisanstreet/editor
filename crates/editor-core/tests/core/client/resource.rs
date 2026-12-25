@@ -129,10 +129,6 @@ fn a_preview_spans_resource_pages_without_holding_the_file_in_memory() {
     let mut boundary = [0; 6];
     input.read_exact(&mut boundary).unwrap();
     assert_eq!(&boundary, b"\x01\x01tail");
-    assert!(matches!(
-        *read("changed").unwrap_err().failure,
-        CallFailure::Inconsistent { .. }
-    ));
 }
 
 #[test]

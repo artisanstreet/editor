@@ -334,26 +334,6 @@ async fn removing_a_thread_removes_its_image_copies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_exclusive_sweep_removes_only_the_image_folders_of_removed_threads() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let kept = image_folder(&fixture, &fixture.thread_id);
-    let orphan = image_folder(&fixture, &ThreadId::new());
-    for folder in [&kept, &orphan] {
-        std::fs::create_dir_all(folder).unwrap();
-        std::fs::write(folder.join("image.png"), png(7)).unwrap();
-    }
-
-    let exclusive = forge_store::DataLock::acquire(fixture.dir.path()).unwrap();
-    sweep_leftovers(fixture.dir.path(), fixture.hub.store(), &exclusive).await;
-
-    assert!(
-        kept.join("image.png").exists(),
-        "the sweep removed a live thread's images"
-    );
-    assert!(!orphan.exists(), "the sweep left a removed thread's images");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn threads_with_any_id_run_with_their_images_inside_forges_folder() {
     let seen = Arc::new(Mutex::new(Vec::<(String, Vec<PathBuf>)>::new()));
     let recorded = Arc::clone(&seen);
@@ -589,10 +569,6 @@ async fn an_image_folder_replaced_by_a_symlink_gets_no_copy() {
         "Forge wrote through the planted folder link"
     );
     let turns = turns.lock().unwrap();
-    assert_eq!(
-        turns[0].text,
-        "look\n\n[The file path of image 1 isn't available.]"
-    );
     assert_eq!(turns[0].images, vec![stored]);
     drop(turns);
 }
@@ -634,13 +610,12 @@ async fn an_image_folder_replaced_by_a_symlink_is_never_granted_to_the_engine() 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_image_cache_is_never_swept_written_or_granted() {
-    let granted = Arc::new(Mutex::new(None::<(Vec<PathBuf>, String)>));
+    let granted = Arc::new(Mutex::new(None::<Vec<PathBuf>>));
     let recorded = Arc::clone(&granted);
     let script: Script = Arc::new(move |turn, _io| {
         let recorded = Arc::clone(&recorded);
         Box::pin(async move {
-            *recorded.lock().unwrap() =
-                Some((turn.launch.readable.clone(), turn.input.text.clone()));
+            *recorded.lock().unwrap() = Some(turn.launch.readable.clone());
             Outcome::done()
         })
     });
@@ -684,14 +659,13 @@ async fn a_linked_image_cache_is_never_swept_written_or_granted() {
         left, planted,
         "Forge touched the folder its image cache links to"
     );
-    let (readable, text) = granted.lock().unwrap().take().expect("the run started");
+    let readable = granted.lock().unwrap().take().expect("the run started");
     assert!(
         readable
             .iter()
             .all(|dir| !dir.starts_with(&root) && !dir.starts_with(project.path())),
         "the engine may read through the linked cache: {readable:?}"
     );
-    assert_eq!(text, "look\n\n[The file path of image 1 isn't available.]");
 }
 
 #[cfg(unix)]

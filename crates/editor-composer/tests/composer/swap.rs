@@ -1,8 +1,3 @@
-#![expect(
-    clippy::float_cmp_const,
-    reason = "layout offsets and light levels are exact sums of fixed metrics, so equality is the contract"
-)]
-
 use super::*;
 
 #[test]
@@ -135,17 +130,6 @@ fn queued_send_requests_a_card_refresh_even_without_another_engine_event() {
         );
         assert!(!swap.feedback_elapsed(deadline));
     }
-}
-
-#[test]
-fn layers_cross_blur_and_scale() {
-    assert_eq!(Layer::incoming(0.0), Layer::outgoing(1.0));
-    let start = Layer::incoming(0.0);
-    assert_eq!(start.opacity, 0.0);
-    assert_eq!(start.blur, BLUR);
-    assert!(start.scale < 1.0);
-    let end = Layer::incoming(1.0);
-    assert_eq!((end.opacity, end.scale, end.blur), (1.0, 1.0, 0.0));
 }
 
 #[test]

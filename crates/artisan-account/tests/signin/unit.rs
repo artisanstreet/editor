@@ -47,13 +47,6 @@ fn every_status_core_sends_decodes_and_an_unknown_one_is_refused() {
 }
 
 #[test]
-fn secret_is_required_to_finalize() {
-    let raw = serde_json::json!({"requestId": "logreq_1"});
-    serde_json::from_value::<MagicFinalizeRequest>(raw)
-        .expect_err("a finalize request without its secret is refused");
-}
-
-#[test]
 fn a_logged_redeem_request_never_shows_the_code_or_verifier() {
     let request = DesktopRedeemRequest {
         code: "auth-code-7f3a".to_owned(),

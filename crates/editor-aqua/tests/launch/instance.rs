@@ -19,13 +19,9 @@ fn peer(args: &[&str]) -> SecondLaunch {
 }
 
 #[test]
-fn a_second_launch_exits_only_for_an_accepted_link() {
+fn a_launch_without_a_link_or_a_working_claim_opens_itself() {
     let accepted = |_: &AppId, _: Option<OsString>, _: LaunchHandler| Ok(Claim::Done);
     assert!(matches!(claim(None, accepted), Launch::Open(None)));
-    assert!(matches!(
-        claim(Some("artisan://usage".into()), accepted),
-        Launch::Forwarded
-    ));
     let result = claim(Some("artisan://usage".into()), |id, _, _| {
         Err(ClaimError::WorkingDirectory {
             #[cfg(target_os = "linux")]

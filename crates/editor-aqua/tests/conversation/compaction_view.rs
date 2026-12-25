@@ -151,6 +151,7 @@ fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
     assert_eq!(paint(&mut app, 0.0), vec![0.0], "the sweep starts");
     let label = node(&app, "compaction-shimmer");
     let width = app.tree().rect(label).unwrap().w;
+    let mut previous = 0.0_f32;
     for (step, now) in [(0.2, 0.5), (0.3, 1.0), (0.4, 1.5)] {
         app.refresh(vec![render(step)]).unwrap();
         app.build_frame().unwrap();
@@ -161,9 +162,10 @@ fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
             "the frame painted right after a rebuild still shimmers"
         );
         assert!(
-            (f64::from(phases[0]) - now / 2.0).abs() < 0.001,
+            phases[0] > previous,
             "the sweep continues across rebuilds instead of restarting: {phases:?} at {now}"
         );
+        previous = phases[0];
     }
     let scope = scopes(&mut app)[0];
     assert!(

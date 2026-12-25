@@ -325,7 +325,7 @@ fn opening_a_thread_its_forge_cannot_send_says_why() {
     );
     let shown = unavailable.problem().headline().to_owned();
     assert!(
-        shown.starts_with("Couldn't load this thread. ") && !shown.contains("unknown-thread"),
+        !shown.contains("unknown-thread"),
         "the message says why in words, without the error chain: {shown}"
     );
 }

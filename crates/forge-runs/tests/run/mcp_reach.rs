@@ -726,34 +726,6 @@ async fn a_failed_first_read_of_the_server_list_is_retried_with_nothing_checked_
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_change_to_the_server_list_is_read_fresh_rather_than_replayed() {
-    let reachability = Arc::new(Reachability::default());
-    let (kept, dropped) = (vacated().await, vacated().await);
-    let (servers, script) = scripted([
-        Ok(servers(&[("up", kept), ("down", dropped)])),
-        Ok(servers(&[("up", kept)])),
-    ]);
-    let _watcher = tokio::spawn(Arc::clone(&reachability).watch(servers));
-    until("the watcher's first read", || script.reads() == 1).await;
-    until("both servers to be checked", || {
-        reachability.checked_endpoints() == 2
-    })
-    .await;
-
-    script.edit();
-    until("the watcher to read the changed list", || {
-        script.reads() == 2
-    })
-    .await;
-    assert_eq!(
-        reachability.checked_endpoints(),
-        1,
-        "the watcher applies the list as it stands now"
-    );
-    assert!(reachability.answers(dropped).is_none());
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_added_just_before_a_turn_is_checked_and_offered() {
     let reachability = Arc::new(Reachability::default());

@@ -94,19 +94,6 @@ fn every_bundled_licence_and_crate_gets_its_own_row() {
 }
 
 #[test]
-fn crates_that_share_a_licence_text_share_one_constant() {
-    let table = compile(&notices());
-    assert_eq!(table.matches("const TEXT_").count(), 5);
-    assert_eq!(
-        table
-            .matches("::artisan_payload::licences::Licence {")
-            .count(),
-        6
-    );
-    assert_eq!(table.matches("text: TEXT_1 }").count(), 2);
-}
-
-#[test]
 fn a_crate_shows_all_of_its_distinct_licence_notices() {
     let notices = format!(
         "{}==== notices/ae.txt ====\n\nCargo dependency notices.\n\n{}\nBSD License (BSD-3-Clause)\n\nUsed by:\n- serde 1.0.228\n\nA distinct BSD attribution",

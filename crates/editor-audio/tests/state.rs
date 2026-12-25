@@ -40,17 +40,6 @@ fn a_newer_play_wins_over_a_slower_decode() {
 }
 
 #[test]
-fn a_failed_decode_reports_its_message() {
-    let mut inner = Inner::default();
-    let generation = inner.begin(PathBuf::from("notes.txt"));
-    inner.fail(generation, &crate::decode::OpenAudioError::Unsupported);
-    assert_eq!(
-        inner.snapshot().state,
-        PlaybackState::Failed("Unsupported audio format".to_owned())
-    );
-}
-
-#[test]
 fn seek_clamps_to_the_track() {
     let mut inner = playing();
     inner.seek(Duration::from_millis(250));

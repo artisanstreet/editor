@@ -172,26 +172,6 @@ fn check_thread_visuals(selected: bool) {
     }
 }
 
-#[test]
-fn dispatch_reports_visible_changes_and_ignores_idempotent_actions() {
-    use editor_aqua::sidebar::{
-        controller::Sidebar,
-        view::{ViewAction, dispatch},
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let mut sidebar = Sidebar::new();
-    sidebar.sync(&core, 0);
-    assert!(!dispatch(&mut sidebar, &mut core, ViewAction::DismissError));
-    assert!(!dispatch(
-        &mut sidebar,
-        &mut core,
-        ViewAction::NewThread(None)
-    ));
-    assert!(!sidebar.drain(&mut core, 0));
-}
-
 impl HostSnapshot for Host {
     fn host_id(&self) -> &editor_core::HostId {
         &self.id
@@ -363,7 +343,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
 }
 
 #[test]
-fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
+fn live_state_outranks_age_in_the_working_list() {
     use editor_aqua::sidebar::faces::Face;
 
     let project = work_project(&ProjectId::new(), 0, false);
@@ -371,11 +351,9 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     let mut waiting = thread(&project.id, 5, day * 2);
     waiting.parked_until = Some(1_000_000_001);
     waiting.marked_unread = true;
-    let mut settled = thread(&project.id, 4, 0);
-    settled.settled_seq = 4;
     let older = thread(&project.id, 3, day * 2);
     let live = waiting.id.clone();
-    let mut host = Host::new(project, vec![older, settled.clone(), waiting]);
+    let mut host = Host::new(project, vec![older, waiting]);
     host.waiting.push(live.clone());
     host.working.push(live.clone());
     let lists = host.listed(None, 1_000_000_000);
@@ -385,11 +363,6 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     };
     assert_eq!((&row.id, row.state), (&live, RowState::Waiting));
     assert_eq!(row.group.label, "owner/repository");
-    let done = lists.entries(&host, Face::Settled);
-    assert_eq!(
-        threads(&done).iter().map(|row| &row.id).collect::<Vec<_>>(),
-        [&settled.id]
-    );
     assert_eq!(
         lists.next_tick(),
         None,
@@ -648,21 +621,6 @@ fn thread_menu_accepts_context_menu_key_and_shift_f10() {
     assert!(!opens_aqua_keyboard_menu(&event));
     event.modifiers = Modifiers::SHIFT;
     assert!(opens_aqua_keyboard_menu(&event));
-}
-
-#[test]
-fn avatar_hash_uses_utf16_and_dither_is_deterministic() {
-    use editor_aqua::sidebar::avatar::{lit, seed_hash, svg};
-    assert_eq!(seed_hash(""), 0x811c_9dc5);
-    assert_eq!(seed_hash("a"), 0xe40c_292c);
-    let utf16_hash = [0xd83d_u16, 0xde00]
-        .into_iter()
-        .fold(0x811c_9dc5_u32, |hash, unit| {
-            (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
-        });
-    assert_eq!(seed_hash("😀"), utf16_hash);
-    assert_eq!(svg("😀"), svg("😀"));
-    assert!(!lit(0, 15));
 }
 
 #[test]

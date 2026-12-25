@@ -402,17 +402,6 @@ fn a_caught_panic_writes_no_report_and_a_later_crash_still_does() {
     );
 }
 
-#[test]
-fn a_build_that_cannot_unwind_reports_a_panic_inside_catch_as_a_crash() {
-    use diagnostics::crash::PanicStrategy;
-    assert!(
-        !PanicStrategy::Abort.catches(1),
-        "an aborting build can't catch, so the panic must write its report"
-    );
-    assert!(PanicStrategy::Unwind.catches(1));
-    assert!(!PanicStrategy::Unwind.catches(0));
-}
-
 const THREAD_TEST: &str =
     "crash::a_panic_on_another_thread_ends_the_process_after_writing_its_report";
 

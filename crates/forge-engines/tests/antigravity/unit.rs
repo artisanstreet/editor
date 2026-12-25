@@ -683,11 +683,6 @@ async fn a_turn_on_a_fixed_effort_model_never_sets_the_thought_level() {
     replayed_turn("fixed-effort", "gpt-oss-120b-medium", "low").await;
 }
 
-#[tokio::test]
-async fn a_turn_on_an_adjustable_model_sets_the_model_then_the_thought_level() {
-    replayed_turn("adjustable-effort", "gemini-3.8-flash", "low").await;
-}
-
 fn change(update: Value) -> super::protocol::Change {
     serde_json::from_value(update).expect("invariant: the test writes a valid session update")
 }

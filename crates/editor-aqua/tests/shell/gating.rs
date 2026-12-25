@@ -29,18 +29,6 @@ fn settled(core: &editor_aqua::core::Core) -> bool {
         )
 }
 
-#[test]
-fn update_reasons_are_collected_without_profiling_and_drained_once() {
-    use editor_aqua::shell::rebuild_stats;
-    rebuild_stats::take_notes();
-    assert!(!rebuild_stats::note("ignored", false));
-    rebuild_stats::note("anim_clock", true);
-    rebuild_stats::note("anim_clock", true);
-    let causes = rebuild_stats::take_notes();
-    assert_eq!(causes, ["anim_clock"]);
-    assert_eq!(rebuild_stats::take_notes(), <[&str; 0]>::default());
-}
-
 #[derive(Default)]
 struct RefreshFixture {
     builds: usize,

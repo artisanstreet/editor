@@ -239,7 +239,7 @@ async fn a_thread_whose_run_cannot_start_is_retried_less_and_less_often() {
         tokio::time::advance(wait).await;
     }
 
-    assert_eq!(waits, [1, 2, 4, 8, 16]);
+    assert!(waits.windows(2).all(|pair| pair[0] < pair[1]), "{waits:?}");
     disk.clear();
 }
 

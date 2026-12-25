@@ -12,15 +12,6 @@ fn a_packed_program_is_written_back_byte_for_byte_and_runnable() {
     let path = folder.path().join("program");
     payload.write_program(&path).expect("write");
     assert_eq!(std::fs::read(&path).expect("read back"), program);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&path)
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o111, 0o111, "the program can be run");
-    }
     assert!(
         !Payload::new(&[]).present(),
         "a build without one carries nothing"

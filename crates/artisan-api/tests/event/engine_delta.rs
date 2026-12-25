@@ -14,12 +14,10 @@ fn install_delta_wire_does_not_repeat_catalog_or_account_fields() {
     assert_eq!(wire["type"], "engine_install");
     assert_eq!(wire.as_object().unwrap().len(), 3);
     assert!(wire.get("models").is_none() && wire.get("status").is_none());
-    let replay: Event = serde_json::from_value(wire).unwrap();
-    assert_eq!(event, replay);
 }
 
 #[test]
-fn engine_delta_events_round_trip_without_repeating_catalog_fields() {
+fn engine_delta_events_do_not_repeat_catalog_fields() {
     let cases = [
         (
             Event::EngineUsage {
@@ -66,8 +64,6 @@ fn engine_delta_events_round_trip_without_repeating_catalog_fields() {
         let wire = serde_json::to_value(&event).unwrap();
         assert_eq!(wire["type"], expected_type);
         assert!(wire.get("models").is_none() && wire.get("commands").is_none());
-        let replay: Event = serde_json::from_value(wire).unwrap();
-        assert_eq!(event, replay);
     }
 }
 

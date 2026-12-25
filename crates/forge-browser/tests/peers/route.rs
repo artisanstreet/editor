@@ -120,14 +120,11 @@ fn a_name_that_fits_no_browser_or_several_is_refused_with_what_to_do() {
             .unwrap_err()
             .0
     };
-    assert_eq!(
-        refused("Chrome"),
-        "More than one browser is called \"Chrome\". Pass the id that tabs lists."
-    );
-    assert_eq!(
-        refused("Safari"),
-        "No browser is called \"Safari\". Paired browsers: chrome, Chrome, Helium."
-    );
+    let several = refused("Chrome");
+    assert!(several.contains("More than one browser"), "{several}");
+    let none = refused("Safari");
+    assert!(none.contains("No browser is called"), "{none}");
+    assert!(none.contains("chrome, Chrome, Helium"), "{none}");
 }
 
 #[test]

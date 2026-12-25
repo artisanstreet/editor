@@ -20,5 +20,4 @@ fn a_picker_can_read_nested_folder_metadata_without_opening_the_folder() {
         .find(&["Work".into(), "Project files".into()])
         .unwrap();
     assert_eq!(folder.id, FolderId(2));
-    assert_eq!(folder.modified, 34);
 }

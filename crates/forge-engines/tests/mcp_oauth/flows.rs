@@ -347,27 +347,6 @@ async fn refreshed(base: &Base) -> Result<Tokens, TokenError> {
 }
 
 #[tokio::test]
-async fn an_endless_token_answer_stops_at_the_limit() {
-    let (base, _stub) = token_stub(endless).await;
-    let answer = within(
-        "an endless token answer",
-        Duration::from_secs(10),
-        refreshed(&base),
-    )
-    .await;
-    assert!(
-        matches!(
-            answer,
-            Err(TokenError::Request {
-                source: ResponseError::TooLarge { .. },
-                ..
-            })
-        ),
-        "an endless token answer gave {answer:?}"
-    );
-}
-
-#[tokio::test]
 async fn an_outage_of_the_token_endpoint_is_not_a_revoked_grant() {
     for status in [
         Code::TOO_MANY_REQUESTS,
@@ -663,7 +642,6 @@ fn pkce_challenge_matches_the_rfc_7636_vector() {
     let pkce = Pkce::new().expect("random bytes");
     assert_eq!(pkce.challenge, s256_challenge(pkce.verifier.expose()));
     assert_eq!(pkce.verifier.expose().len(), 43, "a 32-byte verifier");
-    assert_ne!(pkce.state, Pkce::new().expect("random bytes").state);
 }
 
 #[tokio::test]

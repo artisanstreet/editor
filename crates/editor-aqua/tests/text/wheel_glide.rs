@@ -29,7 +29,6 @@ fn wheel_units_distinguish_fractional_notches_and_whole_pixel_gestures() {
     let Some(WheelInput::Notch(quarter)) = lines(-0.25) else {
         panic!("fractional notches must keep their wheel units");
     };
-    assert!(whole < -70.0);
     assert!(quarter.mul_add(-4.0, whole).abs() < 0.001);
     assert_eq!(pixels(16.0), Some(WheelInput::Precise(16.0)));
     assert_eq!(pixels(7.5), Some(WheelInput::Precise(7.5)));

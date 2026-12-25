@@ -76,26 +76,20 @@ fn axes_offer_only_concrete_choices_and_resolve_inherited_selections() {
     for axis in Axis::PICKER {
         let options = picker.axis_options(axis, &claude, Some(&coverage));
         assert!(!options.is_empty(), "missing coverage for {axis:?}");
-        assert!(
-            options
-                .iter()
-                .all(|option| !option.label.starts_with("Default"))
-        );
-        assert!(options.iter().all(|option| option.description.as_deref()
-            != Some("Use the engine default without pinning a value.")));
     }
-    for (axis, expected, count) in [
-        (Axis::Thinking, "Light", 3),
-        (Axis::Speed, "Normal", 2),
-        (Axis::Context, "500K", 1),
-    ] {
+    for (axis, count) in [(Axis::Thinking, 3), (Axis::Speed, 2), (Axis::Context, 1)] {
         let options = picker.axis_options(axis, &config, Some(&model));
         assert_eq!(options.len(), count);
         let selected = options.iter().find(|option| option.selected).unwrap();
-        assert_eq!(selected.label, expected);
         assert_eq!(selected.apply.variant, config.variant);
         assert_eq!(selected.apply.permissions, config.permissions);
     }
+    let speeds = picker.axis_options(Axis::Speed, &config, Some(&model));
+    let selected = speeds.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.speed.as_deref(), Some("standard"));
+    let efforts = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    let selected = efforts.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.effort.as_deref(), Some("low"));
     let selected = picker
         .axis_options(Axis::Thinking, &config, Some(&model))
         .remove(0)
@@ -108,10 +102,8 @@ fn axes_offer_only_concrete_choices_and_resolve_inherited_selections() {
         ..config
     };
     let options = picker.axis_options(Axis::Thinking, &explicit, Some(&model));
-    assert_eq!(
-        options.iter().find(|option| option.selected).unwrap().label,
-        "High"
-    );
+    let selected = options.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.effort.as_deref(), Some("high"));
 }
 
 fn picker_host(

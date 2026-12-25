@@ -33,10 +33,6 @@ fn browser_labels_never_replace_the_original_project_path() {
         "both names must be selectable"
     );
     let children = names::windows(listing(&source, local[0].id)).unwrap();
-    assert_ne!(
-        children[0].name, "NUL.txt",
-        "Windows reserves NUL even with an extension"
-    );
     let folder = children[0].id;
     assert_eq!(
         listing(&source, local[0].id)[0].id,

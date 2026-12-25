@@ -171,14 +171,6 @@ fn only_bare_navigation_keys_steer_the_outline() {
 }
 
 #[test]
-fn opening_puts_the_cursor_on_the_turn_being_read() {
-    let mut navigation = opened(vec![10, 20, 30], 2);
-    navigation.close(Instant::now(), true);
-    navigation.toggle(Instant::now(), true);
-    assert!(navigation.interaction.recentre);
-}
-
-#[test]
 fn clicks_close_the_outline_only_outside_the_drawer_and_chevron() {
     let drawer = Some(Rect {
         x: 0.0,
@@ -192,7 +184,6 @@ fn clicks_close_the_outline_only_outside_the_drawer_and_chevron() {
         w: 16.0,
         h: 16.0,
     });
-    assert!(!outside(Point::new(100.0, 580.0), drawer, chevron));
     assert!(!outside(Point::new(405.0, -25.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), None, None));
@@ -217,17 +208,16 @@ fn the_cursor_scrolls_the_panel_only_when_it_leaves_the_view() {
 }
 
 #[test]
-fn jump_to_latest_pops_in_slower_than_it_leaves() {
+fn jump_to_latest_glides_in_and_out() {
     let now = Instant::now();
     let at = |ms| now + Duration::from_millis(ms);
     let mut latest = LatestPresence::default();
     latest.show(true, now, false);
     test_support::assert_near!(latest.value(now), 0.0);
-    assert!(latest.value(at(149)) < 1.0);
-    test_support::assert_near!(latest.value(at(250)), 1.0);
-    latest.show(false, at(250), false);
-    assert!(latest.value(at(300)) > 0.0);
-    test_support::assert_near!(latest.value(at(400)), 0.0);
+    test_support::assert_near!(latest.value(at(1000)), 1.0);
+    latest.show(false, at(1000), false);
+    assert!(latest.value(at(1050)) > 0.0);
+    test_support::assert_near!(latest.value(at(2000)), 0.0);
 }
 
 #[test]

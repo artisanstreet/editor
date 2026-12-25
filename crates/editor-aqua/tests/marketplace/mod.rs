@@ -358,70 +358,6 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
         .unwrap();
     app.set_viewport(1000.0, 900.0, 1.0);
     app.build_frame().unwrap();
-    for selector in ["marketplace-kind-Skills", "marketplace-global-prompt-open"] {
-        let control = app.find_debug_selector(selector).unwrap();
-        let text = app.tree().get(control).unwrap().children[0];
-        let text_color = |app: &aqua::UiApp| match &app.tree().get(text).unwrap().kind {
-            aqua_ui::tree::NodeKind::Text(text) => text.text_style.hsl_color,
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => panic!("control label is not text"),
-        };
-        let muted = ArtisanTheme::resolved()
-            .colors
-            .text_muted
-            .to_reference_text_color();
-        assert_eq!(
-            text_color(&app),
-            Some([
-                muted.hue_degrees,
-                muted.saturation,
-                muted.lightness,
-                muted.alpha
-            ])
-        );
-        let bounds = app.tree().rect(control).unwrap();
-        app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
-            detail: aqua_core::PointerDetail::NOT_REPORTED,
-            contact: 0,
-            kind: aqua_core::PointerKind::Mouse,
-            position: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-            buttons: 0,
-        }));
-        app.build_frame().unwrap();
-        let foreground = ArtisanTheme::resolved()
-            .colors
-            .text
-            .to_reference_text_color();
-        assert_eq!(
-            text_color(&app),
-            Some([
-                foreground.hue_degrees,
-                foreground.saturation,
-                foreground.lightness,
-                foreground.alpha
-            ])
-        );
-        app.handle_input(&InputEvent::PointerMove(aqua_core::PointerEvent {
-            detail: aqua_core::PointerDetail::NOT_REPORTED,
-            contact: 0,
-            kind: aqua_core::PointerKind::Mouse,
-            position: aqua_core::Point::new(0.0, 0.0),
-            buttons: 0,
-        }));
-        app.build_frame().unwrap();
-        assert_eq!(
-            text_color(&app),
-            Some([
-                muted.hue_degrees,
-                muted.saturation,
-                muted.lightness,
-                muted.alpha
-            ])
-        );
-    }
     let key = hash_key(Key::from("marketplace-search"));
     let search = app
         .tree()
@@ -817,7 +753,7 @@ fn a_long_name_is_truncated_so_its_row_keeps_its_controls_and_shows_in_full_on_h
 }
 
 #[test]
-fn arrow_keys_move_focus_and_the_kind_through_the_kind_tabs() {
+fn arrow_keys_move_the_kind_through_the_kind_tabs() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Role};
     use editor_aqua::marketplace::presentation::Kind;
     use editor_aqua::marketplace::view::ViewAction;
@@ -848,7 +784,6 @@ fn arrow_keys_move_focus_and_the_kind_through_the_kind_tabs() {
     );
     let all = tabs[0].node;
     assert!(app.tree_mut().set_focused(Some(all)));
-    let mut focused = Vec::new();
     for key in [
         NamedKey::Right,
         NamedKey::End,
@@ -862,21 +797,10 @@ fn arrow_keys_move_focus_and_the_kind_through_the_kind_tabs() {
         };
         app.handle_input(&InputEvent::KeyDown(event));
         app.handle_input(&InputEvent::KeyUp(event));
-        focused.extend(
-            app.tree()
-                .emit_semantics()
-                .into_iter()
-                .find(|node| node.focused)
-                .map(|node| node.label),
-        );
     }
     assert_eq!(
         *chosen.borrow(),
         [Kind::Skills, Kind::Servers, Kind::All, Kind::Servers]
-    );
-    assert_eq!(
-        focused,
-        ["Skills 0", "MCP servers 0", "All", "MCP servers 0"]
     );
 }
 

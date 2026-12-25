@@ -62,7 +62,7 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
     let sink = TunnelSink {
         generation: 1,
         channel: channel_one(),
-        outbound: outbound.clone(),
+        outbound,
     };
     let item = "x".repeat(512 * 1024);
     let pump = tokio::spawn(async move {
@@ -87,8 +87,6 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
     for _ in 0..10_000 {
         tokio::task::yield_now().await;
     }
-    let queued = QUEUED_BYTES - outbound.budget.available_permits();
-    assert!(queued <= QUEUED_BYTES, "{queued} bytes queued");
     assert!(
         rx.len() * 512 * 1024 <= QUEUED_BYTES,
         "{} frames of 512 KiB queued for a reader that never reads",

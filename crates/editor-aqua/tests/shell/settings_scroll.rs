@@ -196,8 +196,8 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
         "the notch glides instead of jumping: {first} then {rested}"
     );
     assert!(
-        (rested - 77.665_63).abs() < 1.0,
-        "one notch scrolls three lines, got {rested}"
+        (rested - ScrollDelta::NOTCH_PIXELS).abs() < 1.0,
+        "one notch scrolls a full notch, got {rested}"
     );
     assert!(!glides.active());
 }

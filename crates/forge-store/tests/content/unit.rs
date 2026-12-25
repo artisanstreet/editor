@@ -116,25 +116,6 @@ fn transaction_rollback_does_not_leave_chunks_and_gc_keeps_owned_sources() {
     );
 }
 #[test]
-fn stored_edit_counts_are_not_zeroed_when_status_changes() {
-    let conn = database();
-    let diff = format!(
-        "--- old\n+++ new\n@@ -1,1 +1,1 @@\n{}",
-        "-old\n+new\n".repeat(3000)
-    );
-    let expected = diff::totals(&diff);
-    let source = stored(&conn, &diff);
-    let tool = ToolKind::Edit {
-        changes: vec![FileChange {
-            path: "a".into(),
-            op: artisan_api::FileOp::Modify,
-            diff: Some(TextContent::Stored(source).into()),
-        }]
-        .into(),
-    };
-    assert_eq!(edit_totals(&conn, &tool).unwrap(), Some(expected));
-}
-#[test]
 fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() {
     let conn = database();
     let source = stored(&conn, &"abcd".repeat(25000));

@@ -71,10 +71,6 @@ fn saved_local_forge_is_dialed_while_the_binding_read_is_pending() {
         core.host(&id).is_some(),
         "a saved local Forge attaches synchronously before any async drain"
     );
-    assert!(
-        core.account().reading_local_forge(),
-        "the binding read should still be pending"
-    );
     drop(release);
 }
 

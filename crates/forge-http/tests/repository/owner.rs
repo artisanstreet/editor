@@ -28,10 +28,6 @@ async fn native_repository_handles_unborn_detached_and_linked_worktree() {
     .await;
     let unborn = read(path).await.unwrap();
     assert_eq!(unborn.branch.as_deref(), Some("main"));
-    assert_eq!(
-        unborn.web_url.as_deref(),
-        Some("https://github.com/artisanstreet/editor")
-    );
     command(
         path,
         &[

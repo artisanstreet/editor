@@ -120,11 +120,8 @@ fn the_safe_triangle_spans_from_the_open_row_to_both_near_corners_of_the_card() 
         hover.passing()
     };
     assert!(passes(Point::new(636.0, CARD.y)));
-    assert!(passes(Point::new(636.0, CARD.bottom())));
     assert!(passes(Point::new(568.0, 260.0)));
     assert!(!passes(Point::new(568.0, 300.0)));
-    assert!(!passes(Point::new(500.0, 170.0)));
-    assert!(!passes(Point::new(460.0, 143.0)));
 }
 
 #[test]

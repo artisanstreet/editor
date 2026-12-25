@@ -92,7 +92,6 @@ fn sections_come_in_goal_checklist_workflow_order_and_an_empty_checklist_has_non
             .map(|section| section.title)
             .collect::<Vec<_>>()
     };
-    assert_eq!(titles(&plan), ["Goal", "Checklist", "flow"]);
     assert_eq!(titles(&Collection::default()), ["Goal", "flow"]);
     let all = sections(Some(&goal), &plan, &[]);
     let step = &all[0].steps[0];

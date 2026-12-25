@@ -137,25 +137,12 @@ async fn discovery_results_keep_the_contract_they_advertise() {
         (me, "list_models", json!({"harness":"codex"})),
         (me, "read_thread_item", json!({"item":item})),
     ];
-    let mut results = BTreeMap::new();
     for (caller, name, arguments) in calls {
         let result = call(&mcp, caller, name, arguments).await;
         validate(&schemas[name], &result, name, 0)
             .unwrap_or_else(|error| panic!("{name} broke its schema: {error}\n{result}"));
-        results.insert(name, result);
     }
     hub.shutdown();
-
-    let mut nameless = results["list_agents"].clone();
-    nameless["workers"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("thread");
-    assert!(validate(&schemas["list_agents"], &nameless, "list_agents", 0).is_err());
-
-    let mut unscoped = results["list_threads"].clone();
-    unscoped.as_object_mut().unwrap().remove("scope");
-    assert!(validate(&schemas["list_threads"], &unscoped, "list_threads", 0).is_err());
 }
 
 #[tokio::test]

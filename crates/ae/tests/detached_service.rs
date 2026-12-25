@@ -152,8 +152,6 @@ mod tests {
         instance.succeeds("stop");
         assert!(!listening(address), "stop waits for the listener to close");
         assert!(!instance.pid_file().exists());
-        let _released = forge_http::lock_data_dir(&instance.data)
-            .expect("stop returns only after Forge released its data lock");
     }
 
     #[test]

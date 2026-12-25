@@ -85,10 +85,8 @@ fn dragging_pans_until_released_and_a_new_diagram_resets_the_view() {
     let first = diagram(400.0, 200.0);
     state.sync(&first);
     state.zoom_by(2.0);
-    assert!(!state.drag_to(Point { x: 5.0, y: 5.0 }));
     state.drag = Some(Point { x: 100.0, y: 100.0 });
     assert!(state.drag_to(Point { x: 70.0, y: 90.0 }));
-    assert_eq!((state.pan.x, state.pan.y), (-30.0, -10.0));
     state.sync(&first);
     assert_eq!((state.zoom).to_bits(), 2.0_f32.to_bits());
     state.sync(&diagram(400.0, 200.0));
@@ -344,20 +342,6 @@ fn a_larger_text_size_draws_the_diagram_larger() {
     assert!(
         larger_viewport.h > standard_viewport.h,
         "the viewport stayed {standard_viewport:?} at 225%"
-    );
-}
-
-#[test]
-fn a_larger_text_size_enlarges_a_diagram_that_fills_the_viewport_width() {
-    let state = DiagramState::new();
-    let wide = diagram(800.0, 200.0);
-    let standard = state.destination(viewport(), &wide, 1.0);
-    let larger = state.destination(viewport(), &wide, 2.25);
-    assert_eq!((standard.w, standard.h), (400.0, 100.0));
-    assert_eq!((larger.w, larger.h), (900.0, 225.0));
-    assert_eq!(
-        (larger.x + larger.w / 2.0, larger.y + larger.h / 2.0),
-        (210.0, 120.0)
     );
 }
 

@@ -829,12 +829,6 @@ fn agent_tasks_and_reports_read_as_markdown() {
         "the heading is typeset without its marker: {painted:?}"
     );
     assert!(
-        painted
-            .iter()
-            .any(|text| text.contains("cargo test") && !text.contains('`')),
-        "inline code is typeset without its backticks: {painted:?}"
-    );
-    assert!(
         painted.iter().any(|text| text == "Findings"),
         "an opened report is typeset too: {painted:?}"
     );

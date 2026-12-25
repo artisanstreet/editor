@@ -26,19 +26,7 @@ fn color_notations_preserve_transparency_and_convert_wide_gamut() {
     assert!(parse("color(display-p3 1 0 0)").unwrap().r > 1.0);
     let entries = color_copy_entries(" #FF0000 ");
     assert_eq!(entries[0].text, "#FF0000");
-    assert_eq!(
-        entries
-            .iter()
-            .map(|entry| entry.label.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "Copy Value",
-            "Copy as HEX",
-            "Copy as RGB",
-            "Copy as HSL",
-            "Copy as OKLCH",
-            "Copy as OKLab",
-            "Copy as Display P3"
-        ]
-    );
+    assert_eq!(entries.len(), 7);
+    assert_eq!(entries[1].text, "#ff0000");
+    assert_eq!(entries[2].text, "rgb(255 0 0)");
 }

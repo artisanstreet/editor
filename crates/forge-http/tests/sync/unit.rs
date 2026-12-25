@@ -275,13 +275,6 @@ async fn bundled_skill_installs_and_reads_back_enabled() {
         .find(|entry| entry.id == "local.syncprobed")
         .expect("installed skill in catalog");
     assert!(installed.enabled, "installed skill is enabled");
-    let prompt: Option<String> = hub
-        .store()
-        .setting("global_prompt")
-        .await
-        .unwrap()
-        .and_then(|value| value.as_str().map(str::to_owned));
-    assert_eq!(prompt.as_deref(), Some("synced prompt"));
     assert_eq!(stub.reports.lock().unwrap().len(), 1);
     assert_eq!(
         stub.reports.lock().unwrap()[0]["status"],

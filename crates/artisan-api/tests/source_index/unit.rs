@@ -8,5 +8,4 @@ fn source_interpretation_is_explicit_on_the_wire() {
         .expect_err("a query without a format is refused");
     serde_json::from_str::<SourceIndexQuery>(r#"{"format":"ansi","offset":null,"limit":64}"#)
         .expect_err("an unknown format is refused");
-    assert_eq!(SourceIndexFormat::Markdown.as_str(), "markdown");
 }

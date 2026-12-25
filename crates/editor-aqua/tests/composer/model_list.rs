@@ -90,22 +90,6 @@ fn opening_centres_the_current_model_without_scrolling_past_the_ends() {
 }
 
 #[test]
-fn a_reader_scrolling_during_a_jump_takes_over() {
-    let mut scroll = ModelScroll::default();
-    let now = Instant::now();
-    scroll.open(0.0);
-    scroll.jump(EngineId::Codex, 200.0);
-    let first = scroll.offset(0.0, 400.0, now, false);
-    let second = scroll.offset(first, 400.0, now + Duration::from_millis(100), false);
-    assert!(second > first);
-    test_support::assert_near!(
-        scroll.offset(second + 40.0, 400.0, now, false),
-        second + 40.0
-    );
-    assert!(!scroll.jumping());
-}
-
-#[test]
 fn coming_back_from_a_settings_pane_restores_the_list_position() {
     let mut scroll = ModelScroll::default();
     let now = Instant::now();

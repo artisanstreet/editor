@@ -3,7 +3,7 @@ use aqua_text::document::{
 };
 use editor_aqua::ui::markdown::Span;
 use editor_aqua::ui::markdown::visual::{
-    BodyTone, InlineColor, LeafError, LinkAction, prepare_inline, prose_leaf,
+    BodyTone, LeafError, LinkAction, prepare_inline, prose_leaf,
 };
 use editor_aqua::ui::theme::{ArtisanTheme, ThemeMode};
 
@@ -91,11 +91,6 @@ fn mixed_inline_keeps_nested_styles_links_and_copy_substitutions() {
                 == "value"
         })
         .unwrap();
-    assert_eq!(code.style.weight, Some(aqua_text::FontWeight::NORMAL));
-    assert_eq!(
-        code.style.color,
-        Some(InlineColor::Solid(theme.colors.text_muted))
-    );
     assert!(code.style.monospace);
     assert_eq!(prepared.links[0].destination, "https://example.com");
     assert_eq!(
@@ -160,7 +155,6 @@ fn inline_actions_open_files_links_and_color_menus() {
         )
         .unwrap();
     assert_eq!(menu.entries[0].text, "#ff0000");
-    assert_eq!(menu.entries.len(), 7);
     assert!(
         prepared
             .color_action(prepared.source.text.len(), aqua_core::Point::new(0.0, 0.0))

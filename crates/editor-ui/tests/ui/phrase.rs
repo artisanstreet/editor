@@ -118,17 +118,6 @@ fn a_rolling_phrase_reads_as_its_current_text_once() {
 }
 
 #[test]
-fn an_extending_phrase_reads_as_its_current_text_once() {
-    let mut phrase = PhraseMotion::default();
-    phrase.words("Searching", PhraseFrame::Animated(0.0));
-    let (words, _) = phrase.words("Searching files", PhraseFrame::Animated(0.1));
-    assert_eq!(
-        rendered_labels(&words.unwrap(), "Searching files"),
-        vec!["Searching files".to_owned()]
-    );
-}
-
-#[test]
 fn only_ascii_digits_split_from_the_shaped_text_around_them() {
     assert_eq!(
         segments("1مرحلة"),

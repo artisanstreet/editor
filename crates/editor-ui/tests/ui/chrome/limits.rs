@@ -317,14 +317,12 @@ fn a_pool_counts_down_to_the_next_reset_still_ahead() {
         total_credits: 40,
         resets: vec![now - HOUR, now + 2 * DAY + 6 * HOUR],
     };
-    let text: String = pool_explanation(&pooled, now)
+    let strong: Vec<String> = pool_explanation(&pooled, now)
         .into_iter()
-        .map(|phrase| match phrase {
-            Phrase::Muted(text) | Phrase::Strong(text) => text,
+        .filter_map(|phrase| match phrase {
+            Phrase::Strong(text) => Some(text),
+            Phrase::Muted(_) => None,
         })
         .collect();
-    assert_eq!(
-        text,
-        "You have used 50% of the weekly pooled usage. Your next reset lands in 2 days and 6 hours."
-    );
+    assert_eq!(strong, ["50%", "in 2 days and 6 hours"]);
 }

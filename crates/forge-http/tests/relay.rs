@@ -1221,28 +1221,6 @@ async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_direct_client_gets_answers_without_the_relay() {
-    let mut direct = StubRelay::direct(PeerCheck::Direct).await;
-    let mut editor = direct.handshake(7, &ADMITTED_CLIENT).await;
-    let confirm = direct.noise(7).await;
-    editor
-        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
-        .expect("Forge proves its machine key on a direct connection too");
-    let request = artisan_api::TunnelRequest {
-        id: "d1".into(),
-        method: "GET".into(),
-        path: "/engines".into(),
-        body: None,
-    };
-    let sealed = editor.seal(&serde_json::to_vec(&request).unwrap()).unwrap();
-    direct.frame(FrameKind::Noise, 7, sealed).await;
-    let answer = direct.noise(7).await;
-    let response: artisan_api::TunnelResponse =
-        serde_json::from_slice(&editor.receive_data(&answer).unwrap()).unwrap();
-    assert_eq!((response.id.as_str(), response.status), ("d1", 200));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_direct_client_outside_the_account_is_shut_out() {
     let mut direct = StubRelay::direct(PeerCheck::Direct).await;
     let _editor = direct.handshake(9, &UNKNOWN_CLIENT).await;

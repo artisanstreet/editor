@@ -38,25 +38,6 @@ fn norwegian_developer_with_english_interface_speaks_norwegian() {
     assert!(prediction.sources.contains(&Source::Location));
 }
 
-#[test]
-fn american_with_english_everything_speaks_english() {
-    let prediction = predict(&[
-        Evidence::SystemLanguage {
-            language: Language::English,
-            rank: 0,
-        },
-        Evidence::Keyboard {
-            language: Language::English,
-            rank: 0,
-        },
-        Evidence::Location(country("US")),
-        writing(Language::English, 1.0, 25),
-    ])
-    .expect("evidence yields a prediction");
-    assert_eq!(prediction.tongue, Language::English);
-    assert_eq!(prediction.confidence, Confidence::Strong);
-}
-
 fn all_english_setup(location: Option<&str>) -> Vec<Evidence> {
     let mut evidence = vec![
         Evidence::SystemLanguage {

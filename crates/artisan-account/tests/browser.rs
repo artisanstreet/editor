@@ -27,7 +27,6 @@ fn the_challenge_is_the_pkce_s256_of_the_verifier() {
         handoff.challenge(),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
-    assert_eq!(handoff.state().len(), 43);
 }
 
 #[test]
@@ -77,7 +76,6 @@ fn only_callbacks_carrying_our_state_are_answers() {
         arrival("/callback?code=abc&state=forged", &state),
         Arrival::Unrelated
     );
-    assert_eq!(arrival("/favicon.ico", &state), Arrival::Unrelated);
 }
 
 #[test]

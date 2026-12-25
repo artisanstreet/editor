@@ -30,7 +30,7 @@ pub(super) struct Reader {
     clock: std::sync::Arc<ManualClock>,
     pub(super) forge: StubForge,
     frame: u64,
-    pub(super) directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]
@@ -123,7 +123,7 @@ impl Reader {
             clock,
             forge,
             frame: 0,
-            directory: opened.directory,
+            _directory: opened.directory,
         };
         for _ in 0..12 {
             reader.draw(Duration::from_millis(120));

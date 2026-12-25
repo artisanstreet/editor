@@ -65,21 +65,40 @@ fn the_macos_hint_survives_a_folder_name_with_spaces_and_quotes() {
 
 #[test]
 fn status_names_the_firewall_and_the_command_that_lets_editors_through() {
-    assert_eq!(Direct::Open.to_string(), "expected to work");
+    assert_eq!(ufw_allow(DirectPort::Primary), "sudo ufw allow 47910/tcp");
     assert_eq!(
-        Direct::Unsure {
-            by: Guard::Ufw,
-            allow: ufw_allow(DirectPort::Primary),
-        }
-        .to_string(),
-        "ufw is on and may block them; allow them with `sudo ufw allow 47910/tcp`"
+        firewalld_allow(DirectPort::Fallback),
+        "sudo firewall-cmd --permanent --add-port=27910/tcp && sudo firewall-cmd --reload"
     );
-    assert_eq!(
-        Direct::Blocked {
-            by: Guard::Firewalld,
-            allow: firewalld_allow(DirectPort::Fallback),
-        }
-        .to_string(),
-        "blocked by firewalld; allow them with `sudo firewall-cmd --permanent --add-port=27910/tcp && sudo firewall-cmd --reload`"
+    let unsure = Direct::Unsure {
+        by: Guard::Ufw,
+        allow: ufw_allow(DirectPort::Primary),
+    }
+    .to_string();
+    assert!(unsure.contains("`sudo ufw allow 47910/tcp`"), "{unsure}");
+    assert!(
+        unsure
+            .split('`')
+            .next()
+            .is_some_and(|said| said.contains("ufw")),
+        "{unsure}"
+    );
+    let blocked = Direct::Blocked {
+        by: Guard::Firewalld,
+        allow: firewalld_allow(DirectPort::Fallback),
+    }
+    .to_string();
+    assert!(
+        blocked.contains(
+            "`sudo firewall-cmd --permanent --add-port=27910/tcp && sudo firewall-cmd --reload`"
+        ),
+        "{blocked}"
+    );
+    assert!(
+        blocked
+            .split('`')
+            .next()
+            .is_some_and(|said| said.contains("firewalld")),
+        "{blocked}"
     );
 }

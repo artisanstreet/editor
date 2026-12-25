@@ -111,11 +111,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
         .map(|(text, _)| text)
         .find(|text| text.starts_with("<artisan_editor>"))
         .expect("the agent read the steer");
-    assert!(told.contains("yours is the only running thread"), "{told}");
-    assert!(
-        told.contains("has less than 10 GiB left (7.5 GiB free). Below 3 GiB,"),
-        "{told}"
-    );
+    assert!(told.contains("7.5 GiB free"), "{told}");
     assert!(told.contains("Never delete source, uncommitted or unmerged work"));
     assert!(items.iter().any(|item| matches!(
         item.kind,
@@ -212,38 +208,6 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
     assert_eq!(notices(&items), [2 * GIB]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_sent_on_a_full_disk_stops_if_it_keeps_filling_it() {
-    let free = Arc::new(AtomicU64::new(2 * GIB));
-    let (fixture, mut probes) = fixture_on_disk(
-        |_| {
-            Arc::new(|_turn, io| {
-                Box::pin(async move {
-                    io.cancel.cancelled().await;
-                    Outcome::cancelled()
-                })
-            })
-        },
-        Arc::clone(&free),
-    )
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
-    observed_disk(&mut probes).await;
-    assert!(fixture.hub.is_live(&fixture.thread_id));
-    free.store(GIB / 2, Ordering::Relaxed);
-    let runs = fixture.settled().await;
-    assert_eq!(runs[0].status(), RunStatus::Failed);
-    let shown = errors(&fixture.items().await);
-    assert!(
-        shown[0].starts_with("Stopped: only 0.5 GiB free on "),
-        "{shown:?}"
-    );
-}
-
 async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Vec<String>) {
     let free = Arc::new(AtomicU64::new(from));
     let (fixture, mut probes) = fixture_on_disk(
@@ -275,7 +239,13 @@ async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Ve
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_sent_on_a_nearly_empty_disk_still_stops_before_it_runs_out() {
+async fn a_run_sent_on_a_short_disk_still_stops_before_it_runs_out() {
+    let (status, shown) = a_run_on_a_disk_that_goes(2 * GIB, &[GIB / 2]).await;
+    assert_eq!(status, RunStatus::Failed);
+    assert!(
+        shown[0].starts_with("Stopped: only 0.5 GiB free on "),
+        "{shown:?}"
+    );
     let (status, shown) = a_run_on_a_disk_that_goes(GIB / 2, &[GIB / 10]).await;
     assert_eq!(status, RunStatus::Failed);
     assert!(

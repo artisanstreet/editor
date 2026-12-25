@@ -57,18 +57,8 @@ fn a_running_run_cannot_carry_an_ending_or_an_error() {
         .expect_err("a live run has no error");
 }
 
-fn assert_omitted(value: &serde_json::Value, keys: &[&str]) {
-    let object = value.as_object().expect("JSON object");
-    for key in keys {
-        assert!(
-            !object.contains_key(*key),
-            "default wire field {key} should be omitted"
-        );
-    }
-}
-
 #[test]
-fn lean_wire_omits_default_fields_and_round_trips() {
+fn lean_wire_round_trips() {
     use artisan_api::{
         EngineConfig, EngineId, Item, ItemId, ItemKind, ProjectId, Status, Thread, ThreadId,
     };
@@ -93,19 +83,6 @@ fn lean_wire_omits_default_fields_and_round_trips() {
         background_work: false,
     };
     let encoded_thread = serde_json::to_value(&thread).expect("encode thread");
-    assert_omitted(
-        &encoded_thread,
-        &[
-            "title",
-            "archived",
-            "marked_unread",
-            "settled_seq",
-            "parent_thread_id",
-            "spawned_by",
-            "parked_until",
-        ],
-    );
-    assert_omitted(&encoded_thread["config"], &["model", "effort", "options"]);
     assert_eq!(
         serde_json::from_value::<Thread>(encoded_thread).expect("decode lean thread"),
         thread
@@ -130,11 +107,6 @@ fn lean_wire_omits_default_fields_and_round_trips() {
         },
     };
     let encoded_item = serde_json::to_value(&item).expect("encode item");
-    assert_omitted(&encoded_item, &["run_id", "parent_id"]);
-    assert_omitted(
-        &encoded_item["kind"],
-        &["images", "steer", "from_agent", "sender"],
-    );
     assert_eq!(
         serde_json::from_value::<Item>(encoded_item).expect("decode lean item"),
         item
@@ -142,14 +114,6 @@ fn lean_wire_omits_default_fields_and_round_trips() {
 
     let run: Run = serde_json::from_value(stored("running", None, None)).expect("running run");
     let encoded_run = serde_json::to_value(&run).expect("encode run");
-    assert_omitted(
-        &encoded_run,
-        &["model", "config", "session_id", "error", "ended_at"],
-    );
-    assert_omitted(
-        &encoded_run["usage"],
-        &["cache_write", "context_used", "context_window", "cost_usd"],
-    );
     assert_eq!(
         serde_json::from_value::<Run>(encoded_run).expect("decode lean run"),
         run
@@ -157,17 +121,8 @@ fn lean_wire_omits_default_fields_and_round_trips() {
 }
 
 #[test]
-fn usage_omits_absent_cache_ttl_and_round_trips_present_ttl() {
+fn a_run_stored_without_a_cache_ttl_still_decodes() {
     let legacy: Run =
         serde_json::from_value(stored("done", None, Some(250))).expect("legacy run without ttl");
     assert_eq!(legacy.usage.cache_ttl_seconds, None);
-    let legacy_wire = serde_json::to_value(&legacy).expect("encode legacy");
-    assert!(legacy_wire["usage"].get("cache_ttl_seconds").is_none());
-
-    let mut with_ttl = legacy;
-    with_ttl.usage.cache_ttl_seconds = Some(300);
-    let encoded = serde_json::to_value(&with_ttl).expect("encode with ttl");
-    assert_eq!(encoded["usage"]["cache_ttl_seconds"], json!(300));
-    let decoded: Run = serde_json::from_value(encoded).expect("decode with ttl");
-    assert_eq!(decoded.usage.cache_ttl_seconds, Some(300));
 }

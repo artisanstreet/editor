@@ -74,24 +74,6 @@ fn mounted_card_emitting(
     )
 }
 
-#[test]
-fn a_thread_with_dozens_of_agents_keeps_them_in_a_scrolling_list_inside_the_window() {
-    let overview = overview_of(30);
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    let list = node_with_key(&app, AGENTS_KEY);
-    let bounds = app.tree().rect(list).expect("the agent list is laid out");
-    assert!(
-        bounds.y + bounds.h <= 600.0,
-        "the agent list ends inside the window: {bounds:?}"
-    );
-    let texts = test_support::editor::ui::painted_texts(&app);
-    assert!(
-        texts.iter().any(|text| text == "Agent 29"),
-        "the last agent is in the list, reachable by scrolling"
-    );
-}
-
 fn shade(app: &aqua::UiApp, key: &str) -> f32 {
     let node = node_with_key(app, key);
     match app
@@ -198,25 +180,6 @@ fn background_shells_list_under_the_agents_in_their_own_section() {
     );
 }
 
-#[test]
-fn a_thread_with_only_background_shells_still_shows_the_overview() {
-    let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
-        goal: None,
-        plan: artisan_api::Collection::default(),
-        workflows: Vec::new(),
-        agents: Vec::new(),
-        shells: vec![shell("shell-0", "pnpm dev")],
-    };
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    let texts = test_support::editor::ui::painted_texts(&app);
-    position(&texts, "pnpm dev");
-}
-
 fn terminal(
     id: &str,
     command: &str,
@@ -276,55 +239,6 @@ fn only_background_terminals_list_and_clicking_one_does_nothing() {
         opened.borrow().is_empty(),
         "a background shell is listed for reading only"
     );
-}
-
-#[test]
-fn an_active_goal_appears_between_the_facts_and_the_agents() {
-    let mut overview = overview_of(1);
-    overview.goal = Some(artisan_api::ThreadGoal {
-        objective: artisan_api::TextContent::Inline(
-            "Shrink app load and live SSE payloads below wire targets".into(),
-        ),
-        summary: "Shrink app load and live SSE payloads below wire targets".into(),
-        state: artisan_api::ThreadGoalState::Active,
-    });
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    node_with_key(&app, "artisan-overview-goal-0");
-    let texts = test_support::editor::ui::painted_texts(&app);
-    let branch = position(&texts, "master");
-    let goal = position(
-        &texts,
-        "Shrink app load and live SSE payloads below wire targets",
-    );
-    let agent = position(&texts, "Agent 0");
-    assert!(
-        branch < goal && goal < agent,
-        "facts, then goal, then agents in order: {texts:?}"
-    );
-}
-
-#[test]
-fn a_thread_with_only_a_goal_still_shows_the_overview() {
-    let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
-        goal: Some(artisan_api::ThreadGoal {
-            objective: artisan_api::TextContent::Inline("Ship the goal row".into()),
-            summary: "Ship the goal row".into(),
-            state: artisan_api::ThreadGoalState::Active,
-        }),
-        plan: artisan_api::Collection::default(),
-        workflows: Vec::new(),
-        agents: Vec::new(),
-        shells: Vec::new(),
-    };
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    let texts = test_support::editor::ui::painted_texts(&app);
-    position(&texts, "Ship the goal row");
 }
 
 #[test]

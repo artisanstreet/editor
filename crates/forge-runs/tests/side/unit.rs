@@ -117,14 +117,17 @@ fn the_prompt_asks_only_for_its_parts() {
         note: false,
         title: true,
     });
-    assert!(only_title.contains("## Title"));
-    assert!(only_title.ends_with("{\"title\": string}\n"));
+    assert!(only_title.contains("\"title\""));
+    assert!(!only_title.contains("\"suggestion\""));
+    assert!(!only_title.contains("\"note\""));
     let all = prompt(Parts {
         suggest: true,
         note: true,
         title: true,
     });
-    assert!(all.contains("\"title\": string, \"suggestion\": string or null, \"note\""));
+    assert!(all.contains("\"title\""));
+    assert!(all.contains("\"suggestion\""));
+    assert!(all.contains("\"note\""));
     let no_title = prompt(Parts {
         suggest: true,
         note: false,

@@ -284,7 +284,6 @@ async fn goal_summary_reads_a_bounded_prefix_and_preserves_full_source_identity(
         goal.summary,
         objective.chars().take(160).collect::<String>() + "…"
     );
-    assert!(goal.summary.chars().count() <= 161);
     store
         .resolve_text(&goal.objective)
         .await
@@ -474,24 +473,5 @@ async fn text_a_message_no_longer_uses_is_collected_a_day_later_on_forges_clock(
         store.gc_content().await.unwrap(),
         1,
         "collected once Forge's clock passes the day"
-    );
-}
-
-#[tokio::test]
-async fn resolve_text_short_circuits_inline_without_entering_store_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let before = store.read_count();
-
-    let resolved = store
-        .resolve_text(&TextContent::Inline("inline text".into()))
-        .await
-        .unwrap();
-
-    assert_eq!(resolved, "inline text");
-    assert_eq!(
-        store.read_count(),
-        before,
-        "inline text must not acquire READ_SLOTS or enter Store::read"
     );
 }

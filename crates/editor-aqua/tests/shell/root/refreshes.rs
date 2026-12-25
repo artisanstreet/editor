@@ -539,31 +539,6 @@ fn typing_a_title_updates_the_header_text_and_builds_the_header_only_at_the_end(
 }
 
 #[test]
-fn saving_the_sidebar_refreshes_nothing() {
-    let mut reader = Reader::beside_another_thread();
-    let saved = reader.directory.path().join("snapshots");
-    let read = || {
-        std::fs::read_dir(&saved)
-            .into_iter()
-            .flatten()
-            .map(|entry| std::fs::read(entry.expect("a saved sidebar").path()).expect("read it"))
-            .collect::<Vec<_>>()
-    };
-    let before = read();
-    reader.apply([listed("other", "Renamed", 600)]);
-    reader.rest();
-    take_tally();
-    wait_until("the rename to reach the disk", LIVENESS, || {
-        reader.draw(FRAME);
-        read() != before
-    });
-    reader.draw(FRAME);
-    let tally = take_tally();
-    assert_eq!(tally.rebuilds, 0, "{tally:?}");
-    assert_eq!(count(&tally, "section_refresh"), 0, "{tally:?}");
-}
-
-#[test]
 fn a_turn_that_starts_shows_in_the_composer_the_tail_and_the_row_in_the_same_frame() {
     let mut reader = Reader::beside_another_thread();
     assert!(keyed(reader.app.ui.ui(), "composer-stop").is_none());

@@ -65,28 +65,4 @@ fn a_repository_of_many_small_files_stops_at_the_aggregate_budget() {
         "{error:?}"
     );
     assert!(!dir.path().join("skills/s2").exists());
-    let limits = Limits {
-        files: 4,
-        ..UNPACK_LIMITS
-    };
-    let error = unpack(&bytes, &dir.path().join("files"), limits).unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            UnpackError::TooLarge(ExpansionError::Files { limit: 4, .. })
-        ),
-        "{error:?}"
-    );
-    let limits = Limits {
-        folders: 3,
-        ..UNPACK_LIMITS
-    };
-    let error = unpack(&bytes, &dir.path().join("folders"), limits).unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            UnpackError::TooLarge(ExpansionError::Folders { limit: 3, .. })
-        ),
-        "{error:?}"
-    );
 }

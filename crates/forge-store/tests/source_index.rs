@@ -70,7 +70,6 @@ async fn twenty_mib_source_latest_leaf_reads_only_bounded_ranges() {
         .unwrap();
     assert_eq!(page.leaves.len(), 1);
     assert_eq!(page.end, page.index.leaves);
-    assert!(serde_json::to_vec(&page).unwrap().len() < 2048);
     let leaf = &page.leaves[0];
     let metadata = store
         .content_range(

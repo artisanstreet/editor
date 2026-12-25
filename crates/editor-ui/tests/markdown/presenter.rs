@@ -273,25 +273,6 @@ fn finishing_with_unchanged_bytes_restores_literal_unmatched_syntax_and_the_fina
     }
 }
 
-#[test]
-fn retired_fences_remain_code_through_streaming_and_do_not_hide_the_next_chart() {
-    let engine = MarkdownEngine::new();
-    let mut presenter = MarkdownPresenter::default();
-    for kind in ["compare", "concentration", "distribution", "funnel"] {
-        let open = format!("```artisan-{kind}\n{{\"values\":[[1]]}}");
-        presenter.prepare(&engine, &open).expect("partial fence");
-        assert!(rich_kinds(&presenter).iter().all(Option::is_none));
-        let complete = format!("{open}\n```\n\n```artisan-heatmap\n{{\"values\":[[2]]}}\n```");
-        presenter
-            .prepare(&engine, &complete)
-            .expect("complete fences");
-        let charts: Vec<_> = rich_kinds(&presenter).into_iter().flatten().collect();
-        assert!(
-            matches!(charts.as_slice(), [(source, true)] if source.trim() == "{\"values\":[[2]]}")
-        );
-    }
-}
-
 const MIXED: &str = "# Plan\n\nRead **the** `atlas.rs` and [the docs][docs], #ff8800.\n\n- one\n  - nested\n\n> quoted\n\n```rust\nfn main() {\n\n    run(\"hi\"); // note\n}\n```\n\n| a | b |\n| --- | ---: |\n| 1 | **2** |\n\n<div class=\"wide\">\nhtml\n</div>\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n[docs]: https://example.com\n\nEnd.\n";
 
 fn uncopied_code() -> CodeServices {

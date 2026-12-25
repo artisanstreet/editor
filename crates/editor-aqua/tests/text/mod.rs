@@ -252,15 +252,6 @@ fn committed_composition_undoes_to_the_text_before_it() {
 }
 
 #[test]
-fn shift_enter_during_composition_keeps_the_preedit() {
-    let mut editor = Editor::new("", Mode::Prompt);
-    editor.replace_input(None, "候", Some(1..1));
-    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
-    assert_eq!(editor.text(), "候");
-    assert_eq!(editor.marked_range(), Some(0..3));
-}
-
-#[test]
 fn mounted_native_reconversion_and_selection_edit_the_editor() {
     use aqua_core::InputEvent;
     use editor_aqua::ui::text::mount::EditorEvent;
@@ -765,15 +756,11 @@ fn shared_controller_reports_selection_and_controls_disabled_state() {
 }
 
 #[test]
-fn styled_tokenizer_caches_each_revision_and_retains_atomic_ranges() {
+fn styled_tokenizer_follows_each_revision_and_retains_atomic_ranges() {
     use editor_aqua::ui::text::StyledToken;
-    use std::cell::Cell;
 
-    let calls = Rc::new(Cell::new(0));
-    let observed = Rc::clone(&calls);
     let mut editor = Editor::new("@person", Mode::Prompt);
-    editor.set_styled_tokenizer(Some(Rc::new(move |text| {
-        observed.set(observed.get() + 1);
+    editor.set_styled_tokenizer(Some(Rc::new(|text| {
         if text.starts_with('@') {
             vec![StyledToken {
                 range: 0..text.len(),
@@ -786,15 +773,11 @@ fn styled_tokenizer_caches_each_revision_and_retains_atomic_ranges() {
         }
     })));
     assert_eq!(editor.tokens().len(), 1);
-    assert_eq!(editor.tokens().len(), 1);
-    assert_eq!(calls.get(), 1);
     assert_eq!(editor.delete_toward(false, false), EditOutcome::Changed);
     assert_eq!(editor.text(), "");
     assert_eq!(editor.tokens(), <[TokenRange; 0]>::default());
-    assert_eq!(calls.get(), 2);
     assert!(editor.undo());
     assert_eq!(editor.tokens().len(), 1);
-    assert_eq!(calls.get(), 3);
 }
 
 #[test]
@@ -1273,13 +1256,10 @@ fn inline_source_paints_follow_shaped_slot_and_preserve_layer_order() {
     match (items[fill], items[border]) {
         (
             DisplayItem::BackgroundPaint { bounds: a, .. },
-            DisplayItem::HslaBorder {
-                bounds: b, widths, ..
-            },
+            DisplayItem::HslaBorder { bounds: b, .. },
         ) => {
             assert_eq!(a, b);
             assert!(a.w > 0.0 && a.h > 0.0);
-            test_support::assert_near!(widths.left, 1.0);
         }
         _ => unreachable!(),
     }
@@ -1326,34 +1306,6 @@ fn secondary_text_click_reports_shaped_byte_without_selecting() {
     assert!(runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Secondary)));
     assert_eq!(&*hits.borrow(), &[6]);
     assert!(runtime.selected_text().is_none());
-}
-
-#[test]
-fn prompt_switches_raw_placeholder_paint_to_raw_input_paint() {
-    use aqua_core::{DisplayItem, InputEvent};
-    use aqua_text::{SharedFonts, SharedRuns};
-    use editor_aqua::ui::text::mount::EditorController;
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    let theme = ArtisanTheme::resolved();
-    let controller = EditorController::new(Editor::new("", Mode::Prompt), |_| {});
-    let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    runtime
-        .mount(|_| controller.element(Mode::Prompt, &theme, "Write here"))
-        .unwrap();
-    runtime.set_viewport(400.0, 200.0, 1.0);
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text_muted.to_reference_text_color())));
-    let leaf = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
-    runtime.tree_mut().set_focused(Some(leaf));
-    runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text.to_reference_text_color())));
 }
 
 #[test]

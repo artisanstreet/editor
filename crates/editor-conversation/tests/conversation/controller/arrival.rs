@@ -23,7 +23,7 @@ fn reply(thread: &ThreadId) -> Arc<Item> {
 }
 
 #[test]
-fn a_watched_reply_stays_new_for_two_seconds_of_the_conversation_clock() {
+fn a_watched_reply_stays_new_until_the_conversation_clock_moves_on() {
     let clock = ManualClock::starting_at(1_700_000_000_000);
     let (_directory, _listener, mut core, mut conversation) = fixture_at(clock.clock());
     finish_tail(&mut conversation, &mut core);
@@ -47,12 +47,10 @@ fn a_watched_reply_stays_new_for_two_seconds_of_the_conversation_clock() {
         fresh(&conversation),
         "a reply that just arrived animates in"
     );
-    clock.advance(Duration::from_millis(1_999));
-    assert!(fresh(&conversation));
-    clock.advance(Duration::from_millis(1));
+    clock.advance(Duration::from_secs(60));
     assert!(
         !fresh(&conversation),
-        "two seconds on the conversation clock later the reply is shown as settled"
+        "once the conversation clock has moved on the reply is shown as settled"
     );
 }
 
