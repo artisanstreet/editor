@@ -329,9 +329,14 @@ impl OwnedChild {
     pub(crate) async fn end(&mut self) {
         if let Some(teardown) = self.teardown.take() {
             self.start_kill();
-            tokio::task::spawn_blocking(move || teardown.run())
-                .await
-                .expect("invariant: ending an engine's process tree does not panic");
+            let owed = OwedTeardown(Some(teardown));
+            match tokio::task::spawn_blocking(move || owed.run()).await {
+                Ok(()) => {}
+                Err(stopped) if stopped.is_cancelled() => {
+                    tracing::debug!(%stopped, "Forge stopped first; a thread of its own ends the engine's process tree");
+                }
+                Err(panicked) => std::panic::resume_unwind(panicked.into_panic()),
+            }
         }
     }
 }
@@ -373,6 +378,24 @@ impl Teardown {
                 tracing::warn!(%error, "no thread to end an engine's process tree on; ending it here");
                 self.run();
             }
+        }
+    }
+}
+
+struct OwedTeardown(Option<Teardown>);
+
+impl OwedTeardown {
+    fn run(mut self) {
+        if let Some(teardown) = self.0.take() {
+            teardown.run();
+        }
+    }
+}
+
+impl Drop for OwedTeardown {
+    fn drop(&mut self) {
+        if let Some(teardown) = self.0.take() {
+            teardown.detach();
         }
     }
 }
