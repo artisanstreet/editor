@@ -1,4 +1,4 @@
-use super::{Facts, seat};
+use super::{Display, Facts, Sighting, follow, seat};
 use crate::ipc::{Account, ScreenSession, Seat, SessionId, SessionScene};
 use std::time::Duration;
 
@@ -60,4 +60,22 @@ fn an_empty_seat_becomes_a_text_sign_in_only_after_a_handover() {
         ..facts("user")
     };
     assert_eq!(seat(Some(&closing), false, Duration::ZERO), Seat::Changing);
+}
+
+#[test]
+fn a_desktop_that_starts_slowly_is_opened_again_once_it_appears() {
+    let mut display = Display::Awaited;
+    let ready = [
+        Sighting::Missing,
+        Sighting::MissingTooLong,
+        Sighting::MissingTooLong,
+        Sighting::Shown,
+        Sighting::Shown,
+    ]
+    .map(|sighting| {
+        let (next, ready) = follow(display, sighting);
+        display = next;
+        ready
+    });
+    assert_eq!(ready, [false, true, true, false, true]);
 }

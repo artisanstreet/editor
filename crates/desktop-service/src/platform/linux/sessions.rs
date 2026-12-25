@@ -102,11 +102,38 @@ impl std::fmt::Debug for Watch {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Display {
+    Awaited,
+    Assumed,
+    Found,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sighting {
+    Shown,
+    Missing,
+    MissingTooLong,
+}
+
+pub(super) const fn follow(display: Display, sighting: Sighting) -> (Display, bool) {
+    match (display, sighting) {
+        (Display::Found, Sighting::Shown | Sighting::Missing | Sighting::MissingTooLong)
+        | (Display::Awaited, Sighting::Shown) => (Display::Found, true),
+        (Display::Awaited, Sighting::Missing) => (Display::Awaited, false),
+        (Display::Awaited, Sighting::MissingTooLong)
+        | (Display::Assumed, Sighting::Missing | Sighting::MissingTooLong) => {
+            (Display::Assumed, true)
+        }
+        (Display::Assumed, Sighting::Shown) => (Display::Found, false),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Arrival {
     session: SessionId,
     since: Instant,
-    displayed: bool,
+    display: Display,
 }
 
 #[derive(Debug, Default)]
@@ -231,26 +258,34 @@ impl Sessions {
             other => other.insert(Arrival {
                 session: session.clone(),
                 since: Instant::now(),
-                displayed: false,
+                display: Display::Awaited,
             }),
         };
-        if arrival.displayed {
+        if arrival.display == Display::Found {
             return true;
         }
-        arrival.displayed = match displayed(session) {
-            Ok((graphics, shown)) => {
-                let patience = match graphics {
-                    Graphics::X11 | Graphics::Wayland => DISPLAY_START,
-                    Graphics::Unstated => TEXT_START,
-                };
-                shown || arrival.since.elapsed() > patience
-            }
-            Err(error) => {
-                tracing::info!(%session, error = %diagnostics::chain(&error), "look for the display of a session");
-                arrival.since.elapsed() > DISPLAY_START
+        let missing = |patience| {
+            if arrival.since.elapsed() > patience {
+                Sighting::MissingTooLong
+            } else {
+                Sighting::Missing
             }
         };
-        arrival.displayed
+        let sighting = match displayed(session) {
+            Ok((_, true)) => Sighting::Shown,
+            Ok((Graphics::X11 | Graphics::Wayland, false)) => missing(DISPLAY_START),
+            Ok((Graphics::Unstated, false)) => missing(TEXT_START),
+            Err(error) => {
+                tracing::info!(%session, error = %diagnostics::chain(&error), "look for the display of a session");
+                missing(DISPLAY_START)
+            }
+        };
+        let (next, ready) = follow(arrival.display, sighting);
+        if next != arrival.display {
+            tracing::info!(%session, from = ?arrival.display, to = ?next, "look for the display of a session");
+            arrival.display = next;
+        }
+        ready
     }
 
     fn settle(&mut self, facts: Option<&Facts>, covered: bool) -> Seat {
