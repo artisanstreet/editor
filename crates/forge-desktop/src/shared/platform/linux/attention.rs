@@ -35,7 +35,9 @@ impl<O: Observer> Observer for Attentive<O> {
         loop {
             tokio::select! {
                 sight = self.inner.next() => {
-                    let sight = sight?;
+                    let seen = sight?;
+                    let guessed = seen.touched && self.touches.is_none();
+                    let sight = Sight { touched: guessed, ..seen };
                     self.last = Some(sight.clone());
                     return Ok(sight);
                 }
