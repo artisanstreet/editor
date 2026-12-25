@@ -170,7 +170,7 @@ mod browser_return {
     };
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
-    use web_sys::wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+    use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
     use web_sys::{BroadcastChannel, MessageEvent};
 
     #[derive(Debug, thiserror::Error)]

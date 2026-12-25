@@ -1020,7 +1020,7 @@ impl ForgeClient {
                     start: range.start,
                 });
             }
-            parts.push(&web_sys::wasm_bindgen::JsValue::from_str(&range.text));
+            parts.push(&wasm_bindgen::JsValue::from_str(&range.text));
             offset = range.end;
         }
         super::browser_download::text(&name, &parts)
@@ -1309,6 +1309,18 @@ impl ForgeClient {
     ) -> Result<artisan_api::desktop::Reply, CallError> {
         self.call(self.json(reqwest::Method::POST, "/desktop", request))
             .await
+    }
+
+    pub(crate) async fn desktop_session(&self, body: Vec<u8>) -> Result<Vec<u8>, CallError> {
+        self.call_bytes(
+            self.request(
+                reqwest::Method::POST,
+                artisan_api::desktop::shared::SESSION_PATH,
+            )
+            .body(body),
+            BodyLimit::RESOURCE,
+        )
+        .await
     }
 
     pub async fn open_folders(

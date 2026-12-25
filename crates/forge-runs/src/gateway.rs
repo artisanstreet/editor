@@ -164,10 +164,16 @@ struct Credential {
     activity: Activity,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Offered {
+    browser: bool,
+    computer: bool,
+}
+
 #[derive(Debug, Default)]
 struct Routes {
     base: Option<String>,
-    browser: bool,
+    offered: Offered,
     holders: HashMap<String, ThreadId>,
     credentials: HashMap<ThreadId, Credential>,
     next_pass: u64,
@@ -219,12 +225,16 @@ impl Gateway {
     }
 
     fn offer_browser(&self, offered: bool) {
-        self.routes().browser = offered;
+        self.routes().offered.browser = offered;
     }
 
-    fn address(&self) -> Option<(String, bool)> {
+    fn offer_computer(&self, offered: bool) {
+        self.routes().offered.computer = offered;
+    }
+
+    fn address(&self) -> Option<(String, Offered)> {
         let routes = self.routes();
-        routes.base.clone().map(|base| (base, routes.browser))
+        routes.base.clone().map(|base| (base, routes.offered))
     }
 
     fn caller(&self, token: &str) -> Result<(ThreadId, CancellationToken), GatewayRefusal> {
@@ -311,6 +321,10 @@ impl Hub {
         self.inner.gateway.offer_browser(offered);
     }
 
+    pub fn offer_computer(&self, offered: bool) {
+        self.inner.gateway.offer_computer(offered);
+    }
+
     pub fn gateway_caller(&self, token: &str) -> Result<GatewayCaller, GatewayRefusal> {
         let (thread, ended) = self.inner.gateway.caller(token)?;
         let acting = self
@@ -333,20 +347,19 @@ impl Hub {
     }
 
     pub(crate) fn gateway_pass(&self, thread: &ThreadId) -> Result<GatewayPass, GatewayError> {
-        let Some((base, browser)) = self.inner.gateway.address() else {
+        let Some((base, offered)) = self.inner.gateway.address() else {
             return Ok(GatewayPass::isolated(self.clone()));
         };
         let (token, pass) = self.inner.gateway.admit(thread)?;
-        let mut servers = vec![(
-            forge_engines::ARTISAN_MCP.to_owned(),
-            format!("{base}{}/{}", forge_engines::ARTISAN_MCP, token.expose()),
-        )];
-        if browser {
-            servers.push((
-                forge_engines::BROWSER_MCP.to_owned(),
-                format!("{base}{}/{}", forge_engines::BROWSER_MCP, token.expose()),
-            ));
-        }
+        let servers = [
+            (forge_engines::ARTISAN_MCP, true),
+            (forge_engines::BROWSER_MCP, offered.browser),
+            (forge_engines::COMPUTER_MCP, offered.computer),
+        ]
+        .into_iter()
+        .filter(|(_, offered)| *offered)
+        .map(|(name, _)| (name.to_owned(), format!("{base}{name}/{}", token.expose())))
+        .collect();
         Ok(GatewayPass {
             hub: self.clone(),
             held: Some((thread.clone(), pass)),

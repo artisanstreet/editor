@@ -456,7 +456,7 @@ fn core_url_override() -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 fn location_part(
     part: &str,
-    read: impl FnOnce(&web_sys::Location) -> Result<String, web_sys::wasm_bindgen::JsValue>,
+    read: impl FnOnce(&web_sys::Location) -> Result<String, wasm_bindgen::JsValue>,
 ) -> Option<String> {
     let location = web_sys::window()?.location();
     match read(&location) {

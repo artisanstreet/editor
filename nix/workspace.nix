@@ -17,6 +17,7 @@ let
 
   roots = [
     "crates"
+    "computer-helper"
     "notices"
     "vendor/mermaid-rs-renderer"
     "skills"
@@ -73,6 +74,7 @@ let
       wayland
       libxkbcommon
       pipewire.dev
+      libva.dev
       libX11
       libxcb
     ]
@@ -200,6 +202,7 @@ let
       package,
       name,
       bin ? name,
+      features ? "",
     }:
     let
       host = platforms.${platform};
@@ -217,7 +220,9 @@ let
           ) shaderTools.cleanup;
           strictDeps = true;
           CARGO_PROFILE = "release";
-          cargoExtraArgs = "--locked --offline -p ${package} --bin ${bin}";
+          cargoExtraArgs = "--locked --offline -p ${package} --bin ${bin}${
+            lib.optionalString (features != "") " --no-default-features --features ${features}"
+          }";
           doCheck = false;
         };
       profileDirectory = "target/${lib.optionalString (platform == "windows") "${host.target}/"}release";
@@ -255,6 +260,59 @@ let
     package = "forge";
     name = "forge";
   };
+  desktopService = binary {
+    platform = "linux";
+    package = "desktop-service";
+    name = "artisan-desktop-service";
+    features = "service";
+  };
+  desktopHelper = binary {
+    platform = "linux";
+    package = "forge-desktop";
+    name = "artisan-desktop-helper";
+    features = "helper";
+  };
+  computer = craneLib.buildPackage (
+    platforms.linux.environment
+    // {
+      pname = "artisan-computer";
+      inherit version;
+      src = lib.cleanSource ../computer-helper;
+      strictDeps = true;
+      cargoExtraArgs = "--locked --offline --bin artisan-computer";
+      doCheck = false;
+      buildInputs =
+        libraries
+        ++ (with pkgs; [
+          libxext
+          libxfixes
+          libxi
+          libxrender
+          libxtst
+          xorgproto
+        ]);
+      meta.mainProgram = "artisan-computer";
+    }
+  );
+  remote-desktop =
+    pkgs.runCommand "artisan-remote-desktop-${version}"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        passthru = { inherit forge; };
+      }
+      ''
+        programs="$out/programs"
+        mkdir -p "$programs" "$out/lib/systemd/system"
+        install -m755 ${lib.getExe desktopService} ${lib.getExe desktopHelper} ${lib.getExe computer} ${lib.getExe forge} "$programs/"
+        printf '%s' ${lib.escapeShellArg version} > "$programs/version"
+        hash() { sha256sum "$1" | cut -d' ' -f1; }
+        jq -n --arg version ${lib.escapeShellArg version} \
+          --arg forge "$(hash "$programs/forge")" \
+          --arg computer "$(hash "$programs/artisan-computer")" \
+          '{version: $version, programs: {forge: $forge, computer: $computer}}' > "$programs/programs.json"
+        install -m644 ${../crates/desktop-service/src/platform/linux/artisan-desktop.service} \
+          "$out/lib/systemd/system/artisan-desktop.service"
+      '';
   windows = lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
     ae-windows = binary {
       platform = "windows";
@@ -493,6 +551,7 @@ in
     default = ae;
     inherit ae forge;
   }
+  // lib.optionalAttrs isLinux { inherit remote-desktop; }
   // windows;
   apps = {
     default = dev;

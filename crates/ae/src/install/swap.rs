@@ -311,14 +311,18 @@ pub(super) fn leftover(name: &OsStr) -> bool {
 pub(super) fn replace<S: Serialize>(
     dir: &Path,
     incoming: &Path,
+    retired: &[&str],
     before: S,
 ) -> Result<Replaced<S>, Unreplaced<S>> {
-    replace_with(dir, incoming, before, |from, to| std::fs::rename(from, to))
+    replace_with(dir, incoming, retired, before, |from, to| {
+        std::fs::rename(from, to)
+    })
 }
 
 pub(super) fn replace_with<S: Serialize>(
     dir: &Path,
     incoming: &Path,
+    retired: &[&str],
     before: S,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<Replaced<S>, Unreplaced<S>> {
@@ -332,7 +336,12 @@ pub(super) fn replace_with<S: Serialize>(
     let swapped = incoming_names(incoming).and_then(|names| {
         names
             .iter()
-            .try_for_each(|name| swap_in(&mut replaced, &incoming.join(&name.0), name, &rename))
+            .try_for_each(|name| swap_in(&mut replaced, &incoming.join(&name.0), name, &rename))?;
+        retired
+            .iter()
+            .map(|name| Name((*name).to_owned()))
+            .filter(|name| !names.contains(name))
+            .try_for_each(|name| retire(&mut replaced, &name, &rename))
     });
     match swapped {
         Ok(()) => Ok(replaced),
@@ -437,6 +446,28 @@ fn swap_in<S: Serialize>(
     }
     rename(new, &target).map_err(|source| ReplaceError::Place {
         path: target.clone(),
+        source,
+    })
+}
+
+fn retire<S: Serialize>(
+    replaced: &mut Replaced<S>,
+    name: &Name,
+    rename: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), ReplaceError> {
+    let dir = replaced.dir.clone();
+    let target = name.of(&dir);
+    if !occupied(&target)? {
+        return Ok(());
+    }
+    let aside = free_aside(&dir, name)?;
+    replaced.journal.entries.push(Entry {
+        name: name.clone(),
+        aside: Some(aside.clone()),
+    });
+    record(&dir, &replaced.journal)?;
+    rename(&target, &aside.of(&dir)).map_err(|source| ReplaceError::Aside {
+        path: target,
         source,
     })
 }

@@ -61,6 +61,10 @@ fn router(launcher: Recorder) -> axum::Router {
         browsers,
         updates: Arc::new(Updates::new(launcher)),
         settled: Arc::default(),
+        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
+            crate::desktop::place::WindowsComputer::named("Office"),
+        ))),
+        computers: crate::desktop::computer::tests::office(),
     })
 }
 

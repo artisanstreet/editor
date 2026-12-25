@@ -125,27 +125,62 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
       - &prepare
         uses: ./.github/actions/release-prepare
-      - name: Install the Linux screen capture headers
+      - name: Install the Linux desktop headers
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev
+          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libva-dev libwayland-dev libxkbcommon-dev libx11-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxtst-dev
       - &nix
         uses: cachix/install-nix-action@b85815f71a6de0ddee80b8a80a98d43f4bcc66c7
         if: matrix.os == 'windows'
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Open the Mac signing certificate
+        if: matrix.os == 'macos'
+        env:
+          CERTIFICATE: ${{ secrets.ARTISAN_MAC_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.ARTISAN_MAC_CERTIFICATE_PASSWORD }}
+          ARTISAN_DESKTOP_REQUIREMENT: ${{ vars.ARTISAN_DESKTOP_REQUIREMENT }}
+        run: |
+          for needed in CERTIFICATE CERTIFICATE_PASSWORD ARTISAN_DESKTOP_REQUIREMENT; do
+            [[ -n "${!needed}" ]] || { echo "::error::$needed is not set, so people would have to allow remote desktop again after every update"; exit 1; }
+          done
+          python3 src/release.py open-certificate --keychain "$RUNNER_TEMP/signing.keychain-db" >> "$GITHUB_ENV"
+          echo "ARTISAN_DESKTOP_REQUIREMENT=$ARTISAN_DESKTOP_REQUIREMENT" >> "$GITHUB_ENV"
+      - name: Build the remote desktop programs
+        run: |
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p desktop-service --features service --bin artisan-desktop-service
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge-desktop --no-default-features --features helper --bin artisan-desktop-helper
+          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
+          python3 src/release.py desktop --os ${{ matrix.os }} --binaries "target/$RELEASE_TARGET/release" --output desktop --version "$RELEASE_VERSION" --identity "${ARTISAN_MAC_IDENTITY:--}"
+          echo "ARTISAN_DESKTOP_PAYLOAD=$PWD/desktop/desktop.tar" >> "$GITHUB_ENV"
       - name: Build Forge and the ae that carries it
         run: |
+          forge="target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge
-          export ARTISAN_FORGE_PAYLOAD="$PWD/target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 src/release.py seal --program "$forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY"
+          fi
+          export ARTISAN_FORGE_PAYLOAD="$PWD/$forge"
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p ae
+          python3 src/release.py record --forge "$forge" --desktop desktop/desktop.tar --output programs --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - name: Check the version ae reports
         if: matrix.os != 'windows'
         run: |
           actual="$("target/$RELEASE_TARGET/release/ae" --version)"
           [[ "$actual" == "ae $RELEASE_VERSION ($ARTISAN_COMMIT, $RELEASE_TARGET)" ]]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-hashes-${{ matrix.os }}
+          path: programs/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Close the Mac signing certificate
+        if: always() && matrix.os == 'macos'
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: built-ae-${{ matrix.os }}

@@ -68,6 +68,7 @@ fn blob_preview_requires_current_item_revision_hash_and_host_lifetime() {
                 kind: ItemKind::Image {
                     blob: hash.clone(),
                     caption: None,
+                    source: artisan_api::ImageSource::Reply,
                 },
             }),
         );

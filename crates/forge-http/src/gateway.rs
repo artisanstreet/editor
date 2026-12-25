@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use forge_browser::{Broker, BrowserMcp, Peers};
+use forge_computer::{ComputerMcp, Computers};
 use forge_mcp::{ArtisanMcp, ToolSet};
 use forge_runs::Hub;
 use serde_json::{Value, json};
@@ -25,6 +26,7 @@ pub(crate) async fn start(
     hub: &Hub,
     machines: forge_mcp::machines::Machines,
     browsers: &Broker,
+    computers: Computers,
     shutdown: CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<(), StartGatewayError> {
@@ -36,6 +38,11 @@ pub(crate) async fn start(
     machines.follow_all(hub).await;
     let peers = Peers::new(machines.clone(), browsers.clone());
     tasks.spawn(peers.clone().keep_looking(shutdown.clone()));
+    tasks.spawn(
+        computers
+            .clone()
+            .keep_offering(hub.clone(), shutdown.clone()),
+    );
     let artisan = Served {
         hub: hub.clone(),
         set: ArtisanMcp::new(hub.clone(), machines),
@@ -55,6 +62,17 @@ pub(crate) async fn start(
             .with_state(Served {
                 hub: hub.clone(),
                 set: BrowserMcp::new(hub.clone(), peers),
+            }),
+    );
+    app = app.merge(
+        Router::new()
+            .route(
+                &format!("/mcp/{}/{{token}}", forge_engines::COMPUTER_MCP),
+                post(serve::<ComputerMcp>).get(no_stream).delete(no_stream),
+            )
+            .with_state(Served {
+                hub: hub.clone(),
+                set: ComputerMcp::new(hub.clone(), computers),
             }),
     );
     tasks.spawn(async move {

@@ -588,6 +588,7 @@ fn scrolling_into_an_unloaded_picture_keeps_the_text_in_place_when_it_resizes() 
     picture.kind = ItemKind::Image {
         blob: artisan_api::BlobHash("picture".into()),
         caption: None,
+        source: artisan_api::ImageSource::Reply,
     };
     let key = RowKey::Item(picture.id.clone());
     let mut reader = Reader::open(page, Motion::Reduced);

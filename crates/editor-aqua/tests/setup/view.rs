@@ -3,7 +3,7 @@ use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_ui::element::Key;
 use aqua_ui::tree::hash_key;
 use editor_aqua::setup::InstallError;
-use editor_aqua::setup::model::{Choice, Event, Setup};
+use editor_aqua::setup::model::{Choice, Event, RemoteDesktop, Setup};
 use editor_aqua::setup::view::{self, Props};
 use editor_aqua::shell::host::ShellResources;
 use editor_aqua::ui::theme::ArtisanTheme;
@@ -46,10 +46,14 @@ fn rect(app: &UiApp, key: &str) -> aqua_core::Rect {
 }
 
 fn click(app: &mut UiApp, key: &str) {
+    click_scrolled(app, key, 0.0);
+}
+
+fn click_scrolled(app: &mut UiApp, key: &str, scrolled: f32) {
     let bounds = rect(app, key);
     let position = Point::new(
         bounds.w.mul_add(0.5, bounds.x),
-        bounds.h.mul_add(0.5, bounds.y),
+        bounds.h.mul_add(0.5, bounds.y) - scrolled,
     );
     let pointer = |buttons| PointerEvent {
         detail: aqua_core::PointerDetail::NOT_REPORTED,
@@ -82,6 +86,22 @@ fn with_three_distros() -> Setup {
     with_distros(&["Ubuntu-24.04", "Debian", "NixOS"])
 }
 
+fn scroll_to_the_last_machine(app: &mut UiApp) -> f32 {
+    let list = app
+        .tree()
+        .sole_node_with_key(hash_key(Key::from("artisan-setup-machines")))
+        .expect("the list is on screen");
+    assert!(
+        app.tree_mut().scroll_to(list, Point::new(0.0, f32::MAX)),
+        "the list scrolls"
+    );
+    app.build_frame().expect("lay out the scrolled list");
+    app.tree()
+        .scroll_offset(list)
+        .expect("the list has an offset")
+        .y
+}
+
 fn card_fits(app: &UiApp) -> bool {
     let card = rect(app, "artisan-setup-card");
     card.y >= 0.0 && f64::from(card.y + card.h) <= view::WINDOW.1
@@ -96,10 +116,16 @@ fn every_choice_fits_the_window_and_reports_what_was_clicked() {
     );
     click(&mut app, "artisan-setup-machine-2");
     click(&mut app, "artisan-setup-change");
+    click(&mut app, "artisan-setup-remote-desktop");
     click(&mut app, "artisan-setup-install");
     assert_eq!(
         *heard.borrow(),
-        [Choice::Selected(2), Choice::ChangeLocation, Choice::Started]
+        [
+            Choice::Selected(2),
+            Choice::ChangeLocation,
+            Choice::RemoteDesktop(RemoteDesktop::Skip),
+            Choice::Started
+        ]
     );
 }
 
@@ -149,7 +175,8 @@ fn many_distros_still_leave_install_within_reach() {
         "Alpine",
     ]));
     assert!(card_fits(&app), "eight machines fit the window");
-    click(&mut app, "artisan-setup-machine-7");
+    let scrolled = scroll_to_the_last_machine(&mut app);
+    click_scrolled(&mut app, "artisan-setup-machine-7", scrolled);
     click(&mut app, "artisan-setup-install");
     assert_eq!(*heard.borrow(), [Choice::Selected(7), Choice::Started]);
 }
@@ -284,4 +311,16 @@ fn assistive_tech_hears_the_setup_window_in_english() {
         .first()
         .expect("the setup window has a semantic root");
     assert_eq!(root.language.as_deref(), Some("en"));
+}
+
+#[test]
+fn choosing_wsl_keeps_the_rows_in_place_and_turns_remote_desktop_off() {
+    let mut setup = with_three_distros();
+    let (on_this_pc, _) = shown(&setup);
+    setup.apply(Event::Chose(Choice::Selected(1)));
+    let (mut in_wsl, heard) = shown(&setup);
+    let row = |app: &UiApp| rect(app, "artisan-setup-machine-1");
+    assert_eq!(row(&on_this_pc), row(&in_wsl));
+    click(&mut in_wsl, "artisan-setup-remote-desktop");
+    assert!(heard.borrow().is_empty());
 }

@@ -1,4 +1,9 @@
-use artisan_api::desktop::{CopyRows, Frame, Quality, Tile};
+#[cfg(any(feature = "platform", test))]
+use artisan_api::desktop::shared::TileCodec;
+use artisan_api::desktop::{CopyRows, Quality};
+#[cfg(any(windows, target_os = "linux", test))]
+use artisan_api::desktop::{Frame, Tile};
+#[cfg(any(windows, target_os = "linux", test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{
     ExtendedColorType, ImageEncoder,
@@ -52,6 +57,7 @@ impl Size {
         (self.width * self.height * 4) as usize
     }
 
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(crate) const fn empty_frame(self, clipboard: Option<String>) -> Frame {
         Frame {
             width: self.width,
@@ -96,9 +102,22 @@ impl Surface {
         Ok(Self { size, bgrx })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(feature = "platform", target_os = "linux", test))]
     pub(crate) const fn size(&self) -> Size {
         self.size
+    }
+
+    #[cfg(all(target_os = "macos", feature = "platform"))]
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.bgrx
+    }
+
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "platform"
+    ))]
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bgrx
     }
 
     fn row(&self, region: Region, row: u32) -> &[u8] {
@@ -151,7 +170,7 @@ impl Region {
         now: &Surface,
         quality: Option<u8>,
         rgb: &mut Vec<u8>,
-    ) -> Result<Tile, CaptureError> {
+    ) -> Result<Painted, CaptureError> {
         rgb.clear();
         for y in self.y..self.y + self.height {
             for pixel in now.row(self, y).as_chunks::<4>().0 {
@@ -177,11 +196,37 @@ impl Region {
             y: self.y,
             source,
         })?;
-        Ok(Tile {
+        Ok(Painted {
             x: self.x,
             y: self.y,
-            pixels: STANDARD.encode(bytes),
+            #[cfg(any(feature = "platform", test))]
+            codec: match quality {
+                Some(_) => TileCodec::Jpeg,
+                None => TileCodec::Png,
+            },
+            bytes,
         })
+    }
+}
+
+pub(crate) struct Painted {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    #[cfg(any(feature = "platform", test))]
+    pub(crate) codec: TileCodec,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct Patch {
+    pub(crate) copies: Vec<CopyRows>,
+    pub(crate) tiles: Vec<Painted>,
+}
+
+#[cfg(any(feature = "platform", test))]
+impl Patch {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.tiles.is_empty()
     }
 }
 
@@ -194,6 +239,7 @@ pub(crate) struct Encoder {
 }
 
 impl Encoder {
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(crate) fn frame(
         &mut self,
         now: Arc<Surface>,
@@ -201,12 +247,35 @@ impl Encoder {
         mbps: Option<u32>,
         clipboard: Option<String>,
     ) -> Result<Frame, CaptureError> {
+        let size = now.size;
+        let patch = self.patch(now, quality, mbps)?;
+        Ok(Frame {
+            copies: patch.copies,
+            tiles: patch
+                .tiles
+                .into_iter()
+                .map(|tile| Tile {
+                    x: tile.x,
+                    y: tile.y,
+                    pixels: STANDARD.encode(tile.bytes),
+                })
+                .collect(),
+            ..size.empty_frame(clipboard)
+        })
+    }
+
+    pub(crate) fn patch(
+        &mut self,
+        now: Arc<Surface>,
+        quality: Quality,
+        mbps: Option<u32>,
+    ) -> Result<Patch, CaptureError> {
         let allowance = mbps.map_or(MAX_BYTES, |rate| {
             (rate as usize)
                 .saturating_mul(31_250)
                 .clamp(256 * 1024, MAX_BYTES)
         });
-        self.encode(now, quality, allowance, clipboard)
+        self.encode(now, quality, allowance)
     }
 
     fn encode(
@@ -214,9 +283,8 @@ impl Encoder {
         now: Arc<Surface>,
         quality: Quality,
         allowance: usize,
-        clipboard: Option<String>,
-    ) -> Result<Frame, CaptureError> {
-        let mut frame = now.size.empty_frame(clipboard);
+    ) -> Result<Patch, CaptureError> {
+        let mut frame = Patch::default();
         let count = now.size.tile_count();
         if self
             .previous
@@ -293,12 +361,12 @@ impl Encoder {
                 }
                 Action::Image { jpeg, pending } => {
                     let tile = region.encode(&now, jpeg, &mut self.rgb)?;
-                    if !frame.tiles.is_empty() && tile.pixels.len() > remaining {
+                    if !frame.tiles.is_empty() && tile.bytes.len() > remaining {
                         remaining = 0;
                         deferred.get_or_insert(index);
                         self.sent[index] = pending;
                     } else {
-                        remaining = remaining.saturating_sub(tile.pixels.len());
+                        remaining = remaining.saturating_sub(tile.bytes.len());
                         frame.tiles.push(tile);
                         self.sent[index] = if jpeg.is_some() {
                             Sent::Preview

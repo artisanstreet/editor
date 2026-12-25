@@ -152,7 +152,12 @@ impl<'a> Page<'a> {
             Some(self.choose_picture()),
         ));
         if let Some(quota) = self.core.account().relay_quota() {
-            rows.push(Self::row("Plan", "subscription", quota.plan.label(), None));
+            rows.push(Self::row(
+                "Plan",
+                "subscription",
+                quota.subscription.label(),
+                None,
+            ));
         }
         if let Some(feedback) = self.feedback() {
             rows.push(Row::Accompanying(ui::block(feedback)));

@@ -35,6 +35,8 @@ pub(crate) enum LingerError {
         #[source]
         source: RunError,
     },
+    #[error(transparent)]
+    Locate(Box<crate::paths::LocateError>),
     #[error("forget that ae turned lingering on")]
     Forget(#[source] RemoveError),
 }
@@ -46,14 +48,14 @@ pub(crate) enum Linger {
     Off { user: String, error: LingerError },
 }
 
-fn user() -> Result<String, LingerError> {
+pub(crate) fn user() -> Result<String, LingerError> {
     Ok(sys::output("id", &["-un"])
         .map_err(LingerError::User)?
         .trim()
         .to_owned())
 }
 
-fn lingers(user: &str) -> bool {
+pub(crate) fn lingers(user: &str) -> bool {
     match sys::output(
         "loginctl",
         &["show-user", user, "--property=Linger", "--value"],
@@ -65,13 +67,21 @@ fn lingers(user: &str) -> bool {
     }
 }
 
-fn turn_on(user: &str, record: &Path) -> Result<(), LingerError> {
+pub(crate) fn enable(user: &str) -> Result<(), LingerError> {
     sys::run("loginctl", &["--no-ask-password", "enable-linger", user]).map_err(|source| {
         LingerError::Enable {
             user: user.to_owned(),
             source,
         }
-    })?;
+    })
+}
+
+fn turn_on(user: &str, record: &Path) -> Result<(), LingerError> {
+    enable(user)?;
+    remember(user, record)
+}
+
+pub(super) fn remember(user: &str, record: &Path) -> Result<(), LingerError> {
     if let Some(folder) = record.parent() {
         artisan_paths::private::create_directories(folder).map_err(|source| {
             LingerError::Folder {

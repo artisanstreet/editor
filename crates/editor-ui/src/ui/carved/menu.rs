@@ -14,6 +14,7 @@ use crate::ui::theme::ArtisanTheme;
 
 const ITEM_RADIUS: f32 = RADIUS_MD - 4.0;
 const WIDTH: f32 = 196.0;
+const NOTE: Type = Type::sans(12.5, 18.0, 400);
 const LABEL: Type = Type::sans(14.0, 21.0, 400);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +45,7 @@ impl<V> MenuItem<V> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry<V> {
     Item(MenuItem<V>),
+    Note(String),
     Separator,
 }
 
@@ -159,6 +161,19 @@ impl<V: Clone + 'static> ActionMenu<V> {
         for (index, entry) in self.entries.clone().into_iter().enumerate() {
             column = column.child(match entry {
                 Entry::Item(item) => self.item(index, item),
+                Entry::Note(words) => Container::new()
+                    .style(Style::new().padding_insets(aqua_core::Insets {
+                        left: 10.0,
+                        right: 10.0,
+                        top: 5.0,
+                        bottom: 5.0,
+                    }))
+                    .child(
+                        NOTE.text(&self.theme, carve.ink_dim, words)
+                            .wrap(true)
+                            .build(),
+                    )
+                    .build(),
                 Entry::Separator => Container::new()
                     .height(2.0)
                     .style(Style::new().margin_insets(aqua_core::Insets {

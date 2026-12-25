@@ -461,6 +461,23 @@ pub(super) fn notify(pid: u32) -> Result<(), NotifyError> {
     Ok(())
 }
 
+const SIGNED_RELEASE: [&str; 2] = [
+    desktop_service::broker::admission::MANIFEST,
+    desktop_service::broker::admission::MANIFEST_SIGNATURE,
+];
+
+fn stage_signed_release(from: &Path, to: &Path) -> Result<(), CandidateError> {
+    for name in SIGNED_RELEASE {
+        let path = to.join(name);
+        match std::fs::copy(from.join(name), &path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(CandidateError::Stage { path, source }),
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn candidate(
     registry: &Registry,
     data: &Path,
@@ -489,6 +506,10 @@ pub(super) async fn candidate(
     std::fs::copy(binary, &staged).map_err(stage(&staged))?;
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o700))
         .map_err(stage(&staged))?;
+    let beside = binary
+        .parent()
+        .expect("invariant: an absolute file is in a folder");
+    stage_signed_release(beside, &binaries)?;
     let handoff = directory.join("handoff.json");
     super::write(&handoff, &serde_json::json!({"id":id})).map_err(|source| {
         CandidateError::Handoff {
@@ -537,3 +558,7 @@ async fn abandon(child: &mut ChildProcess, backend: &Path) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/upgrade/process.rs"]
+mod tests;

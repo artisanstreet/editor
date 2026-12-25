@@ -148,6 +148,7 @@ pub(crate) fn random_kind(dice: &mut Dice, known: &[ItemId]) -> ItemKind {
         11 => ItemKind::Image {
             blob: BlobHash(dice.pick(&["c", "d"]).repeat(64)),
             caption: None,
+            source: artisan_api::ImageSource::Reply,
         },
         _ => ItemKind::AssistantMessage {
             text: words.into(),

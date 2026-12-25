@@ -274,7 +274,10 @@ pub(crate) enum ServeDirectError {
 enum Client {
     Awaiting(PeerAdmission),
     Verifying,
-    Verified { account: String, plus: bool },
+    Verified {
+        account: String,
+        remote_desktop: crate::core::RemoteDesktop,
+    },
 }
 
 struct Channel {
@@ -978,7 +981,7 @@ async fn admit(
         .noise
         .emit_responder_confirm(&connection.machine_secret)?;
     channel.client = Client::Verified {
-        plus: peer.plus,
+        remote_desktop: peer.remote_desktop,
         account: peer.account_id,
     };
     send_frame(sink, id, FrameKind::Noise, reply).await?;
@@ -1022,7 +1025,11 @@ async fn dispatch_app_bytes(
                 .channels
                 .get_mut(&id)
                 .ok_or(ChannelError::Unknown { channel: id })?;
-            let Client::Verified { account, plus } = &channel.client else {
+            let Client::Verified {
+                account,
+                remote_desktop,
+            } = &channel.client
+            else {
                 unreachable!(
                     "invariant: channel {id} dispatches calls only once Core confirmed its client"
                 )
@@ -1031,7 +1038,10 @@ async fn dispatch_app_bytes(
                 account: account.clone(),
             };
             let router = crate::routes::router(connection.app.clone()).layer(axum::Extension(
-                crate::desktop::Access::for_tunnel(connection.carrier == Carrier::Relay, *plus),
+                crate::desktop::Access::for_tunnel(
+                    connection.carrier == Carrier::Relay,
+                    *remote_desktop,
+                ),
             ));
             let outbound = connection.outbound.clone();
             let request_id = request.id.clone();
@@ -1542,4 +1552,4 @@ mod relay_tests;
 
 #[cfg(test)]
 #[path = "../tests/relay/unit.rs"]
-mod tests;
+pub(crate) mod tests;

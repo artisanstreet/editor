@@ -177,7 +177,7 @@ impl Machines {
         }
     }
 
-    pub(crate) async fn resolve(&self, name: &str) -> Result<Option<Target>, MachinesError> {
+    pub async fn resolve(&self, name: &str) -> Result<Option<Target>, MachinesError> {
         let wanted = name.trim();
         Ok(self
             .list()

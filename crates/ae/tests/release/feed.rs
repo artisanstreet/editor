@@ -488,3 +488,26 @@ fn a_mac_app_without_the_editor_or_with_another_checksum_installs_nothing() {
     );
     assert!(!folder.path().join("artisan-editor").exists());
 }
+
+#[test]
+fn the_installer_keeps_exactly_the_release_that_was_signed_and_refuses_another() {
+    use ed25519_dalek::Signer as _;
+    let folder = tempfile::tempdir().expect("a folder");
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let manifest = b"{\"version\":\"1.0.0\",  \"artifacts\":[]}\n".to_vec();
+    let signature = base64::engine::general_purpose::STANDARD
+        .encode(key.sign(&manifest).to_bytes())
+        .into_bytes();
+    let signed = Signed {
+        manifest: manifest.clone(),
+        signature,
+    };
+    signed.write(folder.path()).expect("hand the release over");
+    let kept = Signed::read(folder.path(), &key.verifying_key()).expect("the release is signed");
+    assert_eq!(kept.manifest, manifest);
+    std::fs::write(folder.path().join(MANIFEST), "{}").expect("another release");
+    assert!(matches!(
+        Signed::read(folder.path(), &key.verifying_key()),
+        Err(SignedReleaseError::Signature { .. })
+    ));
+}

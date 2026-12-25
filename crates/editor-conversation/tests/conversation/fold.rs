@@ -1,7 +1,7 @@
 use super::{Item, ItemKind, Row, TextSection, ThreadView, expanded, fold, mark_unread};
 use artisan_api::{
-    ContentId, ContentRef, Continuation, EngineId, ErrorKind, ItemId, Run, RunId, RunOutcome,
-    RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
+    ContentId, ContentRef, Continuation, EngineId, ErrorKind, ImageSource, ItemId, Run, RunId,
+    RunOutcome, RunState, RunStatus, Sender, Status, TextContent, ThreadId, ToolKind, WorkSpan,
 };
 
 fn agent(name: &str, description: TextContent, prompt: Option<TextContent>) -> Item {
@@ -1267,6 +1267,7 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             kind: ItemKind::Image {
                 blob: artisan_api::BlobHash("banner".into()),
                 caption: Some(caption),
+                source: ImageSource::Reply,
             },
             run_id: None,
             ..reply_in("run-a", 1)
@@ -1278,6 +1279,28 @@ fn historical_generated_images_do_not_add_prompt_rows_to_the_transcript() {
             [Row::Image(id)] if *id == image_id
         ));
     }
+}
+
+#[test]
+fn pictures_an_agent_took_of_the_screen_stay_with_its_work() {
+    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
+    let picture = Item {
+        kind: ItemKind::Image {
+            blob: artisan_api::BlobHash("window".into()),
+            caption: Some("Invoice".into()),
+            source: ImageSource::Screen,
+        },
+        ..reply_in("run-a", 1)
+    };
+    let id = picture.id.clone();
+    assert!(view.apply_item(picture, None));
+    assert!(view.apply_item(reply_in("run-a", 2), None));
+    let is_picture = |row: &Row| matches!(row, Row::Image(shown) if *shown == id);
+    assert!(
+        !fold(&view, None, None).rows.iter().any(is_picture),
+        "closed work hides the picture"
+    );
+    assert!(expanded_rows(&view, None).iter().any(is_picture));
 }
 
 #[test]

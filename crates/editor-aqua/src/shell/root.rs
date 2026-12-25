@@ -16,7 +16,6 @@ mod activity;
 mod animation;
 mod build;
 mod computers;
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop;
 mod dispatch;
 mod frame;
@@ -129,7 +128,6 @@ struct ImagePreview {
 #[derive(Default)]
 pub struct RootViews {
     computers: computers::Grid,
-    #[cfg(not(target_arch = "wasm32"))]
     desktop: desktop::Desktop,
     noted: Invalidation,
     #[cfg(feature = "qualification")]
@@ -195,8 +193,6 @@ impl RootViews {
     pub(crate) fn note_staged(&mut self, change: crate::core::HostChange) {
         self.noted.note(Cause::Host(change), true);
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn desktop_input_allowed(&self, shell: &Shell) -> bool {
         !matches!(shell.core.screen(), Screen::Settings(_))
             && self.media_views.image_preview.is_none()
@@ -206,9 +202,17 @@ impl RootViews {
 }
 
 impl SectionViews for RootViews {
-    #[cfg(target_os = "ios")]
-    fn desktop_network(&mut self, shell: &Shell, network: editor_core::store::Network) {
-        self.desktop.network(&shell.core, network);
+    fn takes_touches(&self, ui: &UiApp, at: aqua_core::Point) -> bool {
+        self.desktop.takes_touches(ui, at)
+    }
+
+    fn hardware_key(
+        &mut self,
+        shell: &Shell,
+        ctx: &mut AppCtx<'_>,
+        key: aqua_core::HardwareKey,
+    ) -> bool {
+        self.desktop_input_allowed(shell) && self.desktop.hardware_key(ctx, key)
     }
 
     fn control_bar(
@@ -295,11 +299,8 @@ impl SectionViews for RootViews {
         self.schedule_sidebar(ctx, window, now);
         let listed = self.computers.dispatch(&mut shell.core);
         self.noted.note(Cause::PageActions, listed);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let desktop = self.desktop.take_events(shell, ctx, window);
-            self.noted.note(Cause::Desktop, desktop);
-        }
+        let desktop = self.desktop.take_events(shell, ctx, window);
+        self.noted.note(Cause::Desktop, desktop);
         std::mem::take(&mut self.noted)
     }
 
@@ -310,9 +311,10 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) -> Invalidation {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop.presenting() {
-            return Invalidation::default();
+        let desktop = self.desktop.animate(ui, ctx, window);
+        self.noted.note(Cause::Desktop, desktop);
+        if self.desktop.shown(shell) {
+            return std::mem::take(&mut self.noted);
         }
         self.step_animation(shell, ui, ctx, window);
         self.confirm_landing(shell, ui, ctx, window);
@@ -332,7 +334,6 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
-        #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             input,
             InputEvent::KeyDown(_)
@@ -346,8 +347,10 @@ impl SectionViews for RootViews {
         {
             return Some(true);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop_input_allowed(shell) && self.desktop.captures(input) {
+        if self.desktop.dismiss(ui, input, now.as_secs_f64()) {
+            return Some(true);
+        }
+        if self.desktop_input_allowed(shell) && self.desktop.captures(ui, input) {
             return Some(true);
         }
         self.intercept_input(shell, ui, input, now)
@@ -361,7 +364,6 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(view) = self.desktop.build(shell, window) {
             return Ok(view);
         }
@@ -375,8 +377,8 @@ impl SectionViews for RootViews {
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
     ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.desktop.presenting() {
+        self.desktop.mounted(shell, ui, ctx, window);
+        if self.desktop.shown(shell) {
             return;
         }
         self.after_mount(shell, ui, ctx, window);
@@ -403,7 +405,6 @@ impl SectionViews for RootViews {
         input: &InputEvent,
         consumed: bool,
     ) -> Invalidation {
-        #[cfg(not(target_arch = "wasm32"))]
         if let InputEvent::KeyDown(key) = input
             && let Some(workspace) = shell.entry.workspace_mut()
             && workspace.settings.recording_shortcut()
@@ -420,9 +421,8 @@ impl SectionViews for RootViews {
             }
             return Cause::SettingsActions.into();
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.desktop_input_allowed(shell)
-            && let Some(changed) = self.desktop.input(shell, ctx, input, consumed)
+            && let Some(changed) = self.desktop.input(shell, ui, ctx, window, input, consumed)
         {
             self.noted.note(Cause::Desktop, changed);
             return std::mem::take(&mut self.noted);
