@@ -228,3 +228,15 @@ fn linux_leaves_only_what_an_app_presses_itself_to_the_background() {
     assert!(front(element(false), Button::Left));
     assert!(front(Aim::Pixel(Point { x: 3.0, y: 4.0 }), Button::Left));
 }
+
+#[test]
+fn a_value_is_set_on_a_mac_without_naming_a_way_its_driver_refuses() {
+    let act = Act::Set {
+        token: "field".to_owned(),
+        value: "New".to_owned(),
+    };
+    assert_eq!(
+        order(System::Macos, TARGET, Ground::Background, &act).1,
+        json!({"pid":7,"window_id":1,"element_token":"field","value":"New"})
+    );
+}

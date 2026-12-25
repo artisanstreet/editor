@@ -400,6 +400,9 @@ fn order(system: System, target: Target, ground: Ground, act: &Act) -> (&'static
             "type_text"
         }
         Act::Set { token, value } => {
+            if system == System::Macos {
+                arguments.remove("delivery_mode");
+            }
             arguments.insert("element_token".to_owned(), json!(token));
             arguments.insert("value".to_owned(), json!(value));
             "set_value"
