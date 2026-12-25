@@ -202,12 +202,15 @@ pub enum Ask {
     Frame { connector: Connector },
     Act(Vec<Gesture>),
     Wake,
+    Touches { beyond: Option<u64> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum DeviceRefusal {
     #[error("another session is on the screen")]
     AnotherSession,
+    #[error("this helper reaches the screen itself")]
+    NotOffered,
     #[error("the display is asleep")]
     Asleep,
     #[error("the display is gone")]
@@ -223,6 +226,7 @@ pub enum Answer {
     Seen(Seen),
     Frame(Frame),
     Done,
+    Touches(u64),
     Refused(DeviceRefusal),
 }
 

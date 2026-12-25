@@ -1,6 +1,6 @@
 use super::{
     DIRECTORY_VARIABLE, RUNTIME, SETTINGS,
-    device::server::{self, ServeError},
+    device::server::{self, Offer, ServeError},
     environment::{self, Surroundings, Variables},
     helper_program,
     login::{self, CONSOLE, Entry, Graphics, LoginError},
@@ -74,6 +74,7 @@ pub enum LaunchError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
     Itself,
+    ItselfWatched,
     Service,
 }
 
@@ -117,8 +118,8 @@ pub(super) fn reach(
                 || desktop(&["sway", "river", "labwc", "wayfire", "dwl", "wlroots"]);
             let portal_works = matches!(scene, SessionScene::Active { .. }) || desktop(&["kde"]);
             match (wlroots, access) {
-                (true, _) => Reach::Itself,
-                (false, Access::AskSomeone) if portal_works => Reach::Itself,
+                (true, _) => Reach::ItselfWatched,
+                (false, Access::AskSomeone) if portal_works => Reach::ItselfWatched,
                 (false, Access::AskSomeone | Access::Unattended) => Reach::Service,
             }
         }
@@ -277,18 +278,25 @@ impl crate::platform::Launcher for Launcher {
         let access = Settings::load(Path::new(SETTINGS))?.access;
         let reach = reach(role, &session.scene, &known.variables, access);
         tracing::info!(process = helper.process, ?role, ?reach, session = %session.id, "choose how a helper reaches the screen");
+        let serve = |offer| {
+            let socket = known.directory.join("devices.sock");
+            server::serve(
+                &socket,
+                known.user,
+                helper.process,
+                session.id.clone(),
+                offer,
+            )
+            .map_err(|source| LaunchError::Devices {
+                process: helper.process,
+                source,
+            })?;
+            Ok(Endpoint::Socket(socket))
+        };
         match reach {
             Reach::Itself => Ok(DeviceAccess::Own),
-            Reach::Service => {
-                let socket = known.directory.join("devices.sock");
-                server::serve(&socket, known.user, helper.process, session.id.clone()).map_err(
-                    |source| LaunchError::Devices {
-                        process: helper.process,
-                        source,
-                    },
-                )?;
-                Ok(DeviceAccess::Channel(Endpoint::Socket(socket)))
-            }
+            Reach::ItselfWatched => serve(Offer::Touches).map(DeviceAccess::Touches),
+            Reach::Service => serve(Offer::Everything).map(DeviceAccess::Channel),
         }
     }
 

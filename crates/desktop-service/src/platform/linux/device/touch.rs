@@ -7,10 +7,7 @@ use std::{
     collections::BTreeMap,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
-    sync::{
-        Once,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Condvar, Mutex, MutexGuard, Once},
     time::Duration,
 };
 
@@ -25,7 +22,8 @@ const TOOL_PEN: u16 = 0x140;
 const TOUCH: u16 = 0x14a;
 const MEANINGFUL: [u16; 3] = [1, 2, 3];
 
-static TOUCHES: AtomicU64 = AtomicU64::new(0);
+static TOUCHES: Mutex<u64> = Mutex::new(0);
+static TOUCHED: Condvar = Condvar::new();
 
 pub(super) fn supports(capabilities: &str, code: u16) -> bool {
     let (word, bit) = (usize::from(code / 64), code % 64);
@@ -124,7 +122,8 @@ fn follow() -> ! {
             };
             match moved(device) {
                 Ok(true) => {
-                    TOUCHES.fetch_add(1, Ordering::Relaxed);
+                    *count() += 1;
+                    TOUCHED.notify_all();
                 }
                 Ok(false) | Err(rustix::io::Errno::AGAIN) => {}
                 Err(error) => {
@@ -137,12 +136,28 @@ fn follow() -> ! {
     }
 }
 
+fn count() -> MutexGuard<'static, u64> {
+    TOUCHES
+        .lock()
+        .expect("invariant: counting touches does not panic")
+}
+
 pub(super) fn touches() -> u64 {
     static FOLLOWING: Once = Once::new();
     FOLLOWING.call_once(|| {
         std::thread::spawn(follow);
     });
-    TOUCHES.load(Ordering::Relaxed)
+    *count()
+}
+
+pub(super) fn touches_beyond(known: u64, patience: Duration) -> u64 {
+    if touches() > known {
+        return touches();
+    }
+    let (count, _) = TOUCHED
+        .wait_timeout_while(count(), patience, |count| *count <= known)
+        .expect("invariant: counting touches does not panic");
+    *count
 }
 
 #[cfg(test)]

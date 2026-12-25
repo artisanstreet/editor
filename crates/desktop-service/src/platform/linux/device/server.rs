@@ -2,7 +2,7 @@ use super::{
     Answer, Ask, DeviceRefusal, Gesture, Seen,
     input::{InputError, Pressed, devices},
     scanout::{Scanout, ScanoutError},
-    touch::touches,
+    touch::{touches, touches_beyond},
     wire::{self, ReceiveWireError, SendWireError},
 };
 use crate::{
@@ -22,7 +22,16 @@ use std::{
         unix::fs::{PermissionsExt as _, chown},
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+const PATIENCE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::platform::linux) enum Offer {
+    Everything,
+    Touches,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
@@ -55,6 +64,8 @@ enum RequestError {
     Showing(#[from] LoginError),
     #[error("session {session} is no longer on the screen")]
     Left { session: SessionId },
+    #[error("session {session} only follows whether someone is at the computer")]
+    NotOffered { session: SessionId },
     #[error("read the screen")]
     Scanout(#[from] ScanoutError),
     #[error("send input")]
@@ -65,6 +76,7 @@ impl RequestError {
     const fn refusal(&self) -> DeviceRefusal {
         match self {
             Self::Left { .. } => DeviceRefusal::AnotherSession,
+            Self::NotOffered { .. } => DeviceRefusal::NotOffered,
             Self::Scanout(error) => error.refusal(),
             Self::Showing(_) | Self::Input(_) => DeviceRefusal::Failed,
         }
@@ -80,6 +92,7 @@ enum ConversationError {
 }
 
 struct Conversation {
+    offer: Offer,
     session: SessionId,
     scanout: Scanout,
     pressed: Pressed,
@@ -99,6 +112,17 @@ impl Conversation {
     fn answer(&mut self, ask: Ask) -> Result<(Answer, Vec<OwnedFd>), RequestError> {
         self.guard()?;
         let answer = match ask {
+            Ask::Touches { beyond } => {
+                let touches = beyond.map_or_else(touches, |known| touches_beyond(known, PATIENCE));
+                (Answer::Touches(touches), Vec::new())
+            }
+            Ask::Look | Ask::Frame { .. } | Ask::Act(_) | Ask::Wake
+                if self.offer == Offer::Touches =>
+            {
+                return Err(RequestError::NotOffered {
+                    session: self.session.clone(),
+                });
+            }
             Ask::Look => {
                 let (outputs, cursor, memory) = self.scanout.look()?;
                 let caps_lock = devices().caps_lock()?;
@@ -150,13 +174,20 @@ impl Conversation {
                     (Answer::Refused(error.refusal()), Vec::new())
                 }
             };
-            wire::send(socket.as_fd(), &answer, &memory)?;
+            match wire::send(socket.as_fd(), &answer, &memory) {
+                Ok(()) => {}
+                Err(SendWireError::Send(rustix::io::Errno::PIPE)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
         }
     }
 }
 
 impl Drop for Conversation {
     fn drop(&mut self) {
+        if self.offer == Offer::Touches {
+            return;
+        }
         let mut devices = devices();
         for gesture in std::mem::take(&mut self.pressed).release() {
             if let Err(error) = devices.act(gesture) {
@@ -166,8 +197,9 @@ impl Drop for Conversation {
     }
 }
 
-fn converse(socket: &OwnedFd, session: SessionId) {
+fn converse(socket: &OwnedFd, session: SessionId, offer: Offer) {
     let mut conversation = Conversation {
+        offer,
         session,
         scanout: Scanout::default(),
         pressed: Pressed::default(),
@@ -182,6 +214,7 @@ fn admit(
     life: &OwnedFd,
     process: u32,
     session: &SessionId,
+    offer: Offer,
 ) -> Result<(), rustix::io::Errno> {
     loop {
         let mut waiting = [
@@ -211,7 +244,7 @@ fn admit(
             continue;
         }
         let session = session.clone();
-        std::thread::spawn(move || converse(&socket, session));
+        std::thread::spawn(move || converse(&socket, session, offer));
     }
 }
 
@@ -220,8 +253,12 @@ pub(in crate::platform::linux) fn serve(
     user: u32,
     process: u32,
     session: SessionId,
+    offer: Offer,
 ) -> Result<(), ServeError> {
-    devices().prepare()?;
+    match offer {
+        Offer::Everything => devices().prepare()?,
+        Offer::Touches => {}
+    }
     let life = i32::try_from(process)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
@@ -253,7 +290,7 @@ pub(in crate::platform::linux) fn serve(
             source,
         })?;
     std::thread::spawn(move || {
-        if let Err(error) = admit(&listener, &life, process, &session) {
+        if let Err(error) = admit(&listener, &life, process, &session, offer) {
             tracing::warn!(process, %error, "stop accepting device requests");
         }
     });

@@ -173,6 +173,7 @@ pub enum ForgeMessage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceAccess {
     Own,
+    Touches(Endpoint),
     Channel(Endpoint),
 }
 

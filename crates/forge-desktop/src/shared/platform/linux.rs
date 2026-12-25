@@ -1,6 +1,8 @@
 #[cfg(feature = "helper")]
 pub mod any;
 #[cfg(any(feature = "helper", test))]
+pub mod attention;
+#[cfg(any(feature = "helper", test))]
 mod choice;
 #[cfg(feature = "compositor")]
 mod compositor;
@@ -26,6 +28,7 @@ pub use chosen::Linux;
 mod chosen {
     use super::{
         any::Any,
+        attention::{Attentive, follow},
         choice::{Method, choose},
         drm::Drm,
         hyprland::Hyprland,
@@ -43,9 +46,9 @@ mod chosen {
     impl Source for Linux {
         type Observer = Any<
             <Drm as Source>::Observer,
-            <Portal as Source>::Observer,
-            <Wlroots as Source>::Observer,
-            <Hyprland as Source>::Observer,
+            Attentive<<Portal as Source>::Observer>,
+            Attentive<<Wlroots as Source>::Observer>,
+            Attentive<<Hyprland as Source>::Observer>,
             <X11 as Source>::Observer,
         >;
         type Capture = Any<
@@ -96,7 +99,10 @@ mod chosen {
                 Method::Portal => {
                     let parts = Portal::open(context).await?;
                     Parts {
-                        observer: Any::Portal(parts.observer),
+                        observer: Any::Portal(Attentive::new(
+                            parts.observer,
+                            follow(&context.devices),
+                        )),
                         capture: Any::Portal(parts.capture),
                         input: Any::Portal(parts.input),
                         clipboard: Any::Portal(parts.clipboard),
@@ -106,7 +112,10 @@ mod chosen {
                 Method::Wlroots => {
                     let parts = Wlroots::open(context).await?;
                     Parts {
-                        observer: Any::Wlroots(parts.observer),
+                        observer: Any::Wlroots(Attentive::new(
+                            parts.observer,
+                            follow(&context.devices),
+                        )),
                         capture: Any::Wlroots(parts.capture),
                         input: Any::Wlroots(parts.input),
                         clipboard: Any::Wlroots(parts.clipboard),
@@ -116,7 +125,10 @@ mod chosen {
                 Method::Hyprland => {
                     let parts = Hyprland::open(context).await?;
                     Parts {
-                        observer: Any::Hyprland(parts.observer),
+                        observer: Any::Hyprland(Attentive::new(
+                            parts.observer,
+                            follow(&context.devices),
+                        )),
                         capture: Any::Hyprland(parts.capture),
                         input: Any::Hyprland(parts.input),
                         clipboard: Any::Hyprland(parts.clipboard),

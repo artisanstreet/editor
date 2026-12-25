@@ -109,7 +109,7 @@ fn failure(error: &ScreenError, display: DisplayId) -> CaptureFailure {
             }
             DeviceRefusal::Asleep => return CaptureFailure::Blocked(Obstacle::DisplayAsleep),
             DeviceRefusal::Gone => return CaptureFailure::DisplayGone { display },
-            DeviceRefusal::Unreadable | DeviceRefusal::Failed => {}
+            DeviceRefusal::NotOffered | DeviceRefusal::Unreadable | DeviceRefusal::Failed => {}
         }
     }
     tracing::warn!(error = %diagnostics::chain(error), "capture the screen");

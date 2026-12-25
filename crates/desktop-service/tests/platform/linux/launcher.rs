@@ -22,10 +22,14 @@ fn desktops_that_allow_capture_reach_the_screen_themselves() {
         ("XDG_CURRENT_DESKTOP", "labwc:wlroots"),
     ]);
     let x11 = variables(&[("DISPLAY", ":0")]);
-    for desktop in [sway, labwc, x11] {
+    for (desktop, wanted) in [
+        (sway, Reach::ItselfWatched),
+        (labwc, Reach::ItselfWatched),
+        (x11, Reach::Itself),
+    ] {
         assert_eq!(
             reach(HelperRole::Screen, &active(), &desktop, Access::Unattended),
-            Reach::Itself
+            wanted
         );
         assert_eq!(
             reach(
@@ -52,7 +56,7 @@ fn gnome_needs_the_service_only_when_nobody_can_answer_the_portal() {
     );
     assert_eq!(
         reach(HelperRole::Screen, &active(), &gnome, Access::AskSomeone),
-        Reach::Itself
+        Reach::ItselfWatched
     );
 }
 
@@ -75,7 +79,7 @@ fn only_a_portal_that_stops_at_the_lock_screen_hands_over_to_the_service() {
     ]);
     assert_eq!(
         reach(HelperRole::Screen, &locked, &kde, Access::AskSomeone),
-        Reach::Itself
+        Reach::ItselfWatched
     );
 }
 

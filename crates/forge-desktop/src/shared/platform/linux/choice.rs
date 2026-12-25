@@ -45,13 +45,14 @@ pub(super) fn choose(
             Method::X11
         }
         (SessionScene::SignIn, _) | (_, DeviceAccess::Channel(_)) => Method::Drm,
-        (SessionScene::Active { .. } | SessionScene::Locked { .. }, DeviceAccess::Own) => {
-            match compositor(&variable) {
-                Compositor::Hyprland => Method::Hyprland,
-                Compositor::Wlroots => Method::Wlroots,
-                Compositor::Other => Method::Portal,
-            }
-        }
+        (
+            SessionScene::Active { .. } | SessionScene::Locked { .. },
+            DeviceAccess::Own | DeviceAccess::Touches(_),
+        ) => match compositor(&variable) {
+            Compositor::Hyprland => Method::Hyprland,
+            Compositor::Wlroots => Method::Wlroots,
+            Compositor::Other => Method::Portal,
+        },
     }
 }
 

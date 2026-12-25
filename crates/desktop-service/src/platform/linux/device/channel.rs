@@ -56,14 +56,16 @@ impl Channel {
         let (answer, memory) = wire::receive(self.socket.as_fd())?;
         match answer {
             Answer::Refused(refusal) => Err(refusal.into()),
-            answer @ (Answer::Seen(_) | Answer::Frame(_) | Answer::Done) => Ok((answer, memory)),
+            answer @ (Answer::Seen(_) | Answer::Frame(_) | Answer::Done | Answer::Touches(_)) => {
+                Ok((answer, memory))
+            }
         }
     }
 
     pub fn look(&self) -> Result<Pictured<Seen>, ChannelError> {
         match self.ask(&Ask::Look)? {
             (Answer::Seen(value), memory) => Ok(Pictured { value, memory }),
-            (Answer::Frame(_) | Answer::Done | Answer::Refused(_), _) => {
+            (Answer::Frame(_) | Answer::Done | Answer::Touches(_) | Answer::Refused(_), _) => {
                 Err(ChannelError::Mismatch)
             }
         }
@@ -72,14 +74,16 @@ impl Channel {
     pub fn frame(&self, connector: Connector) -> Result<Pictured<Frame>, ChannelError> {
         match self.ask(&Ask::Frame { connector })? {
             (Answer::Frame(value), memory) => Ok(Pictured { value, memory }),
-            (Answer::Seen(_) | Answer::Done | Answer::Refused(_), _) => Err(ChannelError::Mismatch),
+            (Answer::Seen(_) | Answer::Done | Answer::Touches(_) | Answer::Refused(_), _) => {
+                Err(ChannelError::Mismatch)
+            }
         }
     }
 
     fn done(&self, ask: &Ask) -> Result<(), ChannelError> {
         match self.ask(ask)? {
             (Answer::Done, _) => Ok(()),
-            (Answer::Seen(_) | Answer::Frame(_) | Answer::Refused(_), _) => {
+            (Answer::Seen(_) | Answer::Frame(_) | Answer::Touches(_) | Answer::Refused(_), _) => {
                 Err(ChannelError::Mismatch)
             }
         }
@@ -91,5 +95,14 @@ impl Channel {
 
     pub fn wake(&self) -> Result<(), ChannelError> {
         self.done(&Ask::Wake)
+    }
+
+    pub fn touches(&self, beyond: Option<u64>) -> Result<u64, ChannelError> {
+        match self.ask(&Ask::Touches { beyond })? {
+            (Answer::Touches(touches), _) => Ok(touches),
+            (Answer::Seen(_) | Answer::Frame(_) | Answer::Done | Answer::Refused(_), _) => {
+                Err(ChannelError::Mismatch)
+            }
+        }
     }
 }

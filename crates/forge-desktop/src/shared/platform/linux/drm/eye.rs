@@ -207,9 +207,10 @@ impl Watcher {
                 let obstacle = match refusal {
                     DeviceRefusal::AnotherSession => Obstacle::AnotherAccount,
                     DeviceRefusal::Asleep => Obstacle::DisplayAsleep,
-                    DeviceRefusal::Gone | DeviceRefusal::Unreadable | DeviceRefusal::Failed => {
-                        Obstacle::SystemForbids
-                    }
+                    DeviceRefusal::Gone
+                    | DeviceRefusal::NotOffered
+                    | DeviceRefusal::Unreadable
+                    | DeviceRefusal::Failed => Obstacle::SystemForbids,
                 };
                 return Ok(Glance {
                     lighting: Lighting::Hidden(obstacle),
