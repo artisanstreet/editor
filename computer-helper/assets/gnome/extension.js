@@ -1,6 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -24,9 +25,22 @@ Gio._promisify(Gio.DBusConnection.prototype, 'call');
 
 const locked = () => Main.sessionMode.isLocked || Main.sessionMode.isGreeter;
 
-const prompting = () => global.stage.get_grab_actor() !== null;
+const working = () => Main.actionMode === Shell.ActionMode.NORMAL;
 
-const actors = () => global.get_window_actors().filter(actor => actor.meta_window);
+const reachable = () => working() || Main.actionMode === Shell.ActionMode.OVERVIEW;
+
+const POPUPS = [
+  Meta.WindowType.DROPDOWN_MENU,
+  Meta.WindowType.POPUP_MENU,
+  Meta.WindowType.TOOLTIP,
+  Meta.WindowType.NOTIFICATION,
+  Meta.WindowType.COMBO,
+  Meta.WindowType.DND,
+  Meta.WindowType.OVERRIDE_OTHER,
+];
+
+const actors = () => global.get_window_actors().filter(({meta_window: window}) =>
+  window && !POPUPS.includes(window.get_window_type()));
 
 const actorOf = id => actors().find(actor => actor.meta_window.get_stable_sequence() === id);
 
@@ -40,7 +54,7 @@ const describe = (window, visible, stacking) => {
     y: frame.y,
     w: frame.width,
     h: frame.height,
-    focused: !prompting() && global.display.focus_window === window,
+    focused: working() && global.display.focus_window === window,
     minimized: window.minimized,
     visible: visible && !window.minimized,
     stacking,
@@ -83,7 +97,7 @@ export default class ComputerUse extends Extension {
   ActivateAsync([id], invocation) {
     this._answer(invocation, '(b)', () => {
       const actor = actorOf(id);
-      if (!actor || prompting())
+      if (!actor || !reachable())
         return [false];
       Main.activateWindow(actor.meta_window);
       return [true];

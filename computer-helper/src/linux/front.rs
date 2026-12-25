@@ -99,7 +99,12 @@ fn raise(here: Desktop, window: u64) -> Result<(), FrontError> {
     };
     match here {
         Desktop::Hyprland => Ok(hyprland::focus(window)?),
-        Desktop::Gnome | Desktop::Kde | Desktop::Sway | Desktop::Other => {
+        Desktop::Gnome => {
+            let process = process()?.ok_or(FrontError::Gone { window })?;
+            shell_helper::trusted_focus_window(process, window, Instant::now() + PATIENCE)
+                .map_err(|error| desktop(&error))
+        }
+        Desktop::Kde | Desktop::Sway | Desktop::Other => {
             activate_window(window, process()?).map_err(|error| desktop(&error))
         }
         Desktop::X11 => platform_linux::input::x11_activate_window_persistent(window)
