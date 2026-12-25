@@ -1,9 +1,23 @@
+experimental = ["setup-scripts"]
+
 [profile.default]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 2, grace-period = "5s" }
 status-level = "fail"
 final-status-level = "fail"
 failure-output = "final"
+
+[scripts.setup.temporary-files-in-memory]
+command = [
+    "sh",
+    "-c",
+    'memory="/dev/shm/editor-tests-$(id -u)" && for old in "$memory"-*; do kill -0 "${old##*-}" 2>/dev/null || rm -rf "$old"; done && mkdir -p -m 700 "$memory-$PPID" && echo "TMPDIR=$memory-$PPID" >> "$NEXTEST_ENV"',
+]
+
+[[profile.default.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(forge-store) or package(forge-runs) or package(forge-mcp) or package(forge-browser) or (package(forge-http) and kind(lib) and not test(on_another_machine))'
+setup = "temporary-files-in-memory"
 
 [profile.ci]
 junit = { path = "junit.xml" }

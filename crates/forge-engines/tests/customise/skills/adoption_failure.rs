@@ -14,14 +14,13 @@ fn require_enforced_permissions() {
 
 fn other_filesystem_than(path: &Path) -> tempfile::TempDir {
     use std::os::unix::fs::MetadataExt as _;
-    let other = tempfile::tempdir_in("/dev/shm")
-        .expect("this fixture needs /dev/shm for a second filesystem");
-    assert_ne!(
-        fs::metadata(other.path()).unwrap().dev(),
-        fs::metadata(path).unwrap().dev(),
-        "this fixture needs /dev/shm on a different filesystem than the temporary directory"
-    );
-    other
+    let device = |path: &Path| fs::metadata(path).unwrap().dev();
+    let built = std::env::current_exe().unwrap();
+    let folder = [Path::new("/dev/shm"), built.parent().unwrap()]
+        .into_iter()
+        .find(|folder| folder.is_dir() && device(folder) != device(path))
+        .expect("this fixture needs /dev/shm or the build folder on a second filesystem");
+    tempfile::tempdir_in(folder).unwrap()
 }
 
 #[test]
