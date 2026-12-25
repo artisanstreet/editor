@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "notices/forge.txt",
             "notices/aws-lc-LICENSE.txt",
             "notices/fff-MIT.txt",
+            "notices/desktop.txt",
             "notices/computer.txt",
             "notices/cua-MIT.txt",
             "notices/cua-driver-THIRD-PARTY.md",
