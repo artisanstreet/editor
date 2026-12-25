@@ -164,6 +164,16 @@ fn needs_foreground(system: System, drawn: Drawn, act: &Act) -> bool {
         (System::Windows, Act::Type { into, .. }) => into.is_none(),
         (System::Windows, Act::Scroll { within, .. }) => within.is_none(),
         (System::Linux, Act::Set { token, .. }) => token.is_empty(),
+        (System::Linux, Act::Click { aim, button, count }) => {
+            !matches!(
+                aim,
+                Aim::Element {
+                    pressable: true,
+                    ..
+                }
+            ) || *button != Button::Left
+                || *count != 1
+        }
         (System::Windows, Act::Set { .. }) | (System::Macos | System::Linux, _) => false,
     }
 }

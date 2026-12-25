@@ -214,3 +214,17 @@ fn a_click_that_later_keys_rely_on_really_moves_the_focus() {
     assert!(!kept(System::Macos, Next::GoesToFocus));
     assert!(kept(System::Linux, Next::ChoosesFromIt));
 }
+
+#[test]
+fn linux_leaves_only_what_an_app_presses_itself_to_the_background() {
+    let front = |aim, button| needs_foreground(System::Linux, Drawn::Native, &click(aim, button));
+    let element = |pressable| Aim::Element {
+        token: "box".to_owned(),
+        at: Whereabouts::Centre(Point { x: 3.0, y: 4.0 }),
+        pressable,
+    };
+    assert!(!front(element(true), Button::Left));
+    assert!(front(element(true), Button::Right));
+    assert!(front(element(false), Button::Left));
+    assert!(front(Aim::Pixel(Point { x: 3.0, y: 4.0 }), Button::Left));
+}
