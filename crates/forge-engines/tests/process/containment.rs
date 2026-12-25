@@ -63,3 +63,36 @@ async fn stand_in_for_forge() -> ! {
     println!("{ENGINE_STARTED}");
     std::future::pending().await
 }
+
+#[test]
+fn an_engine_ended_while_forge_shuts_down_still_dies_with_its_tools() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "sleep 600 & sleep 600"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let inside = runtime.enter();
+    let mut engine = owned_command(
+        command,
+        forge_isolation::Containment::Shared,
+        WindowsPrograms::Reachable,
+    )
+    .unwrap();
+    let engine_stderr = engine.stderr().take().unwrap().into_owned_fd().unwrap();
+    let forge = runtime.handle().clone();
+    drop(inside);
+    runtime.shutdown_background();
+    let _stopped = forge.enter();
+    futures::executor::block_on(engine.end());
+    let (closed, tools_died) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut std::fs::File::from(engine_stderr), &mut rest).unwrap();
+        closed.send(()).unwrap();
+    });
+    tools_died
+        .recv_timeout(test_support::wait::LIVENESS)
+        .expect("the engine and its tools must die, closing the stderr they inherited");
+}

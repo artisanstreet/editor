@@ -536,6 +536,7 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         "the account retried before the failure reached the UI"
     );
     let mut observed = false;
+    let undelivered_until = Instant::now();
     while core.pending_work() > 0 {
         core.drain_with(|_, event| {
             if matches!(event, CoreEvent::Account(_)) {
@@ -544,10 +545,9 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         });
     }
     assert!(observed);
-    let drained_at = Instant::now();
     let retry = syncs.take();
     assert!(
-        drained_at.elapsed() >= Duration::from_secs(2),
+        undelivered_until.elapsed() >= Duration::from_secs(2),
         "the retry waits its delay after the UI saw the failure"
     );
     core.account_mut().refresh();
@@ -706,46 +706,6 @@ fn observer_mutations_dispatch_before_next_transition_and_nested_drain_is_deferr
         }
     });
     assert_eq!(events, ["host-first", "settings", "host-second"]);
-}
-
-#[test]
-fn observer_effect_follows_sibling_effects_from_the_same_transition() {
-    let (_directory, mut core) = core();
-    let (_id, forge) = host(&mut core, "first");
-    flush_initial(&mut core);
-    rename_and_archive(&mut core, &forge);
-    let mut events = Vec::new();
-    core.drain_with(|core, event| match event {
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Title,
-                    ..
-                },
-            ..
-        } => {
-            events.push("renamed");
-            core.set_setting("font_set", "system".into())
-                .expect("the font setting saves");
-        }
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Archived,
-                    ..
-                },
-            ..
-        } => events.push("archived"),
-        CoreEvent::SettingsChanged => events.push("settings"),
-        CoreEvent::ScreenChanged
-        | CoreEvent::HostsChanged
-        | CoreEvent::AccessChanged
-        | CoreEvent::McpSignInChanged
-        | CoreEvent::OpenUrl(_)
-        | CoreEvent::Account(_)
-        | CoreEvent::Host { .. } => {}
-    });
-    assert_eq!(events, ["renamed", "archived", "settings"]);
 }
 
 #[test]

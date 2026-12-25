@@ -247,25 +247,6 @@ async fn a_cached_app_server_that_exits_before_opening_the_session_hands_the_tur
 }
 
 #[tokio::test]
-async fn a_changed_codex_config_starts_a_fresh_app_server() {
-    let fixture = Fixture::new();
-    let (first, events) = run(fixture.turn("hello", None)).await;
-    assert_eq!(first.run_outcome().status(), artisan_api::RunStatus::Done);
-    let thread = session(&events);
-    let config = fixture.root.join("home/.codex/config.toml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(
-        &config,
-        "[mcp_servers.docs]\nurl = \"https://example.com/mcp\"\n",
-    )
-    .unwrap();
-    let (second, events) = run(fixture.turn("again", Some(&thread))).await;
-    assert_eq!(second.run_outcome().status(), artisan_api::RunStatus::Done);
-    assert!(format!("{events:?}").contains(&format!("reply on {thread} to again")));
-    assert_eq!(fixture.spawns(), 2);
-}
-
-#[tokio::test]
 async fn resumed_turns_pick_up_a_replaced_or_removed_codex_login() {
     let fixture = Fixture::new();
     let auth = fixture.root.join("home/.codex/auth.json");

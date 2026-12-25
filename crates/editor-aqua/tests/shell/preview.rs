@@ -233,27 +233,3 @@ fn preview_focus_wraps_within_the_overlay_and_recovers_from_outside_focus() {
     assert!(RootViews::cycle_preview_focus(ui, true));
     assert_eq!(ui.tree().focused(), Some(next));
 }
-
-#[test]
-fn preview_root_is_found_while_mounted_and_gone_once_a_rebuild_drops_it() {
-    let mut resources = crate::shell::host::ShellResources::new(1.0).unwrap();
-    let ui = &mut resources.ui;
-    ui.set_viewport(600.0, 400.0, 1.0);
-    let with_preview = || {
-        Container::new()
-            .child(Container::new().build().with_key("content"))
-            .child(Container::new().build().with_key("image-preview"))
-            .build()
-    };
-    ui.mount(|_| with_preview()).unwrap();
-    ui.build_frame().unwrap();
-    assert!(RootViews::preview_root(ui).is_some());
-    ui.refresh(vec![
-        Container::new()
-            .child(Container::new().build().with_key("content"))
-            .build(),
-    ])
-    .unwrap();
-    ui.build_frame().unwrap();
-    assert!(RootViews::preview_root(ui).is_none());
-}

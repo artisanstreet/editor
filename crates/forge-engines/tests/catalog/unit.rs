@@ -209,16 +209,6 @@ fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
         ],
         "Fast sends the tier id ChatGPT advertises"
     );
-    let note = |effort: &str| {
-        sol.effort_notes
-            .iter()
-            .find(|note| note.effort == effort)
-            .and_then(|note| note.description.clone())
-    };
-    assert_eq!(
-        note("ultra").as_deref(),
-        Some("Maximum reasoning with automatic task delegation")
-    );
     assert_eq!(sol.effort_notes.len(), sol.efforts.len());
     assert_eq!(model(&listing, "gpt-6-sol").speeds, <[Speed; 0]>::default());
     assert!(

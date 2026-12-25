@@ -35,6 +35,7 @@ use tempfile::TempDir;
 
 const SETTLE: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(500);
+const LONGEST_OBSERVED_GAP: Duration = Duration::from_millis(25);
 const WIDTH: f64 = 1000.0;
 const HEIGHT: f64 = 700.0;
 const PROJECT: &str = "project";
@@ -303,6 +304,29 @@ struct Served {
     engine: ReplayingEngine,
 }
 
+const PORTS_TRIED: usize = 8;
+
+async fn start_on_a_free_port(name: &str, data: &Path) -> (ForgeServer, Reservation) {
+    let mut taken = Vec::new();
+    while taken.len() < PORTS_TRIED {
+        let (reservation, loopback) = reserve();
+        match ForgeServer::start(data.to_path_buf(), loopback).await {
+            Ok(server) => return (server, reservation),
+            Err(error) if address_in_use(&error) => taken.push(loopback),
+            Err(error) => panic!("start the Forge {name}: {}", causes(&error)),
+        }
+    }
+    panic!("start the Forge {name}: every port tried was taken: {taken:?}");
+}
+
+fn address_in_use(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+    })
+}
+
 fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
     let runtime = editor_aqua::core::runtime::runtime();
     let mut engines = Vec::new();
@@ -326,10 +350,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
             std::fs::write(catalog.join("replay-cc.json"), account.to_string())
                 .expect("write the replayed Claude catalog");
         }
-        let (reservation, loopback) = reserve();
-        let forge = runtime
-            .block_on(ForgeServer::start(forge_data, loopback))
-            .unwrap_or_else(|error| panic!("start the Forge {}: {}", seed.name, causes(&error)));
+        let (forge, reservation) = runtime.block_on(start_on_a_free_port(&seed.name, &forge_data));
         let mut projects = vec![CreateProject {
             id: PROJECT.into(),
             path: work.display().to_string(),
@@ -686,16 +707,20 @@ impl Editor {
     ) -> String {
         let deadline = Instant::now() + SETTLE;
         let mut previous: Option<String> = None;
-        let mut quiet_since = Instant::now();
+        let mut quiet = Duration::ZERO;
+        let mut looked = Instant::now();
         let mut pause = Duration::from_micros(200);
         loop {
             self.pump();
             let current = self.render();
             let ready = self.inspect(&done).unwrap_or(false);
-            if !ready || current != previous {
-                quiet_since = Instant::now();
-            }
-            if quiet_since.elapsed() >= QUIET
+            let gap = std::mem::replace(&mut looked, Instant::now()).elapsed();
+            quiet = if ready && current == previous {
+                quiet + gap.min(LONGEST_OBSERVED_GAP)
+            } else {
+                Duration::ZERO
+            };
+            if quiet >= QUIET
                 && let Some(shown) = self.inspect(&show).flatten()
             {
                 return self.steady(&shown);

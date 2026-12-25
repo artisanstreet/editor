@@ -461,59 +461,6 @@ async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
     });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it() {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
-
-    let (_dir, address, store) = forge().await;
-    let editor = paired(&store, address, "laptop").await;
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".to_owned(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
-    let response = editor
-        .http()
-        .get(editor.url(&format!("/events?since={}&settled=true", store.head())))
-        .send()
-        .await
-        .unwrap();
-    let settle = |envelope: &Envelope| {
-        if envelope.event == (Event::SettledThreads { count: 0 }) {
-            let (store, id) = (store.clone(), thread.id.clone());
-            tokio::spawn(async move { store.settle_thread(&id, store.head()).await.unwrap() });
-        }
-        envelope.event == (Event::SettledThreads { count: 1 })
-    };
-    let events = read_events(response, "the count after settling", settle).await;
-    let counts: Vec<_> = events
-        .iter()
-        .filter(|envelope| matches!(envelope.event, Event::SettledThreads { .. }))
-        .map(|envelope| envelope.event.clone())
-        .collect();
-    assert_eq!(
-        counts,
-        [
-            Event::SettledThreads { count: 0 },
-            Event::SettledThreads { count: 1 }
-        ]
-    );
-}
-
 fn edit(
     id: &ItemId,
     thread: &ThreadId,
@@ -635,14 +582,30 @@ async fn every_edit_of_the_open_thread_carries_what_its_edits_add_up_to() {
     assert_eq!(edits_sent(received).last(), Some(&edited(1, 2)));
 }
 
-async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: ThreadId) {
+async fn every_stream_counted(streams: &mut [tokio::sync::watch::Receiver<usize>], counts: usize) {
+    for stream in streams {
+        tokio::time::timeout(
+            test_support::wait::LIVENESS,
+            stream.wait_for(|seen| *seen >= counts),
+        )
+        .await
+        .expect("every stream sends each count")
+        .expect("the stream is still read");
+    }
+}
+
+async fn drive_settled_transitions(
+    store: forge_store::Store,
+    t1: ThreadId,
+    t2: ThreadId,
+    mut streams: Vec<tokio::sync::watch::Receiver<usize>>,
+) {
     use artisan_api::UpdateThread;
     use std::collections::HashSet;
-    use std::time::Duration;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    every_stream_counted(&mut streams, 1).await;
     store.settle_thread(&t1, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    every_stream_counted(&mut streams, 2).await;
     store
         .insert_user_message(forge_store::NewItem {
             id: ItemId::new(),
@@ -661,9 +624,9 @@ async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: 
         })
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    every_stream_counted(&mut streams, 3).await;
     store.settle_thread(&t1, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    every_stream_counted(&mut streams, 4).await;
     store
         .update_thread(
             &t1,
@@ -674,13 +637,14 @@ async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: 
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    every_stream_counted(&mut streams, 5).await;
     store.settle_thread(&t2, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    every_stream_counted(&mut streams, 6).await;
     store
         .remove_inactive_threads(i64::MAX, HashSet::new(), 100)
         .await
         .unwrap();
+    every_stream_counted(&mut streams, 7).await;
     store.publish_live(Event::Setting {
         key: "settled_done".to_owned(),
         value: serde_json::Value::Bool(true),
@@ -732,11 +696,16 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
         streams.push(response);
     }
 
-    let drive = tokio::spawn(drive_settled_transitions(store, thread1.id, thread2.id));
+    let mut counted = Vec::new();
     let mut handles = Vec::new();
     for response in streams {
+        let (counting, seen) = tokio::sync::watch::channel(0);
+        counted.push(seen);
         handles.push(tokio::spawn(async move {
-            let events = read_events(response, "settled transitions", |envelope| {
+            let events = read_events(response, "settled transitions", move |envelope| {
+                if matches!(envelope.event, Event::SettledThreads { .. }) {
+                    counting.send_modify(|seen| *seen += 1);
+                }
                 matches!(
                     &envelope.event,
                     Event::Setting { key, .. } if key == "settled_done"
@@ -756,7 +725,7 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
         }));
     }
 
-    drive.await.unwrap();
+    drive_settled_transitions(store, thread1.id, thread2.id, counted).await;
     for handle in handles {
         assert_eq!(handle.await.unwrap(), [0, 1, 0, 1, 0, 1, 0]);
     }

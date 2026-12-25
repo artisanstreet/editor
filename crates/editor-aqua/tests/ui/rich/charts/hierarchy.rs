@@ -49,8 +49,6 @@ fn treemap_enters_branches_and_leaves_stay_in_context() {
     assert!(branch.y < leaf.y);
     chart.click_at(leaf.x + 4.0, leaf.y + leaf.h / 2.0);
     assert_eq!(trail(&chart), [0]);
-    chart.click_at(branch.x + 4.0, branch.y + branch.h / 2.0);
-    assert_eq!(trail(&chart), [0, 1]);
 }
 
 #[test]

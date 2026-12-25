@@ -321,7 +321,7 @@ fn a_release_between_two_backups_restores_the_older_one_and_upgrades_it_itself()
 }
 
 #[test]
-fn a_rollback_cut_short_after_restoring_is_still_reported_by_the_next_forge() {
+fn a_rollback_is_recorded_as_a_pending_notice_with_its_versions_and_set_aside_path() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;

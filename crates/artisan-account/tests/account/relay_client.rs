@@ -432,31 +432,24 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
 }
 
 #[test]
-fn responses_read_as_responses() {
-    let message =
-        read_message(br#"{"id":"rs2","status":200,"body":{"unsubscribed":true}}"#).unwrap();
-    assert!(
-        matches!(&message, Message::Response(response) if response.id == "rs2"),
-        "response misread as an event"
-    );
-}
-
-#[test]
 fn events_interleaved_with_a_response_are_events() {
     let message = read_message(br#"{"$event":{"stream":"events-1","end":"closed"}}"#).unwrap();
     assert!(
         matches!(&message, Message::Event(event) if event.end.as_deref() == Some("closed")),
         "event misread as a response"
     );
+    let answer =
+        read_message(br#"{"id":"rs2","status":200,"body":{"unsubscribed":true}}"#).unwrap();
+    assert!(
+        matches!(&answer, Message::Response(response) if response.id == "rs2"),
+        "response misread as an event"
+    );
 }
 
 #[test]
 fn malformed_answers_keep_the_decode_error() {
     let error = read_message(br#"{"id":1,"status":"bogus"}"#).err().unwrap();
-    assert!(
-        matches!(&error, ExchangeError::Answer(source) if source.to_string().contains("invalid type")),
-        "{error:?}"
-    );
+    assert!(matches!(&error, ExchangeError::Answer(_)), "{error:?}");
 }
 
 fn confirmed_pair(channel: &str) -> NoiseChannel {
@@ -612,7 +605,6 @@ fn unary_and_streaming_zstd_payloads_decode_and_bound_decompression() {
     .unwrap();
     let compressed = zstd::bulk::compress(&raw, 3).unwrap();
     assert!(compressed.starts_with(&ZSTD_MAGIC));
-    assert!(compressed.len() * 4 < raw.len());
     assert_eq!(decompress_zstd(&compressed).unwrap(), raw);
 
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();

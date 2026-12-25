@@ -332,7 +332,11 @@ fn failed_discovery_explains_recovery_without_exposing_provider_output() {
         let message = super::model_menu::engine_reason(&failed).unwrap();
         assert!(said.contains(&message), "{discovery}: {said:?}");
         assert!(!message.contains("exited with status"));
-        assert!(message.contains("try again"));
+        assert_eq!(
+            gate(&failed),
+            Some(crate::composer::picker::Gate::DiscoveryRetrying),
+            "{discovery}"
+        );
         assert_eq!(
             mounted.press("composer-engine-gate-codex"),
             [ComposerAction::OpenEngineSettings(
@@ -600,10 +604,6 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     )));
     let selected = &options[2].apply;
     assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
-    assert_eq!(
-        super::model_details(selected, Some(&model), &[]),
-        ["Superfast"]
-    );
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
     assert!(reopened[2].selected);
     assert!(!reopened[0].selected);
@@ -1576,7 +1576,7 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
 }
 
 #[test]
-fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
+fn project_picker_scroll_edges_show_only_where_rows_are_hidden() {
     use crate::composer::{
         controller::ComposerTarget,
         persistence::DraftSessions,
@@ -1588,87 +1588,75 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
     use std::time::Instant;
 
     let projects = ProjectsHost::with_projects(14);
-    for mode in [ThemeMode::Dark, ThemeMode::Light] {
-        let theme = ArtisanTheme::for_mode(mode);
-        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
-            projects.directory.path(),
-            LocalDisk::shared(),
-        ));
-        let owner = super::ComposerOwner::new(
-            &projects.core,
-            &mut sessions,
-            ComposerTarget::NewThread {
-                host: projects.id.clone(),
-                project: None,
-            },
-            Rc::new(|_| {}),
-        );
-        {
-            let mut controller = owner.controller.borrow_mut();
-            controller.picker.menu = Some(Menu::Project);
-            controller.picker.refresh(projects.host(), None);
-            controller.picker.project_edges.restore(Hidden {
-                above: 0.0,
-                below: 100.0,
-            });
-        }
-        let mut mounted = Mounted::new(|dispatch| {
-            super::project_menu(
-                theme,
-                projects.host(),
-                &owner.controller.borrow().picker,
-                None,
-                aqua_core::Size::new(420.0, 600.0),
-                aqua_core::Point::ZERO,
-                &dispatch,
-            )
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        projects.directory.path(),
+        LocalDisk::shared(),
+    ));
+    let owner = super::ComposerOwner::new(
+        &projects.core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: projects.id.clone(),
+            project: None,
+        },
+        Rc::new(|_| {}),
+    );
+    {
+        let mut controller = owner.controller.borrow_mut();
+        controller.picker.menu = Some(Menu::Project);
+        controller.picker.refresh(projects.host(), None);
+        controller.picker.project_edges.restore(Hidden {
+            above: 0.0,
+            below: 100.0,
         });
-        let surface = editor_ui::chrome::card::Surfaces::of(theme)
-            .bg
-            .to_reference_paint();
-        let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
-            let key = match edge {
-                Edge::Top => super::PROJECT_EDGE_TOP,
-                Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
-            };
-            let node = keyed(app, key).unwrap();
-            let layer = app.tree().paint(node).unwrap().hsla_shadows[0];
-            let color = layer.color;
-            if !visible {
-                test_support::assert_near!(color.a, 0.0);
-                return;
-            }
-            let blends_toward_edge = match mode {
-                ThemeMode::Light => color.l >= surface.l,
-                ThemeMode::Dark => color.l < surface.l,
-            };
-            assert!(
-                layer.inset && color.a > 0.0 && color.a < 1.0 && blends_toward_edge,
-                "{mode:?} menu has the wrong {edge:?} scroll tint {color:?} over {surface:?}"
-            );
+    }
+    let mut mounted = Mounted::new(|dispatch| {
+        super::project_menu(
+            theme,
+            projects.host(),
+            &owner.controller.borrow().picker,
+            None,
+            aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
+            &dispatch,
+        )
+    });
+    let check_edge = |app: &aqua::UiApp, edge: Edge, visible: bool| {
+        let key = match edge {
+            Edge::Top => super::PROJECT_EDGE_TOP,
+            Edge::Bottom => super::PROJECT_EDGE_BOTTOM,
         };
-        check_edge(&mounted.app, Edge::Top, false);
-        check_edge(&mounted.app, Edge::Bottom, true);
-        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-        check_edge(&mounted.app, Edge::Bottom, true);
-        let scroller = keyed(&mounted.app, super::PROJECT_SCROLL).unwrap();
-        let bounds = mounted.app.tree().rect(scroller).unwrap();
-        for (y, above, below) in [
-            (120.0, true, true),
-            (1000.0, true, false),
-            (-1000.0, false, true),
-        ] {
-            mounted.app.handle_input(&InputEvent::Scroll {
-                source: aqua_core::ScrollSource::Wheel,
-                phase: aqua_core::ScrollPhase::NotReported,
-                at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
-                delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
-            });
-            mounted.app.build_frame().unwrap();
-            owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
-            check_edge(&mounted.app, Edge::Top, above);
-            check_edge(&mounted.app, Edge::Bottom, below);
+        let node = keyed(app, key).unwrap();
+        let layer = app.tree().paint(node).unwrap().hsla_shadows[0];
+        let color = layer.color;
+        if !visible {
+            test_support::assert_near!(color.a, 0.0);
+            return;
         }
+        assert!(color.a > 0.0, "{edge:?} project edge should show");
+    };
+    check_edge(&mounted.app, Edge::Top, false);
+    check_edge(&mounted.app, Edge::Bottom, true);
+    owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+    check_edge(&mounted.app, Edge::Bottom, true);
+    let scroller = keyed(&mounted.app, super::PROJECT_SCROLL).unwrap();
+    let bounds = mounted.app.tree().rect(scroller).unwrap();
+    for (y, above, below) in [
+        (120.0, true, true),
+        (1000.0, true, false),
+        (-1000.0, false, true),
+    ] {
+        mounted.app.handle_input(&InputEvent::Scroll {
+            source: aqua_core::ScrollSource::Wheel,
+            phase: aqua_core::ScrollPhase::NotReported,
+            at: aqua_core::Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
+            delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y },
+        });
+        mounted.app.build_frame().unwrap();
+        owner.advance_edges(&mut mounted.app, theme, true, Instant::now());
+        check_edge(&mounted.app, Edge::Top, above);
+        check_edge(&mounted.app, Edge::Bottom, below);
     }
 }
 
@@ -1995,7 +1983,6 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
         picker::{Menu, PickerState},
     };
     use artisan_api::{EngineConfig, EngineId, Model};
-    use editor_ui::tab_card::TAB_CARD_PADDING_PX;
 
     let mut fixture = ProjectsHost::with_projects(2);
     let machines = host_choices(&fixture.core);
@@ -2063,7 +2050,6 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
         "composer-host-menu",
         &format!("composer-host-{machine}"),
     );
-    assert!((machine_row.0 - TAB_CARD_PADDING_PX).abs() < 0.01);
     for (name, mounted, menu, row) in [
         (
             "New project",

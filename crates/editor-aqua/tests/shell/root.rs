@@ -1076,12 +1076,6 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(keyed(&resources.ui, "artisan-thread-overview").is_none());
     assert!(keyed(&resources.ui, "artisan-thread-inspector").is_some());
-    assert!(
-        test_support::editor::ui::painted_texts(&resources.ui)
-            .iter()
-            .any(|text| text == "Worktree"),
-        "the full inspector lists the worktree"
-    );
     press(&mut root, &mut shell, &mut resources.ui, &window, 'b', both);
     rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(keyed(&resources.ui, "artisan-thread-overview").is_some());

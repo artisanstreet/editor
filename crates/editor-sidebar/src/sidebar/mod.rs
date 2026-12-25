@@ -8,7 +8,6 @@ pub mod picker;
 mod project_reads;
 pub mod usage;
 
-pub mod avatar;
 pub mod controller;
 pub mod faces;
 pub mod rail;

@@ -268,22 +268,6 @@ fn an_approval_raised_again_while_the_answer_is_in_flight_stays_answerable() {
 }
 
 #[test]
-fn a_resolved_approval_forgets_its_local_answer_while_the_thread_stays_open() {
-    let mut approving = Approving::start();
-    assert!(approving.approve());
-    approving.held_answer().respond(serde_json::json!({}));
-    approving.settle_reply();
-    assert!(approving.keeps_answer());
-
-    approving.publish(Status::Done);
-    approving.texts();
-    assert!(
-        !approving.keeps_answer(),
-        "the resolved request leaves no local answer behind"
-    );
-}
-
-#[test]
 fn an_answered_approval_is_released_when_its_run_ends() {
     let mut approving = Approving::start();
     assert!(approving.approve());

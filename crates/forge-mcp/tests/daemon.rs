@@ -9,23 +9,22 @@ async fn active() -> Fixture {
         .set_setting(ENABLED.to_owned(), true.into())
         .await
         .unwrap();
+    let mut conversations = Vec::new();
     for index in [0, 2] {
-        let id = store
-            .thread(&fixture.threads[index])
-            .await
-            .unwrap()
-            .unwrap()
-            .project_id
-            .conversation();
+        let thread = store.thread(&fixture.threads[index]).await.unwrap();
+        conversations.push(thread.unwrap().project_id.conversation());
+    }
+    let scratch = artisan_api::ProjectId::scratch().conversation();
+    for id in conversations.iter().chain([&scratch]) {
         test_support::wait::while_progressing(
             "the project's conversation",
             test_support::wait::LIVENESS,
             || store.head(),
-            || async { store.thread(&id).await.unwrap() },
+            || async { store.thread(id).await.unwrap() },
         )
         .await;
-        fixture.threads.push(id);
     }
+    fixture.threads.extend(conversations);
     fixture
 }
 

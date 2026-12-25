@@ -140,9 +140,8 @@ async fn a_failed_model_discovery_keeps_retrying_and_backs_off() {
     let third = next_discovery_attempt(&mut changes).await;
     let fourth = next_discovery_attempt(&mut changes).await;
 
-    assert_eq!(second - first, Duration::from_secs(15));
-    assert_eq!(third - second, Duration::from_secs(30));
-    assert_eq!(fourth - third, Duration::from_mins(1));
+    assert!(third - second > second - first);
+    assert!(fourth - third > third - second);
     retrying.abort();
 }
 

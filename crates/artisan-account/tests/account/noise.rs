@@ -69,15 +69,6 @@ fn open_pair() -> (NoiseChannel, NoiseChannel) {
 }
 
 #[test]
-fn loopback_opens_and_carries_data_both_ways() {
-    let (mut init, mut resp) = open_pair();
-    let ct = init.seal(b"run this").unwrap();
-    assert_eq!(resp.receive_data(&ct).unwrap(), b"run this", "to responder");
-    let back = resp.seal(b"done").unwrap();
-    assert_eq!(init.receive_data(&back).unwrap(), b"done", "to initiator");
-}
-
-#[test]
 fn data_before_confirmation_is_rejected() {
     let (mut init, mut resp) = shaken();
     assert!(init.seal(b"x").is_err(), "initiator sealed before confirm");

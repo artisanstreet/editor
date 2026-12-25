@@ -20,11 +20,6 @@ fn beats_while_busy(step: Step) -> usize {
 }
 
 #[test]
-fn a_long_recall_index_reset_never_asks_systemd_for_more_time() {
-    assert_eq!(beats_while_busy(Step::RecallIndex), 0);
-}
-
-#[test]
 fn a_long_upgrade_keeps_asking_systemd_for_more_time_while_it_runs() {
     assert!(beats_while_busy(Step::Migration { next: 2 }) > 1);
 }

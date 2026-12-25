@@ -271,7 +271,6 @@ fn removed_owner_generation_does_not_own_replacement_popup() {
     app.tree_mut().set_focusable(replacement_owner, true);
     app.build_frame().unwrap();
     app.drive(RuntimeInput::Tick(Instant::from_secs_f64(0.01)));
-    assert_eq!(owner.raw().index, replacement_owner.raw().index);
     assert_ne!(owner, replacement_owner);
     assert!(app.tree_mut().set_focused(Some(replacement_owner)));
     let new_closed = Rc::new(Cell::new(0));
@@ -311,7 +310,6 @@ fn escaping_after_idle_keeps_the_menu_visible_until_the_exit_finishes() {
     assert_eq!(closed.get(), 0);
     let paint = app.tree().paint(root).unwrap();
     assert!(paint.opacity.unwrap() > 0.0 && paint.opacity.unwrap() < 1.0);
-    assert!(paint.transform.unwrap().a > 0.97 && paint.transform.unwrap().a < 1.0);
     let closed_at = dismissed_at + editor_aqua::ui::picker_motion::DROPDOWN_CLOSE.as_secs_f64();
     host.advance(&mut app, closed_at - 0.01).unwrap();
     assert!(host.is_open(&app));

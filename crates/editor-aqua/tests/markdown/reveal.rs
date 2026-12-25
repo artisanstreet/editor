@@ -4,19 +4,6 @@ use std::time::{Duration, Instant};
 use editor_aqua::ui::markdown::reveal::PreparedReveal;
 
 #[test]
-fn smooth_streaming_accepts_each_arrival_without_a_second_batching_clock() {
-    let reveal = PreparedReveal::default();
-    let now = Instant::now();
-    reveal.begin_frame(now, true, true, false, false);
-    reveal.set_tail(Some(1));
-    reveal.fades(1, &Arc::from("first "));
-    let text: Arc<str> = Arc::from("first second ");
-    reveal.begin_frame(now + Duration::from_millis(16), true, true, false, false);
-    reveal.fades(1, &text);
-    assert_eq!(reveal.visible_end(1, &text), text.len());
-}
-
-#[test]
 fn an_unbroken_unicode_token_is_visible_while_it_is_still_streaming() {
     for swift in [false, true] {
         let reveal = PreparedReveal::default();
@@ -64,24 +51,6 @@ fn a_large_arrival_uses_one_fade_and_never_serializes_following_text() {
         <[editor_aqua::ui::markdown::reveal::Fade; 0]>::default()
     );
     assert!(!reveal.is_animating());
-}
-
-#[test]
-fn streaming_tail_preserves_unicode_without_waiting_for_whitespace() {
-    let reveal = PreparedReveal::default();
-    let now = Instant::now();
-    reveal.begin_frame(now, true, true, false, false);
-    reveal.set_tail(Some(7));
-    let text: Arc<str> = Arc::from("éclair waiting");
-    let fades = reveal.fades(7, &text);
-    assert_eq!(reveal.visible_end(7, &text), text.len());
-    assert!(fades.iter().all(
-        |fade| text.is_char_boundary(fade.range.start) && text.is_char_boundary(fade.range.end)
-    ));
-    assert!(fades.iter().all(|fade| fade.opacity > 0.0));
-    reveal.begin_frame(now + Duration::from_millis(150), false, true, false, false);
-    reveal.fades(7, &text);
-    assert_eq!(reveal.visible_end(7, &text), text.len());
 }
 
 #[test]

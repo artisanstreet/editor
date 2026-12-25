@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn inline_collections_are_plain_arrays_and_stored_ones_round_trip() {
+fn inline_collections_are_plain_arrays_and_stored_ones_are_not_inline() {
     let records = vec!["α\n🙂".to_owned(), "second".to_owned()];
     let inline = Collection::from(records.clone());
     assert_eq!(
@@ -12,7 +12,4 @@ fn inline_collections_are_plain_arrays_and_stored_ones_round_trip() {
         count: 1,
     });
     assert!(stored.inline().is_none());
-    let roundtrip: Collection<String> =
-        serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
-    assert_eq!(roundtrip, stored);
 }

@@ -208,14 +208,17 @@ fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
         .waiting_deadline(pasted)
         .expect("the composer wakes when the shimmer is due");
     assert!(
-        !attachments.items[0].waiting(pasted + Duration::from_millis(999)),
-        "the image stays blurred without a shimmer before the deadline"
+        !attachments.items[0].waiting(pasted),
+        "a fresh paste does not shimmer"
     );
     assert!(
         attachments.items[0].waiting(deadline),
         "the shimmer starts when the image has waited a second"
     );
-    assert_eq!(deadline, pasted + Duration::from_secs(1));
+    assert!(
+        !attachments.items[0].waiting(deadline.checked_sub(Duration::from_millis(1)).unwrap()),
+        "the composer wakes no later than the shimmer is due"
+    );
     assert_eq!(
         attachments.waiting_deadline(deadline),
         None,

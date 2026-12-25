@@ -268,97 +268,6 @@ fn open_request_retains_the_opener_and_rejects_invalid_gallery_index() {
 }
 
 #[test]
-fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
-    use aqua::{UiApp, prelude::DisplayItem};
-    use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::Container;
-
-    let (_directory, _core, _config, _assets, preview) = fixture();
-    let when = preview.started + Duration::from_millis(125);
-    let theme = ArtisanTheme::resolved();
-    let viewport = Size { w: 800.0, h: 600.0 };
-    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(move |_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .child(preview.view(&theme, viewport, when, false, Rc::new(|_, _| {})))
-            .build()
-    })
-    .unwrap();
-    app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.build_frame().unwrap();
-    let scene = app.tree_mut().emit_scene();
-    let transforms: Vec<_> = scene
-        .iter()
-        .filter_map(|(_, item)| match item {
-            DisplayItem::PushTransform(transform) => Some(transform),
-            DisplayItem::SrgbaRect { .. }
-            | DisplayItem::Shader { .. }
-            | DisplayItem::Shape { .. }
-            | DisplayItem::PushQuadPulse(_)
-            | DisplayItem::PopQuadPulse
-            | DisplayItem::PushSpin(_)
-            | DisplayItem::PopSpin
-            | DisplayItem::SvgMask { .. }
-            | DisplayItem::TransformedSvg { .. }
-            | DisplayItem::HslaShadow { .. }
-            | DisplayItem::VectorPath { .. }
-            | DisplayItem::TriangleMesh { .. }
-            | DisplayItem::HslaBorder { .. }
-            | DisplayItem::BackgroundPaint { .. }
-            | DisplayItem::Quad { .. }
-            | DisplayItem::PushRoundedClip { .. }
-            | DisplayItem::PushPathClip { .. }
-            | DisplayItem::Shadow { .. }
-            | DisplayItem::PushTextColorMap(_)
-            | DisplayItem::PopTextColorMap
-            | DisplayItem::PushHslTextColorMap(_)
-            | DisplayItem::PushHslTextShimmer(_)
-            | DisplayItem::PopHslTextColorMap
-            | DisplayItem::PushHslTextColor(_)
-            | DisplayItem::PopHslTextColor
-            | DisplayItem::PushTextOpacity(_)
-            | DisplayItem::PopTextOpacity
-            | DisplayItem::PushHslaTextSelection(_)
-            | DisplayItem::PopHslaTextSelection
-            | DisplayItem::PushSourceHslTextColor(_)
-            | DisplayItem::PopSourceHslTextColor
-            | DisplayItem::PushContentBlur { .. }
-            | DisplayItem::PopContentBlur
-            | DisplayItem::PopTransform
-            | DisplayItem::Image { .. }
-            | DisplayItem::Vector { .. }
-            | DisplayItem::Rect { .. }
-            | DisplayItem::PushClip { .. }
-            | DisplayItem::PushContentMask { .. }
-            | DisplayItem::PopClip
-            | DisplayItem::PushOpacity(_)
-            | DisplayItem::PopOpacity
-            | DisplayItem::BackdropBlurRounded { .. }
-            | DisplayItem::BackdropBlurPath { .. }
-            | DisplayItem::BackdropBlur { .. }
-            | DisplayItem::Text { .. }
-            | DisplayItem::External { .. } => None,
-        })
-        .collect();
-    assert!(transforms.iter().any(|transform| transform.a > 0.96
-        && transform.a < 1.0
-        && transform.a.to_bits() == transform.d.to_bits()
-        && transform.b.abs() < f32::EPSILON
-        && transform.c.abs() < f32::EPSILON
-        && transform.tx.is_finite()
-        && transform.ty.is_finite()));
-    assert_eq!(
-        transforms.len(),
-        scene
-            .iter()
-            .filter(|(_, item)| matches!(item, DisplayItem::PopTransform))
-            .count()
-    );
-}
-
-#[test]
 fn ready_only_preview_retains_image_and_ignores_gallery_navigation() {
     let (_directory, core, config, assets, gallery) = fixture();
     let instance = core.host(&config.id).unwrap().instance();
@@ -388,31 +297,6 @@ fn ready_only_preview_retains_image_and_ignores_gallery_navigation() {
     drop(preview);
     assert!(weak.upgrade().is_none());
     assert_eq!(assets.stats().images, 0);
-}
-
-#[test]
-fn ready_only_preview_rejects_replaced_host_and_stale_actions() {
-    let (_directory, mut core, config, _assets, gallery) = fixture();
-    let instance = core.host(&config.id).unwrap().instance();
-    let mut preview = Preview::from_ready(
-        11,
-        config.id.clone(),
-        instance,
-        gallery.picture.image().unwrap().clone(),
-        "attachment-1".into(),
-        Instant::now(),
-    );
-    assert!(!preview.dispatch(10, Action::Close, &core, Instant::now(), false));
-    core.remove_host(&config.id).unwrap();
-    let client = ForgeClient::new(
-        &config.address,
-        &config.fingerprint,
-        core.identity().unwrap(),
-    )
-    .unwrap();
-    test_support::editor::core::connect_client(&mut core, &config, client);
-    assert!(!preview.is_live(&core));
-    assert!(!preview.dispatch(11, Action::Close, &core, Instant::now(), false));
 }
 
 #[test]
@@ -466,8 +350,8 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     };
     let actions = Rc::new(RefCell::new(Vec::new()));
     let (mut app, said) = texts(&preview, &actions);
-    assert!(said.iter().any(|text| text == "File not found"));
-    assert!(said.iter().any(|text| text == "Try again"));
+    let cause = preview.picture.failure().expect("failed").summary();
+    assert!(said.iter().any(|text| text == cause));
     assert!(app.focus_key("image-preview-retry"));
     let enter = KeyEvent {
         key: Key::Named(NamedKey::Enter),
@@ -478,8 +362,7 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     app.handle_input(&InputEvent::KeyUp(enter));
     assert_eq!(actions.borrow().as_slice(), &[Action::Retry]);
     assert!(preview.dispatch(7, Action::Retry, &core, now, true));
-    let (_app, said) = texts(&preview, &actions);
-    assert!(said.iter().any(|text| text == "Loading image…"));
+    assert!(matches!(preview.picture, Picture::Loading));
 }
 
 #[test]

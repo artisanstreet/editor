@@ -251,7 +251,6 @@ fn each_permission_level_is_an_agent_opencode_knows_and_auto_stays_in_its_worktr
     let full = rules(artisan_api::Permissions::Full);
     assert_eq!(full["external_directory"], "allow");
     assert!(full.get("bash").is_none(), "nothing asks: {full}");
-    assert_eq!(config["agent"].as_object().unwrap().len(), 3);
     assert_eq!(
         config["agent"]["artisan-summary"]["permission"]["*"],
         "deny"

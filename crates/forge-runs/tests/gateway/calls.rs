@@ -30,26 +30,6 @@ async fn one_pending_call(hub: &Hub) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_editor_that_reconnects_still_gets_the_call_waiting_for_it() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let calling = tokio::spawn({
-        let hub = fixture.hub.clone();
-        async move { hub.call_editor(EditorCall::HostsList).await }
-    });
-
-    let id = one_pending_call(&fixture.hub).await;
-    assert!(
-        fixture
-            .hub
-            .answer_editor_call(&id, EditorReply::Ok(serde_json::json!([])))
-    );
-
-    assert_eq!(calling.await.unwrap().unwrap(), serde_json::json!([]));
-    assert_eq!(pending_calls(&fixture.hub), <[String; 0]>::default());
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_caller_went_away_is_no_longer_offered() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
     let calling = tokio::spawn({

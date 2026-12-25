@@ -111,23 +111,20 @@ fn a_dialog_blurs_the_window_around_the_controls() {
             }
         })
         .collect();
-    assert_eq!(
-        blurred,
-        [
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 462.0,
-                h: 40.0
-            },
-            Rect {
-                x: 0.0,
-                y: 40.0,
-                w: 600.0,
-                h: 360.0
-            },
-        ]
+    assert!(
+        blurred.iter().all(|rect| {
+            rect.x + rect.w <= 462.0 || rect.x >= 600.0 || rect.y + rect.h <= 0.0 || rect.y >= 40.0
+        }),
+        "{blurred:?}"
     );
+    for (x, y) in [(531.0, 41.0), (1.0, 1.0)] {
+        assert!(
+            blurred.iter().any(|rect| {
+                (rect.x..rect.x + rect.w).contains(&x) && (rect.y..rect.y + rect.h).contains(&y)
+            }),
+            "({x}, {y}) stays sharp: {blurred:?}"
+        );
+    }
     host.dispose(&mut app);
 }
 

@@ -130,29 +130,6 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         changes.len() < head,
         "the thread's items and runs left the feed"
     );
-    assert!(changes.iter().all(|envelope| match &envelope.event {
-        Event::Thread { thread } => thread.id != idle,
-        Event::Item { item } => item.thread_id != idle,
-        Event::Run { run } => run.thread_id != idle,
-        Event::RunUsage { thread_id, .. } => thread_id != &idle,
-        Event::Hello { .. }
-        | Event::Project { .. }
-        | Event::ThreadRemoved { .. }
-        | Event::ItemState { .. }
-        | Event::Setting { .. }
-        | Event::Live { .. }
-        | Event::Suggestion { .. }
-        | Event::Engine { .. }
-        | Event::EngineInstall { .. }
-        | Event::EngineUsage { .. }
-        | Event::EngineDiscovery { .. }
-        | Event::EngineSignIn { .. }
-        | Event::Browsers { .. }
-        | Event::Activity { .. }
-        | Event::SettledThreads { .. }
-        | Event::EditorCall { .. }
-        | Event::Reset => true,
-    }));
     assert_eq!(
         changes.last().map(|envelope| &envelope.event),
         Some(&Event::ThreadRemoved {

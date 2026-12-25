@@ -51,18 +51,6 @@ fn an_accepted_send_keeps_docking_until_its_thread_opens() {
 }
 
 #[test]
-fn a_send_that_vanishes_glides_back_to_the_center() {
-    let now = Instant::now();
-    let mut glide = centered(now);
-    glide.new_thread(sending(), LIFT, now, false);
-    let docked = now + Duration::from_millis(400);
-    assert!(glide.awaits(&Posting::Idle));
-    glide.new_thread(Posting::Idle, LIFT, docked, false);
-    assert!(!glide.launched());
-    test_support::assert_near!(glide.shift(docked), 376.0);
-}
-
-#[test]
 fn opening_the_new_thread_keeps_the_composer_docking() {
     let now = Instant::now();
     let mut glide = centered(now);
@@ -106,15 +94,17 @@ fn opening_an_existing_thread_does_not_move_the_composer() {
 
 #[test]
 fn a_failed_send_glides_back_to_the_center() {
-    let now = Instant::now();
-    let mut glide = centered(now);
-    glide.new_thread(sending(), LIFT, now, false);
-    let docked = now + Duration::from_millis(400);
-    assert!(glide.awaits(&Posting::Failed));
-    glide.new_thread(Posting::Failed, LIFT, docked, false);
-    assert!(!glide.launched());
-    test_support::assert_near!(glide.shift(docked), 376.0);
-    test_support::assert_near!(glide.shift(docked + Duration::from_millis(400)), 0.0);
+    for ended in [Posting::Idle, Posting::Failed] {
+        let now = Instant::now();
+        let mut glide = centered(now);
+        glide.new_thread(sending(), LIFT, now, false);
+        let docked = now + Duration::from_millis(400);
+        assert!(glide.awaits(&ended));
+        glide.new_thread(ended, LIFT, docked, false);
+        assert!(!glide.launched());
+        test_support::assert_near!(glide.shift(docked), 376.0);
+        test_support::assert_near!(glide.shift(docked + Duration::from_millis(400)), 0.0);
+    }
 }
 
 #[test]

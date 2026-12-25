@@ -78,7 +78,7 @@ impl ReplayingEngine {
             .expect("the engine entry sits in a folder")
             .to_path_buf();
         std::fs::create_dir_all(&folder).expect("create the replayed engine's folder");
-        crate::executable::install(&replayer(example), &entry);
+        crate::executable::install_shared(&replayer(example), &entry);
         std::fs::write(folder.join("transcript.jsonl"), text).expect("write the transcript");
         std::fs::write(engine_dir.join("current"), version).expect("select the replayed version");
         reads_transcript(&entry, example);

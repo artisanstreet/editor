@@ -48,18 +48,12 @@ pub(crate) struct ScriptedServers {
 
 pub(crate) struct Script {
     count: Arc<AtomicUsize>,
-    changes: tokio::sync::mpsc::UnboundedSender<()>,
+    _changes: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Script {
     pub(crate) fn reads(&self) -> usize {
         self.count.load(Ordering::SeqCst)
-    }
-
-    pub(crate) fn edit(&self) {
-        self.changes
-            .send(())
-            .expect("the watcher listens for changes while the test runs");
     }
 }
 
@@ -75,7 +69,7 @@ pub(crate) fn scripted(reads: impl IntoIterator<Item = Read>) -> (ScriptedServer
         },
         Script {
             count,
-            changes: send,
+            _changes: send,
         },
     )
 }

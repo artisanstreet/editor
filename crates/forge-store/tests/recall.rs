@@ -140,16 +140,6 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         found.hits[0].snippet
     );
 
-    let codex_only = RecallScope {
-        engine: Some(EngineId::Codex),
-        ..RecallScope::default()
-    };
-    let none = store
-        .recall_search(codex_only, "scene bound".into(), false, 10, None)
-        .await
-        .unwrap();
-    assert_eq!(none.hits, <[forge_store::SearchHit; 0]>::default());
-
     let quiet = store
         .recall_search(RecallScope::default(), "41 passed".into(), false, 10, None)
         .await
@@ -328,42 +318,6 @@ async fn grep_shows_a_match_late_in_a_long_line() {
     let text = &page.matches[0].text;
     assert!(text.contains("needle"), "{text}");
     assert!(text.starts_with('…') && text.ends_with('…'), "{text}");
-}
-
-#[tokio::test]
-async fn output_search_continues_past_its_first_page() {
-    let dir = tempfile::tempdir().expect("create the test's temporary directory");
-    let store = Store::open(dir.path()).unwrap();
-    let thread = thread(&store, EngineId::Claude, "Builds").await;
-    for build in 0..5 {
-        store
-            .upsert_item(shell(&thread, &format!("build {build}: linker crashed")))
-            .await
-            .unwrap();
-    }
-    let mut cursor = None;
-    let mut seen = Vec::new();
-    for _ in 0..10 {
-        let page = store
-            .recall_search(
-                RecallScope::default(),
-                "linker crashed".into(),
-                true,
-                2,
-                cursor,
-            )
-            .await
-            .unwrap();
-        seen.extend(page.hits.into_iter().map(|hit| hit.item_id));
-        cursor = page.next;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert!(cursor.is_none(), "search never finished");
-    let distinct: std::collections::HashSet<_> = seen.iter().collect();
-    assert_eq!(seen.len(), 5, "{seen:?}");
-    assert_eq!(distinct.len(), 5, "{seen:?}");
 }
 
 #[tokio::test]

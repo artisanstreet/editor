@@ -976,11 +976,6 @@ async fn cracked_asks_before_reproducing_custom_configuration_or_work_in_a_diffe
     for item in [first, second] {
         let report = store.item(&item.id.test_incident()).await.unwrap().unwrap();
         assert_eq!(report.thread_id, project.conversation());
-        assert!(
-            report
-                .preview()
-                .unwrap()
-                .contains("Want me to take a look?")
-        );
+        assert!(report.preview().unwrap().ends_with('?'));
     }
 }

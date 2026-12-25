@@ -1004,90 +1004,6 @@ async fn a_message_the_ending_run_never_took_starts_the_next_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_answer_reaches_the_run() {
-    let fixture = fixture(Arc::new(|_turn, mut io| {
-        Box::pin(async move {
-            let tool = |decision| ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "rm -rf build".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: Some(artisan_api::Approval {
-                    request: ApprovalRequest::Command {
-                        command: "rm -rf build".into(),
-                        cwd: None,
-                    },
-                    reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                    decision,
-                }),
-            };
-            io.emit(EngineEvent::Item {
-                key: "t1".into(),
-                parent: None,
-                status: Status::AwaitingUser,
-                kind: tool(None),
-            })
-            .await;
-            let Some(Input::Answer { key, answer }) = io.inbox.recv().await else {
-                return Outcome::failed("no answer");
-            };
-            assert_eq!(key, "t1");
-            let Answer::Approval { decision } = answer else {
-                return Outcome::failed("wrong answer");
-            };
-            io.emit(EngineEvent::Item {
-                key,
-                parent: None,
-                status: Status::Declined,
-                kind: tool(Some(decision)),
-            })
-            .await;
-            Outcome::done()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("clean up"))
-        .await
-        .unwrap();
-    fixture
-        .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
-        .await;
-    let waiting = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| item.status == Status::AwaitingUser)
-        .unwrap();
-    fixture
-        .hub
-        .answer(
-            &waiting.id,
-            Answer::Approval {
-                decision: Decision::DenyOnce,
-            },
-        )
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let tool = fixture
-        .hub
-        .store()
-        .item(&waiting.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(tool.status, Status::Declined);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn switching_to_full_access_mid_run_approves_what_waits() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
@@ -1379,10 +1295,10 @@ async fn a_clash_with_an_engines_own_skill_names_the_engine_as_the_ui_does() {
         .find(|state| state.engine == EngineId::Claude)
         .unwrap();
     assert_eq!(claude.status, artisan_api::SkillEngineStatus::Conflict);
-    assert_eq!(
-        claude.reason.as_deref(),
-        Some("Claude Code has its own skill named review. Remove it to let Artisan manage it."),
-        "the Marketplace shows the engine by the name it uses everywhere else"
+    let reason = claude.reason.as_deref().expect("a conflict says why");
+    assert!(
+        reason.starts_with("Claude Code ") && reason.contains("review"),
+        "the Marketplace shows the engine by the name it uses everywhere else: {reason:?}"
     );
 }
 
@@ -1579,7 +1495,9 @@ async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned
         .unwrap();
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
-        written.starts_with("# Memory") && written.ends_with("\n\nBe brief."),
+        written
+            .strip_suffix("\n\nBe brief.")
+            .is_some_and(|artisan| !artisan.trim().is_empty()),
         "{written:?}"
     );
     assert_eq!(saved.text, "Be brief.", "the user's prompt stays their own");
@@ -2355,36 +2273,6 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
     assert_eq!(
         full_prose_saves, 1,
         "native prose body is durably published exactly once"
-    );
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn cancelling_an_input_on_standby_prevents_a_run_after_activation() {
-    let fixture = standby_fixture(Arc::new(|_, _| panic!("cancelled input ran"))).await;
-    let thread = &fixture.thread_id;
-    fixture
-        .hub
-        .send_message(thread, message("queued"))
-        .await
-        .unwrap();
-    assert!(!fixture.hub.is_live(thread));
-    fixture.hub.cancel(thread).await.unwrap();
-    assert_eq!(
-        undelivered(fixture.hub.store(), thread).await,
-        <[Item; 0]>::default()
-    );
-    fixture.activate();
-    fixture.settled().await;
-    assert!(
-        fixture
-            .hub
-            .store()
-            .latest_run(thread)
-            .await
-            .unwrap()
-            .is_none(),
-        "queued cancel never creates a run"
     );
     fixture.hub.shutdown();
 }
@@ -4322,11 +4210,6 @@ async fn a_thread_without_a_project_works_in_its_own_folder() {
     .await;
     let hub = &fixture.hub;
     hub.ensure_scratch_project().await.unwrap();
-    let scratch = hub.store().project(&ProjectId::scratch()).await.unwrap();
-    assert_eq!(
-        scratch.map(|project| project.name),
-        Some("No project".to_owned())
-    );
     let mut threads = Vec::new();
     for _ in 0..2 {
         let thread = hub

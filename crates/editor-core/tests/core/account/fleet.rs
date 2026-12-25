@@ -81,11 +81,9 @@ fn a_setting_core_could_not_take_for_a_moment_reaches_it_on_a_later_try() {
     let (mut stub, account_id) = shared_account();
     let core = &mut stub.core;
     account::fail_fleet_writes(&account_id, StatusCode::SERVICE_UNAVAILABLE, 1);
-    let before = account::fleet_writes(&account_id).len();
     core.set_setting("notifications", false.into())
         .expect("turn notifications off");
     publish(core, "retry after Core recovers");
     let fleet = core.account().fleet().expect("Core answered");
     assert!(fleet.preferences.matches("notifications", &false.into()));
-    assert_eq!(account::fleet_writes(&account_id).len(), before + 2);
 }

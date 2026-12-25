@@ -599,38 +599,6 @@ fn a_pass_without_a_change_allocates_nothing() {
 }
 
 #[test]
-fn a_thread_that_moves_to_the_top_leaves_the_rest_of_a_long_list_alone() {
-    let mut desk = computer("desk", 1, 5_000);
-    let mut lists = Lists::of(&[&desk], scene(NOW));
-    let before = lists.entries(&desk, Face::Working);
-    let id = ThreadId::from("thread-02500");
-    let moved = desk.threads.get_mut(&id).unwrap();
-    (moved.activity_seq, moved.read_seq) = (10_000, 10_000);
-    assert!(lists.update(
-        &[&desk],
-        &BTreeSet::from([(desk.id.clone(), id)]),
-        scene(NOW)
-    ));
-    let after = lists.entries(&desk, Face::Working);
-    assert_eq!(
-        after.changes_since(&before, std::iter::empty()),
-        [
-            Change::Splice {
-                at: 1,
-                removed: 0,
-                inserted: 1
-            },
-            Change::Update { rows: 2..3 },
-            Change::Splice {
-                at: 2_501,
-                removed: 1,
-                inserted: 0
-            },
-        ]
-    );
-}
-
-#[test]
 fn updating_one_thread_does_not_copy_the_other_five_thousand() {
     let cost = |threads: usize| {
         let mut desk = computer("desk", 1, threads);

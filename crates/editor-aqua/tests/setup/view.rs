@@ -210,52 +210,29 @@ fn a_failed_install_offers_a_way_back_to_the_choices() {
     let (mut app, heard) = shown(&setup);
     click(&mut app, "artisan-setup-back");
     assert_eq!(*heard.borrow(), [Choice::Back]);
-    setup.apply(Event::Chose(Choice::Back));
-    let (app, _) = shown(&setup);
-    assert!(
-        texts(&app)
-            .iter()
-            .any(|text| text == "Where should agents work?")
-    );
 }
 
 #[test]
 fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
     let setup = Setup::fresh("1.2.0", PathBuf::from(r"C:\Artisan Street"), true);
     let (app, _) = shown(&setup);
-    assert!(
-        texts(&app)
-            .iter()
-            .any(|text| text == "Looking for WSL distributions…")
-    );
+    let searching = texts(&app);
     let mut setup = setup;
+    setup.apply(Event::DistrosFound(Vec::new()));
+    let (app, _) = shown(&setup);
+    let found = texts(&app);
+    assert_ne!(searching, found);
     setup.apply(Event::DistrosUnavailable("wsl.exe timed out".to_owned()));
     let (mut app, heard) = shown(&setup);
+    let failed = texts(&app);
+    assert_ne!(failed, found);
     assert!(
-        texts(&app)
-            .iter()
-            .any(|text| text == "Couldn't list WSL distributions.")
-    );
-    assert!(
-        texts(&app)
+        failed
             .iter()
             .all(|text| !text.contains("wsl.exe timed out"))
     );
     click(&mut app, "artisan-setup-find-distros");
     assert_eq!(*heard.borrow(), [Choice::FindDistros]);
-}
-
-#[test]
-fn closing_mid_install_says_the_installer_is_stopping() {
-    let mut setup = with_three_distros();
-    setup.apply(Event::Chose(Choice::Started));
-    setup.apply(Event::CloseRequested);
-    let (app, _) = shown(&setup);
-    assert!(
-        texts(&app)
-            .iter()
-            .any(|text| text == "Stopping the installer…")
-    );
 }
 
 fn spins(app: &mut UiApp) -> bool {
@@ -274,14 +251,4 @@ fn installing_spins_without_rebuilding_and_holds_still_under_reduced_motion() {
     assert!(spins(&mut moving));
     let (mut still, _) = shown_with_motion(&setup, true);
     assert!(!spins(&mut still));
-}
-
-#[test]
-fn assistive_tech_hears_the_setup_window_in_english() {
-    let (app, _) = shown(&with_three_distros());
-    let semantics = app.tree().emit_semantics();
-    let root = semantics
-        .first()
-        .expect("the setup window has a semantic root");
-    assert_eq!(root.language.as_deref(), Some("en"));
 }

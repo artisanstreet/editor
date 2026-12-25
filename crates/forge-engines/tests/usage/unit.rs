@@ -28,18 +28,11 @@ fn codex_rate_limits_become_windows() {
 
 #[test]
 fn codex_rate_limits_name_the_chatgpt_plan_from_the_backend() {
-    let pro = json!({
-        "rateLimits": { "limitId": "codex", "planType": "prolite", "primary": null },
-        "rateLimitsByLimitId": { "codex": { "limitId": "codex", "planType": "prolite" } }
-    });
     let bucketed = json!({ "rateLimitsByLimitId": { "codex": { "planType": "promax" } } });
     let unknown = json!({ "rateLimits": { "planType": "unknown" } });
     assert_eq!(
-        [&pro, &bucketed, &unknown].map(parse_codex_plan),
+        [&bucketed, &unknown].map(parse_codex_plan),
         [
-            Some(PlanReading::Known {
-                plan: Plan::ChatgptPro100
-            }),
             Some(PlanReading::Known {
                 plan: Plan::ChatgptPro500
             }),

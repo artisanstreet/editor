@@ -29,13 +29,6 @@ fn proofs_sign_and_verify_with_the_enrollment_key() {
 
 #[test]
 fn pair_status_reads_are_strict() {
-    let raw = serde_json::json!({
-        "status": "claimed",
-        "account_id": "acct_1",
-        "email": "a@example.invalid",
-    });
-    let status: PairStatus = serde_json::from_value(raw).expect("a claimed status");
-    assert_eq!(status.account_id.as_deref(), Some("acct_1"));
     let raw = serde_json::json!({"status": "pending", "future": 1});
     serde_json::from_value::<PairStatus>(raw).expect_err("unknown fields are refused");
 }

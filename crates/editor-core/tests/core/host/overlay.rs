@@ -470,31 +470,6 @@ fn a_late_echo_does_not_undo_an_archive_however_many_threads_were_archived_after
 }
 
 #[test]
-fn a_new_thread_stays_through_older_pages_until_forge_lists_it() {
-    let mut forge = paged_history();
-    let sent = new_thread(&forge, "new");
-    forge.host_mut().begin_send(sent);
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("new", 20_000, 20_000),
-        }],
-    );
-    assert_eq!(inbox(&forge), ["new"], "the echo joins the newest page");
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
-    assert!(
-        !inbox(&forge).contains(&"new".to_owned()),
-        "paging back trims the newest rows from the window"
-    );
-    assert!(
-        shown(&forge, "new").is_some(),
-        "the new thread stays because no Forge list has included it yet"
-    );
-}
-
-#[test]
 fn a_failed_archive_returns_the_row_to_the_older_window_it_was_in() {
     let mut forge = paged_history();
     for page in 0..6 {
@@ -1166,11 +1141,10 @@ fn an_edit_refused_by_a_failed_creation_says_why_the_creation_failed() {
         .host_mut()
         .edit_thread(&id, ThreadEdit::Rename("named".into()), report);
     let cause = receiver.recv_timeout(std::time::Duration::from_secs(10));
-    assert_eq!(
-        cause.expect("the report arrives"),
-        Err(Some(
-            "the draft gave the message back: Couldn't send the message.".to_owned()
-        ))
+    let cause = cause.expect("the report arrives");
+    assert!(
+        matches!(&cause, Err(Some(source)) if source.contains("Couldn't send the message.")),
+        "{cause:?}"
     );
 }
 

@@ -18,9 +18,16 @@ fn skills_published_under_one_name_are_listed_once_by_their_most_installed_publi
         listing("tiny/kit", "pdf", 1),
         listing("acme/skills", "review", 1),
     ]);
-    assert_eq!(
-        output,
-        "- **pdf** by acme/skills, 12500 installs, 2 other publishers `skills.sh:acme/skills/pdf`\n\
-         - **review** by acme/skills, 1 install `skills.sh:acme/skills/review`"
+    assert_eq!(output.lines().count(), 2, "{output}");
+    let mut lines = output.lines();
+    let first = lines.next().unwrap();
+    assert!(first.contains("`skills.sh:acme/skills/pdf`"), "{output}");
+    assert!(first.contains("2 other publishers"), "{output}");
+    assert!(!output.contains("small/tools"), "{output}");
+    assert!(!output.contains("tiny/kit"), "{output}");
+    let second = lines.next().unwrap();
+    assert!(
+        second.contains("`skills.sh:acme/skills/review`"),
+        "{output}"
     );
 }

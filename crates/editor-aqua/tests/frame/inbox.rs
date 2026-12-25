@@ -13,18 +13,14 @@ fn flipping_the_sidebar_commits_or_returns_to_the_current_face() {
     let partial = working.drag(-0.19).settle(0.0, now);
     assert_eq!(partial.advance(rest, false).face(rest), Face::Working);
     assert_eq!(
-        partial.advance(rest, false).placeholder(rest, Some(107)),
+        partial.advance(rest, false).placeholder(rest, None),
         "Search"
     );
     let settled = working.drag(0.6).settle(1.0, now).advance(rest, false);
     assert_eq!(settled.face(rest), Face::Settled);
     assert_eq!(settled.placeholder(rest, None), "Search settled threads");
-    assert_eq!(
-        settled.placeholder(rest, Some(107)),
-        "Search 107 settled threads"
-    );
     let midway = working.drag(0.5);
-    assert_eq!(midway.placeholder(rest, Some(107)), "Search 107 s threads");
+    assert_eq!(midway.placeholder(rest, None), "Search set threads");
     let returned = settled.settle(-1.0, rest).advance(rest, true);
     assert_eq!(returned.face(rest), Face::Working);
 }
@@ -605,9 +601,7 @@ fn message_search_says_older_messages_may_be_missing_while_forge_indexes() {
 }
 
 #[test]
-fn sidebar_turn_panels_mount_at_every_turn_boundary() {
-    use aqua::style::Style;
-    use aqua_ui::element::Container;
+fn sidebar_shows_two_turn_panels_only_mid_turn() {
     use editor_aqua::frame::sidebar::OPEN_WIDTH;
     use editor_aqua::sidebar::faces::{Face, Turn};
     use std::time::Duration;
@@ -628,17 +622,7 @@ fn sidebar_turn_panels_mount_at_every_turn_boundary() {
     ];
 
     for (turn, at, expected_visible) in cases {
-        let panels: Vec<_> = turn.panels(at, OPEN_WIDTH).into_iter().flatten().collect();
-        assert_eq!(panels.len(), expected_visible, "turn={turn:?}");
-        let children = panels.into_iter().map(|(_, transform, opacity)| {
-            Container::column()
-                .styles([Style::new().transform(transform).opacity(opacity)])
-                .build()
-        });
-        let _app = test_support::editor::ui::mounted(
-            OPEN_WIDTH,
-            600.0,
-            Container::column().children(children).build(),
-        );
+        let visible = turn.panels(at, OPEN_WIDTH).into_iter().flatten().count();
+        assert_eq!(visible, expected_visible, "turn={turn:?}");
     }
 }

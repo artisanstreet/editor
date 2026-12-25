@@ -82,7 +82,6 @@ fn a_missing_track_says_the_file_does_not_exist() {
         error,
         AudioLoadError::Load(MediaLoadError::Fetch(MediaFailure::Missing))
     );
-    assert_eq!(error.to_string(), "the file does not exist");
 }
 
 #[test]

@@ -209,10 +209,6 @@ impl std::fmt::Debug for TranscriptObservations {
 }
 
 impl TranscriptObservations {
-    #[cfg(feature = "qualification")]
-    pub fn qualification_paint_serial(&self) -> u64 {
-        self.0.borrow().paint_serial
-    }
     pub fn clear(&self) {
         let mut state = self.0.borrow_mut();
         #[cfg(feature = "qualification")]

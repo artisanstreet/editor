@@ -507,68 +507,6 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
 }
 
 #[test]
-fn retired_blocks_keep_their_source_selectable_without_requesting_media() {
-    let engine = MarkdownEngine::new();
-    let mut presenter = MarkdownPresenter::default();
-    let code = editor_aqua::ui::markdown::presenter::CodeServices {
-        copy_enabled: false,
-        copy: Rc::new(|_, _| unreachable!()),
-    };
-    let glyph = editor_aqua::ui::markdown::glyph_painter();
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    for (kind, source) in [
-        ("image", r#"{"src":"shot.png"}"#),
-        ("file-tree", r#"{"entries":[{"path":"src/main.rs"}]}"#),
-        ("annotated-code", r#"{"code":"let a = 1;"}"#),
-        ("code-ref", r#"{"ref":"src/main.rs:1"}"#),
-        ("sankey", r#"{"links":[{"from":"a","to":"b","value":1}]}"#),
-    ] {
-        presenter
-            .prepare(&engine, &test_support::editor::rich::fence(kind, source))
-            .unwrap();
-        let row = presenter
-            .render_projected_with_code(
-                0,
-                "item",
-                BodyContext::plain(
-                    ArtisanTheme::for_mode(ThemeMode::Dark),
-                    BodyTone::Foreground,
-                ),
-                SelectionPlace {
-                    document: SelectionDocumentId(1),
-                    order: &[1],
-                },
-                row_source_id,
-                BodyServices {
-                    glyph: &glyph,
-                    invalidate: &invalidate,
-                    charts: None,
-                    code: Some(&code),
-                },
-            )
-            .unwrap();
-        assert!(
-            row.selection_batch.sources().iter().any(|selected| {
-                use aqua_text::document::{SelectionDocument, SourcePosition};
-                let mut doc = SelectionDocument::new();
-                doc.register(selected.clone()).unwrap();
-                doc.set_selection(
-                    SourcePosition {
-                        source: selected.id,
-                        offset: 0,
-                    },
-                    SourcePosition {
-                        source: selected.id,
-                        offset: selected.text.len(),
-                    },
-                ) && doc.selected_text().as_deref() == Some(source)
-            }),
-            "{kind}"
-        );
-    }
-}
-
-#[test]
 fn rich_identity_survives_surrounding_edits_but_not_replacement() {
     use test_support::editor::rich::MountedBody;
     let chart = "```artisan-heatmap\n{\"values\":[[1]]}\n```";

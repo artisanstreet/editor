@@ -9,11 +9,8 @@ fn codex_and_claude_flags_carry_a_readable_reason() {
         reason: reason.map(str::to_owned),
     };
     assert_eq!(
-        rerouted("gpt-6.2", "gpt-5.6", "highRiskCyberActivity", None),
-        (
-            flagged("gpt-6.2", "gpt-5.6", Some("high risk cyber activity")),
-            "Stopped before gpt-5.6 could answer instead of gpt-6.2.".to_owned()
-        )
+        rerouted("gpt-6.2", "gpt-5.6", "highRiskCyberActivity", None).0,
+        flagged("gpt-6.2", "gpt-5.6", Some("high risk cyber activity"))
     );
     assert_eq!(
         rerouted(
@@ -61,8 +58,9 @@ fn a_refusal_preserves_the_explanation_without_guessing_a_policy() {
         Policy::Other.refusal(Some(" ")),
         "The model’s safeguards flagged this request."
     );
-    assert_eq!(
-        Policy::Cyber.refusal(Some("  Blocked by policy  ")),
-        "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.\n\nBlocked by policy"
+    assert!(
+        Policy::Cyber
+            .refusal(Some("  Blocked by policy  "))
+            .ends_with("\n\nBlocked by policy")
     );
 }

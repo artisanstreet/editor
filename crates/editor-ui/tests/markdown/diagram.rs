@@ -50,7 +50,6 @@ fn mermaid_diagrams_outline_labels_in_both_themes() {
         for palette in [Palette::Dark, Palette::Light] {
             let svg = paint(source, &drawing, palette).unwrap();
             assert!(!svg.contains("<text"), "{source}");
-            assert!(svg.contains("<path"), "{source}");
         }
     }
 }

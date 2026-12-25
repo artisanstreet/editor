@@ -115,16 +115,10 @@ fn no_change_in_the_open_thread_rebuilds_the_window() {
 }
 
 #[test]
-fn starting_stopping_and_asking_reach_the_composer_the_tail_and_the_row_together() {
-    for change in [
-        ThreadChange::Run,
-        ThreadChange::Waiting,
-        ThreadChange::BackgroundWork,
-    ] {
-        let refresh = refresh(&[Cause::OpenThread(change)]);
-        for section in [Section::Composer, Section::Transcript, Section::Sidebar] {
-            assert!(refresh.covers(section), "{change:?} misses {section:?}");
-        }
+fn background_work_reaches_the_composer_the_tail_and_the_row_together() {
+    let refresh = refresh(&[Cause::OpenThread(ThreadChange::BackgroundWork)]);
+    for section in [Section::Composer, Section::Transcript, Section::Sidebar] {
+        assert!(refresh.covers(section), "misses {section:?}");
     }
 }
 

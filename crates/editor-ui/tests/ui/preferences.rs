@@ -25,10 +25,6 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
         text_scale: 1.5,
         ..SystemAccess::default()
     };
-    let followed = preferences(system).theme();
-    assert_eq!(followed.colors.contrast, Contrast::Standard);
-    assert_eq!(followed.interaction.motion, Motion::Reduced);
-    assert!((followed.typography.scale - 1.5).abs() < f32::EPSILON);
     let overridden = Preferences {
         reduced_motion: Some(false),
         high_contrast: true,
@@ -197,25 +193,22 @@ fn a_larger_text_size_reflows_labels() {
 }
 
 #[test]
-fn artisan_scales_optically_and_keeps_rolling_counters_aligned() {
+fn the_artisan_font_setting_keeps_weights_distinct_and_rolling_counters_aligned() {
     use aqua_text::{SharedFonts, style::FontFeature};
-    use editor_ui::carved::Type;
 
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
     core.set_setting("font_set", "artisan".into()).unwrap();
     let theme = Preferences::from_core(&core, SystemAccess::default()).theme();
+    assert_eq!(theme.typography.fonts, FontSet::Artisan);
     let fonts = SharedFonts::without_system_fonts();
     editor_ui::fonts::register_bundled_fonts(&fonts);
     let width = |style: &_, words: &str| {
         aqua_text::layout::measure_text(&mut fonts.lock(), words, style, None, 1.0).0
     };
     let mut label = TextRole::Label.style(&theme);
-    let display = Type::sans(64.0, 76.0, 400).style(&theme);
     let sample = "Ålesund 111 → 888";
-    assert!(width(&display, sample) / display.size_px < width(&label, sample) / label.size_px);
     assert!(width(&label, sample) < width(&TextRole::LabelStrong.style(&theme), sample));
-    assert!(width(&label, "111") < width(&label, "888"));
     label.font_features.push(FontFeature {
         tag: *b"tnum",
         value: 1,

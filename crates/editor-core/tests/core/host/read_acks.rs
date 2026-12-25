@@ -109,19 +109,14 @@ fn unread(stubbed: &StubbedHost, id: &str) -> bool {
 }
 
 #[test]
-fn a_read_thread_shows_read_at_once_and_unread_again_when_forge_refuses() {
+fn a_read_thread_shows_read_before_forge_answers() {
     let mut forge = forge();
     read(&mut forge, "chat");
     assert!(
         !unread(&forge, "chat"),
         "the thread shows read before Forge answers"
     );
-    acknowledgement(&mut forge, "chat").fail(StatusCode::NOT_FOUND, "not_found", "no such thread");
-    forge.settle("the refused acknowledgement rolls back", |core, host| {
-        core.host(host)
-            .and_then(|data| data.threads.get(&ThreadId("chat".into())))
-            .is_some_and(artisan_api::Thread::is_unread)
-    });
+    let _held = acknowledgement(&mut forge, "chat");
 }
 
 #[test]

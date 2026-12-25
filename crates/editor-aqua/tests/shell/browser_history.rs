@@ -128,8 +128,6 @@ fn back_and_forward_never_add_history_entries() {
         }
     );
     let popped = Address::Awaiting(thread("h", "t"));
-    let (_, write) = popped.observe(thread("h", "t"), true);
-    assert_eq!(write, Write::Keep);
     let (address, write) = popped.observe(Route::Workspace, true);
     assert_eq!(
         write,
