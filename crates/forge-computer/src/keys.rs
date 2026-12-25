@@ -134,6 +134,17 @@ impl Chord {
         }
     }
 
+    pub(crate) fn paste(into_terminal: bool) -> Self {
+        Self {
+            held: if into_terminal {
+                vec!["ctrl", "shift"]
+            } else {
+                vec!["ctrl"]
+            },
+            key: "v".to_owned(),
+        }
+    }
+
     pub(crate) fn held(&self) -> impl Iterator<Item = u16> {
         self.held.iter().map(|modifier| match *modifier {
             "ctrl" => 0xe0,

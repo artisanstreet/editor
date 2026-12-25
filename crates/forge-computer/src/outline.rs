@@ -793,6 +793,12 @@ impl Outline {
         self.lines.len() < 3
     }
 
+    pub(crate) fn terminal(&self) -> bool {
+        self.elements
+            .values()
+            .any(|element| element.role == "terminal")
+    }
+
     pub(crate) fn web(&self) -> bool {
         self.elements.values().any(|element| element.web)
     }

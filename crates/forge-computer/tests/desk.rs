@@ -50,6 +50,7 @@ struct App {
     leaves_menus_open: bool,
     prompting: bool,
     unsettable: bool,
+    copied: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,6 +174,14 @@ impl App {
                 };
                 done(&json!({"effect":"unverifiable"}))
             }
+            "clipboard_read" => done(&match &self.copied {
+                Some(text) => json!({"types":["text/plain"],"text":text}),
+                None => json!({"types":["image/png"]}),
+            }),
+            "clipboard_write" => {
+                self.copied = arguments["text"].as_str().map(str::to_owned);
+                done(&json!({"types":["text/plain"]}))
+            }
             "set_value" if self.unsettable => failed("set_value_unavailable", "no way to write"),
             "bring_to_front" => done(&json!({"previous_fg_hwnd":"0x2"})),
             "set_value" if self.colour.is_some() => done(&json!({"effect":"unverifiable"})),
@@ -264,6 +273,12 @@ impl Backend for Machine {
     }
 
     fn act(&self, actions: Vec<Action>) -> impl Future<Output = Result<(), InputFailure>> {
+        let foreign = actions
+            .iter()
+            .any(|action| matches!(action, Action::Text(text) if !text.as_str().is_ascii()));
+        if foreign {
+            return ready(Err(InputFailure::Untypable));
+        }
         self.acted.lock().expect("test lock").extend(actions);
         ready(Ok(()))
     }
@@ -782,4 +797,34 @@ async fn a_field_that_cannot_be_set_is_selected_and_typed_over() {
     desk.act(json!([{"do":"set","on":refs.title,"value":"New"}]))
         .await;
     assert_eq!(desk.by_hand(), ["press 112,73", "type a", "type New"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn letters_the_layout_lacks_are_pasted_and_the_clipboard_is_put_back() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    let refs = desk.looked().await;
+    desk.helper.app().foreground_only.insert("type_text");
+    desk.helper.app().copied = Some("mine".to_owned());
+    desk.act(json!([{"do":"type","on":refs.title,"text":"日本"}]))
+        .await;
+    let copied: Vec<Value> = desk
+        .helper
+        .sent("clipboard_write")
+        .iter()
+        .map(|write| write["text"].clone())
+        .collect();
+    assert_eq!(copied, [json!("日本"), json!("mine")]);
+    assert_eq!(desk.by_hand(), ["press 112,73", "type v"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_picture_on_the_clipboard_is_never_replaced_to_type_a_letter() {
+    let desk = start_on(System::Linux, Access::Unattended, None);
+    let refs = desk.looked().await;
+    desk.helper.app().foreground_only.insert("type_text");
+    let text = desk
+        .act(json!([{"do":"type","on":refs.title,"text":"日本"}]))
+        .await;
+    assert!(text.contains("can't be typed"), "{text}");
+    assert!(desk.helper.sent("clipboard_write").is_empty());
 }

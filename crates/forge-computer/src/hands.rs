@@ -277,6 +277,10 @@ fn drag(ground: &Ground<'_>, from: Point, to: Point) -> Result<Vec<Beat>, OutOfR
     Ok(beats)
 }
 
+pub(crate) fn paste(terminal: bool) -> Result<Vec<Beat>, OutOfReach> {
+    chord(&Chord::paste(terminal))
+}
+
 pub(crate) fn beats(act: &Act, ground: &Ground<'_>) -> Result<Vec<Beat>, OutOfReach> {
     match act {
         Act::Click { aim, button, count } => Ok(click(ground.aim(aim)?, *button, *count)),

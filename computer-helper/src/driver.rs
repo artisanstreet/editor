@@ -16,6 +16,8 @@ use std::{
 const SESSION_SECONDS: u64 = 24 * 60 * 60;
 const IDLE_SECONDS: u64 = 60 * 60;
 const SENT_WITHOUT_HANDBACK: &str = "input may have been sent";
+#[cfg(target_os = "linux")]
+const NOTHING_COPIED: &str = "The clipboard of the requested seat is empty";
 const MOVED_BEFORE_INPUT: &str = "desktop changed during native validation";
 
 #[derive(Debug, thiserror::Error)]
@@ -119,6 +121,17 @@ fn code_for(text: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn copied(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Failed { text, .. } if text.ends_with(NOTHING_COPIED) => Outcome::Done {
+            data: serde_json::json!({ "types": [] }),
+            picture: None,
+        },
+        outcome @ (Outcome::Done { .. } | Outcome::Failed { .. }) => outcome,
+    }
+}
+
 fn settle(result: ToolResult) -> Outcome {
     let data = match result
         .structured_json
@@ -183,6 +196,8 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
         crate::linux::programs(outcome)
     } else if call.tool == Tool::GetWindowState {
         crate::linux::placed(crate::linux::with_open_menus(outcome).await)
+    } else if call.tool == Tool::ClipboardRead {
+        copied(outcome)
     } else {
         outcome
     };

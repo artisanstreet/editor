@@ -42,6 +42,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
 const MENU_REST: Duration = Duration::from_millis(250);
+const PASTED: Duration = Duration::from_millis(400);
 const IDLE: Duration = Duration::from_mins(10);
 const SWEEP: Duration = Duration::from_mins(1);
 const READS: usize = 6;
@@ -196,6 +197,13 @@ struct RawWindowRecord {
     minimized: bool,
     #[serde(default)]
     z_index: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Copied {
+    #[serde(default)]
+    types: Vec<String>,
+    text: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -942,6 +950,30 @@ impl<B: Backend> Sitting<'_, B> {
         })
     }
 
+    async fn paste(&self, text: &str, terminal: bool) -> Result<(), ByHandFailure> {
+        let (data, _) = self
+            .ask("clipboard_read", json!({ "include_text": true }))
+            .await?;
+        let before: Copied = read("the clipboard", data)?;
+        if before.text.is_none() && !before.types.is_empty() {
+            return Err(OutOfReach::Untypable.into());
+        }
+        self.ask("clipboard_write", json!({ "text": text })).await?;
+        let pasted = async {
+            for beat in hands::paste(terminal)? {
+                self.send(beat.events).await?;
+                sleep(beat.rest).await;
+            }
+            sleep(PASTED).await;
+            Ok(())
+        }
+        .await;
+        let after = before.text.unwrap_or_default();
+        self.ask("clipboard_write", json!({ "text": after }))
+            .await?;
+        pasted
+    }
+
     async fn whereabouts(&self, window: &Window) -> Result<Area, ByHandFailure> {
         let (data, _) = self.ask("list_windows", json!({})).await?;
         let raw: RawWindows = read("its windows", data)?;
@@ -1008,8 +1040,19 @@ impl<B: Backend> Sitting<'_, B> {
                 displays: &displays,
             },
         )?;
+        let terminal = view.outline.as_ref().is_some_and(Outline::terminal);
         for beat in beats {
-            self.send(beat.events).await?;
+            let text = if let [Event::Text(text)] = beat.events.as_slice() {
+                Some(text.clone())
+            } else {
+                None
+            };
+            match (self.send(beat.events).await, text) {
+                (Err(ByHandFailure::Reach(OutOfReach::Untypable)), Some(text)) => {
+                    self.paste(text.as_str(), terminal).await?;
+                }
+                (sent, _) => sent?,
+            }
             sleep(beat.rest).await;
         }
         Ok(())
