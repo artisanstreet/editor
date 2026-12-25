@@ -1,6 +1,4 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::wire::Tool;
-use crate::wire::{Answer, Call, Outcome};
+use crate::wire::{Answer, Call, Outcome, Tool};
 use cua_driver_sdk::{
     ConfiguredDriverOptions, CuaDriver, CuaDriverSession, DriverAuthorizationAction,
     DriverAuthorizationDecision, DriverAuthorizationHost, DriverAuthorizationHostError,
@@ -178,13 +176,13 @@ pub async fn perform(agent: Entered, call: Call) -> Answer {
     let before = (call.tool == Tool::BringToFront)
         .then(crate::front::focused)
         .flatten();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let arguments = if call.tool == Tool::BringToFront {
-        crate::front::named(call.arguments.get())
+        crate::front::named(call.arguments.get(), crate::front::owner)
     } else {
         call.arguments.get().to_owned()
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let arguments = call.arguments.get().to_owned();
     let outcome = match agent {
         Err(text) => failed("session_unavailable", text),

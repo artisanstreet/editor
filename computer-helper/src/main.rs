@@ -1,5 +1,5 @@
 mod driver;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows, test))]
 mod front;
 #[cfg(target_os = "macos")]
 mod keyboard;
