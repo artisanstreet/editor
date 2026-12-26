@@ -9,6 +9,7 @@ use artisan_api::{
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
@@ -1229,9 +1230,12 @@ fn goal_state(state: &str) -> Option<artisan_api::ThreadGoalState> {
     }
 }
 
-fn text_prefix(conn: &Connection, text: &artisan_api::TextContent) -> Result<String, ContentError> {
+fn text_prefix<'a>(
+    conn: &Connection,
+    text: &'a artisan_api::TextContent,
+) -> Result<Cow<'a, str>, ContentError> {
     match text {
-        artisan_api::TextContent::Inline(text) => Ok(text.clone()),
+        artisan_api::TextContent::Inline(text) => Ok(Cow::Borrowed(text)),
         artisan_api::TextContent::Stored(source) => crate::content::range(
             conn,
             &source.id,
@@ -1240,7 +1244,7 @@ fn text_prefix(conn: &Connection, text: &artisan_api::TextContent) -> Result<Str
                 limit: Some(1024),
             },
         )?
-        .map(|range| range.text)
+        .map(|range| Cow::Owned(range.text))
         .ok_or_else(|| ContentError::Missing {
             content: source.id.clone(),
         }),
