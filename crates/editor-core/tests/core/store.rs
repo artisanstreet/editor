@@ -522,3 +522,111 @@ fn a_computer_that_joined_the_account_connects_when_computers_opens() {
         core.navigate(Screen::Settings(SettingsPage::Hosts));
     });
 }
+
+fn account_id(core: &Core) -> String {
+    core.account()
+        .profile()
+        .expect("invariant: a component-test Core is signed in")
+        .account_id
+        .clone()
+}
+
+fn shown_names(core: &Core, host: &HostId) -> [Option<String>; 3] {
+    [
+        core.account()
+            .machines()
+            .into_iter()
+            .find(|machine| machine.id == host.0)
+            .map(|machine| machine.label),
+        core.hosts()
+            .find(|(config, _)| config.id == *host)
+            .map(|(config, _)| config.name.clone()),
+        core.host(host).map(|host| host.name.clone()),
+    ]
+}
+
+fn label(text: &str) -> artisan_account::network::machine_label::MachineLabel {
+    artisan_account::network::machine_label::MachineLabel::parse(text).expect("a usable name")
+}
+
+#[test]
+fn renaming_a_computer_changes_its_name_everywhere_without_reconnecting() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    let instance = stubbed.host().instance();
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("  Studio Mac "));
+    stubbed.settle("the new name", |core, host| {
+        shown_names(core, host) == [const { "Studio Mac" }; 3].map(|name| Some(name.to_owned()))
+    });
+    assert_eq!(stubbed.host().instance(), instance);
+    assert!(stubbed.host().is_live());
+}
+
+#[test]
+fn renaming_this_computer_keeps_the_new_name_in_its_saved_pairing() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start_on_this_computer(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+        editor_core::Clock::system(),
+    );
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("Workbench"));
+    stubbed.settle("the new name", |core, host| {
+        shown_names(core, host) == [const { "Workbench" }; 3].map(|name| Some(name.to_owned()))
+    });
+    let saved = editor_core::EditorFiles {
+        dir: stubbed.directory.path().to_owned(),
+    }
+    .hosts()
+    .expect("read the saved pairings");
+    assert_eq!(saved.hosts[0].name, "Workbench");
+}
+
+#[test]
+fn a_name_changed_on_another_device_appears_while_computers_is_open() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    assert!(test_support::editor::account::rename_machine(
+        &account_id(&stubbed.core),
+        &stubbed.host.0,
+        "Studio Mac",
+    ));
+    stubbed.core.navigate(Screen::Settings(SettingsPage::Hosts));
+    stubbed.settle("the name from the other device", |core, host| {
+        shown_names(core, host) == [const { "Studio Mac" }; 3].map(|name| Some(name.to_owned()))
+    });
+}
+
+#[test]
+fn a_refused_rename_says_so_and_keeps_the_name() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    test_support::editor::account::forget_machine(&account_id(&stubbed.core), &stubbed.host.0);
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("Studio Mac"));
+    stubbed.settle("the refusal", |core, _| {
+        core.account()
+            .last_error()
+            .is_some_and(|problem| problem.headline() == "Couldn't rename this computer.")
+    });
+    assert_eq!(
+        shown_names(&stubbed.core, &stubbed.host),
+        [const { "Stub" }; 3].map(|name| Some(name.to_owned()))
+    );
+}

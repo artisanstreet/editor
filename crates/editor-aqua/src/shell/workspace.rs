@@ -96,6 +96,10 @@ impl SettingsPlatformEffect {
             | ViewAction::ForgeOpen(_)
             | ViewAction::ForgeConnect(_)
             | ViewAction::ForgeRemove(_)
+            | ViewAction::RenameComputer(_)
+            | ViewAction::ComputerNameEdited
+            | ViewAction::SaveComputerRename
+            | ViewAction::CancelComputerRename
             | ViewAction::SubagentMenu(_)
             | ViewAction::RetentionMenu(_)
             | ViewAction::SubagentLimit(..)

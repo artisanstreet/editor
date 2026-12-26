@@ -303,19 +303,20 @@ impl RootViews {
         })
     }
 
-    fn mount_browser_pairing(&mut self, shell: &Shell, ui: &mut UiApp) {
+    fn mount_settings_dialogs(&mut self, shell: &Shell, ui: &mut UiApp) {
         if let Some(workspace) = shell.entry.workspace()
             && matches!(shell.core.screen(), Screen::Settings(_))
         {
-            self.dialogs.browser_pairing.mount(
-                ui,
-                &workspace.settings,
-                &shell.core,
-                &shell.preferences.theme(),
-                &workspace.settings_emit(),
-            );
+            let (theme, emit) = (shell.preferences.theme(), workspace.settings_emit());
+            self.dialogs
+                .browser_pairing
+                .mount(ui, &workspace.settings, &shell.core, &theme, &emit);
+            self.dialogs
+                .computer_rename
+                .mount(ui, &workspace.settings, &shell.core, &theme, &emit);
         } else {
             self.dialogs.browser_pairing.dispose(ui);
+            self.dialogs.computer_rename.dispose(ui);
         }
     }
 
@@ -395,7 +396,7 @@ impl RootViews {
                 }
             }
         })();
-        self.mount_browser_pairing(shell, ui);
+        self.mount_settings_dialogs(shell, ui);
         self.mount_palette(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());
         if self.sync_image_preview(shell, ui, ctx, window) {
