@@ -541,42 +541,61 @@ pub(crate) struct Metrics {
     pub authored: u64,
     pub structural: u64,
 }
+
 fn metrics(conn: &Connection, reference: &CollectionRef) -> Result<Metrics> {
-    if !reference.source.id.is_valid() {
+    read_metrics(conn, &reference.source, Some(reference.count))
+}
+
+pub(crate) fn source_metrics(conn: &Connection, source: &ContentRef) -> Result<Metrics> {
+    read_metrics(conn, source, None)
+}
+
+fn read_metrics(
+    conn: &Connection,
+    source: &ContentRef,
+    expected_count: Option<u64>,
+) -> Result<Metrics> {
+    if !source.id.is_valid() {
+        if expected_count.is_none() {
+            conn.query_row(RECORD_COUNT, [source.id.as_str()], |row| {
+                row.get::<_, u64>(0)
+            })
+            .optional()
+            .at("collection/count.sql")?
+            .ok_or_else(|| missing(&source.id))?;
+        }
         return Err(ContentError::InvalidIdentity {
-            content: reference.source.id.clone(),
+            content: source.id.clone(),
         });
     }
-    let value = conn
-        .query_row(
-            include_str!("sql/collection/metrics.sql"),
-            [reference.source.id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, u64>(2)?,
-                    row.get::<_, u64>(3)?,
-                    row.get::<_, u64>(4)?,
-                ))
-            },
-        )
+    let (count, bytes, lines, totals): (u64, u64, u64, Metrics) = conn
+        .prepare_cached(include_str!("sql/collection/metrics.sql"))
+        .at("collection/metrics.sql")?
+        .query_row([source.id.as_str()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                Metrics {
+                    authored: row.get(3)?,
+                    structural: row.get(4)?,
+                },
+            ))
+        })
         .optional()
         .at("collection/metrics.sql")?
-        .ok_or_else(|| missing(&reference.source.id))?;
-    if !(reference.count == value.0
-        && reference.source.bytes == value.1
-        && reference.source.lines == value.2)
+        .ok_or_else(|| missing(&source.id))?;
+    if expected_count.is_some_and(|expected| expected != count)
+        || source.bytes != bytes
+        || source.lines != lines
     {
         return Err(ContentError::UnknownReference {
-            content: reference.source.id.clone(),
+            content: source.id.clone(),
         });
     }
-    Ok(Metrics {
-        authored: value.3,
-        structural: value.4,
-    })
+    Ok(totals)
 }
+
 fn dependency(text: &artisan_api::TextContent, ids: &mut BTreeSet<ContentId>) -> u64 {
     if let artisan_api::TextContent::Stored(source) = text {
         ids.insert(source.id.clone());
@@ -715,26 +734,6 @@ pub(crate) fn normalize_item(
         | ItemKind::Error { .. } => {}
     }
     Ok(())
-}
-pub(crate) fn source_metrics(conn: &Connection, source: &ContentRef) -> Result<Metrics> {
-    let Some(count) = conn
-        .query_row(
-            include_str!("sql/collection/count.sql"),
-            [source.id.as_str()],
-            |row| row.get::<_, u64>(0),
-        )
-        .optional()
-        .at("collection/count.sql")?
-    else {
-        return Err(missing(&source.id));
-    };
-    metrics(
-        conn,
-        &CollectionRef {
-            source: source.clone(),
-            count,
-        },
-    )
 }
 
 pub(crate) fn resolve<T: DeserializeOwned>(
