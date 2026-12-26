@@ -326,7 +326,7 @@ impl Drop for ShortLockWait<'_> {
 
 struct SavedRun {
     run: Run,
-    stopped_thread: Option<Thread>,
+    thread: Option<Thread>,
 }
 
 pub(crate) struct Tx<'c> {
@@ -520,9 +520,9 @@ impl Tx<'_> {
         let changed_status = previous
             .as_ref()
             .is_none_or(|old| old.status() != run.status());
-        let saved = self.save_run_over(run, previous)?;
+        let saved = self.save_run_over(run, previous, current)?;
         if changed_status {
-            self.mark_run_activity(saved, current)
+            self.mark_run_activity(saved)
         } else {
             Ok(saved.run)
         }
@@ -842,37 +842,38 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn mark_run_activity(
-        &mut self,
-        saved: SavedRun,
-        current: Option<Thread>,
-    ) -> Result<Run, WriteFailure> {
-        match saved.stopped_thread.or(current) {
+    fn mark_run_activity(&mut self, saved: SavedRun) -> Result<Run, WriteFailure> {
+        match saved.thread {
             Some(thread) => self.advance_activity(thread, saved.run.seq)?,
             None => self.mark_activity(&saved.run.thread_id, saved.run.seq)?,
         }
         Ok(saved.run)
     }
 
-    pub(crate) fn settle_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
-        let saved = self.save_run(run)?;
+    pub(crate) fn settle_run(
+        &mut self,
+        run: Run,
+        current: Option<Thread>,
+    ) -> Result<Run, WriteFailure> {
+        let saved = self.save_run(run, current)?;
         if saved.run.status() == RunStatus::Interrupted && self.restart_enabled()? {
             self.continue_after_restart(&saved)?;
         }
-        self.mark_run_activity(saved, None)
+        self.mark_run_activity(saved)
     }
 
-    fn save_run(&mut self, run: Run) -> Result<SavedRun, WriteFailure> {
+    fn save_run(&mut self, run: Run, current: Option<Thread>) -> Result<SavedRun, WriteFailure> {
         let previous = read::run(self, &run.id)?;
-        self.save_run_over(run, previous)
+        self.save_run_over(run, previous, current)
     }
 
     fn save_run_over(
         &mut self,
         mut run: Run,
         previous: Option<Run>,
+        mut thread: Option<Thread>,
     ) -> Result<SavedRun, WriteFailure> {
-        let mut stopped_thread = None;
+        let stopping = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
         if let Some(old) = previous {
             if old.thread_id != run.thread_id {
                 return Err(RunMoved {
@@ -882,18 +883,17 @@ impl Tx<'_> {
                 }
                 .into());
             }
-            if old.is_live() && !run.is_live() {
-                stopped_thread = read::thread(self, &run.thread_id)?;
-                if let Some(thread) = &stopped_thread {
+            if stopping {
+                if thread.is_none() {
+                    thread = read::thread(self, &run.thread_id)?;
+                }
+                if let Some(thread) = &thread {
                     self.record_daemon_usage(&run, thread)?;
                 }
             }
             run.seq = old.seq;
             if run == old {
-                return Ok(SavedRun {
-                    run: old,
-                    stopped_thread,
-                });
+                return Ok(SavedRun { run: old, thread });
             }
         }
         run.seq = self.next_seq();
@@ -908,17 +908,15 @@ impl Tx<'_> {
                 to_body(&run)?,
             ])
             .at("runs/save.sql")?;
-        if stopped_thread
-            .as_ref()
-            .is_some_and(|thread| !thread.background_work)
+        if stopping
+            && thread
+                .as_ref()
+                .is_some_and(|thread| !thread.background_work)
         {
             self.notify_stopped(&run);
         }
         self.emit(run.seq, Event::Run { run: run.clone() });
-        Ok(SavedRun {
-            run,
-            stopped_thread,
-        })
+        Ok(SavedRun { run, thread })
     }
 
     fn object_setting(
@@ -1098,7 +1096,7 @@ impl Tx<'_> {
         for mut run in runs {
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
-            let saved = self.save_run(run)?;
+            let saved = self.save_run(run, None)?;
             if restart && self.continue_after_restart(&saved)? {
                 continued += 1;
             }
@@ -1164,7 +1162,7 @@ impl Tx<'_> {
     }
 
     fn continue_after_restart(&self, saved: &SavedRun) -> Result<bool> {
-        if !self.may_carry_on(&saved.run, saved.stopped_thread.as_ref())? {
+        if !self.may_carry_on(&saved.run, saved.thread.as_ref())? {
             return Ok(false);
         }
         self.request_continue(&saved.run.thread_id, Continuation::Restart)?;
@@ -1220,10 +1218,10 @@ impl Tx<'_> {
         background_work: bool,
         park: Option<crate::Park>,
         attempted: &[ItemId],
-    ) -> Result<bool, WriteFailure> {
+    ) -> Result<Option<Thread>, WriteFailure> {
         let current = self.set_background_work(&run.thread_id, background_work)?;
         if run.status().is_stopped() {
-            return Ok(false);
+            return Ok(current);
         }
         let due = if let Some(park) = park.filter(|_| run.status() == RunStatus::Failed)
             && let Some(thread) = &current
@@ -1234,8 +1232,7 @@ impl Tx<'_> {
             self.clear_continue_unless_woken(&run.thread_id)?;
             None
         };
-        self.set_parked(current, due)?;
-        Ok(due.is_some())
+        Ok(self.set_parked(current, due)?)
     }
 
     fn park(

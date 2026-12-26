@@ -799,7 +799,11 @@ impl Store {
                     tx.save_item(item, Some(old))?;
                 }
             }
-            let parked = tx.settle_thread(&run, background_work, park, &attempted)?;
+            let current = tx.settle_thread(&run, background_work, park, &attempted)?;
+            let parked = run.status() == RunStatus::Failed
+                && current
+                    .as_ref()
+                    .is_some_and(|thread| thread.parked_until.is_some());
             let undelivered = match run.status() {
                 RunStatus::Failed | RunStatus::Refused if !parked => Some(Status::Failed),
                 RunStatus::Cancelled => Some(Status::Cancelled),
@@ -823,7 +827,7 @@ impl Store {
                     }
                 }
             }
-            let run = tx.settle_run(run)?;
+            let run = tx.settle_run(run, current)?;
             Ok((run, parked))
         })
         .await
