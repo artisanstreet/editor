@@ -39,8 +39,14 @@ pub enum AwarenessError {
     LegacyState { state: String },
     #[error("provide 1..32 file paths, not {count}")]
     Paths { count: usize },
-    #[error("normalize the path {path}")]
+    #[error("Use an absolute path or a path inside the selected project. Cannot resolve {path:?}.")]
     Path { path: String },
+    #[error(
+        "The relative path {path:?} needs a project. Supply a project ID, use an absolute path, or set match_mode to contains for a substring search."
+    )]
+    AmbiguousPath { path: String },
+    #[error("Project {project} is unavailable. Use list_projects to find a project ID.")]
+    ProjectMissing { project: ProjectId },
 }
 
 impl AwarenessError {
@@ -56,7 +62,9 @@ impl AwarenessError {
             | Self::Cursor(_)
             | Self::LegacyState { .. }
             | Self::Paths { .. } => Failure::Broken,
-            Self::Path { .. } => Failure::Refused(self.to_string()),
+            Self::Path { .. } | Self::AmbiguousPath { .. } | Self::ProjectMissing { .. } => {
+                Failure::Refused(self.to_string())
+            }
         }
     }
 }
@@ -82,24 +90,32 @@ fn required(args: &Value, field: &'static str) -> Result<String, AwarenessError>
     optional(args, field)?.ok_or(AwarenessError::Missing { field })
 }
 
-fn normalized(path: &str) -> Result<String, AwarenessError> {
+enum ExactPath {
+    Absolute(String),
+    Relative(String),
+}
+
+fn normalized(path: &str) -> Result<ExactPath, AwarenessError> {
     let invalid = || AwarenessError::Path {
         path: path.to_owned(),
     };
     let path = path.trim().replace('\\', "/");
-    if path.len() > 4096 || path.chars().any(char::is_control) {
+    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return Err(invalid());
     }
-    let drive = path.as_bytes().get(1..3) == Some(b":/");
+    let drive =
+        path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes().get(1..3) == Some(b":/");
     let network = path.starts_with("//");
+    let absolute = drive || path.starts_with('/');
+    if !absolute && (path.contains(':') || path == "~" || path.starts_with("~/")) {
+        return Err(invalid());
+    }
     let prefix = if network {
         "//"
-    } else if drive {
-        ""
     } else if path.starts_with('/') {
         "/"
     } else {
-        return Err(invalid());
+        ""
     };
     let depth = if network { 2 } else { usize::from(drive) };
     let mut parts = Vec::new();
@@ -113,15 +129,66 @@ fn normalized(path: &str) -> Result<String, AwarenessError> {
             part => parts.push(part),
         }
     }
+    if parts.len() < depth {
+        return Err(invalid());
+    }
     let mut normalized = format!("{prefix}{}", parts.join("/"));
+    if normalized.is_empty() {
+        return Err(invalid());
+    }
     if drive && parts.len() == 1 {
         normalized.push('/');
     }
-    Ok(if drive || network {
-        normalized.to_lowercase()
+    if drive || network {
+        normalized.make_ascii_lowercase();
+    }
+    Ok(if absolute {
+        ExactPath::Absolute(normalized)
     } else {
-        normalized
+        ExactPath::Relative(normalized)
     })
+}
+
+fn absolute_path(path: &str) -> Result<String> {
+    match normalized(path)? {
+        ExactPath::Absolute(absolute) => Ok(absolute),
+        ExactPath::Relative(_) => Err(AwarenessError::Path { path: path.into() }),
+    }
+}
+
+async fn exact_paths(
+    hub: &Hub,
+    project: Option<&ProjectId>,
+    paths: &[String],
+) -> Result<Vec<String>> {
+    let mut needles = Vec::new();
+    let mut relative = Vec::new();
+    for path in paths {
+        match normalized(path)? {
+            ExactPath::Absolute(path) => needles.push(path),
+            ExactPath::Relative(path) => relative.push(path),
+        }
+    }
+    if let Some(first) = relative.first() {
+        let project = project.ok_or_else(|| AwarenessError::AmbiguousPath {
+            path: first.clone(),
+        })?;
+        let found = hub
+            .store()
+            .project(project)
+            .await
+            .map_err(forge("load the project folder"))?
+            .ok_or_else(|| AwarenessError::ProjectMissing {
+                project: project.clone(),
+            })?;
+        let root = absolute_path(&found.path)?;
+        for path in relative {
+            let joined = format!("{}/{path}", root.trim_end_matches('/'));
+            let absolute = absolute_path(&joined)?;
+            needles.extend([absolute, format!("./{path}"), path]);
+        }
+    }
+    Ok(needles)
 }
 
 type Result<T, E = AwarenessError> = std::result::Result<T, E>;
@@ -334,7 +401,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "find_threads_touching_files",
-            "Find reported file activity and current work involving these paths. Use for unexpected changes, overlapping edits, or build failures from concurrent work. Historical touches are evidence, not ownership.",
+            "Find reported file activity for exact absolute or project-relative paths. Use the project root even after changing working directory. For scope=host, supply absolute paths or set match_mode=contains to search for substrings. Past touches do not establish ownership.",
             || json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"project":{"type":"string"},"scope":{"type":"string","enum":["project","host"]},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string","description":"Opaque next_cursor from a previous page."},"match_mode":{"type":"string","enum":["exact","contains"],"default":"exact"}}),
             &["paths"],
             files_output,
@@ -496,7 +563,7 @@ async fn list_workers(
     let unread = list
         .unread
         .or_else(|| (list.state.as_deref() == Some("unread")).then_some(true));
-    let worktree = list.worktree.as_deref().map(normalized).transpose()?;
+    let worktree = list.worktree.as_deref().map(absolute_path).transpose()?;
     let page = hub
         .store()
         .discover_workers(discovery::Query {
@@ -616,16 +683,11 @@ async fn find_files(
         })
         == "contains";
     let limit = optional(&args, "limit")?.unwrap_or(30_u64).clamp(1, 200) as u32;
-    let paths = paths
-        .into_iter()
-        .map(|path| {
-            if contains {
-                Ok(path)
-            } else {
-                normalized(&path)
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let paths = if contains {
+        paths
+    } else {
+        exact_paths(hub, project.as_ref(), &paths).await?
+    };
     let page = hub
         .store()
         .discover_file_activity(
