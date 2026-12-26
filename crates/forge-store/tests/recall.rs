@@ -891,6 +891,98 @@ fn edited(thread: &ThreadId, paths: &[String]) -> NewItem {
 }
 
 #[tokio::test]
+async fn file_touches_count_exact_paths_in_the_requested_project_newest_first() {
+    let dir = tempfile::tempdir().expect("create the data folder");
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(|| 1_000),
+            ..forge_store::Environment::system()
+        },
+    )
+    .expect("open the store");
+    let home = thread(&store, EngineId::Claude, "Editor").await;
+    let other = thread(&store, EngineId::Codex, "Website").await;
+    let project = store
+        .thread(&home)
+        .await
+        .expect("read the thread")
+        .expect("the thread exists")
+        .project_id;
+    let older = store
+        .upsert_item(edited(&home, &["src/view.rs".into()]))
+        .await
+        .expect("save an older edit");
+    let newer = store
+        .upsert_item(edited(
+            &home,
+            &[
+                "src/view.rs".into(),
+                "other.rs".into(),
+                "src/main.rs".into(),
+            ],
+        ))
+        .await
+        .expect("save a multi-file edit");
+    store
+        .upsert_item(edited(&home, &["SRC/skipped.rs".into()]))
+        .await
+        .expect("save a case-insensitive candidate");
+    store
+        .upsert_item(edited(&other, &["src/other.rs".into()]))
+        .await
+        .expect("save a newer edit in another project");
+
+    let scope = RecallScope {
+        project: Some(project),
+        ..RecallScope::default()
+    };
+    let expected = [
+        (&newer.id, "src/view.rs"),
+        (&newer.id, "src/main.rs"),
+        (&older.id, "src/view.rs"),
+    ];
+    for (query, limit) in [
+        ("src", 1),
+        ("sr", 2),
+        ("src", 3),
+        ("src", 4),
+        ("src/view.rs", 2),
+        ("src/view.rs", 4),
+        ("src/main.rs", 1),
+        ("missing.rs", 1),
+    ] {
+        let touches = store
+            .recall_touching(scope.clone(), query.into(), limit)
+            .await
+            .expect("find matching file activity");
+        assert_eq!(
+            touches
+                .iter()
+                .map(|touch| (&touch.item_id, touch.path.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .filter(|(_, file)| file.contains(query))
+                .take(limit as usize)
+                .collect::<Vec<_>>(),
+            "{query}, limit {limit}"
+        );
+    }
+    let absent = RecallScope {
+        project: Some(ProjectId::new()),
+        ..RecallScope::default()
+    };
+    for query in ["src", "src/main.rs"] {
+        let touches = store
+            .recall_touching(absent.clone(), query.into(), 1)
+            .await
+            .expect("look up activity in an unknown project");
+        assert!(touches.is_empty(), "{query}");
+    }
+}
+
+#[tokio::test]
 async fn saving_a_tool_call_as_its_output_grows_and_ends_indexes_its_text_once() {
     use std::sync::atomic::{AtomicU64, Ordering};
     let dir = tempfile::tempdir().expect("create the test's temporary directory");

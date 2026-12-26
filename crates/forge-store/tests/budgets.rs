@@ -318,3 +318,40 @@ async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() 
         &budget,
     );
 }
+
+#[tokio::test]
+async fn finding_the_latest_file_read_skips_earlier_reads_of_the_same_path() {
+    let name = "latest_file_read_steps_across_earlier_reads";
+    let budget = budget(name);
+    let counted = Counted::open();
+    let store = &counted.store;
+    let thread = thread(store).await;
+    let run = RunId::from("finished");
+    let read = ItemKind::Tool {
+        tool: ToolKind::Read {
+            path: "src/main.rs".into(),
+            range: None,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: None,
+    };
+    for _ in 0..2_000 {
+        store
+            .upsert_item(item(&thread, &run, read.clone()))
+            .await
+            .expect("save an earlier read");
+    }
+    let latest = store
+        .upsert_item(item(&thread, &run, read))
+        .await
+        .expect("save the latest read");
+    let find = || store.recall_touching(forge_store::RecallScope::default(), "src".into(), 1);
+    find().await.expect("open a read connection");
+    let (steps, page) = counted.steps_of(find()).await;
+    let touches = page.expect("find the latest read");
+    assert_eq!(touches.len(), 1);
+    assert_eq!(touches[0].item_id, latest.id);
+    report(name, steps, &budget);
+}
