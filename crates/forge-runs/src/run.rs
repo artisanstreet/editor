@@ -1507,8 +1507,8 @@ pub(crate) async fn prepare(
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {
-        let status = engines.status(engine);
-        if let Some(model) = status.models.iter().find(|model| model.id == id) {
+        let listing = engines.cached_listing(engine);
+        if let Some(model) = listing.models.iter().find(|model| model.id == id) {
             let customizations = hub
                 .store()
                 .setting(artisan_api::MODEL_CUSTOMIZATIONS_KEY)
@@ -1727,11 +1727,11 @@ pub(crate) struct Compaction<'a> {
 }
 
 fn named_model(hub: &Hub, engine: EngineId, model: Option<&str>) -> NamedModel {
-    let status = hub.engines().status(engine);
-    let name = model.or(status.default_model.as_deref()).map_or_else(
+    let listing = hub.engines().cached_listing(engine);
+    let name = model.or(listing.default.as_deref()).map_or_else(
         || engine.display_name().to_owned(),
         |id| {
-            status
+            listing
                 .models
                 .iter()
                 .find(|model| model.id == id)

@@ -63,7 +63,7 @@ pub use manager::{
     AddAccountError, InstallError, ListVersionsError, NoBuild, NotInstalled, PooledLoginCodeError,
     RemoveAccountError, SetPoolingError, UnknownAccount, ValidateVersionError,
 };
-pub use manager::{BinaryLease, EngineChange, Engines, credentials};
+pub use manager::{BinaryLease, CachedListing, EngineChange, Engines, credentials};
 pub use marketplace::{
     FetchSkillError, Marketplace, SearchSkillsError, fetch_skill, search_skills,
 };

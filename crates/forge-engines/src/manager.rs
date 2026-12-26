@@ -136,9 +136,9 @@ fn discovery_retry_delay(attempts: u32) -> Duration {
 }
 
 #[derive(Debug, Clone, Default)]
-struct CachedListing {
-    models: Arc<[Model]>,
-    default: Option<String>,
+pub struct CachedListing {
+    pub models: Arc<[Model]>,
+    pub default: Option<String>,
 }
 impl From<Listing> for CachedListing {
     fn from(listing: Listing) -> Self {
@@ -395,7 +395,7 @@ impl Engines {
     pub fn status(&self, engine: EngineId) -> EngineStatus {
         let slot = self.slot(engine);
         let install = self.install_state(engine);
-        let listing = lock(&slot.models).listing.clone().unwrap_or_default();
+        let listing = self.cached_listing(engine);
         EngineStatus {
             discovery: lock(&slot.models).discovery.clone(),
             engine,
@@ -431,6 +431,14 @@ impl Engines {
 
     pub fn install_state(&self, engine: EngineId) -> InstallState {
         install::view(lock(&self.slot(engine).install).state())
+    }
+
+    #[must_use]
+    pub fn cached_listing(&self, engine: EngineId) -> CachedListing {
+        lock(&self.slot(engine).models)
+            .listing
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]

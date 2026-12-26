@@ -61,6 +61,9 @@ async fn download_progress_shares_catalog_allocations_and_preserves_prior_snapsh
     }]
     .into();
     let before = engines.status(engine);
+    let listing = engines.cached_listing(engine);
+    assert!(Arc::ptr_eq(&before.models, &listing.models));
+    assert_eq!(listing.default, before.default_model);
     let mut events = engines.subscribe();
     engines.apply(
         engine,
