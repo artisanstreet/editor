@@ -116,24 +116,27 @@ async fn admit(
         Origin::Direct => connected,
         Origin::Gateway => forwarded::read_peer(&mut socket).await?,
     };
+    admit_peer(socket, peer, handshakes)
+}
+
+fn admit_peer(
+    socket: tokio::net::TcpStream,
+    peer: SocketAddr,
+    handshakes: &handshakes::Handshakes,
+) -> Result<Admitted, Unadmitted> {
+    let handshake = handshakes.admit(peer.ip())?;
+    enable_nodelay(&socket, peer);
     Ok(Admitted {
         socket,
         peer,
-        handshake: handshakes.admit(peer.ip())?,
+        handshake,
     })
 }
 
-#[cfg(not(unix))]
-fn admit(
-    socket: tokio::net::TcpStream,
-    connected: SocketAddr,
-    handshakes: &handshakes::Handshakes,
-) -> Result<Admitted, Unadmitted> {
-    Ok(Admitted {
-        socket,
-        peer: connected,
-        handshake: handshakes.admit(connected.ip())?,
-    })
+fn enable_nodelay(socket: &tokio::net::TcpStream, peer: SocketAddr) {
+    if let Err(error) = socket.set_nodelay(true) {
+        tracing::warn!(%peer, "enable TCP_NODELAY: {error}");
+    }
 }
 
 enum Standing {
@@ -672,7 +675,7 @@ impl Server {
                 #[cfg(unix)]
                 let admitted = admit(socket, connected, origin, &handshakes).await;
                 #[cfg(not(unix))]
-                let admitted = admit(socket, connected, &handshakes);
+                let admitted = admit_peer(socket, connected, &handshakes);
                 match admitted {
                     Ok(Admitted {
                         socket,
