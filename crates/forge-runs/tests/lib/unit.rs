@@ -1843,7 +1843,7 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
         .send(Inbound::Steer(
             fixture
                 .hub
-                .user_input(&item, EngineId::Claude)
+                .user_input(&item, EngineId::Claude, None)
                 .await
                 .expect("fixture input is valid"),
             artisan_api::Steer::Queue,
@@ -5037,6 +5037,39 @@ async fn approval_card(hub: &Hub, thread: &ThreadId) -> Item {
     })
     .await;
     waiting().await.expect("an approval card")
+}
+
+#[tokio::test]
+async fn parent_messages_reach_the_child_verbatim_without_another_thread_read() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (_, child) = interrupted_agent(&fixture).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = store.thread(&child).await.unwrap().unwrap();
+    let (item, _, engine) = store
+        .send_message(
+            child.clone(),
+            message("/compact the example"),
+            forge_store::Acceptance {
+                sender: Some(artisan_api::Sender {
+                    thread: fixture.thread_id.clone(),
+                    engine: EngineId::Claude,
+                    title: Some("Parent".into()),
+                    machine: None,
+                }),
+                ..forge_store::Acceptance::default()
+            },
+        )
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let input = hub
+        .user_input(&item, engine, thread.parent_thread_id.as_ref())
+        .await
+        .unwrap();
+    let images = images::ThreadImages::of(hub.cache_dir(), &child);
+    assert_eq!(images.deliver(&input).await.text, "/compact the example");
+    assert_eq!(store.read_count(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]

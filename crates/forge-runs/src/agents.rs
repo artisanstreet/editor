@@ -1963,7 +1963,7 @@ impl Hub {
         let Some((report, engine)) = queued else {
             return Ok(());
         };
-        self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue)
+        self.dispatch_accepted(&parent, &report, engine, artisan_api::Steer::Queue, None)
             .await
             .map_err(|source| SettleAgentError::Deliver {
                 agent: item.id.clone(),
