@@ -48,7 +48,12 @@ impl Changed {
         }
     }
 
-    fn load(self, seq: Seq, snapshot: &Transaction<'_>) -> Result<Envelope> {
+    fn load(
+        self,
+        seq: Seq,
+        snapshot: &Transaction<'_>,
+        edits: &mut read::ReplayEdits,
+    ) -> Result<Envelope> {
         let event = match self {
             Self::Project(id) => Event::Project {
                 project: listed(read::project(snapshot, &id)?, "project", id.as_str()),
@@ -58,7 +63,7 @@ impl Changed {
             },
             Self::ThreadRemoved(thread_id) => Event::ThreadRemoved { thread_id },
             Self::Item(id) => {
-                return read::item_change(
+                return edits.item_change(
                     snapshot,
                     listed(read::item(snapshot, &id)?, "item", id.as_str()),
                 );
@@ -105,9 +110,10 @@ fn page(snapshot: &Transaction<'_>, after: Seq, through: Seq) -> Result<ChangesP
         Some((last, ..)) if listed_rows.len() == PAGE_ROWS => *last,
         Some(_) | None => through,
     };
+    let mut edits = read::ReplayEdits::default();
     let changes = listed_rows
         .into_iter()
-        .map(|(seq, kind, id)| Changed::parse(seq, &kind, id).load(seq, snapshot))
+        .map(|(seq, kind, id)| Changed::parse(seq, &kind, id).load(seq, snapshot, &mut edits))
         .collect::<Result<_>>()?;
     Ok(ChangesPage { changes, reached })
 }

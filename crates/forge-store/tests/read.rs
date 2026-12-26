@@ -73,6 +73,66 @@ fn labels(summary: &artisan_api::InspectorSummary) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn replays_report_each_threads_current_edits_only_for_full_items() {
+    use artisan_api::{EditTotals, Envelope, FileChange, FileOp, ThreadEdits, ToolKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let shown = thread(&store).await;
+    let other = thread(&store).await;
+    let start = store.head();
+    store
+        .upsert_item(prompt(&shown, "a", None, false))
+        .await
+        .unwrap();
+    store
+        .upsert_item(prompt(&other, "b", None, false))
+        .await
+        .unwrap();
+    let totals = |changes: Vec<Envelope>| {
+        changes
+            .into_iter()
+            .map(|change| change.edits)
+            .collect::<Vec<_>>()
+    };
+    for (diff, added) in [("", 0), ("@@ -0,0 +1 @@\n+new\n", 1)] {
+        let edit = NewItem {
+            kind: ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: vec![FileChange {
+                        path: "file".into(),
+                        op: FileOp::Modify,
+                        diff: Some(diff.into()),
+                    }]
+                    .into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+            ..prompt(&shown, "edit", None, false)
+        };
+        store.upsert_item(edit).await.unwrap();
+        let edited = Some(ThreadEdits::Edited(EditTotals { added, removed: 0 }));
+        let all = store.changes_since(start, 10).await.unwrap().unwrap();
+        let page = store.changes_between(start, store.head()).await.unwrap();
+        assert_eq!(page.changes, all);
+        assert_eq!(
+            totals(all),
+            [edited.clone(), Some(ThreadEdits::Unedited), edited.clone()]
+        );
+
+        let scoped = store
+            .changes_since_scoped(start, 10, true, Some(shown.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(totals(scoped), [edited.clone(), None, edited]);
+    }
+}
+
+#[tokio::test]
 async fn an_inspector_refresh_resends_the_outline_only_after_a_prompt_changes() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
