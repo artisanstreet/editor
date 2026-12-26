@@ -672,7 +672,7 @@ impl Tx<'_> {
             && old
                 .as_ref()
                 .is_none_or(|prior| prior.status != Status::AwaitingUser);
-        let previous = if let Some(old) = old {
+        let (previous, thread) = if let Some(old) = old {
             item.thread_id = old.thread_id.clone();
             item.position = old.position;
             item.seq = old.seq;
@@ -681,20 +681,15 @@ impl Tx<'_> {
                 return Ok(old);
             }
             let row = StoredRow::read(self, &old.id)?;
-            Some(item_row::Stored { item: old, row })
+            (
+                Some(item_row::Stored { item: old, row }),
+                crate::entries::number(self, &item.thread_id)?,
+            )
         } else {
-            let exists: bool = self
-                .sql
-                .prepare_cached(include_str!("sql/state/thread_exists.sql"))
-                .at("state/thread_exists.sql")?
-                .query_row([item.thread_id.as_str()], |row| row.get(0))
-                .at("state/thread_exists.sql")?;
-            if !exists {
-                return Err(WriteFailure::ThreadNotFound {
-                    thread: item.thread_id,
-                });
-            }
-            None
+            (
+                None,
+                crate::entries::number_for_insert(self, &item.thread_id)?,
+            )
         };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
@@ -720,7 +715,7 @@ impl Tx<'_> {
         let placement = Placement::of(&item, outline, edits);
         item_row::save(
             self,
-            crate::entries::number(self, &item.thread_id)?,
+            thread,
             &item,
             &placement,
             native_id,
