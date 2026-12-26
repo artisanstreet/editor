@@ -5,6 +5,8 @@ use std::{
     process::Command,
 };
 
+const WINDOWS_MAIN_STACK_BYTES: u32 = 16 * 1024 * 1024;
+
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-env-changed=EDITOR_COMMIT");
     let commit = env::var("EDITOR_COMMIT")
@@ -23,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     embed_notices()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_resources()?;
+        reserve_main_stack();
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
         && env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim")
@@ -30,6 +33,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         embed_simulator_entitlements()?;
     }
     Ok(())
+}
+
+fn reserve_main_stack() {
+    let option = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        "/STACK:"
+    } else {
+        "-Wl,--stack,"
+    };
+    println!("cargo:rustc-link-arg-bins={option}{WINDOWS_MAIN_STACK_BYTES}");
 }
 
 fn embed_simulator_entitlements() -> Result<(), Box<dyn Error>> {
