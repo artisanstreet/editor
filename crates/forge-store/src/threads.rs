@@ -641,12 +641,8 @@ impl Store {
                 });
                 Ok(())
             };
-            for thread in read::agent_threads(&tx, &parent)? {
-                if let Some(agent) = &thread.spawned_by
-                    && let Some(item) = read::item(&tx, agent)?
-                {
-                    add_local(thread, item)?;
-                }
+            for (thread, item) in read::local_agents(&tx, &parent)? {
+                add_local(thread, item)?;
             }
             for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
                 add_local(thread, item)?;
