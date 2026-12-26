@@ -1155,6 +1155,10 @@ impl Conversation {
         self.body_versions.get(key).copied()
     }
 
+    pub(crate) fn body_versions(&self) -> &HashMap<super::presentation::BodyKey, u64> {
+        &self.body_versions
+    }
+
     fn perform(&mut self, core: &Core, effects: Vec<Effect>) {
         for effect in effects {
             match effect {

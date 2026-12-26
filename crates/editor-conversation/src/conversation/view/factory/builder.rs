@@ -1,10 +1,10 @@
 use super::super::status;
 use super::{
     ConfigureRowsError, RealizedRow, RevealResources, RowFactory, RowServices, RowSource,
-    SnapshotRow, WorkResources,
+    SnapshotRow, SnapshotRows, WorkResources,
 };
-use crate::conversation::fold::{Row, RowKey, Slot};
-use crate::conversation::presentation::{BodyKey, LoadedBody, MarkdownOwners, PresentationScope};
+use crate::conversation::fold::{RowKey, Slot};
+use crate::conversation::presentation::{LoadedBody, MarkdownOwners, PresentationScope};
 use aqua_text::document::SelectionSourceId;
 use editor_ui::markdown::visual::LinkAction;
 use editor_ui::rich::actions::ShowCopyMenu;
@@ -199,42 +199,47 @@ impl RowFactory {
             .reveal_frontier
             .as_ref()
             .and_then(|frontier| conversation.row_position(frontier));
-        let mut rows = Vec::with_capacity(conversation.rows.len());
-        for (index, (row, _)) in conversation.rows.iter().enumerate() {
-            rows.push(SnapshotRow {
-                disclosure: conversation.disclosures.row_disclosure(row),
-                held: crate::conversation::admission::behind_reveal(index, row, frontier)
-                    && self
-                        .row_cache
-                        .borrow()
-                        .get(&row.key())
-                        .is_none_or(|owner| !owner.admitted.get()),
-            });
-            if let Row::Text { id, slot, .. } = row.semantic() {
-                let key = BodyKey {
-                    item: id.clone(),
-                    slot: *slot,
-                };
-                if let Some(shape) = conversation.body_shape(&key) {
-                    let streaming = *slot == Slot::Prose
-                        && conversation
-                            .view
-                            .as_ref()
-                            .and_then(|view| view.item(id))
-                            .is_some_and(|item| item.status == artisan_api::Status::Running);
-                    self.loaded.insert(
-                        key.clone(),
-                        LoadedBody {
-                            source: Arc::clone(shape),
-                            streaming,
-                        },
-                    );
-                }
-                if let Some(version) = conversation.body_version(&key) {
-                    self.projection_versions.insert(key, version);
-                }
-            }
-        }
+        let rows = if frontier.is_none() && !conversation.disclosures.has_row_disclosures() {
+            SnapshotRows::Still
+        } else {
+            let cache = self.row_cache.borrow();
+            SnapshotRows::Animated(
+                conversation
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (row, _))| SnapshotRow {
+                        disclosure: conversation.disclosures.row_disclosure(row),
+                        held: crate::conversation::admission::behind_reveal(index, row, frontier)
+                            && cache
+                                .get(&row.key())
+                                .is_none_or(|owner| !owner.admitted.get()),
+                    })
+                    .collect(),
+            )
+        };
+        self.projection_versions
+            .clone_from(conversation.body_versions());
+        self.loaded = self
+            .projection_versions
+            .keys()
+            .filter_map(|key| {
+                let shape = conversation.body_shape(key)?;
+                let streaming = key.slot == Slot::Prose
+                    && conversation
+                        .view
+                        .as_ref()
+                        .and_then(|view| view.item(&key.item))
+                        .is_some_and(|item| item.status == artisan_api::Status::Running);
+                Some((
+                    key.clone(),
+                    LoadedBody {
+                        source: Arc::clone(shape),
+                        streaming,
+                    },
+                ))
+            })
+            .collect();
         self.rows = RowSource::Snapshots {
             snapshots: Box::new(snapshots),
             rows,
