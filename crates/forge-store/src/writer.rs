@@ -863,29 +863,46 @@ impl Tx<'_> {
         Ok(run)
     }
 
-    pub(crate) fn object_setting(
-        &self,
+    fn object_setting(
         key: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        match read::setting(self, key)? {
-            None | Some(serde_json::Value::Null) => Ok(serde_json::Map::new()),
-            Some(serde_json::Value::Object(object)) => Ok(object),
+        stored: Option<serde_json::Value>,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        match stored {
+            None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+            Some(serde_json::Value::Object(object)) => object,
             Some(other) => {
                 tracing::warn!(
                     key,
                     found = json_kind(&other),
                     "replacing a damaged setting that should hold an object"
                 );
-                Ok(serde_json::Map::new())
+                serde_json::Map::new()
             }
         }
+    }
+
+    pub(crate) fn edit_object_setting(
+        &mut self,
+        key: &str,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
+    ) -> Result<(), WriteFailure> {
+        let old = read::setting(self, key)?;
+        let mut object = Self::object_setting(key, old.clone());
+        edit(&mut object)?;
+        self.save_setting_over(
+            key.to_owned(),
+            serde_json::Value::Object(object),
+            old.as_ref(),
+        )
+        .map(drop)
     }
 
     pub(crate) fn remembered_model_configs(
         &self,
     ) -> Result<std::collections::BTreeMap<String, artisan_api::EngineConfig>, StorageError> {
         let mut configs = std::collections::BTreeMap::new();
-        for (key, value) in self.object_setting(artisan_api::MODEL_CONFIGS_KEY)? {
+        let key = artisan_api::MODEL_CONFIGS_KEY;
+        for (key, value) in Self::object_setting(key, read::setting(self, key)?) {
             match serde_json::from_value(value) {
                 Ok(config) => {
                     configs.insert(key, config);
@@ -904,39 +921,34 @@ impl Tx<'_> {
         &mut self,
         config: &artisan_api::EngineConfig,
     ) -> Result<(), WriteFailure> {
-        let mut harnesses = self.object_setting(artisan_api::HARNESS_CONFIGS_KEY)?;
-        harnesses.insert(config.engine.to_string(), to_value(config)?);
-        self.save_setting(
-            artisan_api::HARNESS_CONFIGS_KEY.into(),
-            serde_json::Value::Object(harnesses),
-        )?;
+        self.edit_object_setting(artisan_api::HARNESS_CONFIGS_KEY, |harnesses| {
+            harnesses.insert(config.engine.to_string(), to_value(config)?);
+            Ok(())
+        })?;
         let Some(model) = &config.model else {
             return Ok(());
         };
-        let mut configs = self.object_setting(artisan_api::MODEL_CONFIGS_KEY)?;
-        let key = artisan_api::model_config_key(config.engine, model);
-        if let Some(kept) = configs.get(&key)
-            && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
-        {
-            tracing::warn!(
-                key,
-                %error,
-                "a remembered model config doesn't read here, so it is kept and this choice isn't remembered"
-            );
-            return Ok(());
-        }
-        configs.retain(|_, value| {
-            match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
-                Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
-                Err(_kept_unread) => true,
+        self.edit_object_setting(artisan_api::MODEL_CONFIGS_KEY, |configs| {
+            let key = artisan_api::model_config_key(config.engine, model);
+            if let Some(kept) = configs.get(&key)
+                && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
+            {
+                tracing::warn!(
+                    key,
+                    %error,
+                    "a remembered model config doesn't read here, so it is kept and this choice isn't remembered"
+                );
+                return Ok(());
             }
-        });
-        configs.insert(key, to_value(config)?);
-        self.save_setting(
-            artisan_api::MODEL_CONFIGS_KEY.into(),
-            serde_json::Value::Object(configs),
-        )
-        .map(drop)
+            configs.retain(|_, value| {
+                match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
+                    Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
+                    Err(_kept_unread) => true,
+                }
+            });
+            configs.insert(key, to_value(config)?);
+            Ok(())
+        })
     }
 
     pub(crate) fn save_setting(

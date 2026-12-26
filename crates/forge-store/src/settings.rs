@@ -332,28 +332,25 @@ impl Store {
     ) -> Result<(), SetModelGroupError> {
         let name = group.name.clone();
         self.write(move |tx| {
-            let mut groups = tx.object_setting(artisan_api::MODEL_GROUPS_KEY)?;
-            let entry = groups
-                .entry(engine.to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if !entry.is_object() {
-                tracing::warn!(
-                    key = artisan_api::MODEL_GROUPS_KEY,
-                    %engine,
-                    found = crate::writer::json_kind(entry),
-                    "replacing a damaged model group entry that should hold an object"
-                );
-                *entry = serde_json::json!({});
-            }
-            entry
-                .as_object_mut()
-                .expect("invariant: the model group entry was just made an object")
-                .insert(group.name.clone(), serde_json::Value::Bool(group.open));
-            tx.save_setting(
-                artisan_api::MODEL_GROUPS_KEY.into(),
-                serde_json::Value::Object(groups),
-            )
-            .map(drop)
+            tx.edit_object_setting(artisan_api::MODEL_GROUPS_KEY, |groups| {
+                let entry = groups
+                    .entry(engine.to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !entry.is_object() {
+                    tracing::warn!(
+                        key = artisan_api::MODEL_GROUPS_KEY,
+                        %engine,
+                        found = crate::writer::json_kind(entry),
+                        "replacing a damaged model group entry that should hold an object"
+                    );
+                    *entry = serde_json::json!({});
+                }
+                entry
+                    .as_object_mut()
+                    .expect("invariant: the model group entry was just made an object")
+                    .insert(group.name.clone(), serde_json::Value::Bool(group.open));
+                Ok(())
+            })
         })
         .await
         .map_err(|cause| SetModelGroupError {
