@@ -221,6 +221,82 @@ async fn the_starting_state_carries_an_unread_thread_older_than_its_first_page()
 }
 
 #[tokio::test]
+async fn startup_merges_old_pins_without_walking_read_or_unread_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let create = || CreateThread {
+        title: None,
+        ..thread(&project.id)
+    };
+    let marked = store.create_thread(create()).await.unwrap();
+    store.mark_unread(&marked.id).await.unwrap();
+    let active = store.create_thread(create()).await.unwrap();
+    let run = store
+        .upsert_run(artisan_api::Run {
+            state: artisan_api::RunState::Running,
+            ..finished_run(&active.id, artisan_api::RunOutcome::Done, None)
+        })
+        .await
+        .unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    let template = serde_json::to_string(&marked).unwrap();
+    let add = |from: u64, to: u64, unread: bool| {
+        conn.execute(
+            include_str!("threads/history.sql"),
+            rusqlite::params![template, from, to, unread],
+        )
+        .unwrap();
+    };
+    add(1_001, 1_100, true);
+    let sparse = store.state_compact().await.unwrap();
+    assert_eq!(sparse.threads.len(), 102);
+    assert_eq!(sparse.threads[100].id, active.id);
+    assert_eq!(sparse.threads[101].id, marked.id);
+    assert_eq!(sparse.runs, [run]);
+
+    let page = serde_json::to_string(
+        &sparse.threads[..100]
+            .iter()
+            .map(|thread| &thread.id)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let pin_steps = || {
+        let mut pins = conn
+            .prepare(include_str!("../src/sql/state/pinned_threads.sql"))
+            .unwrap();
+        pins.query_map((&page, 200), |_| Ok(()))
+            .unwrap()
+            .collect::<rusqlite::Result<()>>()
+            .unwrap();
+        pins.get_status(rusqlite::StatementStatus::VmStep)
+    };
+    let sparse_steps = pin_steps();
+    add(10, 499, false);
+    assert_eq!(pin_steps(), sparse_steps);
+    assert_eq!(store.state_compact().await.unwrap().threads, sparse.threads);
+
+    add(800, 1_000, true);
+    conn.execute_batch(include_str!("threads/drop_unread_index.sql"))
+        .unwrap();
+    let replacement = Store::join(dir.path()).unwrap();
+    conn.execute_batch(include_str!("read/analyze.sql"))
+        .unwrap();
+    let dense = replacement.state_compact().await.unwrap();
+    assert_eq!(dense.threads.len(), 300);
+    assert_eq!(dense.threads[100].activity_seq, 1_000);
+    assert_eq!(dense.threads[299].activity_seq, 801);
+    let dense_steps = pin_steps();
+    add(500, 799, true);
+    assert_eq!(pin_steps(), dense_steps);
+    assert_eq!(
+        replacement.state_compact().await.unwrap().threads,
+        dense.threads
+    );
+}
+
+#[tokio::test]
 async fn state_and_thread_pages_exclude_child_threads_and_global_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
