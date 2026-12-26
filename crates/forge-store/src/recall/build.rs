@@ -355,13 +355,13 @@ pub(crate) fn build_batch(
         let Some(row) = rows.next().at("recall/items.sql").map_err(read)? else {
             break StepEnd::RowsRunOut;
         };
-        let (rowid, body): (i64, String) = (
-            row.get(0).at("recall/items.sql").map_err(read)?,
-            row.get(1).at("recall/items.sql").map_err(read)?,
-        );
+        let rowid = row.get(0).at("recall/items.sql").map_err(read)?;
+        let body = crate::read::json_column::<Item>(row, 1)
+            .at("recall/items.sql")
+            .map_err(read)?;
         read_rows += 1;
         through = rowid;
-        let item = match serde_json::from_str::<Item>(&body) {
+        let item = match body {
             Ok(item) => item,
             Err(error) => {
                 tracing::warn!(row = rowid, %error, "left an item whose body doesn't read out of recall");
