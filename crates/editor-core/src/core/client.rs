@@ -1558,14 +1558,28 @@ fn decode_state(bytes: &[u8]) -> Result<State, CallFailure> {
         protocol: u32,
         forge_version: String,
     }
-    let version: Version = serde_json::from_slice(bytes).map_err(CallFailure::Decode)?;
-    if version.protocol != artisan_api::PROTOCOL_VERSION {
-        return Err(CallFailure::Incompatible {
-            forge_version: version.forge_version,
-            protocol: version.protocol,
-        });
-    }
-    serde_json::from_slice(bytes).map_err(CallFailure::Decode)
+    let version = match serde_json::from_slice::<State>(bytes) {
+        Ok(state) if bytes.trim_ascii_start().starts_with(b"{") => {
+            if state.protocol == artisan_api::PROTOCOL_VERSION {
+                return Ok(state);
+            }
+            Version {
+                protocol: state.protocol,
+                forge_version: state.forge_version,
+            }
+        }
+        decoded => {
+            let version: Version = serde_json::from_slice(bytes).map_err(CallFailure::Decode)?;
+            if version.protocol == artisan_api::PROTOCOL_VERSION {
+                return decoded.map_err(CallFailure::Decode);
+            }
+            version
+        }
+    };
+    Err(CallFailure::Incompatible {
+        forge_version: version.forge_version,
+        protocol: version.protocol,
+    })
 }
 
 async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, ReadBodyError> {
