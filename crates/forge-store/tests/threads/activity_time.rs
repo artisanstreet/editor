@@ -134,4 +134,23 @@ async fn only_accepted_activity_changes_thread_recency() {
         replayed, accepted_thread,
         "replayed command does not reorder the thread"
     );
+    at(100);
+    let head = store.head();
+    store
+        .settle_run(crate::Settlement {
+            run: done,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.thread(&thread.id).await.unwrap().unwrap(),
+        accepted_thread,
+        "a late settlement leaves the newer message as the latest activity"
+    );
+    assert_eq!(store.head(), head, "a replayed settlement emits no change");
 }
