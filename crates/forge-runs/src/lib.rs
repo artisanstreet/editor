@@ -1228,9 +1228,9 @@ impl Hub {
             .await
         {
             failures.push(error.into());
-        }
-        if let Err(error) = self.store().unpark(thread_id.clone()).await {
-            failures.push(error.into());
+            if let Err(error) = self.store().unpark(thread_id.clone()).await {
+                failures.push(error.into());
+            }
         }
         self.end_parked_session(thread_id);
         let stopping = match stopped {
