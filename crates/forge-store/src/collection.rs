@@ -118,9 +118,15 @@ fn record_dependencies(
     parent: &ContentId,
     dependencies: &BTreeSet<ContentId>,
 ) -> Result<()> {
+    if dependencies.is_empty() {
+        return Ok(());
+    }
+    let step = "content/insert_dependency.sql";
+    let mut insert = conn.prepare_cached(INSERT_DEPENDENCY).at(step)?;
     for child in dependencies {
-        conn.execute(INSERT_DEPENDENCY, params![parent.as_str(), child.as_str()])
-            .at("content/insert_dependency.sql")?;
+        insert
+            .execute(params![parent.as_str(), child.as_str()])
+            .at(step)?;
     }
     Ok(())
 }
