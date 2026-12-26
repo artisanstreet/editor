@@ -1587,7 +1587,7 @@ impl Hub {
             text
         };
         let text = if forge_engines::needs_thread_titles(&text) {
-            match self.store().thread_titles().await {
+            match self.store().thread_title_candidates(&text).await {
                 Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
                 Err(error) => {
                     tracing::warn!(

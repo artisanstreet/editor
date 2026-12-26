@@ -735,6 +735,68 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
     );
 }
 
+#[tokio::test]
+async fn thread_mentions_keep_overlapping_titles_and_follow_the_most_recent_active_duplicate() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let store = fixture.hub.store();
+    let source = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    for (id, title) in [
+        ("older", "Møt"),
+        ("newer", "Møt"),
+        ("near", "Møt é"),
+        ("nested", "Åse"),
+        ("long", "Møt @Åse"),
+    ] {
+        store
+            .create_thread(CreateThread {
+                id: ThreadId::from(id),
+                project_id: source.project_id.clone(),
+                config: source.config.clone(),
+                title: Some(title.to_owned()),
+                parent_thread_id: None,
+                spawned_by: None,
+            })
+            .await
+            .unwrap();
+    }
+    store.mark_unread(&ThreadId::from("older")).await.unwrap();
+    let typed = "See\u{2003}@Møt ê then @Møt @Åse\".";
+    let (item, _, _) = store
+        .send_message(
+            fixture.thread_id.clone(),
+            message(typed),
+            forge_store::Acceptance::default(),
+        )
+        .await
+        .unwrap();
+    let images = images::ThreadImages::of(fixture.dir.path(), &fixture.thread_id);
+    let check = async |winner: &str| {
+        let input = fixture
+            .hub
+            .user_input(&item, EngineId::Claude)
+            .await
+            .unwrap();
+        assert_eq!(
+            images.deliver(&input).await.text,
+            forge_engines::with_thread_mentions(
+                typed,
+                &[
+                    (ThreadId::from(winner), "Møt".to_owned()),
+                    (ThreadId::from("long"), "Møt @Åse".to_owned()),
+                    (ThreadId::from("nested"), "Åse".to_owned()),
+                ]
+            )
+        );
+    };
+    check("newer").await;
+    store
+        .replace_thread_title(&ThreadId::from("newer"), Some("Møt".into()), "Other".into())
+        .await
+        .unwrap();
+    check("older").await;
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_image_the_engine_saved_is_shown_from_a_blob() {
     let png = tempfile::NamedTempFile::with_suffix(".png").unwrap();

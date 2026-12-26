@@ -6,6 +6,7 @@ use artisan_api::{
     CreateProject, CreateThread, Envelope, Item, ItemId, Project, ProjectId, Run, RunId, Seq,
     Thread, ThreadId, UpdateThread,
 };
+use rusqlite::OptionalExtension;
 
 pub const MAX_LIVE_PROJECTS: usize = 1000;
 pub const MAX_PROJECT_PATH_BYTES: usize = 4096;
@@ -142,6 +143,65 @@ pub struct WatchedRemoteAgentSnapshot {
 pub enum AgentSnapshot {
     Local(Box<WatchedLocalAgentSnapshot>),
     Remote(Box<WatchedRemoteAgentSnapshot>),
+}
+
+fn title_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(ThreadId, String)> {
+    Ok((ThreadId::from(row.get::<_, String>(0)?), row.get(1)?))
+}
+
+fn thread_titles(conn: &rusqlite::Connection) -> Result<Vec<(ThreadId, String)>, StorageError> {
+    conn.prepare_cached(include_str!("sql/state/titles.sql"))
+        .at("state/titles.sql")?
+        .query_map([], title_row)
+        .at("state/titles.sql")?
+        .collect::<rusqlite::Result<_>>()
+        .at("state/titles.sql")
+}
+
+fn title_candidates(
+    conn: &rusqlite::Connection,
+    text: &str,
+) -> Result<Vec<(ThreadId, String)>, StorageError> {
+    let starts = memchr::memchr_iter(b'@', text.as_bytes());
+    let more_threads_than_starts = conn
+        .prepare_cached(include_str!("sql/state/seek_titles.sql"))
+        .at("state/seek_titles.sql")?
+        .query_row([starts.clone().count()], |row| row.get::<_, bool>(0))
+        .at("state/seek_titles.sql")?;
+    if !more_threads_than_starts {
+        return thread_titles(conn);
+    }
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/state/title_before.sql"))
+        .at("state/title_before.sql")?;
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for start in starts {
+        let (_, rest) = text.split_at(start + 1);
+        let (mut key, _) = rest.split_at(rest.floor_char_boundary(crate::MAX_TITLE_BYTES));
+        while !key.is_empty() && seen.insert(key) {
+            let Some((id, title)) = statement
+                .query_row([key], title_row)
+                .optional()
+                .at("state/title_before.sql")?
+            else {
+                break;
+            };
+            let shared = key
+                .bytes()
+                .zip(title.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let shorter = if shared == title.len() {
+                found.push((id, title));
+                shared - 1
+            } else {
+                shared
+            };
+            key = key.split_at(key.floor_char_boundary(shorter)).0;
+        }
+    }
+    Ok(found)
 }
 
 impl Store {
@@ -565,17 +625,23 @@ impl Store {
     }
 
     pub async fn thread_titles(&self) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+        self.read(thread_titles)
+            .await
+            .map_err(|cause| ThreadTitlesError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn thread_title_candidates(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+        let text = text.to_owned();
         self.read(move |conn| {
-            let mut statement = conn
-                .prepare_cached(include_str!("sql/state/titles.sql"))
-                .at("state/titles.sql")?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((ThreadId::from(row.get::<_, String>(0)?), row.get(1)?))
-                })
-                .at("state/titles.sql")?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .at("state/titles.sql")
+            let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let titles = title_candidates(&tx, &text)?;
+            tx.commit().at("end the read snapshot")?;
+            Ok(titles)
         })
         .await
         .map_err(|cause| ThreadTitlesError {
