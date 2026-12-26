@@ -1,1 +1,1 @@
-SELECT start FROM content_chunks WHERE content_id=CAST(?1 AS TEXT) AND start<=CAST(?2 AS INTEGER) ORDER BY start DESC LIMIT 1
+SELECT start FROM content_chunks WHERE content_id=?1 AND start<=?2 ORDER BY start DESC LIMIT 1
