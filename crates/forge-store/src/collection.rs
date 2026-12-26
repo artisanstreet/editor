@@ -395,22 +395,50 @@ fn validate_answer(
             }
             artisan_api::Collection::Stored(reference) => {
                 metrics(conn, reference)?;
-                let mut exists = conn
-                    .prepare_cached(include_str!("sql/collection/key_exists.sql"))
-                    .at("collection/key_exists.sql")?;
-                for id in ids {
-                    let known: bool = exists
-                        .query_row(params![reference.source.id.as_str(), id], |row| row.get(0))
-                        .at("collection/key_exists.sql")?;
-                    if !known {
-                        return Err(AnswerRefused::UnknownChoice.into());
-                    }
-                }
+                validate_choices(conn, &reference.source.id, ids)?;
             }
         }
     }
     Ok(())
 }
+
+fn validate_choices(conn: &Connection, content: &ContentId, ids: &[String]) -> Result<()> {
+    let check = |known| {
+        if known {
+            Ok(())
+        } else {
+            Err(AnswerRefused::UnknownChoice)
+        }
+    };
+    if ids.len() < 8 {
+        let step = "collection/key_exists.sql";
+        let mut lookup = conn
+            .prepare_cached(include_str!("sql/collection/key_exists.sql"))
+            .at(step)?;
+        for id in ids {
+            check(
+                lookup
+                    .query_row(params![content.as_str(), id], |row| row.get(0))
+                    .at(step)?,
+            )?;
+        }
+    } else {
+        let step = "collection/keys_exist.sql";
+        let mut lookup = conn
+            .prepare_cached(include_str!("sql/collection/keys_exist.sql"))
+            .at(step)?;
+        for batch in ids.chunks(artisan_api::COLLECTION_RANGE_ENTRIES as usize) {
+            let keys = crate::read::to_body(&batch)?;
+            check(
+                lookup
+                    .query_row(params![content.as_str(), keys], |row| row.get(0))
+                    .at(step)?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn answer_text(
     conn: &Connection,
     question: &artisan_api::Question,
