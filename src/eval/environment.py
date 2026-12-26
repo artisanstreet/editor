@@ -50,7 +50,17 @@ def layers(settings, engine, catalog):
     }
 
 
-def prompt(environment, case):
+def prompt(environment, case, native=False):
+    if native:
+        documents = [environment[key] for key in ("system", "global", "project")]
+        return {
+            "system": "\n\n".join(filter(None, [*documents, *environment["skills"]])),
+            "user": case["task"],
+            "mcp": {
+                name: {"instructions": source["instructions"], "tools": list(source["tools"].values())}
+                for name, source in (("artisan", environment), ("artisan_browser", environment["browser"]))
+            },
+        }
     browser = "extension" in case
     tools = environment["browser"]["tools"] if browser else environment["tools"]
     selected = case.get("tools", [])

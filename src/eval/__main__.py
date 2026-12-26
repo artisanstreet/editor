@@ -15,6 +15,7 @@ def options():
     parser.add_argument("--case", action="append", dest="ids", help="Only this case. Repeat to select several.")
     parser.add_argument("--split", choices=["observed", "holdout", "control", "guard"])
     parser.add_argument("--after-error", action="store_true", help="Give the model the actual rejection before choosing a correction")
+    parser.add_argument("--native", action="store_true", help="Capture actual Claude or Codex calls to the complete loopback MCP catalog")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--show-prompt", action="store_true", help="Print the exact adapter request for a single --case")
@@ -26,6 +27,8 @@ def options():
     parser.add_argument("--report", type=Path, help="Save grades and scenario answers to JSON")
     parser.add_argument("--compare", type=Path, help="Compare with a report from the same cases and model")
     args = parser.parse_args()
+    if args.native and (args.adapter or not (args.model or args.list or args.show_prompt)):
+        parser.error("--native requires --model, --show-prompt or --list and a built-in client")
     if args.transport and (args.ids or args.split or args.engine not in (None, "claude")):
         parser.error("--transport is a standalone Claude Code check")
     if args.after_error and not (args.model or args.list or args.show_prompt):
@@ -45,6 +48,7 @@ def select(args, cases):
     selected = [case for case in cases if (not args.ids or case["id"] in args.ids)
                 and (not args.split or case["split"] == args.split)
                 and (not args.after_error or "repair" in case)
+                and (not args.native or ("tools" in case and case["split"] != "guard"))
                 and (not (args.model or args.show_prompt) or case["split"] != "guard")]
     missing = set(args.ids or []) - {case["id"] for case in selected}
     if missing or not selected:
@@ -119,6 +123,11 @@ def actions(args, cases, prompts, trial, reused, root):
     for case, request in zip(cases, prompts, strict=True):
         print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
         server = "artisan_browser" if "extension" in case else "artisan"
+        if args.native:
+            with transport.capture(request["mcp"]) as capture:
+                reply = model.complete(request, args.engine, args.model, None, root, capture)
+                output.append(transport.first_action(capture, server, reply))
+            continue
         if "cwd" in case:
             server = "functions"
         output.append(grading.parse(model.complete(request, args.engine, args.model, args.adapter, root), server))
@@ -126,7 +135,7 @@ def actions(args, cases, prompts, trial, reused, root):
 
 
 def prepare(args, layers, cases, binary, threads, root):
-    prompts = [environment.prompt(layers, case) for case in cases]
+    prompts = [environment.prompt(layers, case, native=args.native) for case in cases]
     if not args.after_error:
         return prompts
     requests = [grading.calls(case, case["recorded"]) for case in cases]
@@ -142,6 +151,7 @@ def run(args, root):
     if reused:
         args.model = reused["model"]
         args.repeat = reused["repeat"]
+        args.native = reused.get("native", False)
         root = reused["root"]
         if not args.model or args.repeat < 1:
             raise ValueError("--reuse needs a completed model report")
@@ -155,8 +165,11 @@ def run(args, root):
     suite = transport.WAIT if args.transport else [threads, scenarios]
     if args.after_error:
         suite = ["after-error", suite]
+    if args.native:
+        suite = ["native", suite]
     report = {
         "suite": environment.fingerprint(suite),
+        "native": args.native,
         "engine": args.engine, "model": args.model, "repeat": args.repeat, "root": root, "results": [],
     }
     ids = ["wait_for_agents"] if args.transport else [case["id"] for case in selected]
