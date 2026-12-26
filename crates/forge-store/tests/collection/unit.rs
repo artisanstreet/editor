@@ -337,6 +337,47 @@ fn rollback_and_missing_index_cannot_publish_partial_collections() {
     .expect_err("a range over a missing record is refused");
 }
 #[test]
+fn selected_labels_follow_answer_order_across_pages_and_number_unselected_duplicates() {
+    let conn = database();
+    let options = (0..150)
+        .map(|i| artisan_api::QuestionOption {
+            id: i.to_string(),
+            label: if i == 1 || i == 149 {
+                "Same".into()
+            } else {
+                format!("Choice {i}")
+            },
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    let reference = store(&stamped(&conn), &options, &BTreeSet::new(), 0, 0).unwrap();
+    let question = artisan_api::Question {
+        id: "q".into(),
+        header: None,
+        text: "Pick".into(),
+        multi_select: true,
+        options: artisan_api::Collection::Stored(reference),
+    };
+    let selected = |first| artisan_api::QuestionAnswer::Choices {
+        ids: (1..=first)
+            .rev()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .into(),
+    };
+    let mut expected: Vec<_> = (2..=128).rev().map(|i| format!("Choice {i}")).collect();
+    expected.push("Same (option 2 of 150)".into());
+    assert_eq!(
+        answer_text(&conn, &question, &selected(128)).unwrap(),
+        expected.join(", ")
+    );
+    assert!(matches!(
+        answer_text(&conn, &question, &selected(150)),
+        Err(ContentError::Refused(AnswerRefused::UnknownChoice))
+    ));
+}
+
+#[test]
 fn selected_option_lookup_uses_opaque_keys_and_preserves_duplicate_labels() {
     let conn = database();
     let options = (0..5000)
