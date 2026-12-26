@@ -1371,32 +1371,29 @@ impl Tx<'_> {
         let step = "items/parked.sql";
         let carried = serde_json::to_string(carried)
             .expect("invariant: a list of native item ids encodes as JSON");
-        let open: Vec<(String, String)> = self
+        let open: Vec<(Box<Item>, Status)> = self
             .sql
             .prepare_cached(include_str!("sql/items/parked.sql"))
             .at(step)?
             .query_map(params![thread.as_str(), carried], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                let native = row.get_ref(4)?.as_str()?;
+                let status = settled
+                    .iter()
+                    .find(|(key, _)| key == native)
+                    .map_or(Status::Cancelled, |(_, status)| *status);
+                Ok((Box::new(read::item_row(row)?), status))
             })
             .at(step)?
             .collect::<rusqlite::Result<_>>()
             .at(step)?;
-        let mut changed = 0;
-        for (id, native) in open {
-            let id = ItemId::from(id);
-            let status = settled
-                .iter()
-                .find(|(key, _)| *key == native)
-                .map_or(Status::Cancelled, |(_, status)| *status);
-            let Some(old) = read::item(self, &id)? else {
-                unreachable!("invariant: carried item {id} of thread {thread} was just read");
-            };
+        let changed = open.len();
+        for (old, status) in open {
+            let old = *old;
             let item = Item {
                 status: old.next_status(status),
                 ..old.clone()
             };
             self.save_item(item, Some(old))?;
-            changed += 1;
         }
         self.set_background_work(thread, false)?;
         Ok(changed)
