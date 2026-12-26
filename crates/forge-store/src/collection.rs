@@ -463,37 +463,12 @@ pub(crate) fn answer_text(
         }
     };
     let mut labels = String::new();
-    let mut duplicate_counts = std::collections::HashMap::<String, u64>::new();
-    let mut option = conn
-        .prepare_cached(include_str!("sql/collection/record_by_key.sql"))
-        .at("collection/record_by_key.sql")?;
-    let mut count = conn
-        .prepare_cached(include_str!("sql/collection/label_count.sql"))
-        .at("collection/label_count.sql")?;
-    for id in ids {
-        let (index, label): (u64, String) = option
-            .query_row(params![reference.source.id.as_str(), id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()
-            .at("collection/label_count.sql")?
-            .ok_or(AnswerRefused::UnknownChoice)?;
-        let duplicates = if let Some(value) = duplicate_counts.get(&label) {
-            *value
-        } else {
-            let value: u64 = count
-                .query_row(params![reference.source.id.as_str(), label], |row| {
-                    row.get(0)
-                })
-                .at("collection/label_count.sql")?;
-            duplicate_counts.insert(label.clone(), value);
-            value
-        };
+    let mut append = |index: u64, label: String, duplicate: bool| {
         if !labels.is_empty() {
             labels.push_str(", ");
         }
         labels.push_str(&label);
-        if duplicates > 1 {
+        if duplicate {
             written(write!(
                 labels,
                 " (option {} of {})",
@@ -503,6 +478,40 @@ pub(crate) fn answer_text(
         }
         if labels.len() as u64 > MAX_COLLECTION_BYTES {
             return Err(ContentError::AnswerDisplayTooLarge);
+        }
+        Ok(())
+    };
+    let source = reference.source.id.as_str();
+    if ids.len() < 8 {
+        let step = "collection/record_by_key.sql";
+        let mut option = conn
+            .prepare_cached(include_str!("sql/collection/record_by_key.sql"))
+            .at(step)?;
+        for id in ids {
+            let (index, label, duplicate) = option
+                .query_row(params![source, id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()
+                .at(step)?
+                .ok_or(AnswerRefused::UnknownChoice)?;
+            append(index, label, duplicate)?;
+        }
+    } else {
+        let step = "collection/records_by_key.sql";
+        let mut options = conn
+            .prepare_cached(include_str!("sql/collection/records_by_key.sql"))
+            .at(step)?;
+        for batch in ids.chunks(artisan_api::COLLECTION_RANGE_ENTRIES as usize) {
+            let keys = crate::read::to_body(&batch)?;
+            let mut rows = options.query(params![source, keys]).at(step)?;
+            while let Some(row) = rows.next().at(step)? {
+                let index = row
+                    .get::<_, Option<u64>>(0)
+                    .at(step)?
+                    .ok_or(AnswerRefused::UnknownChoice)?;
+                append(index, row.get(1).at(step)?, row.get(2).at(step)?)?;
+            }
         }
     }
     Ok(labels)
