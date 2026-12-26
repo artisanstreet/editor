@@ -3,7 +3,9 @@ use artisan_api::InstallState;
 use sha2::Digest as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use test_support::http::StubServer;
-use test_support::wait::{LIVENESS, within};
+#[cfg(unix)]
+use test_support::wait::LIVENESS;
+use test_support::wait::within;
 
 const ENGINE: EngineId = EngineId::Codex;
 
