@@ -9,6 +9,7 @@ use artisan_api::{
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
@@ -860,6 +861,7 @@ pub(crate) fn changes_since(
         )
         .at("state/changes_since.sql")?;
     let mut envelopes = Vec::new();
+    let mut edits = ReplayEdits::default();
     let mut bytes = 0usize;
     for row in rows {
         let (seq, table, body, id, thread, position) = row.at("state/changes_since.sql")?;
@@ -898,7 +900,7 @@ pub(crate) fn changes_since(
                 thread_id: from_body(&body)?,
             },
             "item" => {
-                envelopes.push(item_change(conn, item()?)?);
+                envelopes.push(edits.item_change(conn, item()?)?);
                 continue;
             }
             "item_state" => Event::ItemState {
@@ -940,13 +942,34 @@ pub(crate) fn changes_since(
     Ok(Some(envelopes))
 }
 
+#[derive(Default)]
+pub(crate) struct ReplayEdits(HashMap<ThreadId, ThreadEdits>);
+
+impl ReplayEdits {
+    pub(crate) fn item_change(&mut self, conn: &Connection, item: Item) -> Result<Envelope> {
+        let edits = if let Some(edits) = self.0.get(&item.thread_id) {
+            edits.clone()
+        } else {
+            let edits = thread_edits(conn, &item.thread_id)?;
+            self.0.insert(item.thread_id.clone(), edits.clone());
+            edits
+        };
+        Ok(item_envelope(item, edits))
+    }
+}
+
 pub(crate) fn item_change(conn: &Connection, item: Item) -> Result<Envelope> {
-    Ok(Envelope {
+    let edits = thread_edits(conn, &item.thread_id)?;
+    Ok(item_envelope(item, edits))
+}
+
+fn item_envelope(item: Item, edits: ThreadEdits) -> Envelope {
+    Envelope {
         seq: Some(item.seq),
         live_revision: 0,
-        edits: Some(thread_edits(conn, &item.thread_id)?),
+        edits: Some(edits),
         event: Event::Item { item },
-    })
+    }
 }
 
 fn thread_edits(conn: &Connection, thread: &ThreadId) -> Result<ThreadEdits> {
