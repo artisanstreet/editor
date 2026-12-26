@@ -132,7 +132,7 @@ pub use threads::{
     RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
     SettledThreadsError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
     TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot,
-    WatchedRemoteAgentSnapshot, WorkingAgentsError,
+    WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
