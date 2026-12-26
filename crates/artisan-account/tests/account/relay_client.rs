@@ -34,6 +34,28 @@ fn a_tunneled_document_preserves_its_bytes_even_when_its_contents_look_like_json
     assert_eq!(decode_tunnel_bytes(&answer).unwrap(), document);
 }
 
+#[test]
+fn response_bytes_allow_sibling_fields_but_validate_the_whole_envelope() {
+    let mut answer = TunnelResponse::ok(
+        "read",
+        serde_json::json!({
+            "$bytes": {"content_type": "image/png", "b64u": "-_8"},
+            "name": "photo.png"
+        }),
+    );
+    assert_eq!(decode_tunnel_bytes(&answer).unwrap(), [0xfb, 0xff]);
+    answer.body["$bytes"]["b64u"] = serde_json::json!("+/8=");
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Base64(_))
+    ));
+    answer.body["$bytes"]["extra"] = serde_json::json!(true);
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Envelope(_))
+    ));
+}
+
 #[tokio::test]
 async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
     let (listener, url) = listen().await;

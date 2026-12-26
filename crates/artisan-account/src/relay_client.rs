@@ -1795,8 +1795,8 @@ fn check_tunnel(response: &TunnelResponse) -> Result<(), ApiError> {
 
 fn decode_tunnel_bytes(response: &TunnelResponse) -> Result<Vec<u8>, TunnelBytesError> {
     if let Some(envelope) = response.body.get(artisan_api::BYTES_ENVELOPE_KEY) {
-        let bytes =
-            artisan_api::TunnelBytes::deserialize(envelope).map_err(TunnelBytesError::Envelope)?;
+        let bytes = artisan_api::TunnelBytes::<&str>::deserialize(envelope)
+            .map_err(TunnelBytesError::Envelope)?;
         return URL_SAFE_NO_PAD
             .decode(bytes.b64u)
             .map_err(TunnelBytesError::Base64);
