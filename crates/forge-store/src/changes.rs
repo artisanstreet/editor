@@ -1,7 +1,7 @@
 use crate::error::{AtStep as _, StorageError, operation_error};
 use crate::feed::{Feed, Origin};
 use crate::{Store, read};
-use artisan_api::{Envelope, Event, ItemId, ProjectId, RunId, Seq, ThreadId};
+use artisan_api::{Envelope, Event, Seq, ThreadId};
 use rusqlite::{Transaction, TransactionBehavior, params};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,97 +24,63 @@ pub struct ChangesPage {
     pub reached: Seq,
 }
 
-enum Changed {
-    Project(ProjectId),
-    Thread(ThreadId),
-    ThreadRemoved(ThreadId),
-    Item(ItemId),
-    Run(RunId),
-    Setting(String),
-}
-
-impl Changed {
-    fn parse(seq: Seq, kind: &str, id: String) -> Self {
-        match kind {
-            "project" => Self::Project(id.into()),
-            "thread" => Self::Thread(id.into()),
-            "thread_removed" => Self::ThreadRemoved(id.into()),
-            "item" => Self::Item(id.into()),
-            "run" => Self::Run(id.into()),
-            "setting" => Self::Setting(id),
-            other => {
-                unreachable!("invariant: changes_page.sql names no {other} change (seq {seq})")
-            }
-        }
-    }
-
-    fn load(
-        self,
-        seq: Seq,
-        snapshot: &Transaction<'_>,
-        edits: &mut read::ReplayEdits,
-    ) -> Result<Envelope> {
-        let event = match self {
-            Self::Project(id) => Event::Project {
-                project: listed(read::project(snapshot, &id)?, "project", id.as_str()),
-            },
-            Self::Thread(id) => Event::Thread {
-                thread: listed(read::thread(snapshot, &id)?, "thread", id.as_str()),
-            },
-            Self::ThreadRemoved(thread_id) => Event::ThreadRemoved { thread_id },
-            Self::Item(id) => {
-                return edits.item_change(
-                    snapshot,
-                    listed(read::item(snapshot, &id)?, "item", id.as_str()),
-                );
-            }
-            Self::Run(id) => Event::Run {
-                run: listed(read::run(snapshot, &id)?, "run", id.as_str()),
-            },
-            Self::Setting(key) => Event::Setting {
-                value: listed(read::setting(snapshot, &key)?, "setting", &key),
-                key,
-            },
+fn page(snapshot: &Transaction<'_>, after: Seq, through: Seq) -> Result<ChangesPage> {
+    let step = "state/changes_page.sql";
+    let mut statement = snapshot
+        .prepare_cached(include_str!("sql/state/changes_page.sql"))
+        .at(step)?;
+    let mut rows = statement
+        .query(params![after, through, PAGE_ROWS])
+        .at(step)?;
+    let mut edits = read::ReplayEdits::default();
+    let mut changes = Vec::new();
+    let mut last = through;
+    while let Some(row) = rows.next().at(step)? {
+        last = row.get(4).at(step)?;
+        let text = |column: usize| {
+            row.get_ref(column)
+                .at(step)?
+                .as_str()
+                .map_err(rusqlite::Error::from)
+                .at(step)
         };
-        Ok(Envelope {
-            seq: Some(seq),
+        let event = match text(5)? {
+            "project" => Event::Project {
+                project: read::from_body(text(0)?)?,
+            },
+            "thread" => Event::Thread {
+                thread: read::from_body(text(0)?)?,
+            },
+            "thread_removed" => Event::ThreadRemoved {
+                thread_id: ThreadId(row.get(1).at(step)?),
+            },
+            "item" => {
+                changes.push(edits.item_change(snapshot, read::item_row(row).at(step)?)?);
+                continue;
+            }
+            "run" => Event::Run {
+                run: read::from_body(text(0)?)?,
+            },
+            "setting" => Event::Setting {
+                key: row.get(1).at(step)?,
+                value: read::from_body(text(0)?)?,
+            },
+            other => {
+                unreachable!("invariant: changes_page.sql names no {other} change (seq {last})")
+            }
+        };
+        changes.push(Envelope {
+            seq: Some(last),
             live_revision: 0,
             edits: None,
             event,
-        })
+        });
     }
-}
-
-fn listed<T>(found: Option<T>, kind: &'static str, id: &str) -> T {
-    found.unwrap_or_else(|| {
-        unreachable!("invariant: {kind} {id} was just listed in the same read snapshot")
-    })
-}
-
-fn page(snapshot: &Transaction<'_>, after: Seq, through: Seq) -> Result<ChangesPage> {
-    let step = "state/changes_page.sql";
-    let listed_rows = snapshot
-        .prepare_cached(include_str!("sql/state/changes_page.sql"))
-        .at(step)?
-        .query_map(params![after, through, PAGE_ROWS], |row| {
-            Ok((
-                row.get::<_, Seq>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .at(step)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .at(step)?;
-    let reached = match listed_rows.last() {
-        Some((last, ..)) if listed_rows.len() == PAGE_ROWS => *last,
-        Some(_) | None => through,
+    let reached = if changes.len() == PAGE_ROWS {
+        last
+    } else {
+        through
     };
-    let mut edits = read::ReplayEdits::default();
-    let changes = listed_rows
-        .into_iter()
-        .map(|(seq, kind, id)| Changed::parse(seq, &kind, id).load(seq, snapshot, &mut edits))
-        .collect::<Result<_>>()?;
     Ok(ChangesPage { changes, reached })
 }
 
