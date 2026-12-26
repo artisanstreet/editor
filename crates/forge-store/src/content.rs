@@ -145,7 +145,7 @@ pub(crate) fn normalize(
         }
         normalize_text(conn, text)
     })?;
-    crate::collection::normalize_item(conn, &mut item.kind)?;
+    let checked = crate::collection::normalize_item(conn, &mut item.kind)?;
     if let Some(text) = crate::collection::derive_answer_text(
         conn.conn,
         &mut item.kind,
@@ -171,7 +171,7 @@ pub(crate) fn normalize(
     }
     let mut structural = 0u64;
     item.kind.try_visit_collection_sources(|source| {
-        let metrics = crate::collection::source_metrics(conn, source)?;
+        let metrics = checked.totals(source)?;
         bytes = bytes.saturating_add(metrics.authored);
         structural = structural.saturating_add(metrics.structural);
         Ok::<_, ContentError>(())

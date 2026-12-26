@@ -3,7 +3,7 @@ use crate::error::AtStep as _;
 use artisan_api::{CollectionQuery, CollectionRange, CollectionRef, ContentId, ContentRef};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::ops::{ControlFlow, Range};
 
@@ -674,24 +674,53 @@ fn dependency(text: &artisan_api::TextContent, ids: &mut BTreeSet<ContentId>) ->
     }
     text.byte_len()
 }
+
+pub(crate) struct CheckedCollections<'c> {
+    conn: crate::content::Stamped<'c>,
+    sizes: HashMap<ContentRef, (u64, Metrics)>,
+}
+
+impl CheckedCollections<'_> {
+    fn check(&mut self, reference: &CollectionRef) -> Result<Metrics> {
+        if let Some(&(count, totals)) = self.sizes.get(&reference.source)
+            && count == reference.count
+        {
+            return Ok(totals);
+        }
+        let totals = metrics(&self.conn, reference)?;
+        if self.sizes.len() < 2 * forge_content::INLINE_COLLECTION_ENTRIES {
+            self.sizes
+                .insert(reference.source.clone(), (reference.count, totals));
+        }
+        Ok(totals)
+    }
+
+    pub(crate) fn totals(&self, source: &ContentRef) -> Result<Metrics> {
+        match self.sizes.get(source) {
+            Some(&(_, totals)) => Ok(totals),
+            None => source_metrics(&self.conn, source),
+        }
+    }
+}
+
 fn normalize<T: Serialize>(
-    conn: &crate::content::Stamped<'_>,
+    checked: &mut CheckedCollections<'_>,
     collection: &mut artisan_api::Collection<T>,
     mut record_metrics: impl FnMut(
-        &crate::content::Stamped<'_>,
+        &mut CheckedCollections<'_>,
         &mut T,
         &mut BTreeSet<ContentId>,
     ) -> Result<Metrics>,
 ) -> Result<Metrics> {
     let records = match collection {
         artisan_api::Collection::Inline(records) => records,
-        artisan_api::Collection::Stored(reference) => return metrics(conn, reference),
+        artisan_api::Collection::Stored(reference) => return checked.check(reference),
     };
     let mut total = Metrics::default();
     let mut dependencies = BTreeSet::new();
     let mut encoded_bytes = 0u64;
     for record in records.iter_mut() {
-        let record_total = record_metrics(conn, record, &mut dependencies)?;
+        let record_total = record_metrics(checked, record, &mut dependencies)?;
         total.authored = total.authored.saturating_add(record_total.authored);
         total.structural = total.structural.saturating_add(record_total.structural);
         let encoded = encode(record)?;
@@ -709,7 +738,7 @@ fn normalize<T: Serialize>(
         || encoded_bytes.saturating_add(1) > forge_content::INLINE_COLLECTION_BYTES as u64
     {
         let reference = store(
-            conn,
+            &checked.conn,
             records,
             &dependencies,
             total.authored,
@@ -721,10 +750,10 @@ fn normalize<T: Serialize>(
     Ok(total)
 }
 fn normalize_options(
-    conn: &crate::content::Stamped<'_>,
+    checked: &mut CheckedCollections<'_>,
     options: &mut artisan_api::Collection<artisan_api::QuestionOption>,
 ) -> Result<Metrics> {
-    normalize(conn, options, |_, option, ids| {
+    normalize(checked, options, |_, option, ids| {
         Ok(Metrics {
             authored: option
                 .description
@@ -734,14 +763,18 @@ fn normalize_options(
         })
     })
 }
-pub(crate) fn normalize_item(
-    conn: &crate::content::Stamped<'_>,
+pub(crate) fn normalize_item<'c>(
+    conn: &crate::content::Stamped<'c>,
     kind: &mut artisan_api::ItemKind,
-) -> Result<()> {
+) -> Result<CheckedCollections<'c>> {
     use artisan_api::{ItemKind, ToolKind};
+    let mut checked = CheckedCollections {
+        conn: *conn,
+        sizes: HashMap::new(),
+    };
     match kind {
         ItemKind::Plan { steps, .. } => {
-            normalize(conn, steps, |_, step, ids| {
+            normalize(&mut checked, steps, |_, step, ids| {
                 Ok(Metrics {
                     authored: dependency(&step.text, ids),
                     structural: 0,
@@ -752,7 +785,7 @@ pub(crate) fn normalize_item(
             tool: ToolKind::Edit { changes },
             ..
         } => {
-            normalize(conn, changes, |_, change, ids| {
+            normalize(&mut checked, changes, |_, change, ids| {
                 Ok(Metrics {
                     authored: crate::content::stored_diff(change)
                         .map_or(0, |text| dependency(text, ids)),
@@ -763,8 +796,8 @@ pub(crate) fn normalize_item(
         ItemKind::Question {
             questions, answers, ..
         } => {
-            normalize(conn, questions, |conn, question, ids| {
-                let options = normalize_options(conn, &mut question.options)?;
+            normalize(&mut checked, questions, |checked, question, ids| {
+                let options = normalize_options(checked, &mut question.options)?;
                 if let Some(reference) = question.options.stored() {
                     ids.insert(reference.source.id.clone());
                 } else if let Some(options) = question.options.inline() {
@@ -780,9 +813,9 @@ pub(crate) fn normalize_item(
                 })
             })?;
             if let Some(answers) = answers {
-                normalize(conn, answers, |conn, answer, ids| match answer {
+                normalize(&mut checked, answers, |checked, answer, ids| match answer {
                     Some(artisan_api::QuestionAnswer::Choices { ids: choices }) => {
-                        let totals = normalize(conn, choices, |_, _, _| Ok(Metrics::default()))?;
+                        let totals = normalize(checked, choices, |_, _, _| Ok(Metrics::default()))?;
                         if let Some(reference) = choices.stored() {
                             ids.insert(reference.source.id.clone());
                         }
@@ -805,7 +838,7 @@ pub(crate) fn normalize_item(
         | ItemKind::Notice { .. }
         | ItemKind::Error { .. } => {}
     }
-    Ok(())
+    Ok(checked)
 }
 
 fn visit_pages<T: DeserializeOwned>(
