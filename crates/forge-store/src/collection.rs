@@ -247,14 +247,15 @@ pub(crate) fn range<T: DeserializeOwned>(
     if !(1..=artisan_api::COLLECTION_RANGE_ENTRIES).contains(&limit) {
         return Err(ContentError::CollectionLimit { limit });
     }
+    let step = "collection/header.sql";
     let Some((bytes, lines, total)) = conn
-        .query_row(
-            include_str!("sql/collection/header.sql"),
-            [id.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        .prepare_cached(include_str!("sql/collection/header.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()
-        .at("collection/header.sql")?
+        .at(step)?
     else {
         return Ok(None);
     };
