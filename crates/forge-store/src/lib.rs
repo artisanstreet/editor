@@ -724,12 +724,14 @@ fn stored_version(connections: &Connections, database: &Path) -> Result<usize, O
 fn writer_connection(
     connections: &Connections,
     database: &Path,
-) -> Result<Connection, OpenStoreError> {
+    opening: Opening<'_>,
+    upgrading: &schema::Upgrade,
+) -> Result<(Connection, Opened), OpenStoreError> {
     let prepare = |source| OpenStoreError::Database {
         database: database.to_owned(),
         source,
     };
-    let conn = open_database(connections, database).map_err(prepare)?;
+    let mut conn = open_database(connections, database).map_err(prepare)?;
     let mode: String = conn
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
         .at("switch to write-ahead logging")
@@ -746,7 +748,21 @@ fn writer_connection(
     conn.pragma_update(None, "wal_autocheckpoint", WAL_BACKSTOP_PAGES)
         .at("set the checkpoint backstop")
         .map_err(prepare)?;
-    Ok(conn)
+    let opened = match opening {
+        Opening::Upgrade(allowed) => {
+            let from = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .at("read the schema version before upgrading")
+                .map_err(prepare)?;
+            upgrade(&mut conn, database, &allowed, upgrading)?;
+            Opened::Upgraded { from }
+        }
+        Opening::Join => Opened::Joined,
+    };
+    conn.execute_batch(include_str!("sql/state/index_unread.sql"))
+        .at("state/index_unread.sql")
+        .map_err(prepare)?;
+    Ok((conn, opened))
 }
 
 fn upgrade(
@@ -1002,18 +1018,7 @@ impl Store {
             database: database.clone(),
             source,
         };
-        let mut conn = writer_connection(&connections, &database)?;
-        let opened = match opening {
-            Opening::Upgrade(allowed) => {
-                let from = conn
-                    .pragma_query_value(None, "user_version", |row| row.get(0))
-                    .at("read the schema version before upgrading")
-                    .map_err(prepare)?;
-                upgrade(&mut conn, &database, &allowed, &upgrading)?;
-                Opened::Upgraded { from }
-            }
-            Opening::Join => Opened::Joined,
-        };
+        let (conn, opened) = writer_connection(&connections, &database, opening, &upgrading)?;
 
         let published = changes::Publishing::to(feed::Feed::new(UNREAD_LIVE));
         let (attention, _) = broadcast::channel(256);
