@@ -417,7 +417,7 @@ impl Store {
 
     pub async fn upsert_run(&self, run: Run) -> Result<Run, UpsertRunError> {
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
-        self.write(move |tx| tx.upsert_run(run))
+        self.write(move |tx| tx.upsert_run(run, None))
             .await
             .map_err(|cause| UpsertRunError {
                 run: id,

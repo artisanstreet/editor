@@ -581,7 +581,7 @@ impl Store {
         thread: ThreadId,
     ) -> Result<Option<artisan_api::Continuation>, TakeContinueError> {
         let taken = thread.clone();
-        self.write(move |tx| tx.take_continue(&thread))
+        self.write(move |tx| tx.take_continue(&thread).map(|(reason, _)| reason))
             .await
             .map_err(|cause| TakeContinueError {
                 thread: taken,
@@ -728,9 +728,10 @@ impl Store {
     ) -> Result<(), CancelInputsError> {
         let cancelled = thread.clone();
         self.write(move |tx| {
-            tx.take_continue(&thread)?;
+            let (_, current) = tx.take_continue(&thread)?;
             if let Some(seq) = tx.cancel_inputs(&thread, through)? {
-                tx.mark_activity(&thread, seq)?;
+                let saved = current.ok_or(WriteFailure::ThreadNotFound { thread })?;
+                tx.advance_activity(saved, seq)?;
             }
             Ok(())
         })
@@ -1273,8 +1274,8 @@ fn answer(
 
 impl Tx<'_> {
     fn begin_run(&mut self, run: Run, account: Option<String>) -> Result<Run, WriteFailure> {
-        self.take_continue(&run.thread_id)?;
-        let saved = self.upsert_run(run)?;
+        let (_, current) = self.take_continue(&run.thread_id)?;
+        let saved = self.upsert_run(run, current)?;
         if let Some(account) = account {
             self.prepare_cached(include_str!("sql/runs/account.sql"))
                 .at("runs/account.sql")?

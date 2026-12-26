@@ -511,14 +511,18 @@ impl Tx<'_> {
         Ok(Some(self.save_thread_edit(&original, thread)?))
     }
 
-    pub(crate) fn upsert_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
+    pub(crate) fn upsert_run(
+        &mut self,
+        run: Run,
+        current: Option<Thread>,
+    ) -> Result<Run, WriteFailure> {
         let previous = read::run(self, &run.id)?;
         let changed_status = previous
             .as_ref()
             .is_none_or(|old| old.status() != run.status());
         let saved = self.save_run_over(run, previous)?;
         if changed_status {
-            self.mark_run_activity(saved)
+            self.mark_run_activity(saved, current)
         } else {
             Ok(saved.run)
         }
@@ -825,7 +829,11 @@ impl Tx<'_> {
         self.advance_activity(thread, seq)
     }
 
-    fn advance_activity(&mut self, mut thread: Thread, seq: Seq) -> Result<(), WriteFailure> {
+    pub(crate) fn advance_activity(
+        &mut self,
+        mut thread: Thread,
+        seq: Seq,
+    ) -> Result<(), WriteFailure> {
         let previous = thread.activity_seq;
         if seq > previous {
             thread.activity_seq = seq;
@@ -834,8 +842,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn mark_run_activity(&mut self, saved: SavedRun) -> Result<Run, WriteFailure> {
-        match saved.stopped_thread {
+    fn mark_run_activity(
+        &mut self,
+        saved: SavedRun,
+        current: Option<Thread>,
+    ) -> Result<Run, WriteFailure> {
+        match saved.stopped_thread.or(current) {
             Some(thread) => self.advance_activity(thread, saved.run.seq)?,
             None => self.mark_activity(&saved.run.thread_id, saved.run.seq)?,
         }
@@ -847,7 +859,7 @@ impl Tx<'_> {
         if saved.run.status() == RunStatus::Interrupted && self.restart_enabled()? {
             self.continue_after_restart(&saved)?;
         }
-        self.mark_run_activity(saved)
+        self.mark_run_activity(saved, None)
     }
 
     fn save_run(&mut self, run: Run) -> Result<SavedRun, WriteFailure> {
@@ -1321,14 +1333,18 @@ impl Tx<'_> {
         Ok(Some(saved))
     }
 
-    fn set_parked(&mut self, thread: Option<Thread>, until: Option<Timestamp>) -> Result<()> {
-        if let Some(mut saved) = thread
-            && saved.parked_until != until
-        {
-            saved.parked_until = until;
-            self.write_thread_metadata(saved)?;
+    fn set_parked(
+        &mut self,
+        thread: Option<Thread>,
+        until: Option<Timestamp>,
+    ) -> Result<Option<Thread>> {
+        match thread {
+            Some(mut saved) if saved.parked_until != until => {
+                saved.parked_until = until;
+                self.write_thread_metadata(saved).map(Some)
+            }
+            current => Ok(current),
         }
-        Ok(())
     }
 
     pub(crate) fn continuation_chain(
@@ -1429,10 +1445,13 @@ impl Tx<'_> {
         Ok(activity)
     }
 
-    pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
+    pub(crate) fn take_continue(
+        &mut self,
+        thread: &ThreadId,
+    ) -> Result<(Option<Continuation>, Option<Thread>)> {
         let reason = self.drop_continue(thread)?;
-        self.set_parked(read::thread(self, thread)?, None)?;
-        Ok(reason)
+        let current = self.set_parked(read::thread(self, thread)?, None)?;
+        Ok((reason, current))
     }
 
     fn drop_continue(&self, thread: &ThreadId) -> Result<Option<Continuation>> {
