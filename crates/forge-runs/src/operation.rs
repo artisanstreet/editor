@@ -6,8 +6,6 @@ use artisan_api::{EngineId, ItemId, ThreadId};
 pub enum InputError {
     #[error(transparent)]
     Text(#[from] forge_store::ResolveTextError),
-    #[error(transparent)]
-    Thread(#[from] forge_store::ReadThreadError),
     #[error("{engine} cannot read the command in message {item} of thread {thread}")]
     Command {
         thread: ThreadId,

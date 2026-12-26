@@ -9,6 +9,7 @@ use artisan_api::{
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
@@ -45,6 +46,14 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
+struct JsonBody<T>(Result<T>);
+
+impl<T: DeserializeOwned> rusqlite::types::FromSql for JsonBody<T> {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Ok(Self(from_body(value.as_str()?)))
+    }
+}
+
 pub(crate) fn one<T: DeserializeOwned>(
     conn: &Connection,
     step: &'static str,
@@ -53,10 +62,10 @@ pub(crate) fn one<T: DeserializeOwned>(
 ) -> Result<Option<T>> {
     conn.prepare_cached(sql)
         .at(step)?
-        .query_row(params, |row| row.get::<_, String>(0))
+        .query_row(params, |row| row.get::<_, JsonBody<T>>(0))
         .optional()
         .at(step)?
-        .map(|body| from_body(&body))
+        .map(|body| body.0)
         .transpose()
 }
 
@@ -68,9 +77,9 @@ pub(crate) fn many<T: DeserializeOwned>(
 ) -> Result<Vec<T>> {
     let mut statement = conn.prepare_cached(sql).at(step)?;
     let rows = statement
-        .query_map(params, |row| row.get::<_, String>(0))
+        .query_map(params, |row| row.get::<_, JsonBody<T>>(0))
         .at(step)?;
-    rows.map(|body| from_body(&body.at(step)?)).collect()
+    rows.map(|body| body.at(step)?.0).collect()
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
@@ -860,6 +869,7 @@ pub(crate) fn changes_since(
         )
         .at("state/changes_since.sql")?;
     let mut envelopes = Vec::new();
+    let mut edits = ReplayEdits::default();
     let mut bytes = 0usize;
     for row in rows {
         let (seq, table, body, id, thread, position) = row.at("state/changes_since.sql")?;
@@ -898,7 +908,7 @@ pub(crate) fn changes_since(
                 thread_id: from_body(&body)?,
             },
             "item" => {
-                envelopes.push(item_change(conn, item()?)?);
+                envelopes.push(edits.item_change(conn, item()?)?);
                 continue;
             }
             "item_state" => Event::ItemState {
@@ -940,13 +950,34 @@ pub(crate) fn changes_since(
     Ok(Some(envelopes))
 }
 
+#[derive(Default)]
+pub(crate) struct ReplayEdits(HashMap<ThreadId, ThreadEdits>);
+
+impl ReplayEdits {
+    pub(crate) fn item_change(&mut self, conn: &Connection, item: Item) -> Result<Envelope> {
+        let edits = if let Some(edits) = self.0.get(&item.thread_id) {
+            edits.clone()
+        } else {
+            let edits = thread_edits(conn, &item.thread_id)?;
+            self.0.insert(item.thread_id.clone(), edits.clone());
+            edits
+        };
+        Ok(item_envelope(item, edits))
+    }
+}
+
 pub(crate) fn item_change(conn: &Connection, item: Item) -> Result<Envelope> {
-    Ok(Envelope {
+    let edits = thread_edits(conn, &item.thread_id)?;
+    Ok(item_envelope(item, edits))
+}
+
+fn item_envelope(item: Item, edits: ThreadEdits) -> Envelope {
+    Envelope {
         seq: Some(item.seq),
         live_revision: 0,
-        edits: Some(thread_edits(conn, &item.thread_id)?),
+        edits: Some(edits),
         event: Event::Item { item },
-    })
+    }
 }
 
 fn thread_edits(conn: &Connection, thread: &ThreadId) -> Result<ThreadEdits> {

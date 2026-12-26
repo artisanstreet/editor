@@ -11,6 +11,7 @@ use artisan_api::{
     RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use rusqlite::{OptionalExtension as _, params};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Acceptance {
@@ -18,6 +19,19 @@ pub struct Acceptance {
     pub remember_config: bool,
     pub from_agent: Option<ItemId>,
     pub sender: Option<artisan_api::Sender>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Question,
+    Approval,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRequest {
+    pub id: ItemId,
+    pub thread_title: Option<String>,
+    pub kind: RequestKind,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -179,6 +193,7 @@ operation_error!(AnswerQuestionError(AnswerFailure), "answer question {item}", i
 operation_error!(ValidateAnswersError(AnswerFailure), "check the answers to question {item}", item: ItemId);
 operation_error!(ResolveCollectionsError(ContentError), "resolve the collections of item {item}", item: ItemId);
 operation_error!(ReadItemError(StorageError), "read item {item}", item: ItemId);
+operation_error!(AgentLabelsError(StorageError), "read agent labels for items {items:?}", items: Vec<ItemId>);
 operation_error!(NativeIdError(StorageError), "read the engine id of item {item}", item: ItemId);
 operation_error!(AgentByAddressError(StorageError), "find the agent thread {thread}'s engine calls {address}", thread: ThreadId, address: String);
 operation_error!(ItemByNativeError(StorageError), "find item {native:?} of thread {thread}", thread: ThreadId, native: String);
@@ -189,6 +204,10 @@ operation_error!(WorkPageError(StorageError), "page the work of thread {thread}"
 operation_error!(
     AwaitingItemsError(StorageError),
     "read the items waiting on the user"
+);
+operation_error!(
+    PendingRequestsError(StorageError),
+    "read the requests waiting on the user and their thread titles"
 );
 operation_error!(
     TurnHoldersError(StorageError),
@@ -887,6 +906,34 @@ impl Store {
             })
     }
 
+    pub async fn agent_labels(
+        &self,
+        ids: &[ItemId],
+    ) -> Result<HashMap<ItemId, String>, AgentLabelsError> {
+        let failure = |cause| AgentLabelsError {
+            items: ids.to_vec(),
+            cause: Box::new(cause),
+        };
+        let requested = read::to_body(ids).map_err(failure)?;
+        self.read(move |conn| {
+            let step = "items/by_ids.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/items/by_ids.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested]).at(step)?;
+            let mut labels = HashMap::new();
+            while let Some(row) = rows.next().at(step)? {
+                let item = read::item_row(row).at(step)?;
+                if let Some(label) = item.agent_label() {
+                    labels.insert(item.id, label);
+                }
+            }
+            Ok(labels)
+        })
+        .await
+        .map_err(failure)
+    }
+
     pub async fn native_id(&self, id: &ItemId) -> Result<Option<String>, NativeIdError> {
         let item = id.clone();
         let id = id.clone();
@@ -1078,6 +1125,32 @@ impl Store {
             .map_err(|cause| AwaitingItemsError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn pending_requests(&self) -> Result<Vec<PendingRequest>, PendingRequestsError> {
+        self.read(|conn| {
+            let step = "items/pending_requests.sql";
+            conn.prepare_cached(include_str!("sql/items/pending_requests.sql"))
+                .at(step)?
+                .query_map([read::WAITING_ITEMS], |row| {
+                    Ok(PendingRequest {
+                        id: ItemId(row.get(0)?),
+                        thread_title: row.get(1)?,
+                        kind: if row.get(2)? {
+                            RequestKind::Question
+                        } else {
+                            RequestKind::Approval
+                        },
+                    })
+                })
+                .at(step)?
+                .collect::<rusqlite::Result<_>>()
+                .at(step)
+        })
+        .await
+        .map_err(|cause| PendingRequestsError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn items_holding_the_turn(

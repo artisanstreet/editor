@@ -142,10 +142,21 @@ fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() 
     normalize_text(&stamped(&conn), &mut known).unwrap();
     let mut wrong_length = source.clone();
     wrong_length.bytes += 1;
+    assert!(matches!(
+        resolve(&conn, &TextContent::Stored(wrong_length.clone())),
+        Err(ContentError::Damaged {
+            damage: Damage::DescriptorMismatch,
+            ..
+        })
+    ));
     normalize_text(&stamped(&conn), &mut TextContent::Stored(wrong_length))
         .expect_err("a reference with the wrong length is refused");
     let mut unknown = source.clone();
     unknown.id = ContentId("f".repeat(64));
+    assert!(matches!(
+        resolve(&conn, &TextContent::Stored(unknown.clone())),
+        Err(ContentError::Missing { .. })
+    ));
     normalize_text(&stamped(&conn), &mut TextContent::Stored(unknown))
         .expect_err("a reference to unknown content is refused");
     conn.execute(include_str!("drop_second_chunk.sql"), [source.id.as_str()])
@@ -160,6 +171,101 @@ fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() 
     )
     .expect_err("a range over a missing chunk is refused");
 }
+
+#[test]
+fn a_false_zero_length_cannot_cache_empty_totals_for_a_nonempty_diff() {
+    let conn = database();
+    let source = store_source(&stamped(&conn), "-old\n+new\n").unwrap();
+    let mut wrong_length = source.clone();
+    wrong_length.bytes = 0;
+    assert!(matches!(
+        stored_diff_totals(&conn, &wrong_length),
+        Err(ContentError::Damaged {
+            damage: Damage::DescriptorMismatch,
+            ..
+        })
+    ));
+    assert_eq!(
+        stored_diff_totals(&conn, &source).unwrap(),
+        EditTotals {
+            added: 1,
+            removed: 1,
+        }
+    );
+}
+
+#[test]
+fn an_empty_stored_text_requires_a_descriptor_but_no_chunks() {
+    let conn = database();
+    let text = TextContent::Stored(ContentRef::from_text(""));
+    assert!(matches!(
+        resolve(&conn, &text),
+        Err(ContentError::Missing { .. })
+    ));
+    let source = store_source(&stamped(&conn), "").unwrap();
+    assert_eq!(resolve(&conn, &text).unwrap(), "");
+    assert_eq!(
+        stored_diff_totals(&conn, &source).unwrap(),
+        EditTotals::default()
+    );
+}
+
+#[test]
+fn damaged_chunks_neither_resolve_nor_cache_partial_edit_totals() {
+    let mut conn = database();
+    let source = ContentRef::from_text("+ok\n-old");
+    for (start, tail, expected) in [
+        (3, b"-old".as_slice(), Damage::ChunkGap),
+        (5, b"old", Damage::ChunkGap),
+        (4, b"", Damage::MissingChunk),
+        (4, b"-\xffld", Damage::NotUtf8),
+        (4, b"-ol", Damage::IncompleteRange),
+        (4, b"-old\n", Damage::DescriptorMismatch),
+    ] {
+        let tx = conn.transaction().unwrap();
+        begin_source(&stamped(&tx), &source)
+            .unwrap()
+            .unwrap()
+            .append("+ok\n")
+            .unwrap();
+        tx.execute(
+            include_str!("../../src/sql/content/insert_chunk.sql"),
+            params![source.id.as_str(), start, tail],
+        )
+        .unwrap();
+        for error in [
+            resolve(&tx, &TextContent::Stored(source.clone())).unwrap_err(),
+            stored_diff_totals(&tx, &source).unwrap_err(),
+        ] {
+            let ContentError::Damaged { content, damage } = error else {
+                panic!("unexpected error: {error}");
+            };
+            assert_eq!(content, source.id);
+            assert_eq!(damage, expected);
+        }
+        assert_eq!(
+            tx.query_row(include_str!("count_diffs.sql"), [], |row| row
+                .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn a_full_read_rejects_extra_chunks_after_an_exact_range_boundary() {
+    let conn = database();
+    let diff = "+ok\n".repeat(artisan_api::CONTENT_RANGE_BYTES as usize / 4);
+    let source = stored(&conn, &diff);
+    conn.execute(
+        include_str!("../../src/sql/content/insert_chunk.sql"),
+        params![source.id.as_str(), source.bytes, b"-extra\n".as_slice()],
+    )
+    .unwrap();
+    stored_diff_totals(&conn, &source).expect_err("totals must cover the entire stored diff");
+    resolve(&conn, &TextContent::Stored(source)).expect_err("extra bytes must not be discarded");
+}
+
 #[test]
 fn collection_batches_are_bounded_and_make_progress_on_a_large_source() {
     let conn = database();
@@ -197,8 +303,16 @@ fn a_stored_reply_is_not_scanned_as_a_diff() {
 #[test]
 fn a_diff_first_stored_as_prose_counts_its_lines_once_an_edit_uses_it() {
     let conn = database();
-    let diff = format!("@@ -1,2 +1,2 @@\n{}", "-old\n+new\n+more\n".repeat(3000));
+    let diff = format!(
+        "{}\n@@ -1,2 +1,2 @@\n{}+++ last line",
+        " ".repeat(CHUNK_BYTES - 2),
+        "-old🙂\n+new\n+more\n".repeat(3000)
+    );
     let source = stored(&conn, &diff);
+    assert_eq!(
+        resolve(&conn, &TextContent::Stored(source.clone())).unwrap(),
+        diff
+    );
     let tool = ToolKind::Edit {
         changes: vec![FileChange {
             path: "a".into(),
@@ -208,7 +322,7 @@ fn a_diff_first_stored_as_prose_counts_its_lines_once_an_edit_uses_it() {
         .into(),
     };
     let expected = Some(EditTotals {
-        added: 6000,
+        added: 6001,
         removed: 3000,
     });
     assert_eq!(edit_totals(&conn, &tool).unwrap(), expected);

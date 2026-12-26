@@ -65,7 +65,7 @@ impl MemoryKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub struct MemoryName(String);
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -223,10 +223,26 @@ operation_error!(RememberError(RememberFailure), "remember {name}", name: Memory
 operation_error!(ForgetError(WriteFailure), "forget {name}", name: MemoryName);
 operation_error!(MemoryIndexError(StorageError), "list the memories");
 operation_error!(AllMemoriesError(StorageError), "read every memory");
-operation_error!(ReadMemoryError(StorageError), "read memory {name}", name: MemoryName);
 operation_error!(MemorySummariesError(StorageError), "list every memory");
 operation_error!(OneMemoryError(StorageError), "read memory {name}", name: MemoryName);
 operation_error!(ReviseMemoryError(WriteFailure), "change memory {name}", name: MemoryName);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadMemoryError {
+    #[error("read memory {name}")]
+    Single {
+        name: MemoryName,
+        #[source]
+        cause: Box<StorageError>,
+    },
+    #[error("read memories {names:?} for project {project}")]
+    Batch {
+        project: ProjectId,
+        names: Vec<MemoryName>,
+        #[source]
+        cause: Box<StorageError>,
+    },
+}
 
 fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     let name: String = row.get(1)?;
@@ -444,10 +460,52 @@ impl Store {
                 .at("memories/read.sql")
         })
         .await
-        .map_err(|cause| ReadMemoryError {
+        .map_err(|cause| ReadMemoryError::Single {
             name: name.clone(),
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn read_memories(
+        &self,
+        project: &ProjectId,
+        names: &[MemoryName],
+    ) -> Result<Vec<Vec<Memory>>, ReadMemoryError> {
+        match names {
+            [] => return Ok(Vec::new()),
+            [name] => return Ok(vec![self.read_memory(project, name).await?]),
+            [_, _, ..] => {}
+        }
+        let failure = |cause| ReadMemoryError::Batch {
+            project: project.clone(),
+            names: names.to_vec(),
+            cause: Box::new(cause),
+        };
+        let requested = read::to_body(names).map_err(failure)?;
+        let count = names.len();
+        let id = project.clone();
+        self.read(move |conn| {
+            let step = "memories/batch.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/memories/batch.sql"))
+                .at(step)?;
+            let mut rows = statement.query(params![id.as_str(), requested]).at(step)?;
+            let mut groups = vec![Vec::new(); count];
+            while let Some(row) = rows.next().at(step)? {
+                let position: usize = row.get(6).at(step)?;
+                groups[position].push(Memory {
+                    entry: entry_from(row).at(step)?,
+                    body: row.get(4).at(step)?,
+                    updated_at: row.get(5).at(step)?,
+                });
+            }
+            for group in &mut groups {
+                group.sort_unstable_by_key(|memory| memory.entry.scope != MemoryScope::Global);
+            }
+            Ok(groups)
+        })
+        .await
+        .map_err(failure)
     }
 
     pub async fn memory_summaries(&self) -> Result<Vec<MemorySummary>, MemorySummariesError> {

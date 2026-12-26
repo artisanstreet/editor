@@ -138,6 +138,38 @@ async fn a_quiet_tunneled_stream_still_sends_a_heartbeat_the_editor_can_time() {
 }
 
 #[tokio::test]
+async fn tunneled_downloads_preserve_bytes_and_content_type() {
+    let request = artisan_api::TunnelRequest {
+        id: "r1".into(),
+        method: "GET".into(),
+        path: "/blobs/file".into(),
+        body: None,
+    };
+    for (mime, bytes) in [
+        ("image/webp", b"\xfb\xff".as_slice()),
+        ("application/octet-stream", b""),
+        ("text/plain", b" null\n"),
+    ] {
+        let app =
+            axum::Router::new().fallback(move || async move { ([("content-type", mime)], bytes) });
+        let response = dispatch_request(
+            &request,
+            &app,
+            crate::routes::TunnelAuth {
+                account: ACCOUNT.into(),
+            },
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type.as_deref(), Some(mime));
+        let (content_type, decoded) =
+            artisan_api::request_body_bytes(Some(&response.body)).unwrap();
+        assert_eq!(content_type, mime);
+        assert_eq!(decoded, bytes);
+    }
+}
+
+#[tokio::test]
 async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
     let request = artisan_api::TunnelRequest {
         id: "r1".into(),

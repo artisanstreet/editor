@@ -445,6 +445,7 @@ pub enum ReasoningControl {
 pub struct Capabilities {
     pub goal_clear: GoalClear,
     pub early_title_on_session: bool,
+    pub side_queries: bool,
     pub reports_mcp_servers: bool,
     pub reasoning: ReasoningControl,
 }

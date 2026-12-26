@@ -208,6 +208,43 @@ async fn a_failed_item_save_says_which_step_of_saving_it_failed() {
         .expect("the item saves once nothing refuses it");
 }
 
+#[tokio::test]
+async fn a_leftover_entry_number_cannot_accept_messages_for_a_missing_thread() {
+    use artisan_api::{ItemId, ItemKind, Phase, Status, ThreadId};
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(dir.path()).unwrap();
+    let missing = ThreadId::new();
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .query_row(
+            include_str!("../src/sql/entries/add_number.sql"),
+            [missing.as_str()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    let id = ItemId::new();
+    let error = store
+        .upsert_item(forge_store::NewItem {
+            id: id.clone(),
+            thread_id: missing.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: "done".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        forge_store::WriteFailure::ThreadNotFound { thread } if thread == missing
+    ));
+    assert!(store.item(&id).await.unwrap().is_none());
+}
+
 struct StalledWriter {
     _directory: tempfile::TempDir,
     store: forge_store::Store,

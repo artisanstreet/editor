@@ -469,6 +469,55 @@ async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &Projec
 }
 
 #[tokio::test]
+async fn a_project_lists_its_own_delegated_tasks_alongside_local_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = ProjectId::scratch();
+    let app = ProjectId::new();
+    for id in [&home, &app] {
+        store
+            .create_project(CreateProject {
+                id: id.clone(),
+                path: format!("/work/{id}"),
+                name: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create_thread(CreateThread {
+                id: id.conversation(),
+                ..thread(id)
+            })
+            .await
+            .unwrap();
+    }
+    let chat = app.conversation();
+    let personal = home.conversation();
+    let local = spawn_bench_agent(&store, &chat, &app).await;
+    let delegated = spawn_bench_agent(&store, &personal, &app).await;
+    let other = store.create_project(project("/work/other")).await.unwrap();
+    spawn_bench_agent(&store, &personal, &other.id).await;
+
+    let snapshot = store.parent_agents_snapshot(&chat).await.unwrap();
+    let [first, second] = snapshot.local.as_slice() else {
+        panic!("expected only the project's local and delegated workers");
+    };
+    assert_eq!(first.thread.id, local);
+    assert_eq!(second.thread.id, delegated);
+    let task = store
+        .item(second.thread.spawned_by.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.item, task);
+    assert_eq!(task.thread_id, personal);
+    assert_eq!(
+        store.daemon_workers(&chat).await.unwrap(),
+        [task, first.item.clone()]
+    );
+}
+
+#[tokio::test]
 async fn agent_threads_and_agent_tree_use_parent_agent_index() {
     let dir = tempfile::tempdir().unwrap();
     let _store = Store::open(dir.path()).unwrap();
