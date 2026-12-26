@@ -97,37 +97,39 @@ fn report(name: &str, measured: u64, budget: &Budget) {
 
 #[tokio::test]
 async fn activity_finds_a_live_run_in_finished_history_without_walking_the_history() {
+    use artisan_api::{Run, RunOutcome, RunState, Seat, Usage};
+
     const RUNS: u64 = 1_000;
     let counted = Counted::open();
     let store = &counted.store;
     let thread = thread(store).await;
-    let completed = artisan_api::Run {
+    let completed = Run {
         config: None,
         id: RunId::new(),
         thread_id: thread.clone(),
         engine: EngineId::Codex,
         model: None,
         input_cutoff: 0,
-        state: artisan_api::RunState::Finished {
-            outcome: artisan_api::RunOutcome::Done,
+        state: RunState::Finished {
+            outcome: RunOutcome::Done,
             error: None,
             ended_at: 2,
         },
-        usage: artisan_api::Usage::default(),
+        usage: Usage::default(),
         session_id: None,
         seq: 0,
         started_at: 1,
         continuation: None,
-        seat: artisan_api::Seat::Primary,
+        seat: Seat::Primary,
     };
     for position in 0..RUNS {
         let run = if position == RUNS / 2 {
-            artisan_api::Run {
-                state: artisan_api::RunState::Running,
+            Run {
+                state: RunState::Running,
                 ..completed.clone()
             }
         } else {
-            artisan_api::Run {
+            Run {
                 id: RunId::new(),
                 ..completed.clone()
             }
