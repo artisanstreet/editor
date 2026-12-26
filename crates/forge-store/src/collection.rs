@@ -163,22 +163,25 @@ fn store<T: Serialize>(
     }
     check_dependencies(conn, &source.id, dependencies)?;
     let inserted = conn
-        .execute(
-            INSERT_CONTENT,
-            params![source.id.as_str(), source.bytes, source.lines, conn.now],
-        )
+        .prepare_cached(INSERT_CONTENT)
+        .at("collection/insert_content.sql")?
+        .execute(params![
+            source.id.as_str(),
+            source.bytes,
+            source.lines,
+            conn.now
+        ])
         .at("collection/insert_content.sql")?
         != 0;
     let indexed = conn
-        .execute(
-            INSERT_COLLECTION,
-            params![
-                source.id.as_str(),
-                records.len() as u64,
-                authored_bytes,
-                source.bytes.saturating_add(nested_structural_bytes)
-            ],
-        )
+        .prepare_cached(INSERT_COLLECTION)
+        .at("collection/insert.sql")?
+        .execute(params![
+            source.id.as_str(),
+            records.len() as u64,
+            authored_bytes,
+            source.bytes.saturating_add(nested_structural_bytes)
+        ])
         .at("collection/insert.sql")?
         != 0;
     if inserted || indexed {
