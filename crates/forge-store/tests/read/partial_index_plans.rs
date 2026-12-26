@@ -219,13 +219,13 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["SCAN"],
     ),
     (
-        "inspector/max_seq.sql",
+        "inspector/metadata.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/inspector/max_seq.sql")
+            include_str!("../../src/sql/inspector/metadata.sql")
         ),
         "runs_thread_seq",
-        &["SCAN items", "SCAN runs"],
+        &["SCAN items", "SCAN runs", "SCAN o", "SCAN e", "SCAN n"],
     ),
     (
         "state/transcript_unchanged.sql",

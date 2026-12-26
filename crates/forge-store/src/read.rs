@@ -1135,13 +1135,26 @@ pub(crate) fn inspector(
     let snapshot =
         rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
             .at("begin a read snapshot")?;
-    let revision = conn
-        .query_row(
-            include_str!("sql/inspector/max_seq.sql"),
-            [thread.as_str()],
-            |row| row.get(0),
-        )
-        .at("inspector/max_seq.sql")?;
+    let step = "inspector/metadata.sql";
+    let (revision, outline_revision, number, edits) = conn
+        .prepare_cached(include_str!("sql/inspector/metadata.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], |row| {
+            let edits = match row.get(3)? {
+                Some(added) => Some(EditTotals {
+                    added,
+                    removed: row.get(4)?,
+                }),
+                None => None,
+            };
+            Ok((
+                row.get(0)?,
+                row.get::<_, Seq>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                edits,
+            ))
+        })
+        .at(step)?;
     let terminals: Vec<InspectorTerminal> = many(
         conn,
         "inspector/terminals.sql",
@@ -1156,27 +1169,19 @@ pub(crate) fn inspector(
         [thread.as_str()],
     )?;
     let plan = current_plan(conn, thread)?;
-    let goal = current_goal(conn, thread)?;
+    let goal = current_goal(conn, number.map(|n| NumberedThread::new(thread, n)))?;
     let questions = many(
         conn,
         "inspector/questions.sql",
         include_str!("sql/inspector/questions.sql"),
         [thread.as_str()],
     )?;
-    let edits = thread_edits(conn, thread)?.totals();
-    let outline_revision: Seq = conn
-        .prepare_cached(include_str!("sql/inspector/outline_revision.sql"))
-        .at("inspector/outline_revision.sql")?
-        .query_row([thread.as_str()], |row| row.get(0))
-        .optional()
-        .at("inspector/outline_revision.sql")?
-        .unwrap_or(0);
     let outline = if known_outline == Some(outline_revision) {
         Vec::new()
     } else {
         outline(conn, thread)?
     };
-    snapshot.commit().at("inspector/outline_revision.sql")?;
+    snapshot.commit().at("commit inspector snapshot")?;
     Ok(InspectorSummary {
         goal,
         questions,
@@ -1244,9 +1249,9 @@ fn text_prefix(conn: &Connection, text: &artisan_api::TextContent) -> Result<Str
 
 fn current_goal(
     conn: &Connection,
-    thread: &ThreadId,
+    thread: Option<NumberedThread<'_>>,
 ) -> Result<Option<artisan_api::ThreadGoal>, ContentError> {
-    let Some(thread) = crate::entries::numbered(conn, thread)? else {
+    let Some(thread) = thread else {
         return Ok(None);
     };
     let keys = thread.everything();
