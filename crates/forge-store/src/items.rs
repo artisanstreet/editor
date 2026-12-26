@@ -1347,7 +1347,7 @@ fn answer(
     })?;
     *saved = Some(answers.into());
     item.status = Status::Done;
-    tx.save_item(item.clone(), Some(old))?;
+    let item = tx.save_item(item, Some(old))?;
     let (input, _) = tx.insert_input(
         NewItem {
             id: input_id,
