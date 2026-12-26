@@ -539,6 +539,40 @@ fn five_thousand_saved_answer_records_and_choice_ids_keep_nested_ownership() {
     assert_eq!(page.records, vec![None]);
 }
 #[test]
+fn answer_replay_checks_order_and_still_reports_damage_after_a_mismatch() {
+    use artisan_api::{Collection, QuestionAnswer};
+    let conn = database();
+    let ids = (0..5000).map(|n| format!("option-{n}")).collect::<Vec<_>>();
+    let reference = store(&stamped(&conn), &ids, &BTreeSet::new(), 0, 0).unwrap();
+    let saved: Collection<_> = vec![
+        Some(QuestionAnswer::Choices {
+            ids: Collection::Stored(reference.clone()),
+        }),
+        None,
+    ]
+    .into();
+    let mut submitted = vec![Some(QuestionAnswer::Choices { ids: ids.into() }), None];
+    assert!(answers_equal(&conn, Some(&saved), &submitted).unwrap());
+    let Some(QuestionAnswer::Choices {
+        ids: Collection::Inline(ids),
+    }) = &mut submitted[0]
+    else {
+        unreachable!()
+    };
+    ids.swap(63, 64);
+    assert!(!answers_equal(&conn, Some(&saved), &submitted).unwrap());
+    conn.execute(
+        include_str!("drop_record_4999.sql"),
+        [reference.source.id.as_str()],
+    )
+    .unwrap();
+    assert!(matches!(
+        answers_equal(&conn,Some(&saved),&submitted),
+        Err(ContentError::Damaged {content,..}) if content==reference.source.id
+    ));
+}
+
+#[test]
 fn missing_final_index_record_cannot_return_a_short_successful_page() {
     let conn = database();
     let reference = store(&stamped(&conn), &steps(5000), &BTreeSet::new(), 0, 0).unwrap();
