@@ -1,4 +1,4 @@
-use super::{DESKTOP, MACHINE, TwoMachines, WAIT, app_in, linked_project};
+use super::{DESKTOP, MACHINE, TwoMachines, WAIT, app_in, linked_machines, linked_project};
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
     Status, ThreadId, ToolKind,
@@ -237,6 +237,89 @@ async fn replay(machines: &TwoMachines, calls: Vec<Call>) -> Vec<Value> {
         }
     }
     results
+}
+
+#[tokio::test]
+async fn a_continuation_reads_and_resumes_on_the_linked_machine() {
+    let desktop = tempfile::tempdir().unwrap();
+    let peer = tempfile::tempdir().unwrap();
+    let machines = linked_machines(
+        app_in(desktop.path().into()),
+        app_in(peer.path().into()),
+        EngineId::Claude,
+        ThreadId::from("caller"),
+    )
+    .await;
+    let conversation = |project, text: &str| Conversation {
+        project,
+        id: ThreadId::from("copy"),
+        title: "Review".into(),
+        items: vec![Entry::Message {
+            id: ItemId::from("log"),
+            text: text.to_owned(),
+            padding: 4500,
+        }],
+    };
+    seed(
+        &machines,
+        EngineId::Claude,
+        &[
+            conversation(Project::Current, "local"),
+            conversation(Project::Peer, "blått"),
+        ],
+    )
+    .await;
+    let link = format!("artisan://thread/{MACHINE}/copy");
+    let here = format!("artisan://thread/{DESKTOP}/copy");
+    let request = |thread: &str, offset, limit| Call {
+        name: "read_thread_item".into(),
+        arguments: json!({"thread":thread, "item":"log", "offset":offset, "limit":limit}),
+        browser: None,
+        phase: PhaseOfRun::Live,
+    };
+    let pages = replay(
+        &machines,
+        vec![
+            request(&link, 4000, 16000),
+            request(&here, 4000, 16000),
+            request(
+                &format!("artisan://thread/{MACHINE}/unrelated"),
+                4000,
+                16000,
+            ),
+        ],
+    )
+    .await;
+    let remote = &pages[0]["result"]["structuredContent"];
+    assert_eq!(remote["thread"], link, "{pages:?}");
+    let text = remote["text"].as_str().unwrap();
+    let start = 4000 + text.find('å').unwrap();
+    assert!(!text.contains("local"));
+    assert!(
+        pages[1]["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("local")
+    );
+    assert_eq!(pages[2]["result"]["isError"], true);
+    assert!(!pages[2].to_string().contains("blått"));
+    let next = replay(
+        &machines,
+        vec![
+            request(remote["thread"].as_str().unwrap(), start, 2),
+            request(&link, start + 1, 2),
+        ],
+    )
+    .await;
+    let chunk = &next[0]["result"]["structuredContent"];
+    assert_eq!(chunk["text"], "å");
+    assert_eq!(chunk["next_offset"], start + 2);
+    assert_eq!(chunk["total_bytes"], remote["total_bytes"]);
+    assert_eq!(next[1]["result"]["isError"], true);
+    let end = replay(&machines, vec![request(&link, start + 2, 100)]).await;
+    let last = &end[0]["result"]["structuredContent"];
+    assert!(last["text"].as_str().unwrap().starts_with("tt"));
+    assert!(last["next_offset"].is_null());
 }
 
 #[tokio::test]

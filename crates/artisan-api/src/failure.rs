@@ -39,6 +39,10 @@ pub enum ThreadFailure {
     NotFound { thread: ThreadId },
     #[error("Item {item} doesn't exist on this Forge.")]
     ItemNotFound { item: ItemId },
+    #[error(
+        "Offset {offset} is not a UTF-8 boundary in item {item}. Use the returned next_offset."
+    )]
+    InvalidItemOffset { item: ItemId, offset: u64 },
     #[error("Thread {thread} names parent thread {parent}, which doesn't exist.")]
     ParentNotFound { thread: ThreadId, parent: ThreadId },
     #[error("The settings of thread {thread} set a context window its engine doesn't offer.")]
@@ -425,7 +429,8 @@ impl ThreadFailure {
             Self::NotFound { .. } | Self::ItemNotFound { .. } | Self::ParentNotFound { .. } => {
                 ErrorCode::NotFound
             }
-            Self::InvalidConfig { .. }
+            Self::InvalidItemOffset { .. }
+            | Self::InvalidConfig { .. }
             | Self::ConfigTooLarge { .. }
             | Self::TitleTooLong { .. }
             | Self::SearchTooLong { .. } => ErrorCode::BadRequest,

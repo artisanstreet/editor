@@ -3,6 +3,7 @@ mod daemon;
 mod forge;
 mod format;
 mod images;
+mod item;
 pub mod machines;
 mod memory;
 mod remote;
@@ -16,6 +17,7 @@ mod validation;
 
 pub use awareness::AwarenessError;
 pub use forge::ForgeError;
+pub use item::{ReadItemError, read as read_item_for_peer};
 pub use server::{Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet};
 pub use tools::{CallToolError, read_for_peer};
 pub use transcript::{RenderError, ResolveError};
@@ -46,6 +48,8 @@ pub enum ArtisanError {
     #[error(transparent)]
     Awareness(#[from] AwarenessError),
     #[error(transparent)]
+    Item(#[from] ReadItemError),
+    #[error(transparent)]
     Tool(#[from] CallToolError),
     #[error(transparent)]
     Structured(#[from] StructuredError),
@@ -58,6 +62,7 @@ impl ToolError for ArtisanError {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Awareness(error) => error.failure(),
+            Self::Item(error) => error.failure(),
             Self::Tool(error) => error.failure(),
             Self::Caller { .. } | Self::Structured(_) | Self::Missing { .. } => Failure::Broken,
         }
@@ -101,6 +106,10 @@ impl ArtisanMcp {
         let canonical = artisan_api::canonical_tool_name(name);
         let project =
             daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
+        if canonical == "read_thread_item" {
+            let page = item::call(&self.hub, &self.machines, arguments).await?;
+            return Ok(ToolResult::structured(page)?);
+        }
         if let Some(value) =
             daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
         {

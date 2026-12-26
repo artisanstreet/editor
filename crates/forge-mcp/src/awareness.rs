@@ -1,8 +1,7 @@
 use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
-use crate::transcript::RenderError;
-use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ProjectId, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;
@@ -34,22 +33,6 @@ pub enum AwarenessError {
         "worker {target} not found or ambiguous ({found} matches); use the exact thread ID from list_agents"
     )]
     Worker { target: String, found: usize },
-    #[error("item {item} not found")]
-    ItemMissing { item: ItemId },
-    #[error("item {item} belongs to thread {owner}, not {thread}")]
-    ItemElsewhere {
-        item: ItemId,
-        owner: ThreadId,
-        thread: String,
-    },
-    #[error("read item {item}")]
-    Render {
-        item: ItemId,
-        #[source]
-        source: RenderError,
-    },
-    #[error("offset {offset} must be a UTF-8 boundary from next_offset")]
-    Offset { offset: u64 },
     #[error("read the cursor")]
     Cursor(#[source] serde_json::Error),
     #[error("unknown legacy state filter {state}")]
@@ -70,10 +53,6 @@ impl AwarenessError {
             | Self::CallerMissing { .. }
             | Self::Scope { .. }
             | Self::Worker { .. }
-            | Self::ItemMissing { .. }
-            | Self::ItemElsewhere { .. }
-            | Self::Render { .. }
-            | Self::Offset { .. }
             | Self::Cursor(_)
             | Self::LegacyState { .. }
             | Self::Paths { .. } => Failure::Broken,
@@ -299,8 +278,8 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         tool(
             "read_thread_item",
-            "Read one long transcript item in bounded UTF-8 byte ranges. Use after a truncated read_thread result. Continue with next_offset until null; output can be included explicitly.",
-            || json!({"item":{"type":"string"},"thread":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
+            "Read one long transcript item in bounded UTF-8 byte ranges. For a truncated read_thread, keep its thread link and item ID. Use next_offset until null. Set include_output to include tool output.",
+            || json!({"item":{"type":"string"},"thread":{"type":"string","description":"Local thread ID or the full artisan://thread/<machine>/<thread> link from read_thread. Required for another machine."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
             &["item"],
             read_item_output,
             true,
@@ -472,7 +451,6 @@ pub(crate) async fn call(
 ) -> Result<Option<Value>> {
     let name = artisan_api::canonical_tool_name(raw_name);
     match name {
-        "read_thread_item" => read_item(hub, caller, name, raw_name, arguments.take()).await,
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
@@ -486,56 +464,6 @@ pub(crate) async fn call(
         }
         _ => Ok(None),
     }
-}
-
-async fn read_item(
-    hub: &Hub,
-    _caller: &ThreadId,
-    _name: &str,
-    _raw_name: &str,
-    arguments: Value,
-) -> Result<Option<Value>> {
-    let id = ItemId::from(required(&arguments, "item")?);
-    let item = hub
-        .store()
-        .item(&id)
-        .await
-        .map_err(forge("load the item"))?
-        .ok_or_else(|| AwarenessError::ItemMissing { item: id.clone() })?;
-    if let Some(thread) = optional::<String>(&arguments, "thread")?
-        && thread != item.thread_id.as_str()
-    {
-        return Err(AwarenessError::ItemElsewhere {
-            item: id,
-            owner: item.thread_id,
-            thread,
-        });
-    }
-    let output = optional(&arguments, "include_output")?.unwrap_or(false);
-    let rendered = crate::transcript::render_item(hub.store(), &item, output)
-        .await
-        .map_err(|source| AwarenessError::Render {
-            item: item.id.clone(),
-            source,
-        })?;
-    let offset = optional(&arguments, "offset")?.unwrap_or(0);
-    let limit = optional(&arguments, "limit")?
-        .unwrap_or(16000_u64)
-        .clamp(1, 64000);
-    let total = rendered.len();
-    let slice = rendered
-        .slice(offset, limit)
-        .await
-        .map_err(|error| match error {
-            crate::transcript::SliceError::Offset { .. } => AwarenessError::Offset { offset },
-            crate::transcript::SliceError::Render(source) => AwarenessError::Render {
-                item: item.id.clone(),
-                source,
-            },
-        })?;
-    Ok(Some(
-        json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    ))
 }
 
 async fn list_workers(
