@@ -151,6 +151,51 @@ fn collection_metrics_check_the_source_and_any_supplied_record_count() {
 }
 
 #[test]
+fn shared_question_options_still_check_every_reference() {
+    let conn = database();
+    let options = [artisan_api::QuestionOption {
+        id: "choice".into(),
+        label: "One".into(),
+        description: None,
+    }];
+    let reference = store(&stamped(&conn), &options, &BTreeSet::new(), 0, 0).unwrap();
+    let question = |id: &str, options| artisan_api::Question {
+        id: id.into(),
+        header: None,
+        text: "Pick".into(),
+        multi_select: false,
+        options: artisan_api::Collection::Stored(options),
+    };
+    let normalize = |second| {
+        normalize_item(
+            &stamped(&conn),
+            &mut artisan_api::ItemKind::Question {
+                questions: vec![
+                    question("first", reference.clone()),
+                    question("second", second),
+                ]
+                .into(),
+                answers: None,
+                answer_text: None,
+                blocking: false,
+            },
+        )
+    };
+    normalize(reference.clone()).unwrap();
+    let mut count = reference.clone();
+    count.count += 1;
+    let mut bytes = reference.clone();
+    bytes.source.bytes += 1;
+    let mut lines = reference.clone();
+    lines.source.lines += 1;
+    for changed in [count, bytes, lines] {
+        assert!(
+            matches!(normalize(changed),Err(ContentError::UnknownReference{content}) if content == reference.source.id)
+        );
+    }
+}
+
+#[test]
 fn missing_collection_sources_take_precedence_over_malformed_source_ids() {
     let conn = database();
     let mut reference = forge_content::collection_ref(&steps(2)).unwrap();
