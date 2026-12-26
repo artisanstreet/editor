@@ -83,7 +83,7 @@ struct Shape {
     rows: usize,
 }
 
-struct Transform {
+struct H264Session {
     transform: IMFTransform,
     extent: Extent,
     shape: Shape,
@@ -116,7 +116,7 @@ fn create() -> Result<IMFTransform, DecodeError> {
 
 impl Decoder {
     pub(super) fn start(extent: Extent) -> Result<Self, DecodeError> {
-        Worker::start(move || Transform::open(extent)).map(Self)
+        Worker::start(move || H264Session::open(extent)).map(Self)
     }
 
     pub(super) async fn decode(&self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
@@ -167,7 +167,7 @@ fn choose_output(transform: &IMFTransform) -> Result<Shape, DecodeError> {
     Err(DecodeError::Format)
 }
 
-impl Transform {
+impl H264Session {
     fn open(extent: Extent) -> Result<Self, DecodeError> {
         let platform = Platform::enter()?;
         let transform = create()?;
@@ -267,7 +267,7 @@ impl Transform {
     }
 }
 
-impl Machine for Transform {
+impl Machine for H264Session {
     fn decode(&mut self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
         let failed = at("send video to the decoder");
         let sample = self.sample(access_unit).map_err(&failed)?;
