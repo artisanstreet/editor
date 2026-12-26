@@ -1,7 +1,7 @@
 use super::*;
 use artisan_api::{
     Collection, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId,
-    Run, RunId, RunOutcome, RunState, Seat, Usage,
+    Run, RunId, RunOutcome, RunState, Seat, Status, Usage,
 };
 use axum::{Json, Router, http::HeaderMap, routing::post};
 use forge_store::{NewItem, Settlement};
@@ -123,7 +123,9 @@ async fn notify_once_for_a_new_question_and_skip_it_if_answered_during_discovery
         MachineCredential::new("owner".into(), "computer".into(), [1; 32]),
     )
     .unwrap();
+    let before = store.read_count();
     notify(&store, &client, &change).await.unwrap();
+    assert_eq!(store.read_count() - before, 2);
     assert_eq!(current(&store, &change).await.unwrap(), None);
     assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
 }
@@ -177,7 +179,9 @@ async fn only_the_latest_unattended_result_reaches_a_registered_device() {
     let credentials = MachineCredential::new("owner".into(), "computer".into(), [2; 32]);
     let client = CoreMachineClient::new(server.url(), credentials).unwrap();
     notify(&store, &client, &previous).await.unwrap();
+    let before = store.read_count();
     notify(&store, &client, &latest).await.unwrap();
+    assert_eq!(store.read_count() - before, 2);
     assert_eq!(
         *sent.lock().unwrap(),
         [json!({"kind":"Finished","thread":thread})]
