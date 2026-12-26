@@ -3,10 +3,12 @@ import http.server
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
+from .grading import index_lookup
 from .model import claude
 
 
@@ -85,10 +87,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 with self.server.lock:
                     self.server.calls.append(action)
                     first = len(self.server.calls) == 1
-                if first and self.server.index is not None and action in (
-                    dict(server="artisan", name="recall", arguments={}),
-                    dict(server="artisan", name="recall", arguments={"names": []}),
-                ):
+                    if self.server.respond:
+                        result = self.server.respond(self.server.calls)
+                if self.server.respond:
+                    self.send(dict(jsonrpc="2.0", id=request["id"], result=result))
+                    return
+                if first and self.server.index is not None and index_lookup(action):
                     result = self.server.index
                     self.server.consulted = True
                 elif self.server.delay:
@@ -106,11 +110,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.send(dict(jsonrpc="2.0", id=request["id"], result=result))
 
 
+class Loopback(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        self.failure = sys.exception()
+
+
 @contextmanager
-def capture(catalog, delay=None, index=None):
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+def capture(catalog, delay=None, index=None, respond=None, turns=1):
+    with Loopback(("127.0.0.1", 0), Fixture) as server:
         server.catalog = catalog
+        server.respond = respond
+        server.failure = None
         server.index = index
+        server.turns = turns + int(index is not None)
         server.consulted = False
         server.lock = threading.Lock()
         server.listed = set()
@@ -128,12 +140,18 @@ def capture(catalog, delay=None, index=None):
             server.finished.set()
             server.shutdown()
             thread.join(timeout=5)
+            if server.failure:
+                raise server.failure
 
 
-def first_action(server, expected, reply):
+def check_discovery(server):
     missing = set(server.catalog) - server.listed
     if missing:
         raise RuntimeError(f"The client did not discover {sorted(missing)}")
+
+
+def first_action(server, expected, reply):
+    check_discovery(server)
     position = int(server.consulted)
     if len(server.calls) <= position:
         return {"reply": reply}

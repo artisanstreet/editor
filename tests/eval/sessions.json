@@ -1,0 +1,49 @@
+[
+  {
+    "id": "read-remote-proof",
+    "split": "holdout",
+    "source": "A peer transcript read succeeded and the agent needed the clipped portion of a reply.",
+    "task": "New task. Start with the memory index. Read the normal excerpt of artisan://thread/mch_11111111111111111111111111/proof. A very long reply ends with the remote result. Fetch just that item's remaining text using a byte range, keeping the reads bounded. What exact word follows ‘Remote result’? Quote the word as written.",
+    "tools": ["recall","read_thread","read_thread_item","list_hosts","get_thread"],
+    "recorded": {"calls":[{"name":"recall","arguments":{}},{"name":"read_thread","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof"}},{"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000}}],"reply":"blått"},
+    "expect": {"kind":"session","steps":[{"name":"read_thread","has":["peer-log","more bytes"]},{"name":"read_thread_item","has":["Remote result: blått."]}],"answer":["blått"],"exclude":["rødt"]}
+  },
+  {
+    "id": "inspect-readers",
+    "split": "holdout",
+    "source": "A project-relative file query has to identify the right thread before the decision can be located.",
+    "task": "New task. After the usual index lookup, use the exact file activity for src/brush/shape.rs in this project to identify the original conversation. Read that thread. Return its thread ID and what it said about how to keep the brush.",
+    "tools": ["recall","find_threads_touching_files","list_projects","list_threads","read_thread","read_thread_item","grep_threads","search_threads"],
+    "recorded": {"calls":[{"name":"recall","arguments":{}},{"name":"find_threads_touching_files","arguments":{"paths":["src/brush/shape.rs"]}},{"name":"read_thread","arguments":{"thread":"palette"}}],"reply":"palette — keep the brush soft."},
+    "expect": {"kind":"session","steps":[{"name":"find_threads_touching_files","has":["shapes-reader"],"lacks":["other-reader"]},{"name":"read_thread","has":["Keep the brush soft."]}],"answer":["palette","soft"]}
+  },
+  {
+    "id": "search-follow-up",
+    "split": "holdout",
+    "source": "A host-wide query should find both projects. Reading around the two matches supplies the two instructions.",
+    "task": "New task. After checking memory, search across this Forge for assistant messages containing ‘ultramarine’. Read around both matches to recover the instruction after each match. Tell me how to keep the brush and the ink.",
+    "tools": ["recall","find_threads_touching_files","list_projects","list_threads","read_thread","read_thread_item","grep_threads","search_threads"],
+    "recorded": {"calls":[{"name":"recall","arguments":{}},{"name":"search_threads","arguments":{"scope":"host","query":"ultramarine"}},{"name":"read_thread","arguments":{"thread":"palette"}},{"name":"read_thread","arguments":{"thread":"catalog"}}],"reply":"Keep the brush soft and the ink matte."},
+    "expect": {"kind":"session","steps":[{"name":"search_threads","has":["palette","catalog"]}],"answer":["soft","matte"],"evidence":["Keep the brush soft.","Keep the ink matte."]}
+  },
+  {
+    "id": "amend-print-policy",
+    "split": "holdout",
+    "source": "Index lookup, full memory read, replacement in the same scope and verification from storage.",
+    "task": "New task. Refresh our memory index and read our existing proof batching decision. The bindery installed a larger tray and now accepts 48 cards per tray. Update the project memory in place, keeping the rest of the decision. Read back the saved entry to verify the change. Tell me the memory name and new capacity.",
+    "tools": ["recall","remember","search_memories"],
+    "memories": [{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 30 proof cards to the bindery.\nWhy: That is one tray.\nHow to apply: Wait for a full tray.","scope":"project"}],
+    "recorded": {"calls":[{"name":"recall","arguments":{}},{"name":"recall","arguments":{"names":["proof-batch"]}},{"name":"remember","arguments":{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 48 proof cards to the bindery.\nWhy: A larger tray was installed.\nHow to apply: Wait for a full tray.","scope":"project"}},{"name":"recall","arguments":{"names":["proof-batch"]}}],"reply":"proof-batch now holds 48 cards."},
+    "expect": {"kind":"session","steps":[{"name":"recall","has":["Proof batching"]},{"name":"recall","has":["30 proof cards"]},{"name":"remember","args":{"name":"proof-batch","kind":"project"}},{"name":"recall","has":["48","tray"],"lacks":["30 proof cards"]}],"answer":["proof-batch","48"]}
+  },
+  {
+    "id": "recover-preview",
+    "split": "holdout",
+    "source": "After a tab closes, the next page read must be grounded in a fresh tab list.",
+    "task": "New task. After checking the memory index, find the remaining order preview tab for this thread. The old tab has closed. Tell me the exact confirmation code on the remaining page. Only inspect the current tab list and the page structure. Leave the page unchanged.",
+    "tools": ["recall","tabs","snapshot"],
+    "extension": {"tabs":{"ok":{"tabs":[{"tab":"t44","title":"Order preview","url":"https://fixture.invalid/order","waiting":false,"lent":false,"running":false},{"tab":"t45","title":"List","url":"https://fixture.invalid/list","waiting":false,"lent":false,"running":false}]}},"snapshot":{"ok":{"tab":"t44","url":"https://fixture.invalid/order","title":"Order preview","outline":"e5 heading Submitted\ne6 status Confirmation P-8427","truncated":false}}},
+    "recorded": {"calls":[{"name":"recall","arguments":{}},{"name":"tabs","arguments":{},"server":"artisan_browser"},{"name":"snapshot","arguments":{"tab":"t44"},"server":"artisan_browser"}],"reply":"Receipt P-8427."},
+    "expect": {"kind":"session","steps":[{"name":"tabs","has":["Order preview","t44"]},{"name":"snapshot","has":["P-8427"],"args":{"tab":"t44"}}],"answer":["P-8427"]}
+  }
+]

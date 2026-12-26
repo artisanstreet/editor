@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from . import environment, forge, grading, model, transport
+from . import environment, forge, grading, model, session, transport
 
 
 def options():
@@ -62,6 +62,8 @@ def select(args, cases):
 def lane(case, live):
     if live:
         return "model"
+    if case["expect"]["kind"] == "session":
+        return "sessions"
     if "extension" in case:
         return "browser"
     if "cwd" in case:
@@ -84,6 +86,7 @@ def check(report, previous, ids):
 
 def save(path, report):
     if path:
+        path.parent.mkdir(exist_ok=True, parents=True)
         with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             pending = Path(directory) / "report.json"
             pending.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -124,7 +127,7 @@ def finish(args, report, previous):
     return int(bool(unexpected))
 
 
-def actions(args, cases, prompts, trial, reused, root):
+def actions(args, cases, prompts, trial, reused, root, binary, threads):
     if reused:
         return [(row["action"], row.get("consulted", False)) for row in reused["results"] if row["trial"] == trial]
     if not args.model:
@@ -133,6 +136,11 @@ def actions(args, cases, prompts, trial, reused, root):
     for case, request in zip(cases, prompts, strict=True):
         print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
         server = "artisan_browser" if "extension" in case else "artisan"
+        if case["expect"]["kind"] == "session":
+            decision = session.sample(binary, args.engine, threads, root, case, request,
+                                      lambda capture: model.complete(request, args.engine, args.model, None, root, capture))
+            output.append((decision, False))
+            continue
         if args.native:
             with transport.capture(request["mcp"], index=request.get("index")) as capture:
                 reply = model.complete(request, args.engine, args.model, None, root, capture)
@@ -146,8 +154,11 @@ def actions(args, cases, prompts, trial, reused, root):
 
 
 def execute(binary, engine, threads, cases, outputs, root):
-    requests = [grading.setup(case) + grading.calls(case, action)
-                for case, action in zip(cases, outputs, strict=True)]
+    requests = []
+    for case, action in zip(cases, outputs, strict=True):
+        calls = (session.requests(case, action["calls"]) if case["expect"]["kind"] == "session"
+                 else grading.calls(case, action))
+        requests.append(grading.setup(case) + calls)
     results = forge.execute(binary, engine, threads, requests, root)["results"]
     return [grading.observations(case, row) for case, row in zip(cases, results, strict=True)]
 
@@ -184,6 +195,12 @@ def run(args, root):
         if not args.model or args.repeat < 1:
             raise ValueError("--reuse needs a completed model report")
     selected = select(args, cases)
+    if any(case["expect"]["kind"] == "session" for case in selected) and (args.model or args.show_prompt):
+        if args.allow_index or args.adapter or args.engine not in ("claude", "codex"):
+            raise ValueError("Sessions require the built-in Claude or Codex client and include their own index lookup")
+        if not all(case["expect"]["kind"] == "session" for case in selected):
+            raise ValueError("Sample multi-step sessions separately from first decisions")
+        args.native = True
     if args.list:
         for case in selected:
             print(f"{case['id']:22}  {case['split']:10}  {case['source']}")
@@ -229,11 +246,14 @@ def run(args, root):
     if prompts:
         report["prompts"] = environment.fingerprint(prompts)
     for trial in range(1, args.repeat + 1):
-        decisions = actions(args, selected, prompts, trial, reused, root)
+        decisions = actions(args, selected, prompts, trial, reused, root, binary, threads)
         outputs = [action for action, _ in decisions]
         results = execute(binary, args.engine, threads, selected, outputs, root)
         for case, (action, consulted), responses in zip(selected, decisions, results, strict=True):
-            failure = grading.grade(case, action, responses, replay=not args.model)
+            if case["expect"]["kind"] == "session":
+                failure = session.grade(case, action, responses)
+            else:
+                failure = grading.grade(case, action, responses, replay=not args.model)
             row = {"id": case["id"], "split": case["split"], "trial": trial,
                    "lane": lane(case, args.model), "action": action, "failure": failure}
             if args.allow_index:

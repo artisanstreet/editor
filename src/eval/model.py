@@ -39,10 +39,10 @@ def codex_response(user, system, model, capture=None):
         raise RuntimeError(f"Codex failed with exit code {response.returncode}. Check sign-in, model access and usage limits.")
     events = [json.loads(line) for line in response.stdout.splitlines()]
     items = [event["item"] for event in events if event["type"] == "item.completed"]
-    return codex_answer(events, items)
+    return codex_answer(events, items, session=bool(capture and capture.respond))
 
 
-def codex_answer(events, items):
+def codex_answer(events, items, session=False):
     if sum(event["type"] == "turn.completed" for event in events) != 1:
         raise RuntimeError("Expected a single completed Codex turn")
     for item in items:
@@ -50,7 +50,7 @@ def codex_answer(events, items):
             if item["severity"] == "warning":
                 continue
             raise RuntimeError("Codex reported an error during sampling")
-        if item["type"] not in ("reasoning", "agent_message"):
+        if not session and item["type"] not in ("reasoning", "agent_message"):
             return json.dumps({"name": "native." + item.get("tool", item["type"]), "arguments": {}})
     final = [item["text"] for item in items if item["type"] == "agent_message" and item.get("phase") == "final_answer"]
     if len(final) != 1:
@@ -74,12 +74,13 @@ def complete(request, engine, model, adapter, directory, capture=None):
         config = {name: {"type": "http", "url": url} for name, url in capture.endpoints.items()}
         allowed = [f"mcp__{name}__{tool['name']}" for name, data in capture.catalog.items() for tool in data["tools"]]
         servers = ["--mcp-config", json.dumps({"mcpServers": config}), "--allowedTools", *allowed]
+    turns = capture.turns if capture else 1
     response = subprocess.run(
         [
             claude(), "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
             "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk",
-            "--max-turns", "2" if capture and capture.index else "1", "--model", model, "--output-format", "json",
+            "--max-turns", str(turns), "--model", model, "--output-format", "json",
             *servers, "--system-prompt-file", str(system),
         ],
         cwd=directory,

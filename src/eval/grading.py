@@ -46,6 +46,11 @@ def setup(case):
     return [{"name": "remember", "arguments": memory} for memory in case.get("memories", [])]
 
 
+def index_lookup(call):
+    return (call.get("server", "artisan") == "artisan" and call["name"] == "recall"
+            and call["arguments"] in ({}, {"names": []}))
+
+
 def observations(case, results):
     count = len(case.get("memories", []))
     if len(results) < count or any("error" in row or row["result"]["isError"] for row in results[:count]):
