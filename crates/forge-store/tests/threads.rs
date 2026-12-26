@@ -521,6 +521,51 @@ async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
 }
 
 #[tokio::test]
+async fn a_wait_keeps_the_task_or_child_when_the_other_disappears() {
+    use forge_store::{AgentSnapshot, AgentSnapshotTarget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let child = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let worker = store.thread(&child).await.unwrap().unwrap();
+    let task = worker.spawned_by.clone().unwrap();
+    let item = store.item(&task).await.unwrap().unwrap();
+    let targets = vec![
+        AgentSnapshotTarget::Local {
+            item_id: artisan_api::ItemId::new(),
+            child: child.clone(),
+        },
+        AgentSnapshotTarget::Local {
+            item_id: task.clone(),
+            child: ThreadId::new(),
+        },
+        AgentSnapshotTarget::Local {
+            item_id: task,
+            child,
+        },
+    ];
+    let snapshots = store.agent_snapshots(targets).await.unwrap();
+    let [
+        AgentSnapshot::Local(first),
+        AgentSnapshot::Local(second),
+        AgentSnapshot::Local(both),
+    ] = snapshots.as_slice()
+    else {
+        panic!("the three local waits keep their positions");
+    };
+    assert!(first.item.is_none());
+    assert_eq!(first.thread.as_ref(), Some(&worker));
+    assert!(first.state.has_runnable_input);
+    assert_eq!(second.item.as_ref(), Some(&item));
+    assert!(second.thread.is_none());
+    assert!(!second.state.has_runnable_input);
+    assert_eq!(both.item.as_ref(), Some(&item));
+    assert_eq!(both.thread.as_ref(), Some(&worker));
+}
+
+#[tokio::test]
 async fn a_project_lists_its_own_delegated_tasks_alongside_local_agents() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
