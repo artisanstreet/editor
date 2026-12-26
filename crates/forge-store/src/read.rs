@@ -461,6 +461,27 @@ pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(
     Ok(found)
 }
 
+pub(crate) fn watched_agent(
+    conn: &Connection,
+    task: &ItemId,
+    child: &ThreadId,
+) -> Result<(Option<Item>, Option<Thread>)> {
+    let step = "state/watched_agent.sql";
+    let (item, thread) = conn
+        .prepare_cached(include_str!("sql/state/watched_agent.sql"))
+        .at(step)?
+        .query_row([task.as_str(), child.as_str()], |row| {
+            let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
+                None
+            } else {
+                Some(item_row(row)?)
+            };
+            Ok((item, row.get::<_, Option<JsonBody<Thread>>>(4)?))
+        })
+        .at(step)?;
+    Ok((item, thread.map(|body| body.0).transpose()?))
+}
+
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/agent_tree.sql"))
