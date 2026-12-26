@@ -1383,91 +1383,8 @@ impl Hub {
             None
         };
         let config = thread.map(|thread| thread.config);
-        let ItemKind::Agent {
-            name,
-            description,
-            prompt,
-            agent_id,
-            context_used,
-            model,
-            background,
-            result: stored,
-            label,
-            engine,
-            thread: child_thread,
-            ..
-        } = item.kind.clone()
-        else {
-            unreachable!(
-                "invariant: item {} of thread {} that runs agent thread {child} is an agent",
-                item.id, item.thread_id
-            );
-        };
-        let next = state.status();
-        let result_text = result.clone().map(Into::into).or(stored);
-        let changed = item.status != next
-            || (state.is_settled()
-                && matches!(&item.kind, ItemKind::Agent { result, .. } if *result != result_text));
-        let update = changed.then(|| NewItem {
-            id: item.id.clone(),
-            thread_id: item.thread_id.clone(),
-            run_id: item.run_id.clone(),
-            parent_id: item.parent_id.clone(),
-            native_id: None,
-            status: next,
-            kind: ItemKind::Agent {
-                name,
-                description: description.clone(),
-                prompt,
-                agent_id,
-                context_used,
-                model: model.clone(),
-                background,
-                result: result_text,
-                label: label.clone(),
-                engine,
-                thread: child_thread,
-                machine: None,
-            },
-        });
-        let task = match resolved_task {
-            Some(task) => task,
-            None => match label {
-                Some(label) => label,
-                None => self
-                    .store()
-                    .resolve_text(&description)
-                    .await
-                    .map_err(|source| AgentViewError::Description {
-                        agent: item.id.clone(),
-                        source,
-                    })?,
-            },
-        };
-        let info = AgentInfo {
-            agent: item.id.clone(),
-            thread: child.clone(),
-            task,
-            harness: engine.unwrap_or(EngineId::Claude),
-            model: config
-                .as_ref()
-                .and_then(|config| config.model.clone())
-                .or(model),
-            effort: config.as_ref().and_then(|config| {
-                (forge_engines::capabilities(config.engine).reasoning
-                    == forge_engines::ReasoningControl::Effort)
-                    .then(|| config.effort.clone())
-                    .flatten()
-            }),
-            variant: config.as_ref().and_then(|config| config.variant.clone()),
-            permissions: config.map_or_default(|config| config.permissions),
-            state,
-            result,
-            error,
-            warnings: Vec::new(),
-            machine: None,
-        };
-        Ok((info, update))
+        self.describe_local_agent(item, child, config, (state, error), result, resolved_task)
+            .await
     }
 
     async fn agent_view(
@@ -1487,6 +1404,19 @@ impl Hub {
             Some(config) => Some(config),
             None => store.thread(child).await?.map(|thread| thread.config),
         };
+        self.describe_local_agent(item, child, config, (state, error), result, None)
+            .await
+    }
+
+    async fn describe_local_agent(
+        &self,
+        item: &Item,
+        child: &ThreadId,
+        config: Option<EngineConfig>,
+        (state, error): (AgentState, Option<String>),
+        result: Option<String>,
+        resolved_task: Option<String>,
+    ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
         let ItemKind::Agent {
             name,
             description,
@@ -1500,7 +1430,7 @@ impl Hub {
             engine,
             thread: child_thread,
             ..
-        } = item.kind.clone()
+        } = &item.kind
         else {
             unreachable!(
                 "invariant: item {} of thread {} that runs agent thread {child} is an agent",
@@ -1508,10 +1438,10 @@ impl Hub {
             );
         };
         let next = state.status();
-        let result_text = result.clone().map(Into::into).or(stored);
         let changed = item.status != next
-            || (state.is_settled()
-                && matches!(&item.kind, ItemKind::Agent { result, .. } if *result != result_text));
+            || result.as_deref().is_some_and(|reply| {
+                stored.as_ref().and_then(artisan_api::TextContent::inline) != Some(reply)
+            });
         let update = changed.then(|| NewItem {
             id: item.id.clone(),
             thread_id: item.thread_id.clone(),
@@ -1520,28 +1450,33 @@ impl Hub {
             native_id: None,
             status: next,
             kind: ItemKind::Agent {
-                name,
+                name: name.clone(),
                 description: description.clone(),
-                prompt,
-                agent_id,
-                context_used,
+                prompt: prompt.clone(),
+                agent_id: agent_id.clone(),
+                context_used: *context_used,
                 model: model.clone(),
-                background,
-                result: result_text,
+                background: *background,
+                result: result.clone().map(Into::into).or_else(|| stored.clone()),
                 label: label.clone(),
-                engine,
-                thread: child_thread,
+                engine: *engine,
+                thread: child_thread.clone(),
                 machine: None,
             },
         });
-        let task = match label {
-            Some(label) => label,
-            None => store.resolve_text(&description).await.map_err(|source| {
-                AgentViewError::Description {
-                    agent: item.id.clone(),
-                    source,
-                }
-            })?,
+        let task = match resolved_task {
+            Some(task) => task,
+            None => match label {
+                Some(label) => label.clone(),
+                None => self
+                    .store()
+                    .resolve_text(description)
+                    .await
+                    .map_err(|source| AgentViewError::Description {
+                        agent: item.id.clone(),
+                        source,
+                    })?,
+            },
         };
         let info = AgentInfo {
             agent: item.id.clone(),
@@ -1551,7 +1486,7 @@ impl Hub {
             model: config
                 .as_ref()
                 .and_then(|config| config.model.clone())
-                .or(model),
+                .or_else(|| model.clone()),
             effort: config.as_ref().and_then(|config| {
                 (forge_engines::capabilities(config.engine).reasoning
                     == forge_engines::ReasoningControl::Effort)
