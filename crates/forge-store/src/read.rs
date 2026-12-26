@@ -639,16 +639,17 @@ pub(crate) fn prompt_version(conn: &Connection) -> Result<u64> {
 }
 
 pub(crate) fn draft(conn: &Connection, scope: &str) -> Result<artisan_api::DraftSnapshot> {
-    let row: Option<(u64, String)> = conn
-        .query_row(include_str!("sql/settings/draft.sql"), [scope], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+    let step = "settings/draft.sql";
+    let row: Option<(u64, JsonBody<serde_json::Value>)> = conn
+        .prepare_cached(include_str!("sql/settings/draft.sql"))
+        .at(step)?
+        .query_row([scope], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
-        .at("settings/draft.sql")?;
+        .at(step)?;
     match row {
         Some((revision, body)) => Ok(artisan_api::DraftSnapshot {
             revision,
-            body: from_body(&body)?,
+            body: body.0?,
         }),
         None => Ok(artisan_api::DraftSnapshot::default()),
     }
