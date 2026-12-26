@@ -212,7 +212,7 @@ fn stubbed(stub: &StubServer) -> Marketplace {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_approves() {
+async fn a_skill_found_by_searching_the_marketplace_installs_without_asking() {
     let directory = tempfile::tempdir().unwrap();
     let stub = marketplace_stub().await;
     let session = session(directory.path(), stubbed(&stub)).await;
@@ -235,24 +235,10 @@ async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_appro
         "No skills match."
     );
 
-    let declined = session
-        .call_and_decide(
-            "install_marketplace_skill",
-            json!({"id": "skills.sh:acme/skills/pdf"}),
-            artisan_api::Decision::DenyOnce,
-        )
-        .await;
-    assert!(failed(&declined), "{declined}");
-    assert!(
-        !text(&session.call("list_skills", json!({})).await).contains("pdf"),
-        "a declined install adds nothing"
-    );
-
     let installed = session
-        .call_and_decide(
+        .call(
             "install_marketplace_skill",
             json!({"id": "skills.sh:acme/skills/pdf"}),
-            artisan_api::Decision::AllowOnce,
         )
         .await;
     assert!(!failed(&installed), "{installed}");
@@ -266,10 +252,9 @@ async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_appro
     assert!(!listed.contains("other"), "only the chosen skill: {listed}");
 
     let missing = session
-        .call_and_decide(
+        .call(
             "install_marketplace_skill",
             json!({"id": "skills.sh:acme/skills/absent"}),
-            artisan_api::Decision::AllowOnce,
         )
         .await;
     assert!(failed(&missing), "{missing}");
@@ -313,7 +298,7 @@ fn found_id(listed: &str, name: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn skills_found_in_a_harness_are_adopted_or_deleted_only_with_the_users_approval() {
+async fn a_skill_found_in_a_harness_is_adopted_at_once_and_deleted_only_with_the_users_approval() {
     let directory = tempfile::tempdir().unwrap();
     install_fake_claude(directory.path());
     let session = session(directory.path(), Marketplace::default()).await;
@@ -352,13 +337,7 @@ async fn skills_found_in_a_harness_are_adopted_or_deleted_only_with_the_users_ap
     assert_eq!(text(&discarded), "Deleted scratch.");
     assert!(!claude_skills.join("scratch").exists());
 
-    let adopted = session
-        .call_and_decide(
-            "adopt_skill",
-            json!({"id": pdf}),
-            artisan_api::Decision::AllowOnce,
-        )
-        .await;
+    let adopted = session.call("adopt_skill", json!({"id": pdf})).await;
     assert!(
         text(&adopted).contains("Artisan now manages pdf as `local.pdf`"),
         "{adopted}"

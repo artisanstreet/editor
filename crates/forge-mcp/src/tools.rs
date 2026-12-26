@@ -467,7 +467,7 @@ fn host_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_host",
-            description: "Removes a computer from the Editor's list (by id or name). Asks the user first. Computers join by signing in to the account, so there is no tool to add one.",
+            description: "Removes a computer from the Editor's list (by id or name). Computers join by signing in to the account, so there is no tool to add one.",
             properties: || json!({ "host": { "type": "string" } }),
             required: &["host"],
             output_schema: None,
@@ -499,7 +499,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_project",
-            description: "Adds a folder on this host as a project. Asks the user first.",
+            description: "Adds a folder on this host as a project.",
             properties: || json!({ "path": { "type": "string" }, "name": { "type": "string" } }),
             required: &["path"],
             output_schema: None,
@@ -508,7 +508,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_project",
-            description: "Removes a project from Artisan (the folder stays). Asks the user first.",
+            description: "Removes a project from Artisan (the folder and its threads stay).",
             properties: || json!({ "project": { "type": "string" } }),
             required: &["project"],
             output_schema: None,
@@ -535,7 +535,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_mcp_server",
-            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. Asks the user first. New threads get it.",
+            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. In auto the user approves it first, because the server runs outside the sandbox. New threads get it.",
             properties: || {
                 json!({
                     "name": { "type": "string" },
@@ -556,7 +556,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_mcp_server",
-            description: "Removes an MCP server from every harness. Asks the user first.",
+            description: "Removes an MCP server from every harness.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -565,7 +565,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_mcp_server_enabled",
-            description: "Turns a saved MCP server on or off in every harness without changing it. Asks the user first. New threads follow it.",
+            description: "Turns a saved MCP server on or off in every harness without changing it. In auto the user approves turning one on. New threads follow it.",
             properties: || json!({ "name": { "type": "string" }, "enabled": { "type": "boolean" } }),
             required: &["name", "enabled"],
             output_schema: None,
@@ -583,7 +583,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "sign_out_mcp_server",
-            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again. Asks the user first.",
+            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -610,7 +610,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_skill",
-            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. Asks the user first; `replace` updates a skill of the same name.",
+            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. `replace` updates a skill of the same name.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "Absolute path of the skill folder" },
@@ -633,7 +633,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_global_prompt",
-            description: "Replaces the global prompt every harness reads. Asks the user first.",
+            description: "Replaces the global prompt every harness reads.",
             properties: || json!({ "text": { "type": "string" }, "navigate_user": navigate_user_schema() }),
             required: &["text"],
             output_schema: None,
@@ -651,7 +651,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_harness",
-            description: "Installs or updates a harness. Asks the user first; the install continues in the background (watch list_harnesses).",
+            description: "Installs or updates a harness. The install continues in the background (watch list_harnesses).",
             properties: || json!({ "harness": { "type": "string", "description": HARNESS }, "navigate_user": navigate_user_schema() }),
             required: &["harness"],
             output_schema: None,
@@ -1539,7 +1539,7 @@ pub(crate) async fn call(
             let decl = current_setting(&set.key)?;
             decl.check(&set.value)
                 .map_err(|error| Refused(error.to_string()))?;
-            if decl.needs_approval {
+            if decl.key == artisan_api::THREAD_RETENTION_DAYS_KEY && !set.value.is_null() {
                 approve(
                     hub,
                     caller,
@@ -1612,13 +1612,6 @@ pub(crate) async fn call(
                 host: String,
             }
             let remove: Remove = args(arguments)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Unpair the host {}", remove.host),
-            )
-            .await?;
             hub.call_editor(EditorCall::HostRemove {
                 host: remove.host.clone(),
             })
@@ -1662,13 +1655,6 @@ pub(crate) async fn call(
             if !std::path::Path::new(&add.path).is_dir() {
                 return Err(Refused(format!("{} is not a folder on this host.", add.path)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Add {} as a project in Artisan", add.path),
-            )
-            .await?;
             let project = store
                 .create_project(artisan_api::CreateProject {
                     id: ProjectId::new(),
@@ -1694,16 +1680,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("load the project"))?
                 .ok_or_else(|| Refused(format!("There is no project {id}.")))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Remove the project {} ({}) from Artisan; the folder stays",
-                    project.name, project.path
-                ),
-            )
-            .await?;
             store
                 .remove_project(&id)
                 .await
@@ -1825,16 +1801,15 @@ pub(crate) async fn call(
             if previous.disabled != enable.enabled {
                 return Ok(format!("{} is already {state}.", enable.name));
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Turn the MCP server {} {state} in every harness",
-                    enable.name
-                ),
-            )
-            .await?;
+            if enable.enabled {
+                approve(
+                    hub,
+                    caller,
+                    name,
+                    format!("Turn the MCP server {} on in every harness", enable.name),
+                )
+                .await?;
+            }
             let server = McpServer {
                 disabled: !enable.enabled,
                 ..previous.clone()
@@ -1863,13 +1838,6 @@ pub(crate) async fn call(
                 .into_iter()
                 .find(|server| server.name == remove.name)
                 .ok_or_else(|| Refused(format!("There is no MCP server {}.", remove.name)))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Remove the MCP server {} from every harness", remove.name),
-            )
-            .await?;
             hub.mcp()
                 .mutate(McpMutation::Remove { previous })
                 .await
@@ -1928,13 +1896,6 @@ pub(crate) async fn call(
             if !signed_in {
                 return Err(Refused(format!("{} is not signed in.", sign_out.name)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Sign out of the MCP server {}", sign_out.name),
-            )
-            .await?;
             hub.mcp()
                 .sign_out(&sign_out.name)
                 .await
@@ -2009,12 +1970,6 @@ pub(crate) async fn call(
                 replace: bool,
             }
             let install: Install = args(arguments)?;
-            let description = if install.replace {
-                format!("Replace a skill with the one in {}", install.path)
-            } else {
-                format!("Install the skill in {} for every harness", install.path)
-            };
-            approve(hub, caller, name, description).await?;
             let skill = hub
                 .extensions()
                 .install_skill(install.path.into(), install.replace)
@@ -2050,16 +2005,6 @@ pub(crate) async fn call(
                 .global_prompt()
                 .await
                 .map_err(forge("load the global prompt"))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Replace the global prompt every harness reads ({} characters)",
-                    set.text.chars().count()
-                ),
-            )
-            .await?;
             let saved = hub
                 .extensions()
                 .save_global_prompt(artisan_api::SavePrompt {
@@ -2116,13 +2061,6 @@ pub(crate) async fn call(
             }
             let install: Install = args(arguments)?;
             let engine = harness(&install.harness)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Install or update {}", engine.display_name()),
-            )
-            .await?;
             let background = hub.clone();
             tokio::spawn(async move {
                 let engines = background.engines().clone();

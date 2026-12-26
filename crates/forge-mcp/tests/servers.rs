@@ -245,7 +245,7 @@ async fn moving_a_server_to_another_url_does_not_send_it_the_old_headers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_is_turned_on_or_off_only_when_the_user_agrees() {
+async fn a_server_is_turned_on_only_when_the_user_agrees_and_off_at_once() {
     let fixture = Fixture::new().await;
     let (added, card) = fixture
         .call_answering(
@@ -280,6 +280,15 @@ async fn a_server_is_turned_on_or_off_only_when_the_user_agrees() {
     let saved = fixture.saved("local").await;
     assert!(!saved.disabled);
     assert_eq!(saved.env["API_KEY"], "env-secret");
+
+    let turned_off = fixture
+        .call(
+            "set_mcp_server_enabled",
+            json!({ "name": "local", "enabled": false }),
+        )
+        .await;
+    assert_eq!(turned_off["isError"], json!(false), "{turned_off}");
+    assert!(fixture.saved("local").await.disabled);
 
     let unknown = fixture
         .call(
@@ -316,25 +325,8 @@ async fn signing_out_forgets_a_signed_in_server_and_refuses_the_others() {
         .await;
     assert_eq!(plain["isError"], json!(true), "{plain}");
 
-    let (declined, _) = fixture
-        .call_answering(
-            "sign_out_mcp_server",
-            json!({ "name": "notion" }),
-            Decision::DenyOnce,
-        )
-        .await;
-    assert_eq!(declined["isError"], json!(true), "{declined}");
-    assert_eq!(
-        fixture.store.setting(MCP_AUTH_KEY).await.unwrap().unwrap()["notion"],
-        json!("signed_in")
-    );
-
-    let (signed_out, _) = fixture
-        .call_answering(
-            "sign_out_mcp_server",
-            json!({ "name": "notion" }),
-            Decision::AllowOnce,
-        )
+    let signed_out = fixture
+        .call("sign_out_mcp_server", json!({ "name": "notion" }))
         .await;
     assert_eq!(signed_out["isError"], json!(false), "{signed_out}");
     assert_eq!(

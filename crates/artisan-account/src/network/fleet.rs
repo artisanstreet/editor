@@ -207,7 +207,8 @@ fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
         }
         _ => {
             let decl = artisan_api::setting_decl(key)?;
-            return (!decl.needs_approval && decl.check(value).is_ok()).then_some(decl.owner);
+            return (!decl.stays_on_this_computer && decl.check(value).is_ok())
+                .then_some(decl.owner);
         }
     };
     valid.then_some(SettingOwner::Forge)

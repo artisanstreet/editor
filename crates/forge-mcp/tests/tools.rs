@@ -5,10 +5,10 @@ use forge_engines::Engines;
 use forge_mcp::{ArtisanMcp, server};
 use forge_runs::Hub;
 use forge_store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 
-fn listed_servers() -> serde_json::Value {
+fn listed_servers() -> Value {
     json!([
         {
             "name": "search",
@@ -234,7 +234,8 @@ async fn decline_next_approval(hub: &Hub, store: &Store) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_auto_mode() {
+async fn auto_mode_installs_a_skill_and_adds_a_project_at_once_but_asks_before_threads_are_deleted()
+{
     let directory = tempfile::tempdir().unwrap();
     let skill_dir = directory.path().join("my-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -275,19 +276,10 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
 
-    for (name, arguments) in [
-        (
-            "install_skill",
-            json!({"path": skill_dir.to_string_lossy()}),
-        ),
-        (
-            "add_project",
-            json!({"path": project_dir.to_string_lossy()}),
-        ),
-    ] {
+    let calling = |name: &'static str, arguments: Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
-        let calling = tokio::spawn(async move {
+        tokio::spawn(async move {
             server::handle(
                 &mcp,
                 &forge_runs::GatewayCaller {
@@ -300,11 +292,36 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
             )
             .await
-        });
-        decline_next_approval(&hub, &store).await;
-        let reply = calling.await.unwrap().unwrap();
-        assert_eq!(reply["result"]["isError"], json!(true), "{name}: {reply}");
+        })
+    };
+    for (name, arguments) in [
+        (
+            "install_skill",
+            json!({"path": skill_dir.to_string_lossy()}),
+        ),
+        (
+            "add_project",
+            json!({"path": project_dir.to_string_lossy()}),
+        ),
+        (
+            "set_setting",
+            json!({"key": "thread_retention_days", "value": null}),
+        ),
+    ] {
+        let reply = calling(name, arguments).await.unwrap().unwrap();
+        assert_eq!(reply["result"]["isError"], json!(false), "{name}: {reply}");
     }
+    let shortening = calling(
+        "set_setting",
+        json!({"key": "thread_retention_days", "value": 7}),
+    );
+    decline_next_approval(&hub, &store).await;
+    let reply = shortening.await.unwrap().unwrap();
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+    assert_eq!(
+        store.setting("thread_retention_days").await.unwrap(),
+        Some(Value::Null)
+    );
     hub.shutdown();
 }
 
@@ -339,7 +356,7 @@ async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_s
         directory.path().to_path_buf(),
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
-    let call = |name: &'static str, arguments: serde_json::Value| {
+    let call = |name: &'static str, arguments: Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
         tokio::spawn(async move {
