@@ -186,7 +186,9 @@ impl Sync {
                 settled.insert(key, HeldSetting { revision, standing });
             }
         }
-        self.hold(settled, Some(pulled.reached)).await?;
+        if !settled.is_empty() || cursor != Some(pulled.reached) {
+            self.hold(settled, Some(pulled.reached)).await?;
+        }
         self.push(&local, pushes).await
     }
 
@@ -299,7 +301,9 @@ impl Sync {
                 None => round = Round::Conflicted,
             }
         }
-        self.hold(held, None).await?;
+        if !held.is_empty() {
+            self.hold(held, None).await?;
+        }
         Ok(round)
     }
 }

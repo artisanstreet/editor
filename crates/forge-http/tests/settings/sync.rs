@@ -372,6 +372,37 @@ async fn a_projects_memories_wait_until_the_computer_has_the_project() {
 }
 
 #[tokio::test]
+async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let store = desktop.hub().store().clone();
+    desktop.sync().await;
+    let joined = store.account_settings("alice").await.unwrap();
+    assert_eq!(joined.cursor, Some(0));
+
+    desktop.set("suggestions", json!(false)).await;
+    desktop.sync().await;
+    desktop.sync().await;
+    let settled = store.account_settings("alice").await.unwrap();
+    assert_eq!(settled.cursor, Some(1));
+
+    let built = *tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store
+            .recall_index()
+            .wait_for(|state| *state != forge_store::RecallIndex::Building),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(built, forge_store::RecallIndex::Built);
+    let commits = store.commits();
+    desktop.sync().await;
+    assert_eq!(store.commits(), commits);
+    assert_eq!(store.account_settings("alice").await.unwrap(), settled);
+}
+
+#[tokio::test]
 async fn an_older_core_still_shares_the_fleet_settings() {
     let mut preferences = Preferences::default();
     preferences.record("suggestions", &json!(false));
