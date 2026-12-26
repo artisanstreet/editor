@@ -1309,18 +1309,14 @@ fn current_plan(
     if !asked_since {
         return Ok(plan);
     }
-    let finished = |steps: &[artisan_api::PlanStep]| {
-        steps.iter().all(|step| {
-            matches!(
-                step.status,
-                artisan_api::StepStatus::Done | artisan_api::StepStatus::Cancelled
-            )
-        })
-    };
-    let done = match plan.inline() {
-        Some(steps) => finished(steps),
-        None => finished(&crate::collection::resolve(conn, &plan)?),
-    };
+    let mut done = true;
+    crate::collection::visit_until(conn, &plan, |step| {
+        done &= matches!(
+            step.status,
+            artisan_api::StepStatus::Done | artisan_api::StepStatus::Cancelled
+        );
+        Ok(std::ops::ControlFlow::Continue(()))
+    })?;
     Ok(if done {
         artisan_api::Collection::default()
     } else {
