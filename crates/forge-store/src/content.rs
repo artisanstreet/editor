@@ -222,6 +222,7 @@ pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<
             if !matches!(
                 key,
                 "text"
+                    | "answer_text"
                     | "description"
                     | "prompt"
                     | "result"
