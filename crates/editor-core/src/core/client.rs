@@ -4,7 +4,7 @@ mod routes;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
-use crate::core::runtime::runtime;
+use crate::core::runtime::{TaskFuture, runtime};
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use artisan_api::{
@@ -18,6 +18,7 @@ pub use error::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::future::ready;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,12 +270,12 @@ impl ForgeClient {
     }
 
     async fn call_empty(&self, request: Request) -> Result<(), CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, |_bytes| Ok(()))
+        self.receive(request, BodyLimit::ANSWER, |_bytes| ready(Ok(())))
             .await
     }
 
     async fn call_bytes(&self, request: Request, limit: BodyLimit) -> Result<Vec<u8>, CallError> {
-        self.call_decoded(request, limit, Ok).await
+        self.receive(request, limit, |bytes| ready(Ok(bytes))).await
     }
 
     async fn call_decoded<T: Send + 'static>(
@@ -282,6 +283,28 @@ impl ForgeClient {
         request: Request,
         limit: BodyLimit,
         decode: impl FnOnce(Vec<u8>) -> Result<T, CallFailure> + Send + 'static,
+    ) -> Result<T, CallError> {
+        self.receive(request, limit, move |bytes| async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                runtime()
+                    .spawn_blocking(move || decode(bytes))
+                    .await
+                    .map_err(CallFailure::Task)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                decode(bytes)
+            }
+        })
+        .await
+    }
+
+    async fn receive<T: Send + 'static, F: TaskFuture<Result<T, CallFailure>>>(
+        &self,
+        request: Request,
+        limit: BodyLimit,
+        finish: impl FnOnce(Vec<u8>) -> F + Send + 'static,
     ) -> Result<T, CallError> {
         let transport = self.transport.clone();
         let Request {
@@ -302,17 +325,7 @@ impl ForgeClient {
                         .map_err(CallFailure::Relay)?
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                runtime()
-                    .spawn_blocking(move || decode(bytes))
-                    .await
-                    .map_err(CallFailure::Task)?
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                decode(bytes)
-            }
+            finish(bytes).await
         };
         let failed = |failure| CallError {
             forge: self.name.clone(),
