@@ -10,6 +10,16 @@ foreach ($program in @{ ae = $Ae; forge = $Forge }.GetEnumerator()) {
     if ($reported.Trim() -ne "$($program.Key) $Version") { throw "$($program.Key) reports '$reported', expected '$($program.Key) $Version'" }
 }
 
+$reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Resolve-Path $Editor)))
+try {
+    $null = $reader.BaseStream.Seek(0x3c, 'Begin')
+    $null = $reader.BaseStream.Seek($reader.ReadUInt32() + 96, 'Begin')
+    $stack = $reader.ReadUInt64()
+} finally {
+    $reader.Dispose()
+}
+if ($stack -lt 16MB) { throw "the Editor reserves $stack bytes of main thread stack, expected at least $(16MB)" }
+
 $key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=unpaired', $key, 'SHA256')
 $created = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
