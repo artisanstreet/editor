@@ -402,11 +402,9 @@ pub(crate) fn range(
         }));
     }
     let start_chunk: u64 = conn
-        .query_row(
-            include_str!("sql/content/chunk_start.sql"),
-            params![id.as_str(), query.offset],
-            |row| row.get(0),
-        )
+        .prepare_cached(include_str!("sql/content/chunk_start.sql"))
+        .at("content/chunk_start.sql")?
+        .query_row(params![id.as_str(), query.offset], |row| row.get(0))
         .at("content/chunk_start.sql")?;
     let mut read = conn
         .prepare_cached(include_str!("sql/content/chunks.sql"))
