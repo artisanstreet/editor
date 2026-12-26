@@ -207,7 +207,12 @@ async fn read(
                 thread: thread.id.clone(),
                 source,
             })?;
-        for item in page.items.iter().rev() {
+        before = page
+            .items
+            .first()
+            .filter(|_| page.more)
+            .map(|item| item.position);
+        for item in page.items.into_iter().rev() {
             if pending.contains(&item.id)
                 || !item.status.is_terminal()
                 || (matches!(item.kind, ItemKind::UserMessage { .. })
@@ -215,7 +220,7 @@ async fn read(
             {
                 continue;
             }
-            if let Some(entry) = entry(hub, item.clone()).await? {
+            if let Some(entry) = entry(hub, item).await? {
                 if bytes + entry.text.len() > HISTORY_BYTES {
                     omitted = true;
                     break 'pages;
@@ -224,9 +229,8 @@ async fn read(
                 entries.push(entry);
             }
         }
-        match page.items.first() {
-            Some(oldest) if page.more => before = Some(oldest.position),
-            _ => break,
+        if before.is_none() {
+            break;
         }
     }
     entries.reverse();
