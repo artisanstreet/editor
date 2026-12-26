@@ -56,11 +56,25 @@ enum RowSource {
     Realized(Vec<RealizedRow>),
     Snapshots {
         snapshots: Box<crate::conversation::adapter::RowSnapshots>,
-        rows: Vec<SnapshotRow>,
+        rows: SnapshotRows,
     },
 }
 
-#[derive(Clone, Copy)]
+enum SnapshotRows {
+    Still,
+    Animated(Vec<SnapshotRow>),
+}
+
+impl SnapshotRows {
+    fn get(&self, index: usize) -> Option<SnapshotRow> {
+        match self {
+            Self::Still => Some(SnapshotRow::default()),
+            Self::Animated(rows) => rows.get(index).copied(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct SnapshotRow {
     disclosure: RowDisclosure,
     held: bool,
