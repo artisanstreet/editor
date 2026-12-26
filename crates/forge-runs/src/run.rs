@@ -263,6 +263,8 @@ enum ApplyError {
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
+    AgentLabels(#[from] forge_store::AgentLabelsError),
+    #[error(transparent)]
     ByNative(#[from] forge_store::ItemByNativeError),
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
@@ -1598,24 +1600,25 @@ async fn artisan_title(
                 .unwrap_or_else(|| "an untitled thread".to_owned())
         }));
     }
-    let agents: Vec<&str> = match (input.get("agent"), input.get("agents")) {
-        (Some(serde_json::Value::String(agent)), _) => vec![agent.as_str()],
+    let agents: Vec<ItemId> = match (input.get("agent"), input.get("agents")) {
+        (Some(serde_json::Value::String(agent)), _) => vec![ItemId::from(agent.as_str())],
         (_, Some(serde_json::Value::Array(agents))) => agents
             .iter()
             .filter_map(serde_json::Value::as_str)
+            .map(ItemId::from)
             .collect(),
         _ => return Ok(None),
     };
-    let mut names = Vec::new();
-    for agent in agents {
-        if let Some(name) = store
-            .item(&ItemId::from(agent))
-            .await?
-            .and_then(|item| item.agent_label())
-        {
-            names.push(name);
-        }
+    match agents.as_slice() {
+        [] => return Ok(None),
+        [agent] => return Ok(store.item(agent).await?.and_then(|item| item.agent_label())),
+        [_, _, ..] => {}
     }
+    let labels = store.agent_labels(&agents).await?;
+    let names: Vec<_> = agents
+        .iter()
+        .filter_map(|id| labels.get(id).map(String::as_str))
+        .collect();
     Ok((!names.is_empty()).then(|| names.join(", ")))
 }
 
@@ -2359,3 +2362,7 @@ fn new_item(
 #[cfg(test)]
 #[path = "../tests/run/ending.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/run/artisan_title.rs"]
+mod artisan_title_tests;
