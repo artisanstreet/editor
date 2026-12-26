@@ -3868,6 +3868,50 @@ async fn a_completed_session_only_requests_suggestions_on_engines_with_side_quer
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_turn_prevents_a_pending_side_query_from_reaching_the_harness() {
+    use futures::FutureExt;
+
+    let (fixture, asked) = asking(
+        Arc::new(|_, _| Box::pin(async { Outcome::done() })),
+        |turn| {
+            assert_eq!(turn.session_id.as_deref(), Some("session two"));
+            r#"{"suggestion":"Next"}"#.to_owned()
+        },
+    )
+    .await;
+    let hub = &fixture.hub;
+    let thread = &fixture.thread_id;
+    for key in [SUMMARY_TITLES_KEY, SUGGESTIONS_KEY] {
+        hub.store()
+            .set_setting(key.to_owned(), serde_json::json!(false))
+            .await
+            .unwrap();
+    }
+    hub.send_message(thread, message("one")).await.unwrap();
+    let first = fixture.settled().await;
+    fixture.quiescent().await;
+    hub.store()
+        .set_setting(SUGGESTIONS_KEY.to_owned(), serde_json::json!(true))
+        .await
+        .unwrap();
+    let mut pending = Box::pin(hub.after_turn(thread.clone(), first[0].id.clone()));
+    {
+        let _homes = hub.extensions().homes_lock().unwrap();
+        assert!(pending.as_mut().now_or_never().is_none());
+    }
+
+    hub.send_message(thread, message("two")).await.unwrap();
+    fixture.settled().await;
+    fixture.quiescent().await;
+    pending.await;
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(hub.live_snapshot().1.contains(&Event::Suggestion {
+        thread_id: thread.clone(),
+        text: Some("Next".to_owned()),
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     let (fixture, _) = asking(
         Arc::new(|_, _| Box::pin(async { Outcome::done() })),
