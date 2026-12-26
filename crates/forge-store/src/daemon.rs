@@ -23,6 +23,7 @@ operation_error!(
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
+operation_error!(ObservationThreadsError(StorageError), "read threads {threads:?} for Daemon observations", threads: Vec<ThreadId>);
 operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
 operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
@@ -223,6 +224,59 @@ impl Store {
             through,
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn observation_threads(
+        &self,
+        observations: &[Observation],
+    ) -> Result<std::collections::BTreeMap<ThreadId, Thread>, ObservationThreadsError> {
+        let mut threads = std::collections::BTreeMap::new();
+        let Some((first, rest)) = observations.split_first() else {
+            return Ok(threads);
+        };
+        let id = &first.item.thread_id;
+        if rest.iter().all(|event| event.item.thread_id == *id) {
+            let found = self
+                .thread(id)
+                .await
+                .map_err(|error| ObservationThreadsError {
+                    threads: vec![error.thread],
+                    cause: error.cause,
+                })?;
+            if let Some(thread) = found {
+                threads.insert(id.clone(), thread);
+            }
+            return Ok(threads);
+        }
+        let ids: std::collections::BTreeSet<_> = observations
+            .iter()
+            .map(|observation| &observation.item.thread_id)
+            .collect();
+        let failure = |cause| ObservationThreadsError {
+            threads: ids.iter().copied().cloned().collect(),
+            cause: Box::new(cause),
+        };
+        let requested = read::to_body(&ids).map_err(failure)?;
+        self.read(move |conn| {
+            let step = "daemon/observation_threads.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/daemon/observation_threads.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested]).at(step)?;
+            while let Some(row) = rows.next().at(step)? {
+                let id = ThreadId(row.get(0).at(step)?);
+                let body = row
+                    .get_ref(1)
+                    .at(step)?
+                    .as_str()
+                    .map_err(rusqlite::Error::from)
+                    .at(step)?;
+                threads.insert(id, read::from_body(body)?);
+            }
+            Ok(threads)
+        })
+        .await
+        .map_err(failure)
     }
 
     pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {

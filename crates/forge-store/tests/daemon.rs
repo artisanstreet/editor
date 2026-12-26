@@ -31,6 +31,51 @@ async fn conversations(store: &Store) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
+async fn observations_use_persisted_thread_keys_even_when_the_embedded_id_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (first, _) = conversations(&store).await;
+    let (second, _) = conversations(&store).await;
+    let start = store.head();
+    for project in [&first, &first, &second, &second] {
+        store
+            .daemon_post(project.conversation(), ItemId::new(), "Ready".into())
+            .await
+            .unwrap();
+    }
+    let mut page = store.daemon_changes(start, store.head()).await.unwrap();
+    page[2].item.thread_id = ProjectId::new().conversation();
+    let mut stale = store.thread(&first.conversation()).await.unwrap().unwrap();
+    stale.id = second.conversation();
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(
+            include_str!("../src/sql/state/save_thread.sql"),
+            rusqlite::params![
+                first.conversation().as_str(),
+                stale.seq,
+                serde_json::to_string(&stale).unwrap()
+            ],
+        )
+        .unwrap();
+    let before = store.read_count();
+    let single = store.observation_threads(&page[..2]).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert_eq!(single[&first.conversation()].project_id, first);
+    let before = store.read_count();
+    let threads = store.observation_threads(&page).await.unwrap();
+    assert_eq!(
+        store.read_count() - before,
+        1,
+        "one read for the whole page"
+    );
+    assert_eq!(threads.len(), 2);
+    for project in [first, second] {
+        assert_eq!(threads[&project.conversation()].project_id, project);
+    }
+}
+
+#[tokio::test]
 async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
