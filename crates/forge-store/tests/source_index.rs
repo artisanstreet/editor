@@ -270,18 +270,34 @@ async fn same_source_literal_and_markdown_have_distinct_bounded_indexes() {
     else {
         panic!("large authored source must externalize")
     };
-    let literal = store
-        .source_index(
+    let before = store.read_count();
+    let (literal, first) = tokio::join!(
+        store.source_index(
             &source.id,
             SourceIndexQuery {
                 format: SourceIndexFormat::Literal,
                 offset: None,
                 limit: Some(64),
             },
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        ),
+        store.source_index(
+            &source.id,
+            SourceIndexQuery {
+                format: SourceIndexFormat::Literal,
+                offset: Some(0),
+                limit: Some(3),
+            },
+        ),
+    );
+    let literal = literal.unwrap().unwrap();
+    let first = first.unwrap().unwrap();
+    assert_eq!(literal.index, first.index);
+    assert_eq!((first.start, first.end), (0, 3));
+    let reads = store.read_count() - before;
+    assert!(
+        reads <= 5,
+        "the first and last pages used {reads} reader jobs"
+    );
     let markdown = store
         .source_index(
             &source.id,
@@ -308,18 +324,6 @@ async fn same_source_literal_and_markdown_have_distinct_bounded_indexes() {
     let last = literal.leaves.last().unwrap();
     assert_eq!(last.source_start, source.bytes);
     assert_eq!(last.source_end, source.bytes);
-    let first = store
-        .source_index(
-            &source.id,
-            SourceIndexQuery {
-                format: SourceIndexFormat::Literal,
-                offset: Some(0),
-                limit: Some(3),
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
     for leaf in first.leaves {
         let metadata = store
             .content_range(

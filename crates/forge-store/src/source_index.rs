@@ -115,18 +115,19 @@ pub(crate) struct PreparedIndex {
 
 pub(crate) enum Prepared {
     Missing,
-    Indexed,
+    Indexed(SourceIndexRange),
     Built(PreparedIndex),
 }
 
 pub(crate) fn prepare(
     conn: &Connection,
     id: &ContentId,
-    format: SourceIndexFormat,
+    query: &SourceIndexQuery,
 ) -> Result<Prepared> {
-    if header(conn, id, format)?.is_some() {
-        return Ok(Prepared::Indexed);
+    if let Some(page) = range(conn, id, query)? {
+        return Ok(Prepared::Indexed(page));
     }
+    let format = query.format;
     let Some(source) = conn
         .query_row(include_str!("sql/content/size.sql"), [id.as_str()], |row| {
             Ok(ContentRef {
