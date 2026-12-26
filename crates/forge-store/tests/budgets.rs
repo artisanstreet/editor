@@ -283,6 +283,59 @@ async fn a_page_of_live_work_does_not_visit_the_rest_of_the_run() {
     }
 }
 
+#[tokio::test]
+async fn collecting_owned_images_does_not_walk_the_message_history() {
+    const MESSAGES: u64 = 512;
+    let counted = Counted::open();
+    let store = &counted.store;
+    let thread = thread(store).await;
+    let run = RunId::from("finished");
+    let bytes = webp::Encoder::from_rgb(&[9, 8, 7], 1, 1)
+        .encode_lossless()
+        .to_vec();
+    let blob = store.put_blob(bytes).await.expect("store the image").hash;
+    let path = store.blob_path(&blob).expect("find the image");
+    let image = ItemKind::Image {
+        blob,
+        caption: None,
+        source: artisan_api::ImageSource::Reply,
+    };
+    store
+        .upsert_item(item(&thread, &run, image))
+        .await
+        .expect("save the reply image");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open the image")
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(2))
+        .expect("age the image beyond the grace period");
+    let (before, collection) = counted.steps_of(store.gc_blobs()).await;
+    assert_eq!(
+        collection.expect("collect images"),
+        forge_store::BlobCollection::Removed(0)
+    );
+
+    for _ in 0..MESSAGES {
+        store
+            .upsert_item(item(&thread, &run, prompt("Next")))
+            .await
+            .expect("save a message");
+    }
+
+    let (after, collection) = counted.steps_of(store.gc_blobs()).await;
+
+    assert_eq!(
+        collection.expect("collect images"),
+        forge_store::BlobCollection::Removed(0)
+    );
+    assert!(path.is_file(), "the reply still shows its image");
+    assert!(
+        after < before + MESSAGES,
+        "the sweep grew from {before} to {after} SQLite steps after {MESSAGES} unrelated messages"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() {
     const PROMPTS: usize = 600;

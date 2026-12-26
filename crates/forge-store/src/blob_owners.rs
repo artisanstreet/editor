@@ -1,6 +1,7 @@
 use crate::error::{AtStep as _, StorageError};
 use artisan_api::{BlobHash, Item, ItemKind};
 use rusqlite::{Connection, params};
+use std::collections::HashSet;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
@@ -40,6 +41,23 @@ pub(crate) fn own_images(conn: &Connection, item: &Item) -> Result<()> {
             .at("blobs/own_by_item.sql")?
             .execute(params![item.id.as_str(), hash.as_str()])
             .at("blobs/own_by_item.sql")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn protect_owned(conn: &Connection, protected: &mut HashSet<String>) -> Result<()> {
+    let step = "blobs/owned.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/blobs/owned.sql"))
+        .at(step)?;
+    let hashes = statement
+        .query_map([], |row| row.get(0).map(BlobHash))
+        .at(step)?;
+    for hash in hashes {
+        let hash = hash.at(step)?;
+        if hash.is_valid() {
+            protected.insert(hash.0);
+        }
     }
     Ok(())
 }

@@ -80,3 +80,56 @@ async fn reusing_an_old_blob_refreshes_grace_until_the_new_reference_commits() {
     );
     assert_eq!(std::fs::read(path).unwrap(), image_bytes());
 }
+
+#[tokio::test]
+async fn collection_recovers_when_owners_disagree_with_the_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let thread = thread(&store).await;
+    let image = store.put_blob(image_bytes()).await.unwrap().hash;
+    let path = store.blob_path(&image).unwrap();
+    age(&path);
+    let id = ItemId::new();
+    let message = |images| NewItem {
+        id: id.clone(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: None,
+        status: Status::Done,
+        kind: ItemKind::UserMessage {
+            text: "Read the attachment".into(),
+            images,
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    };
+    store
+        .upsert_item(message(vec![image.clone()]))
+        .await
+        .unwrap();
+    let conn = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    let lost = conn
+        .execute(
+            include_str!("../../src/sql/blobs/disown_item.sql"),
+            [id.as_str()],
+        )
+        .unwrap();
+    assert_eq!(lost, 1, "the owner is missing but the message still exists");
+
+    assert_eq!(store.gc_blobs().await.unwrap(), BlobCollection::Removed(0));
+    assert_eq!(std::fs::read(&path).unwrap(), image_bytes());
+
+    store.upsert_item(message(Vec::new())).await.unwrap();
+    conn.execute(
+        include_str!("../../src/sql/blobs/own_by_item.sql"),
+        [id.as_str(), image.as_str()],
+    )
+    .unwrap();
+    assert_eq!(store.gc_blobs().await.unwrap(), BlobCollection::Removed(1));
+    assert!(
+        !path.exists(),
+        "the attachment was removed from the message"
+    );
+}
