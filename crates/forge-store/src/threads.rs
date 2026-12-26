@@ -820,19 +820,12 @@ impl Store {
     pub async fn awaits_user(&self, thread: &ThreadId) -> Result<bool, AwaitsUserError> {
         let id = thread.clone();
         let thread = thread.clone();
-        self.read(move |conn| {
-            conn.query_row(
-                include_str!("sql/items/awaits_user.sql"),
-                [id.as_str()],
-                |row| row.get(0),
-            )
-            .at("items/awaits_user.sql")
-        })
-        .await
-        .map_err(|cause| AwaitsUserError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::awaits_user(conn, &id))
+            .await
+            .map_err(|cause| AwaitsUserError {
+                thread,
+                cause: Box::new(cause),
+            })
     }
 }
 

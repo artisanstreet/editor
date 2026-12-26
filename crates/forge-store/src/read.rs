@@ -87,11 +87,25 @@ pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
         .at("state/max_seq.sql")
 }
 
+fn scalar<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    step: &'static str,
+    sql: &str,
+    params: impl Params,
+) -> Result<T> {
+    conn.prepare_cached(sql)
+        .at(step)?
+        .query_row(params, |row| row.get(0))
+        .at(step)
+}
+
 pub(crate) fn settled_threads(conn: &Connection) -> Result<u32> {
-    conn.query_row(include_str!("sql/state/settled_threads.sql"), [], |row| {
-        row.get(0)
-    })
-    .at("state/settled_threads.sql")
+    scalar(
+        conn,
+        "state/settled_threads.sql",
+        include_str!("sql/state/settled_threads.sql"),
+        [],
+    )
 }
 
 pub(crate) fn project(conn: &Connection, id: &ProjectId) -> Result<Option<Project>> {
@@ -414,10 +428,12 @@ pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Opti
 }
 
 pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> {
-    conn.prepare_cached(include_str!("sql/items/awaits_user.sql"))
-        .at("items/awaits_user.sql")?
-        .query_row([thread.as_str()], |row| row.get(0))
-        .at("items/awaits_user.sql")
+    scalar(
+        conn,
+        "items/awaits_user.sql",
+        include_str!("sql/items/awaits_user.sql"),
+        [thread.as_str()],
+    )
 }
 
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {
@@ -592,20 +608,21 @@ pub(crate) fn subagent_limit(conn: &Connection) -> Result<artisan_api::SubagentL
 }
 
 pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32> {
-    conn.query_row(
+    scalar(
+        conn,
+        "state/active_agents.sql",
         include_str!("sql/state/active_agents.sql"),
         [parent.as_str()],
-        |row| row.get(0),
     )
-    .at("state/active_agents.sql")
 }
 
 pub(crate) fn prompt_version(conn: &Connection) -> Result<u64> {
-    let version: i64 = conn
-        .query_row(include_str!("sql/settings/prompt_version.sql"), [], |row| {
-            row.get(0)
-        })
-        .at("settings/prompt_version.sql")?;
+    let version: i64 = scalar(
+        conn,
+        "settings/prompt_version.sql",
+        include_str!("sql/settings/prompt_version.sql"),
+        [],
+    )?;
     Ok(u64::try_from(version).unwrap_or(0))
 }
 
