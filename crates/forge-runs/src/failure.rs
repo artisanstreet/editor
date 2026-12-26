@@ -1,4 +1,3 @@
-use crate::beneath::{OpenBeneathError, OpenRootError};
 use crate::extensions::{
     AdoptSkillError, DiscardSkillError, EnabledSkillsError, GlobalPromptError, InstallSkillError,
     MarketplaceInstallError, MarketplaceSearchError, PROMPT_MAX_BYTES, ReconcileSkillsError,
@@ -9,13 +8,13 @@ use crate::operation::{
     AnswerError, AnswerRefusal, CancelError, ClearGoalError, ClearGoalRefusal, ContinueError,
     ContinueRefusal, SendError, StopFailure, UpdateError,
 };
-use crate::resources::{ResourceError, RootError};
+use crate::resources::ResourceError;
 use crate::runtime::{ControlError, EditorReplyError, PeerError};
 use crate::scratch::ThreadFolderError;
 use artisan_api::{
-    AgentFailure, AnswerRefusal as WireRefusal, ContentId, ExtensionFailure, Failure, ItemId,
-    Limited, McpFailure, ProjectFailure, ResourceFailure, RunFailure, SettingFailure as Setting,
-    ThreadFailure, ThreadId,
+    AgentFailure, AnswerRefusal as WireRefusal, ContentId, DenyRule, ExtensionFailure, Failure,
+    ItemId, Limited, McpFailure, ProjectFailure, ResourceFailure, RunFailure,
+    SettingFailure as Setting, ThreadFailure, ThreadId,
 };
 use forge_store::{
     AnswerFailure, AnswerRefused, BlobFailure, BlobRejected, ContentError, CreateProjectFailure,
@@ -706,38 +705,17 @@ impl ResourceError {
                 *bytes,
                 artisan_api::TUNNEL_BODY_MAX_BYTES as u64,
             ),
-            Self::Outside { path: file } => {
-                Failure::Resource(ResourceFailure::Outside { path: path(file) })
-            }
-            Self::Refused { path: file, .. } | Self::NotAnImage { path: file } => {
-                Failure::Resource(ResourceFailure::Refused { path: path(file) })
-            }
-            Self::Linked { path: file, .. } => {
-                Failure::Resource(ResourceFailure::Linked { path: path(file) })
-            }
+            Self::Denied { path: file, source } => Failure::Resource(ResourceFailure::Refused {
+                path: path(file),
+                rule: Some(Box::new(DenyRule {
+                    text: source.rule.clone(),
+                    settings: path(&source.settings),
+                })),
+            }),
             Self::Folder(source) => source.wire(),
-            Self::Root { source } => match &**source {
-                RootError::Open {
-                    resolved,
-                    source:
-                        OpenRootError::Walk(OpenBeneathError::Linked { .. })
-                        | OpenRootError::Replaced { .. },
-                } => Failure::Resource(ResourceFailure::Linked {
-                    path: path(resolved),
-                }),
-                RootError::Open {
-                    source:
-                        OpenRootError::Walk(OpenBeneathError::Open { .. })
-                        | OpenRootError::Identify { .. },
-                    ..
-                }
-                | RootError::Resolve { .. } => Failure::Internal,
-            },
-            Self::Read { .. }
-            | Self::Open { .. }
-            | Self::Task { .. }
-            | Self::KeptAtView(_)
-            | Self::Snapshot { .. } => Failure::Internal,
+            Self::Read { .. } | Self::Task { .. } | Self::KeptAtView(_) | Self::Snapshot { .. } => {
+                Failure::Internal
+            }
         }
     }
 }

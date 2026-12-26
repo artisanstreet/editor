@@ -1,7 +1,6 @@
 mod file;
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 
 use globset::GlobMatcher;
 use serde_json::Value;
@@ -28,24 +27,22 @@ pub enum LoadSettingsError {
     Malformed { file: PathBuf, field: &'static str },
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ReadRefusal {
-    #[error("the Claude Code permission rule {rule} withholds it")]
-    Rule { rule: String },
-    #[error("a Claude Code settings file failed to load, so no file is read on the agent's behalf")]
-    Unsettled(#[source] Arc<LoadSettingsError>),
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the Claude Code rule {rule} in {} denies it", settings.display())]
+pub struct ReadDenied {
+    pub rule: String,
+    pub settings: PathBuf,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Rules {
-    broken: Vec<Arc<LoadSettingsError>>,
-    withheld: Vec<Rule>,
+    denied: Vec<Rule>,
 }
 
 #[derive(Debug, Clone)]
 struct Rule {
     reach: Reach,
-    written: String,
+    denial: ReadDenied,
 }
 
 #[derive(Debug, Clone)]
@@ -95,9 +92,8 @@ impl Rules {
                 let logged: &dyn std::error::Error = &error;
                 tracing::warn!(
                     error = logged,
-                    "a Claude Code settings file failed to load; reads are refused until it is repaired"
+                    "a Claude Code settings file failed to load, so its Read rules are not applied"
                 );
-                rules.broken.push(Arc::new(error));
             }
         }
         rules
@@ -135,39 +131,21 @@ impl Rules {
         let permissions = permissions
             .as_object()
             .ok_or_else(|| malformed("permissions"))?;
-        if permissions
-            .get("defaultMode")
-            .is_some_and(|mode| !mode.is_string())
-        {
-            return Err(malformed("permissions.defaultMode"));
-        }
-        rule_texts(permissions.get("allow")).ok_or_else(|| malformed("permissions.allow"))?;
-        let ask = rule_texts(permissions.get("ask")).ok_or_else(|| malformed("permissions.ask"))?;
         let deny =
             rule_texts(permissions.get("deny")).ok_or_else(|| malformed("permissions.deny"))?;
-        self.withheld.extend(
-            ask.into_iter()
-                .chain(deny)
+        self.denied.extend(
+            deny.into_iter()
                 .filter_map(|rule| read_rule(rule, anchors, path)),
         );
         Ok(())
     }
 
-    pub fn may_read(&self, path: &Path) -> Result<(), ReadRefusal> {
-        if let Some(broken) = self.broken.first() {
-            return Err(ReadRefusal::Unsettled(Arc::clone(broken)));
-        }
+    pub fn may_read(&self, path: &Path) -> Result<(), ReadDenied> {
         let forms = forms(path);
-        match self
-            .withheld
+        self.denied
             .iter()
             .find(|rule| forms.iter().any(|path| rule.covers(path)))
-        {
-            Some(rule) => Err(ReadRefusal::Rule {
-                rule: rule.written.clone(),
-            }),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), |rule| Err(rule.denial.clone()))
     }
 }
 
@@ -206,20 +184,24 @@ fn read_rule(text: &str, anchors: &Anchors<'_>, file: &Path) -> Option<Rule> {
     }
     let reach = match spec {
         None => Reach::Everything,
-        Some(spec) => spec
-            .and_then(|spec| path_reach(spec, anchors))
-            .unwrap_or_else(|| {
+        Some(spec) => {
+            let reach = spec.and_then(|spec| path_reach(spec, anchors));
+            if reach.is_none() {
                 tracing::warn!(
                     rule = text,
                     file = %file.display(),
-                    "a Claude Code Read rule Forge cannot parse withholds every file"
+                    "Forge cannot parse a Claude Code Read rule, so it is not applied"
                 );
-                Reach::Everything
-            }),
+            }
+            reach?
+        }
     };
     Some(Rule {
         reach,
-        written: text.to_owned(),
+        denial: ReadDenied {
+            rule: text.to_owned(),
+            settings: file.to_path_buf(),
+        },
     })
 }
 
