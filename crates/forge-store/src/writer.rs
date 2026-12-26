@@ -946,15 +946,20 @@ impl Tx<'_> {
         value: serde_json::Value,
     ) -> Result<Seq, WriteFailure> {
         let old = read::setting(self, &key)?;
-        if old.as_ref() == Some(&value) {
+        self.save_setting_over(key, value, old.as_ref())
+    }
+
+    pub(crate) fn save_setting_over(
+        &mut self,
+        key: String,
+        value: serde_json::Value,
+        old: Option<&serde_json::Value>,
+    ) -> Result<Seq, WriteFailure> {
+        if old == Some(&value) {
             return Ok(self.seq);
         }
         let body = to_body(&value)?;
-        let old_bytes = old
-            .as_ref()
-            .map(to_body)
-            .transpose()?
-            .map_or(0, |old| old.len());
+        let old_bytes = old.map(to_body).transpose()?.map_or(0, |old| old.len());
         if body.len() > old_bytes {
             let stored: u64 = self
                 .prepare_cached(include_str!("sql/settings/bytes.sql"))
