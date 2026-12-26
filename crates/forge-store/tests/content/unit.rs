@@ -173,6 +173,44 @@ fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() 
 }
 
 #[test]
+fn a_false_zero_length_cannot_cache_empty_totals_for_a_nonempty_diff() {
+    let conn = database();
+    let source = store_source(&stamped(&conn), "-old\n+new\n").unwrap();
+    let mut wrong_length = source.clone();
+    wrong_length.bytes = 0;
+    assert!(matches!(
+        stored_diff_totals(&conn, &wrong_length),
+        Err(ContentError::Damaged {
+            damage: Damage::DescriptorMismatch,
+            ..
+        })
+    ));
+    assert_eq!(
+        stored_diff_totals(&conn, &source).unwrap(),
+        EditTotals {
+            added: 1,
+            removed: 1,
+        }
+    );
+}
+
+#[test]
+fn an_empty_stored_text_requires_a_descriptor_but_no_chunks() {
+    let conn = database();
+    let text = TextContent::Stored(ContentRef::from_text(""));
+    assert!(matches!(
+        resolve(&conn, &text),
+        Err(ContentError::Missing { .. })
+    ));
+    let source = store_source(&stamped(&conn), "").unwrap();
+    assert_eq!(resolve(&conn, &text).unwrap(), "");
+    assert_eq!(
+        stored_diff_totals(&conn, &source).unwrap(),
+        EditTotals::default()
+    );
+}
+
+#[test]
 fn damaged_chunks_neither_resolve_nor_cache_partial_edit_totals() {
     let mut conn = database();
     let source = ContentRef::from_text("+ok\n-old");

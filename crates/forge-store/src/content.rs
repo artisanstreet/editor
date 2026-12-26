@@ -458,9 +458,6 @@ fn read_stored<T>(
     init: impl FnOnce(usize) -> T,
     mut visit: impl FnMut(&mut T, &str),
 ) -> Result<T> {
-    if source.bytes == 0 {
-        return Ok(init(0));
-    }
     if source.bytes > MAX_SOURCE_BYTES {
         return Err(ContentError::TextTooLarge {
             bytes: source.bytes,
@@ -498,7 +495,7 @@ fn read_stored<T>(
         }
         visit(&mut output, text);
     }
-    if offset == 0 {
+    if offset == 0 && total != 0 {
         return Err(damaged(id, Damage::MissingChunk));
     }
     if offset != total {
