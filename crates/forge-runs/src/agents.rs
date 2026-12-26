@@ -2236,7 +2236,11 @@ fn validate_agent_item(
         agent: id.to_owned(),
         refused: Refused(message),
     };
-    let not_yours = || refused(format!("{caller} has no agent {id}."));
+    let not_yours = || {
+        refused(format!(
+            "{caller} has no agent {id}. Use the agent ID from spawn_agent. To find children on this Forge, call list_agents with parent={caller}."
+        ))
+    };
     let item = item.ok_or_else(not_yours)?;
     if &item.thread_id != caller {
         return Err(not_yours());

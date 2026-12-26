@@ -252,6 +252,14 @@ async fn a_thread_cannot_restart_an_unrelated_conversation() {
             reply["error"]["code"] == -32602 || reply["result"]["isError"] == true,
             "{name}: {reply}"
         );
+        if matches!(name, "agent_message" | "message_agent") {
+            let reason = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(reason.contains("list_agents"), "{reason}");
+            assert!(
+                reason.contains(&format!("parent={}", threads[0])),
+                "{reason}"
+            );
+        }
         assert!(!hub.store().has_runnable_input(peer).await.unwrap());
         assert!(hub.store().latest_run(peer).await.unwrap().is_none());
     }
