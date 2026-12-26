@@ -3,7 +3,7 @@ use crate::error::AtStep as _;
 use crate::error::StorageError;
 use crate::writer::Tx;
 use artisan_api::DatabaseRollback;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 crate::error::operation_error!(
     DismissRollbackError(StorageError),
@@ -26,17 +26,34 @@ impl Tx<'_> {
     }
 }
 
-pub(crate) fn current(conn: &Connection) -> Result<Option<DatabaseRollback>, StorageError> {
-    conn.query_row(include_str!("sql/rollbacks/current.sql"), [], |row| {
-        Ok(DatabaseRollback {
-            found: row.get(0)?,
-            restored: row.get(1)?,
-            set_aside: row.get(2)?,
-            at: row.get(3)?,
-        })
+pub(crate) struct Checkpoint {
+    pub head: artisan_api::Seq,
+    pub rollback: Option<DatabaseRollback>,
+}
+
+pub(crate) fn checkpoint(conn: &Connection) -> Result<Checkpoint, StorageError> {
+    let step = "rollbacks/current.sql";
+    conn.prepare_cached(concat!(
+        include_str!("sql/rollbacks/notice.sql"),
+        include_str!("sql/state/max_seq.sql"),
+        include_str!("sql/rollbacks/current.sql"),
+    ))
+    .at(step)?
+    .query_row([], |row| {
+        let head = row.get(0)?;
+        let rollback = if let Some(found) = row.get(1)? {
+            Some(DatabaseRollback {
+                found,
+                restored: row.get(2)?,
+                set_aside: row.get(3)?,
+                at: row.get(4)?,
+            })
+        } else {
+            None
+        };
+        Ok(Checkpoint { head, rollback })
     })
-    .optional()
-    .at("rollbacks/current.sql")
+    .at(step)
 }
 
 impl Store {

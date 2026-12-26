@@ -439,11 +439,11 @@ impl Store {
             let tx = conn
                 .unchecked_transaction()
                 .at("begin a workspace resume")?;
-            let head = read::max_seq(&tx)?;
-            let result = if since <= head && crate::rollbacks::current(&tx)?.is_none() {
+            let checkpoint = crate::rollbacks::checkpoint(&tx)?;
+            let result = if since <= checkpoint.head && checkpoint.rollback.is_none() {
                 let settings = settings(&tx)?;
                 let snapshot = Snapshot {
-                    head,
+                    head: checkpoint.head,
                     projects: Vec::new(),
                     threads: Vec::new(),
                     threads_next: None,
@@ -453,7 +453,10 @@ impl Store {
                 };
                 (snapshot, Some(since))
             } else {
-                (snapshot(&tx, head, read::RunInclusion::ActiveOnly)?, None)
+                (
+                    snapshot(&tx, checkpoint, read::RunInclusion::ActiveOnly)?,
+                    None,
+                )
             };
             tx.commit().at("end the workspace resume")?;
             Ok(result)
@@ -467,8 +470,8 @@ impl Store {
     async fn state_with(&self, runs: read::RunInclusion) -> Result<Snapshot, StateError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let head = read::max_seq(&tx)?;
-            let snapshot = snapshot(&tx, head, runs)?;
+            let checkpoint = crate::rollbacks::checkpoint(&tx)?;
+            let snapshot = snapshot(&tx, checkpoint, runs)?;
             tx.commit().at("end the read snapshot")?;
             Ok(snapshot)
         })
@@ -951,7 +954,7 @@ fn settings(
 
 fn snapshot(
     conn: &rusqlite::Connection,
-    head: Seq,
+    checkpoint: crate::rollbacks::Checkpoint,
     runs: read::RunInclusion,
 ) -> Result<Snapshot, StorageError> {
     let projects: Vec<Project> = read::many(
@@ -1016,13 +1019,13 @@ fn snapshot(
         }
     }
     Ok(Snapshot {
-        head,
+        head: checkpoint.head,
         projects,
         threads,
         threads_next,
         runs,
         settings,
-        database_rollback: crate::rollbacks::current(conn)?,
+        database_rollback: checkpoint.rollback,
     })
 }
 
