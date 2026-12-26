@@ -1248,7 +1248,7 @@ impl Hub {
         child: &AgentChild,
     ) -> Result<AgentInfo, AgentViewError> {
         let (info, update) = match child {
-            AgentChild::Here(child) => self.agent_view(&item, child).await?,
+            AgentChild::Here(child) => self.agent_view(&item, child, None).await?,
             AgentChild::There { machine, thread } => {
                 (self.remote_view(&item, machine, thread).await?, None)
             }
@@ -1478,6 +1478,7 @@ impl Hub {
         &self,
         item: &Item,
         child: &ThreadId,
+        known_config: Option<EngineConfig>,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
         let store = self.store();
         let (state, error) = self.child_state(child).await?;
@@ -1486,8 +1487,10 @@ impl Hub {
         } else {
             None
         };
-        let thread = store.thread(child).await?;
-        let config = thread.map(|thread| thread.config);
+        let config = match known_config {
+            Some(config) => Some(config),
+            None => store.thread(child).await?.map(|thread| thread.config),
+        };
         let ItemKind::Agent {
             name,
             description,
@@ -1885,13 +1888,8 @@ impl Hub {
         let Some(item) = store.item(agent).await? else {
             return Ok(());
         };
-        let (info, update) = self.agent_view(&item, thread).await?;
-        let ran_since_last_shown = store
-            .latest_run(thread)
-            .await?
-            .is_some_and(|run| run.seq > item.seq);
-        self.settle(&item, &info, update, ran_since_last_shown)
-            .await
+        let (info, update) = self.agent_view(&item, thread, Some(child.config)).await?;
+        self.settle(&item, &info, update).await
     }
 
     async fn settle(
@@ -1899,7 +1897,6 @@ impl Hub {
         item: &Item,
         info: &AgentInfo,
         update: Option<NewItem>,
-        ran_since_last_shown: bool,
     ) -> Result<(), SettleAgentError> {
         let store = self.store();
         let parent = item.thread_id.clone();
@@ -1910,13 +1907,16 @@ impl Hub {
                 ..
             }
         );
-        let waited = self.inner.agents.awaited(&item.id);
         let reports = background
-            && !waited
             && !item.status.is_terminal()
             && info.state.is_settled()
             && info.state != AgentState::Cancelled
-            && ran_since_last_shown
+            && (info.machine.is_some()
+                || store
+                    .latest_run(&info.thread)
+                    .await?
+                    .is_some_and(|run| run.seq > item.seq))
+            && !self.inner.agents.awaited(&item.id)
             && !self.stopping(&parent).await?;
         if !reports {
             if let Some(update) = update {
@@ -2106,7 +2106,7 @@ impl Hub {
         info.state = peer.state;
         info.result = peer.result.filter(|_| peer.state.is_settled());
         info.error = peer.error;
-        self.settle(&item, &info, update, true).await?;
+        self.settle(&item, &info, update).await?;
         Ok(())
     }
 
