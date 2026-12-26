@@ -6,6 +6,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse as _, Response};
+use forge_runs::LivePreviews;
 use forge_store::{Change, Follower, Published};
 use futures::{Stream, StreamExt as _};
 use serde::Deserialize;
@@ -219,6 +220,16 @@ impl Since {
         })
     }
 
+    fn live_previews(&self) -> LivePreviews<'_> {
+        if self.summary {
+            self.thread
+                .as_ref()
+                .map_or(LivePreviews::None, LivePreviews::Conversation)
+        } else {
+            LivePreviews::All
+        }
+    }
+
     fn sends(&self, event: &Event) -> bool {
         let in_view = match self.view {
             View::Activity => activity_effect(event) != ActivityEffect::Nothing,
@@ -240,11 +251,7 @@ impl Since {
                 Event::Browsers { .. } => self.browsers,
                 Event::Live {
                     thread_id, target, ..
-                } => {
-                    !self.summary
-                        || (self.thread.as_ref() == Some(thread_id)
-                            && drawn_in_a_conversation(target))
-                }
+                } => self.live_previews().includes(thread_id, target),
                 Event::Hello { .. }
                 | Event::Project { .. }
                 | Event::Thread { .. }
@@ -977,7 +984,10 @@ async fn send_live_snapshot(
     completed_items: &HashSet<artisan_api::ItemId>,
     completed_runs: &HashSet<artisan_api::RunId>,
 ) -> Result<Cursor, ForwardError> {
-    let (live_revision, snapshot) = app.hub.distributed_live_snapshot().await?;
+    let (live_revision, snapshot) = app
+        .hub
+        .distributed_live_snapshot_for(scope.live_previews())
+        .await?;
     let cursor = Cursor::after_snapshot(last, live_revision, &snapshot);
     for event in snapshot {
         if let Event::Live { target, .. } = &event {
@@ -1507,13 +1517,6 @@ fn scoped(envelope: Outgoing, scope: &Since) -> Option<Outgoing> {
         | Event::EditorCall { .. }
         | Event::Reset => envelope,
     })
-}
-
-const fn drawn_in_a_conversation(target: &LiveTarget) -> bool {
-    match target {
-        LiveTarget::Text { .. } | LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => true,
-        LiveTarget::Shell { .. } | LiveTarget::Progress { .. } => false,
-    }
 }
 
 async fn send(sender: &impl EnvelopeSink, seq: Option<Seq>, event: Event) -> Result<(), SinkError> {
