@@ -1333,18 +1333,14 @@ pub(crate) fn threads_page(
     } else {
         None
     };
-    let ids = to_body(&threads.iter().map(|thread| &thread.id).collect::<Vec<_>>())?;
-    let (runs_step, runs_sql) = match runs {
-        RunInclusion::All => (
-            "state/latest_runs.sql",
-            include_str!("sql/state/latest_runs.sql"),
-        ),
-        RunInclusion::ActiveOnly => (
-            "state/latest_active_runs.sql",
-            include_str!("sql/state/latest_active_runs.sql"),
-        ),
-    };
-    let runs = many(conn, runs_step, runs_sql, [ids])?;
+    let mut ids: Vec<_> = threads.iter().map(|thread| &thread.id).collect();
+    ids.sort_unstable();
+    let runs = many(
+        conn,
+        "state/latest_runs.sql",
+        include_str!("sql/state/latest_runs.sql"),
+        params![to_body(&ids)?, runs == RunInclusion::All],
+    )?;
     Ok(artisan_api::ThreadsPage {
         threads,
         runs,
