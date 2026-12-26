@@ -517,6 +517,25 @@ pub(crate) fn answer_text(
     Ok(labels)
 }
 
+pub(crate) fn append_display_answer(
+    text: &mut String,
+    count: u64,
+    index: usize,
+    answer: Option<&str>,
+) -> Result<()> {
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    if count > 1 {
+        written(write!(text, "Question {}: ", index + 1));
+    }
+    text.push_str(answer.unwrap_or("You skipped this question."));
+    if text.len() as u64 > MAX_COLLECTION_BYTES {
+        return Err(ContentError::AnswerDisplayTooLarge);
+    }
+    Ok(())
+}
+
 pub(crate) fn derive_answer_text(
     conn: &Connection,
     kind: &mut artisan_api::ItemKind,
@@ -581,20 +600,11 @@ pub(crate) fn derive_answer_text(
                 &page.records[to_usize(index64 - page.start)]
             }
         };
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        if questions.len() > 1 {
-            written(write!(text, "Question {}: ", index + 1));
-        }
-        match answer {
-            Some(answer) => text.push_str(&answer_text(conn, question, answer)?),
-            None => text.push_str("You skipped this question."),
-        }
-        if text.len() as u64 > MAX_COLLECTION_BYTES {
-            return Err(ContentError::AnswerDisplayTooLarge);
-        }
-        Ok(())
+        let rendered = answer
+            .as_ref()
+            .map(|answer| answer_text(conn, question, answer))
+            .transpose()?;
+        append_display_answer(&mut text, questions.len(), index, rendered.as_deref())
     })?;
     *display = Some(text.into());
     Ok(())

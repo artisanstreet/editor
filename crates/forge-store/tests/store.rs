@@ -1682,6 +1682,70 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
 }
 
 #[tokio::test]
+async fn answering_keeps_choice_order_and_distinct_skip_text_for_the_user_and_agent() {
+    use artisan_api::{QuestionAnswer, QuestionOption};
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut ask = message(&thread, "choices", "");
+    ask.status = Status::AwaitingUser;
+    let options = (0..100)
+        .map(|i| QuestionOption {
+            id: format!("option-{i}"),
+            label: "Same".into(),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    let question = |id: &str, text: &str, options: Vec<QuestionOption>| Question {
+        id: id.into(),
+        header: None,
+        text: text.into(),
+        multi_select: true,
+        options: options.into(),
+    };
+    ask.kind = ItemKind::Question {
+        blocking: false,
+        questions: vec![
+            question("first", "Pick", options),
+            question("second", "Explain", Vec::new()),
+        ]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let id = ask.id.clone();
+    store.upsert_item(ask).await.unwrap();
+    let answers = vec![
+        Some(QuestionAnswer::Choices {
+            ids: vec!["option-99".into(), "option-0".into()].into(),
+        }),
+        None,
+    ];
+    let input = store
+        .answer_question(id.clone(), answers.clone())
+        .await
+        .unwrap();
+    let replay = store.answer_question(id.clone(), answers).await.unwrap();
+    assert_eq!(input.id, replay.id);
+    let ItemKind::UserMessage { text, .. } = input.kind else {
+        panic!("expected the answer input")
+    };
+    let labels = "Same (option 100 of 100), Same (option 1 of 100)";
+    assert_eq!(text.inline(),Some(format!("Answers to the agent's questions:\nPick\nAnswer: {labels}\n\nExplain\nAnswer: Skipped\n\n").as_str()));
+    let saved = store.item(&id).await.unwrap().expect("saved question");
+    let ItemKind::Question {
+        answer_text: Some(display),
+        ..
+    } = saved.kind
+    else {
+        panic!("expected saved answer text")
+    };
+    assert_eq!(
+        display.inline(),
+        Some(format!("Question 1: {labels}\n\nQuestion 2: You skipped this question.").as_str())
+    );
+}
+
+#[tokio::test]
 async fn a_goal_set_again_after_a_clear_shows_the_goal() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
