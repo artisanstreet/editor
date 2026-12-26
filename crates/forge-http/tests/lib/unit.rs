@@ -1160,6 +1160,38 @@ async fn the_starting_state_fits_the_editor_with_every_collection_full() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn event_data_leaves_before_the_editor_acknowledges_the_headers() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use socket2::SockRef;
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let editor = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (socket, peer) = listener.accept().await.unwrap();
+    let handshakes = handshakes::Handshakes::new(1, 1);
+    let mut connection = admit(socket, peer, Origin::Direct, &handshakes)
+        .await
+        .unwrap();
+    SockRef::from(&editor).set_tcp_quickack(false).unwrap();
+    let socket = &mut connection.socket;
+    SockRef::from(&*socket).set_tcp_notsent_lowat(1).unwrap();
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        .await
+        .unwrap();
+    socket.write_all(b"data: hello\n\n").await.unwrap();
+    let mut readiness = [PollFd::new(socket, PollFlags::OUT)];
+    poll(&mut readiness, Some(&Timespec::default())).unwrap();
+    assert!(
+        readiness[0].revents().contains(PollFlags::OUT),
+        "the first event is still waiting in the server's unsent queue"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_client_that_never_finishes_tls_is_dropped_and_frees_its_slot() {
     let identity = Identity::generate("artisan-forge").unwrap();

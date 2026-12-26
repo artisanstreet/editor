@@ -97,6 +97,8 @@ pub(crate) async fn forward(
     let mut upstream = TcpStream::connect(backend)
         .await
         .map_err(|source| ForwardError::Connect { backend, source })?;
+    crate::enable_nodelay(&client, peer);
+    crate::enable_nodelay(&upstream, backend);
     upstream
         .write_all(&encode(peer))
         .await
