@@ -2191,6 +2191,42 @@ async fn live_run_with_session(store: &Store, thread: &ThreadId) -> Run {
 }
 
 #[tokio::test]
+async fn a_final_usage_correction_does_not_announce_the_end_of_a_turn_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut events = store.subscribe_attention();
+    let mut run = live_run_with_session(&store, &thread).await;
+    run.finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    for output in [1, 2] {
+        run.usage.output = output;
+        store
+            .settle_run(forge_store::Settlement {
+                run: run.clone(),
+                open: Vec::new(),
+                attempted: Vec::new(),
+                park: None,
+                note: None,
+                background_work: false,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.run(&run.id).await.unwrap().unwrap().usage.output, 2);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        forge_store::Attention::Stopped {
+            thread,
+            run: run.id
+        }
+    );
+    assert_eq!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
+}
+
+#[tokio::test]
 async fn a_turn_a_restart_cut_short_carries_on_by_itself() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (thread, without_session, waiting) = {
