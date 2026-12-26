@@ -98,11 +98,7 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     Route(#[from] crate::daemon::RouteError),
     #[error(transparent)]
-    Continuation(#[from] forge_store::ReadContinueError),
-    #[error(transparent)]
-    PendingInputs(#[from] forge_store::PendingInputsError),
-    #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    PendingTurn(#[from] forge_store::PendingTurnError),
     #[error("thread {thread} was removed before its run started")]
     ThreadGone { thread: ThreadId },
     #[error(transparent)]
@@ -114,21 +110,13 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     DropWake(#[from] forge_store::TakeContinueError),
     #[error(transparent)]
-    Restore(#[from] forge_store::RestoreInputsError),
-    #[error(transparent)]
     Carried(#[from] forge_store::CarriedItemsError),
 }
 
 impl DriveError {
     pub(crate) const fn retry_later(&self) -> bool {
         match self {
-            Self::Continuation(_)
-            | Self::PendingInputs(_)
-            | Self::ReadThread(_)
-            | Self::Restore(_)
-            | Self::Carried(_)
-            | Self::Begin(_)
-            | Self::DropWake(_) => true,
+            Self::PendingTurn(_) | Self::Carried(_) | Self::Begin(_) | Self::DropWake(_) => true,
             Self::Route(_)
             | Self::ThreadGone { .. }
             | Self::LatestRun(_)
@@ -332,26 +320,24 @@ pub(crate) async fn drive(
     stop: crate::turns::StopSignal,
 ) -> Result<Drove, DriveError> {
     let store = hub.store();
-    let continuation = store.continue_request(thread_id).await?;
-    if continuation == Some(artisan_api::Continuation::Requested) {
-        store.restore_undelivered_inputs(thread_id.clone()).await?;
-    }
-    let observed = store.pending_inputs(thread_id).await?;
-    let pending = observed.items;
-    let continuation = continuation.filter(|_| pending.is_empty());
-    if pending.is_empty() && continuation.is_none() {
-        return Ok(Drove::Nothing);
-    }
-    let mut thread = store
-        .thread(thread_id)
-        .await?
-        .ok_or_else(|| DriveError::ThreadGone {
-            thread: thread_id.clone(),
-        })?;
+    let (mut thread, pending, cutoff, continuation) = match store.pending_turn(thread_id).await? {
+        forge_store::PendingTurn::Idle => return Ok(Drove::Nothing),
+        forge_store::PendingTurn::ThreadGone => {
+            return Err(DriveError::ThreadGone {
+                thread: thread_id.clone(),
+            });
+        }
+        forge_store::PendingTurn::Messages { thread, inputs } => {
+            (thread, inputs.items, inputs.cutoff, None)
+        }
+        forge_store::PendingTurn::Continue { thread, reason } => {
+            (thread, Vec::new(), 0, Some(reason))
+        }
+    };
     let route = match hub.conversation_route(&thread, &run_id, &pending).await {
         Ok(route) => route,
         Err(error) => {
-            let run = unstarted(&thread, run_id, observed.cutoff, continuation, store.now());
+            let run = unstarted(&thread, run_id, cutoff, continuation, store.now());
             return Box::pin(fail_unstarted(hub, run, &pending, &error.into())).await;
         }
     };
@@ -373,7 +359,7 @@ pub(crate) async fn drive(
     let unstarted = unstarted(
         &thread,
         run_id.clone(),
-        observed.cutoff,
+        cutoff,
         continuation,
         hub.store().now(),
     );

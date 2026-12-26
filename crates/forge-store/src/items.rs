@@ -224,6 +224,58 @@ operation_error!(
 operation_error!(RunnableInputError(StorageError), "read whether thread {thread} has runnable input", thread: ThreadId);
 operation_error!(PendingInputsError(StorageError), "read the pending inputs of thread {thread}", thread: ThreadId);
 
+#[derive(Debug, thiserror::Error)]
+pub enum PendingTurnError {
+    #[error("read the pending turn of thread {thread}")]
+    Read {
+        thread: ThreadId,
+        #[source]
+        source: Box<StorageError>,
+    },
+    #[error(transparent)]
+    Restore(#[from] RestoreInputsError),
+}
+
+#[derive(Debug)]
+pub enum PendingTurn {
+    Idle,
+    ThreadGone,
+    Messages {
+        thread: Box<Thread>,
+        inputs: PendingInputs,
+    },
+    Continue {
+        thread: Box<Thread>,
+        reason: artisan_api::Continuation,
+    },
+}
+
+enum TurnRead {
+    Restore,
+    Observed(PendingTurn),
+}
+
+fn pending_turn(
+    conn: &rusqlite::Connection,
+    id: &ThreadId,
+    blobs: &std::path::Path,
+    continuation: Option<artisan_api::Continuation>,
+) -> Result<PendingTurn, StorageError> {
+    let inputs = read::pending_inputs(conn, id, blobs)?;
+    let continuation = continuation.filter(|_| inputs.items.is_empty());
+    if inputs.items.is_empty() && continuation.is_none() {
+        return Ok(PendingTurn::Idle);
+    }
+    let Some(thread) = read::thread(conn, id)? else {
+        return Ok(PendingTurn::ThreadGone);
+    };
+    let thread = Box::new(thread);
+    Ok(match continuation {
+        Some(reason) => PendingTurn::Continue { thread, reason },
+        None => PendingTurn::Messages { thread, inputs },
+    })
+}
+
 impl Store {
     pub async fn upsert_item(&self, new: NewItem) -> Result<Item, UpsertItemError> {
         let (item, thread) = (new.id.clone(), new.thread_id.clone());
@@ -1194,6 +1246,43 @@ impl Store {
                 thread: asked,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn pending_turn(&self, thread: &ThreadId) -> Result<PendingTurn, PendingTurnError> {
+        let failed = |source| PendingTurnError::Read {
+            thread: thread.clone(),
+            source: Box::new(source),
+        };
+        let id = thread.clone();
+        let blobs = self.inner.blob_dir.clone();
+        let observed = self
+            .read(move |conn| {
+                let reason = read::continue_request(conn, &id)?;
+                if reason == Some(artisan_api::Continuation::Requested) {
+                    return Ok(TurnRead::Restore);
+                }
+                pending_turn(conn, &id, &blobs, reason).map(TurnRead::Observed)
+            })
+            .await
+            .map_err(failed)?;
+        match observed {
+            TurnRead::Observed(turn) => Ok(turn),
+            TurnRead::Restore => {
+                self.restore_undelivered_inputs(thread.clone()).await?;
+                let id = thread.clone();
+                let blobs = self.inner.blob_dir.clone();
+                self.read(move |conn| {
+                    pending_turn(
+                        conn,
+                        &id,
+                        &blobs,
+                        Some(artisan_api::Continuation::Requested),
+                    )
+                })
+                .await
+                .map_err(failed)
+            }
+        }
     }
 
     pub async fn pending_inputs(
