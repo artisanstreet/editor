@@ -1,4 +1,4 @@
-use crate::content::{ContentError, source_present};
+use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
@@ -70,43 +70,62 @@ const fn cache_version(format: SourceIndexFormat) -> u32 {
     }
 }
 
-fn header(
-    conn: &Connection,
-    id: &ContentId,
-    format: SourceIndexFormat,
-) -> Result<Option<SourceIndexHeader>> {
+enum IndexState {
+    Missing,
+    Unindexed(ContentRef),
+    Published(SourceIndexHeader),
+}
+
+fn index_state(conn: &Connection, id: &ContentId, format: SourceIndexFormat) -> Result<IndexState> {
     if !id.is_valid() {
         return Err(SourceIndexError::InvalidIdentity {
             source_id: id.clone(),
         });
     }
     let step = "sources/index_header.sql";
-    conn.prepare_cached(include_str!("sql/sources/index_header.sql"))
+    let state = conn
+        .prepare_cached(include_str!("sql/sources/index_header.sql"))
         .at(step)?
         .query_row(
             params![id.as_str(), cache_version(format), format.as_str()],
             |row| {
-                Ok(SourceIndexHeader {
+                let source = ContentRef {
+                    id: id.clone(),
+                    bytes: row.get(0)?,
+                    lines: row.get(1)?,
+                };
+                let Some(metadata) = row.get::<_, Option<String>>(2)? else {
+                    return Ok(IndexState::Unindexed(source));
+                };
+                Ok(IndexState::Published(SourceIndexHeader {
                     format,
-                    source: ContentRef {
-                        id: id.clone(),
-                        bytes: row.get(0)?,
-                        lines: row.get(1)?,
-                    },
+                    source,
                     metadata: ContentRef {
-                        id: ContentId(row.get(2)?),
+                        id: ContentId(metadata),
                         bytes: row.get(3)?,
                         lines: row.get(4)?,
                     },
                     version: artisan_api::SOURCE_INDEX_VERSION,
                     leaves: row.get(5)?,
-                })
+                }))
             },
         )
         .optional()
-        .at(step)
-        .map_err(Into::into)
+        .at(step)?;
+    Ok(state.unwrap_or(IndexState::Missing))
 }
+
+fn header(
+    conn: &Connection,
+    id: &ContentId,
+    format: SourceIndexFormat,
+) -> Result<Option<SourceIndexHeader>> {
+    match index_state(conn, id, format)? {
+        IndexState::Published(header) => Ok(Some(header)),
+        IndexState::Missing | IndexState::Unindexed(_) => Ok(None),
+    }
+}
+
 pub(crate) struct PreparedIndex {
     source: ContentRef,
     format: SourceIndexFormat,
@@ -191,11 +210,10 @@ pub(crate) enum Staging {
 }
 
 pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) -> Result<Staging> {
-    if header(conn, &prepared.source.id, prepared.format)?.is_some() {
-        return Ok(Staging::Published);
-    }
-    if !source_present(conn, &prepared.source)? {
-        return Ok(Staging::Gone);
+    match prepared.state(conn)? {
+        IndexState::Published(_) => return Ok(Staging::Published),
+        IndexState::Missing => return Ok(Staging::Gone),
+        IndexState::Unindexed(_) => {}
     }
     let mut insert = conn
         .prepare_cached(include_str!("sql/sources/stage_leaf.sql"))
@@ -220,6 +238,16 @@ pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) 
 }
 
 impl PreparedIndex {
+    fn state(&self, conn: &Connection) -> Result<IndexState> {
+        let state = index_state(conn, &self.source.id, self.format)?;
+        if let IndexState::Unindexed(source) = &state
+            && source != &self.source
+        {
+            return Ok(IndexState::Missing);
+        }
+        Ok(state)
+    }
+
     #[must_use]
     pub(crate) fn batches(&self) -> u64 {
         self.data.count().div_ceil(LEAVES_PER_WRITE)
@@ -230,11 +258,10 @@ pub(crate) fn publish(
     conn: &crate::content::Stamped<'_>,
     mut prepared: PreparedIndex,
 ) -> Result<Option<SourceIndexHeader>> {
-    if let Some(existing) = header(conn, &prepared.source.id, prepared.format)? {
-        return Ok(Some(existing));
-    }
-    if !source_present(conn, &prepared.source)? {
-        return Ok(None);
+    match prepared.state(conn)? {
+        IndexState::Published(header) => return Ok(Some(header)),
+        IndexState::Missing => return Ok(None),
+        IndexState::Unindexed(_) => {}
     }
     let count = prepared.data.count();
     let metadata_ref = prepared.data.publish(conn, &prepared.source.id)?;
