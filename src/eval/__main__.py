@@ -10,7 +10,9 @@ def options():
     parser = argparse.ArgumentParser(description="Replay agent decisions against isolated Forges.")
     parser.add_argument("--profile", type=Path, default=forge.ROOT / "tests/eval/profile.toml")
     parser.add_argument("--skill", type=Path, action="append", help="Append a local skill or reference document to this profile")
-    parser.add_argument("--cases", type=Path, action="append", help="Override the profile's case files")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--cases", type=Path, action="append", help="Override the profile's case files")
+    selection.add_argument("--all", action="store_true", help="List or replay every recorded pack in the profile")
     parser.add_argument("--binary", type=Path, help="Use a previously built forge-http lib test executable")
     parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], help="Defaults to Claude or the reused report's engine")
     parser.add_argument("--case", action="append", dest="ids", help="Only this case. Repeat to select several.")
@@ -29,6 +31,8 @@ def options():
     parser.add_argument("--report", type=Path, help="Save grades and scenario answers to JSON")
     parser.add_argument("--compare", type=Path, help="Compare with a report from the same cases and model")
     args = parser.parse_args()
+    if args.all and (args.model or args.reuse or args.show_prompt or args.transport):
+        parser.error("--all is for recorded replays and --list. Use --cases or --profile for model runs")
     if args.native and (args.adapter or not (args.model or args.list or args.show_prompt)):
         parser.error("--native requires --model, --show-prompt or --list and a built-in client")
     if args.allow_index and not args.native:
@@ -183,7 +187,7 @@ def prepare(args, layers, cases, binary, threads, root):
 
 
 def run(args, root):
-    settings, threads, cases = environment.profile(args.profile, args.cases)
+    settings, threads, cases = environment.profile(args.profile, args.cases, args.all)
     settings["skills"].extend(path.resolve() for path in args.skill or [])
     reused = environment.load(args.reuse.resolve()) if args.reuse else None
     args.engine = args.engine or (reused["engine"] if reused else "claude")

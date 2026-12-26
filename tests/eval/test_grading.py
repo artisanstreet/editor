@@ -132,6 +132,14 @@ class Media(unittest.TestCase):
 
 
 class Comparability(unittest.TestCase):
+    def test_combining_packs_detects_duplicate_cases_before_running_them(self):
+        profile = Path("tests/eval/profile.toml")
+        with self.assertRaisesRegex(ValueError, "unique"):
+            environment.profile(profile, [Path("tests/eval/continuity.json")], include_all=True)
+        _, _, selected = environment.profile(profile, [Path("tests/eval/continuity.json")])
+        _, _, combined = environment.profile(profile, include_all=True)
+        self.assertTrue(set(case["id"] for case in selected) < set(case["id"] for case in combined))
+
     def test_correction_uses_the_first_refusal_without_revealing_a_verifier_or_rubric(self):
         prompt = {"system": "rules", "user": "save"}
         case = dict(id="memory", recorded=dict(name="remember", arguments={}), expect={"hidden": "ideal reply"})

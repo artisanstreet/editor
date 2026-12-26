@@ -10,9 +10,12 @@ def load(path):
     return json.loads((ROOT / path).read_text(encoding="utf-8"))
 
 
-def profile(path, override=None):
+def profile(path, override=None, include_all=False):
     settings = tomllib.loads(path.read_text(encoding="utf-8"))
-    cases = [case for file in (override or settings["cases"]) for case in load(file)]
+    files = override or settings["cases"]
+    if include_all:
+        files = [*files, *settings.get("additional_cases", [])]
+    cases = [case for file in files for case in load(file)]
     if not cases or len({case["id"] for case in cases}) != len(cases):
         raise ValueError("Case IDs must be unique and the suite must contain at least one case")
     return settings, load(settings["threads"]), cases
