@@ -447,6 +447,37 @@ async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &Projec
 }
 
 #[tokio::test]
+async fn parent_snapshots_pair_each_child_with_its_task_and_skip_missing_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let first = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let missing = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let last = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let mut orphan = store.thread(&missing).await.unwrap().unwrap();
+    orphan.spawned_by = Some(artisan_api::ItemId::new());
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(
+            include_str!("../src/sql/state/save_thread.sql"),
+            rusqlite::params![
+                missing.as_str(),
+                orphan.seq,
+                serde_json::to_string(&orphan).unwrap()
+            ],
+        )
+        .unwrap();
+    let snapshot = store.parent_agents_snapshot(&parent.id).await.unwrap();
+    assert_eq!(snapshot.local.len(), 2);
+    for (agent, expected) in snapshot.local.iter().zip([first, last]) {
+        assert_eq!(agent.thread.id, expected);
+        assert_eq!(agent.thread.spawned_by.as_ref(), Some(&agent.item.id));
+        assert_eq!(agent.item.thread_id, parent.id);
+    }
+}
+
+#[tokio::test]
 async fn a_project_lists_its_own_delegated_tasks_alongside_local_agents() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

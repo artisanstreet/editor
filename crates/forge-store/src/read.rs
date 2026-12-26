@@ -429,6 +429,22 @@ pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<
     )
 }
 
+pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(Thread, Item)>> {
+    let step = "state/local_agents.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/state/local_agents.sql"))
+        .at(step)?;
+    let mut rows = statement.query([parent.as_str()]).at(step)?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.0?;
+        if !matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
+            found.push((thread, item_row(row).at(step)?));
+        }
+    }
+    Ok(found)
+}
+
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/agent_tree.sql"))
