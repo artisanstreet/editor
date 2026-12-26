@@ -830,6 +830,43 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
     );
 }
 
+#[tokio::test]
+async fn input_skips_catalog_reads_for_embedded_sigils_and_native_skills() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let target = second_thread(&fixture, Permissions::Full).await;
+    let store = fixture.hub.store();
+    let images = images::ThreadImages::of(fixture.dir.path(), &fixture.thread_id);
+    for (engine, typed, mentioned) in [
+        (EngineId::Claude, "mail me@example.org about A$20", None),
+        (EngineId::Claude, "lone @\u{2003}and $", None),
+        (EngineId::Codex, "use $artisan-editor", None),
+        (
+            EngineId::Codex,
+            "mail me@example.org about\u{2003}@Full access work.",
+            Some(&target),
+        ),
+    ] {
+        let (item, _, _) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = fixture.hub.user_input(&item, engine, None).await.unwrap();
+        let delivered = images.deliver(&input).await;
+        if let Some(thread) = mentioned {
+            assert!(delivered.text.contains(thread.as_str()), "{typed}");
+        } else {
+            assert_eq!(store.read_count(), before, "{typed}");
+            assert_eq!(delivered.text, typed);
+        }
+    }
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_steer_reaches_the_live_run() {
     let fixture = fixture(Arc::new(|_turn, mut io| {

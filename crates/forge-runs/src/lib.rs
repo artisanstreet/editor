@@ -1608,7 +1608,7 @@ impl Hub {
                 })?
                 .unwrap_or(text),
         };
-        let text = if text.contains('$') {
+        let text = if forge_engines::needs_skill_catalog(engine, &text) {
             let skills = match self.extensions().enabled_skills().await {
                 Ok(skills) => skills,
                 Err(error) => {
@@ -1624,7 +1624,7 @@ impl Hub {
         } else {
             text
         };
-        let text = if text.contains('@') {
+        let text = if forge_engines::needs_thread_titles(&text) {
             match self.store().thread_titles().await {
                 Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
                 Err(error) => {
