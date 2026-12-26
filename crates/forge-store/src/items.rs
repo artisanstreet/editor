@@ -462,16 +462,12 @@ impl Store {
                         return Err(WriteFailure::NotAnInput { item: id });
                     }
                     if matches!(old.status, Status::Running | Status::Cancelled) {
-                        let mut kind = old.kind.clone();
-                        if let ItemKind::UserMessage { steer, .. } = &mut kind {
+                        let mut item = old.clone();
+                        if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
                             *steer = delivered == crate::Delivered::Steer;
                         }
-                        let item = Item {
-                            run_id: Some(run.clone()),
-                            status: Status::Done,
-                            kind,
-                            ..old.clone()
-                        };
+                        item.run_id = Some(run.clone());
+                        item.status = Status::Done;
                         tx.save_item(item, Some(old))?;
                     }
                 }
