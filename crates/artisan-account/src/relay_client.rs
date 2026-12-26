@@ -1328,14 +1328,7 @@ impl Conn {
     }
 
     async fn call(&mut self, request: &TunnelRequest) -> Result<TunnelResponse, ExchangeError> {
-        let bytes = serde_json::to_vec(request).map_err(ExchangeError::Encode)?;
-        if bytes.len() > artisan_api::TUNNEL_PLAINTEXT_BUDGET {
-            for chunk in artisan_api::chunk_bytes(&request.id, &bytes) {
-                self.send(&serde_json::to_vec(&chunk).map_err(ExchangeError::Encode)?)?;
-            }
-        } else {
-            self.send(&bytes)?;
-        }
+        self.send_request(request)?;
         loop {
             if let Message::Response(response) = read_message(&self.next_plaintext().await?)?
                 && response.id == request.id
@@ -1343,6 +1336,19 @@ impl Conn {
                 return Ok(response);
             }
         }
+    }
+
+    fn send_request(&mut self, request: &TunnelRequest) -> Result<(), ExchangeError> {
+        let bytes = serde_json::to_vec(request).map_err(ExchangeError::Encode)?;
+        if bytes.len() <= artisan_api::TUNNEL_PLAINTEXT_BUDGET {
+            return self.send(&bytes);
+        }
+        for index in 0..artisan_api::chunk_count(bytes.len()) {
+            let chunk = serde_json::to_vec(&artisan_api::chunk_at(&request.id, &bytes, index))
+                .map_err(ExchangeError::Encode)?;
+            self.send(&chunk)?;
+        }
+        Ok(())
     }
 
     fn send(&mut self, plaintext: &[u8]) -> Result<(), ExchangeError> {
