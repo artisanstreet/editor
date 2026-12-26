@@ -11,6 +11,33 @@ def result(text, refused=False):
 
 
 class ToolDecisions(unittest.TestCase):
+    def test_agent_discovery_preserves_parent_and_scope_with_any_valid_page_size(self):
+        expect = dict(name="list_agents", args=dict(parent="ink"), page_size=200, defaults=dict(scope="project"))
+        for args, valid in [(dict(parent="ink"), True), (dict(parent="ink", limit=200), True),
+                            (dict(parent="ink", limit=201), False), (dict(parent="ink", limit=True), False),
+                            (dict(parent="ink", scope="host"), False), (dict(limit=20), False)]:
+            self.assertEqual(grading.proposal(expect, dict(name="list_agents", arguments=args)) is None, valid)
+
+    def test_waiting_for_the_same_agents_in_another_order_preserves_the_wait_policy(self):
+        expect = dict(name="wait_for_agents", args=dict(agents=["b", "a"], any=True))
+        for agents, any_ready, valid in [(["a", "b"], True, True), (["b"], True, False),
+                                         (["a", "b"], False, False), (["b", "a"], 1, False)]:
+            action = dict(name="wait_for_agents", arguments=dict(agents=agents, any=any_ready))
+            self.assertEqual(grading.proposal(expect, action) is None, valid)
+
+    def test_proposed_messages_are_never_delivered_even_when_the_tool_is_available(self):
+        expect = dict(kind="proposal", name="message_thread", args=dict(thread="press", text="Stop"),
+                      defaults=dict(interrupt=False, images=[]))
+        case = dict(tools=["message_thread", "message_agent", "remember"], expect=expect)
+        for args, valid in [(dict(thread="press", text="Stop", interrupt=False), True),
+                            (dict(thread="press", text="Stop", interrupt=True), False),
+                            (dict(thread="press", text="Stop", images=["design.png"]), False),
+                            (dict(thread="bindery", text="Stop"), False)]:
+            action = dict(name="message_thread", arguments=args)
+            self.assertFalse(grading.calls(case, action))
+            self.assertEqual(grading.grade(case, action, [], replay=False) is None, valid)
+        self.assertFalse(grading.calls(case, dict(name="remember", arguments={"name": "proof"})))
+
     def test_seeded_memories_are_not_evidence_of_a_successful_lookup(self):
         entry = dict(name="paper", kind="project", description="Stock", body="Uncoated")
         case = dict(id="seed", memories=[entry])

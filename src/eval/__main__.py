@@ -67,7 +67,7 @@ def lane(case, live):
         return "sessions"
     if "extension" in case:
         return "browser"
-    if "cwd" in case:
+    if "cwd" in case or case["expect"]["kind"] == "proposal":
         return "recorded decisions"
     if "rpc" in case["expect"]:
         return "gateway"

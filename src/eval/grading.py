@@ -29,6 +29,8 @@ def parse(text, server="artisan"):
 
 
 def calls(case, action):
+    if case.get("expect", {}).get("kind") == "proposal":
+        return []
     if "cwd" in case or "reply" in action or action["name"] not in case.get("tools", []):
         return []
     if "extension" in case:
@@ -120,6 +122,26 @@ def tool_grade(expect, action, results):
     return None
 
 
+def proposal(expect, action):
+    if action.get("name") != expect["name"]:
+        return f"expected {expect['name']}, got {action.get('name', 'a reply')}"
+    defaults = expect.get("defaults", {})
+    actual = {**defaults, **action["arguments"]}
+    expected = {**defaults, **expect["args"]}
+    if "page_size" in expect and "limit" in actual:
+        limit = actual.pop("limit")
+        if type(limit) is not int or not 1 <= limit <= expect["page_size"]:
+            return "invalid page size"
+    if expect["name"] == "wait_for_agents" and isinstance(actual.get("agents"), list):
+        if not all(isinstance(name, str) for name in actual["agents"]):
+            return "invalid agent list"
+        actual["agents"] = sorted(actual["agents"])
+        expected["agents"] = sorted(expected["agents"])
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        return "wrong arguments or unexpected side effects"
+    return None
+
+
 def grade(case, action, results, replay):
     expect = case["expect"]
     if replay and "repair" in case:
@@ -127,6 +149,8 @@ def grade(case, action, results, replay):
     match expect["kind"]:
         case "workspace":
             return workspace.grade(expect, action, case["cwd"])
+        case "proposal":
+            return proposal(expect, action)
         case "call":
             return tool_grade(expect, action, results)
         case "compare":
