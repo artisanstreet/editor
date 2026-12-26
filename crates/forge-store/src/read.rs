@@ -1076,8 +1076,22 @@ impl ReplayEdits {
     }
 }
 
-pub(crate) fn item_change(conn: &Connection, item: Item) -> Result<Envelope> {
-    let edits = thread_edits(conn, &item.thread_id)?;
+pub(crate) fn item_change(
+    conn: &Connection,
+    item: Item,
+    previous: Option<&Envelope>,
+) -> Result<Envelope> {
+    let edits = if let Some(Envelope {
+        event: Event::Item { item: prior },
+        edits: Some(edits),
+        ..
+    }) = previous
+        && prior.thread_id == item.thread_id
+    {
+        edits.clone()
+    } else {
+        thread_edits(conn, &item.thread_id)?
+    };
     Ok(item_envelope(item, edits))
 }
 

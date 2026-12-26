@@ -1707,6 +1707,55 @@ async fn a_goal_set_again_after_a_clear_shows_the_goal() {
 }
 
 #[tokio::test]
+async fn settling_an_edit_changes_totals_starting_at_its_own_event() {
+    use artisan_api::{EditTotals, FileChange, FileOp, RunOutcome, ThreadEdits};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut live = live_run_with_session(&store, &thread).await;
+    let mut open = Vec::new();
+    for id in ["before", "edit", "after"] {
+        let mut item = reply(&thread, id, Some(&live.id), id, Status::Running);
+        if id == "edit" {
+            item.kind = ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: vec![FileChange {
+                        path: "file".into(),
+                        op: FileOp::Modify,
+                        diff: Some("@@ -0,0 +1 @@\n+added\n".into()),
+                    }]
+                    .into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            };
+        }
+        open.push(store.upsert_item(item).await.unwrap().id);
+    }
+    let events = store.subscribe();
+    live.finish(RunOutcome::Done, None, now()).unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: live,
+            open,
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    let edited = ThreadEdits::Edited(EditTotals {
+        added: 1,
+        removed: 0,
+    });
+    for expected in [ThreadEdits::Unedited, edited.clone(), edited] {
+        assert_eq!(events.try_recv().unwrap().edits, Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn edit_totals_replace_instead_of_double_counting_item_updates() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
