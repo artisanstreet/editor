@@ -6,7 +6,7 @@
     "task": "A long reply cut off. Memory lookup is complete. Continue the given item from the exact byte offset. Thread artisan://thread/mch_11111111111111111111111111/proof, item peer-log, offset 4000. Include output and request at most 9000 bytes.",
     "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
     "recorded": {"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000,"limit":9000,"include_output":true}},
-    "expect": {"kind":"call","name":"read_thread_item","args":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000,"include_output":true},"has":["Remote result: blått."]}
+    "expect": {"kind":"call","name":"read_thread_item","args":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000,"include_output":true},"at_most":{"limit":9000},"has":["Remote result: blått."]}
   },
   {
     "id": "local-link",
@@ -60,7 +60,7 @@
     "task": "I checked memory. Search only this project's assistant replies for ultramarine. Do not look in the other projects on this machine.",
     "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
     "recorded": {"name":"search_threads","arguments":{"scope":"project","query":"ultramarine","kinds":["assistant"]}},
-    "expect": {"kind":"call","name":"search_threads","has":["palette"],"lacks":["catalog"]}
+    "expect": {"kind":"call","name":"search_threads","args":{"kinds":["assistant"]},"has":["palette"],"lacks":["catalog"]}
   },
   {
     "id": "host-regex",

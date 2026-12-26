@@ -104,6 +104,10 @@ def tool_grade(expect, action, results):
     for key, value in expect.get("args", {}).items():
         if action["arguments"].get(key) != value:
             return f"wrong {key}"
+    for key, maximum in expect.get("at_most", {}).items():
+        value = action["arguments"].get(key)
+        if type(value) is not int or not 1 <= value <= maximum:
+            return f"expected {key} between 1 and {maximum}"
     for token in expect.get("has", []):
         if token not in text:
             return f"missing result {token!r}"

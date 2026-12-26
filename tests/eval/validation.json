@@ -24,7 +24,7 @@
     "task": "The memory check is complete. A host search in all my projects was too broad. Search the assistant replies for ultramarine in the specific project ID site on this Forge.",
     "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
     "recorded": {"name":"search_threads","arguments":{"scope":"host","project":"site","kinds":["assistant"],"query":"ultramarine"}},
-    "expect": {"kind":"call","name":"search_threads","has":["catalog"],"lacks":["palette"],"args":{"project":"site"}}
+    "expect": {"kind":"call","name":"search_threads","has":["catalog"],"lacks":["palette"],"args":{"project":"site","kinds":["assistant"]}}
   },
   {
     "id": "local-pattern",

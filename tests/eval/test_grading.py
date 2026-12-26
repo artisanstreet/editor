@@ -10,6 +10,13 @@ def result(text, refused=False):
 
 
 class ToolDecisions(unittest.TestCase):
+    def test_a_short_result_does_not_hide_an_excessive_requested_chunk(self):
+        expect = dict(name="read_thread_item", at_most={"limit": 9000}, has=["Tail"])
+        for args, valid in [(dict(limit=9000), True), (dict(limit=512), True),
+                            (dict(limit=9001), False), (dict(limit=True), False), ({}, False)]:
+            action = dict(name="read_thread_item", arguments=args)
+            self.assertEqual(grading.tool_grade(expect, action, [result("Tail")]) is None, valid)
+
     def test_agent_discovery_preserves_parent_and_scope_with_any_valid_page_size(self):
         expect = dict(name="list_agents", args=dict(parent="ink"), page_size=200, defaults=dict(scope="project"))
         for args, valid in [(dict(parent="ink"), True), (dict(parent="ink", limit=200), True),
