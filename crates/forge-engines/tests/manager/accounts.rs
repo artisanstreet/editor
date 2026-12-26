@@ -437,7 +437,21 @@ async fn an_added_account_signs_in_beside_the_first_and_both_keep_their_own_usag
         vec![added.clone()]
     );
 
+    let second = artisan_api::Seat::Pooled {
+        account: added.clone(),
+    };
+    assert_eq!(
+        engines
+            .seat_account(engine, &artisan_api::Seat::Primary)
+            .as_deref(),
+        Some("first@example.test")
+    );
+    assert_eq!(
+        engines.seat_account(engine, &second).as_deref(),
+        Some("second@example.test")
+    );
     engines.remove_account(engine, &added).unwrap();
+    assert_eq!(engines.seat_account(engine, &second), None);
     assert_eq!(
         engines.status(engine).accounts,
         <[artisan_api::AccountStatus; 0]>::default()

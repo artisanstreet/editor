@@ -506,22 +506,7 @@ async fn start(
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
-    let status = hub.engines().status(run.engine);
-    let identity = match &run.seat {
-        artisan_api::Seat::Primary => Some(&status.sign_in),
-        artisan_api::Seat::Pooled { account } => status
-            .accounts
-            .iter()
-            .find(|seat| &seat.id == account)
-            .map(|seat| &seat.sign_in),
-    };
-    let account = identity.and_then(|state| {
-        if let artisan_api::SignInState::SignedIn { account, .. } = state {
-            account.clone()
-        } else {
-            None
-        }
-    });
+    let account = hub.engines().seat_account(run.engine, &run.seat);
     let Some(run) = store.claim_run(run, account).await? else {
         return Ok(None);
     };
