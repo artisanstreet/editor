@@ -505,6 +505,14 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
             .await
             .unwrap();
         for enabled in [true, false] {
+            let limit = enabled.then_some(3_u32);
+            store
+                .set_setting(
+                    artisan_api::SUBAGENT_LIMIT_KEY.to_owned(),
+                    serde_json::json!(limit),
+                )
+                .await
+                .unwrap();
             for (key, value) in [
                 ("claude_code_mode", enabled),
                 ("codex_code_mode", enabled),
@@ -523,6 +531,7 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
                 .unwrap();
             fixture.settled().await;
             let launch = launches.lock().unwrap().pop().expect("the turn launched");
+            assert_eq!(launch.subagent_limit.map(std::num::NonZeroU32::get), limit);
             let env: HashMap<_, _> = launch.env.into_iter().collect();
             match engine {
                 EngineId::Claude => assert_eq!(
