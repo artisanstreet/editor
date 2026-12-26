@@ -60,10 +60,17 @@ impl<T: DeserializeOwned> rusqlite::types::FromSql for JsonBody<T> {
     }
 }
 
+pub(crate) fn json_column<T: DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<serde_json::Result<T>> {
+    Ok(row.get::<_, JsonBody<T>>(index)?.0)
+}
+
 pub(crate) fn setting_row(
     row: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<(String, serde_json::Result<serde_json::Value>)> {
-    Ok((row.get(0)?, row.get::<_, JsonBody<serde_json::Value>>(1)?.0))
+    Ok((row.get(0)?, json_column(row, 1)?))
 }
 
 pub(crate) fn one<T: DeserializeOwned>(
