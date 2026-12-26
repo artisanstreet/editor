@@ -3,7 +3,6 @@ from pathlib import Path
 import unittest
 
 from src.eval import environment, grading, model
-from src.eval.__main__ import check
 
 
 def result(text, refused=False):
@@ -152,15 +151,6 @@ class Comparability(unittest.TestCase):
         for invalid in [[], [result("success")], [{"error": {"message": "unknown tool"}}]]:
             with self.assertRaises(ValueError):
                 environment.correction(prompt, case, invalid)
-
-    def test_incomplete_or_unmatched_sampling_cannot_be_compared(self):
-        spec = dict(suite="sample", engine="claude", model="model-a", repeat=2)
-        prior = dict(spec, results=[dict(id="sample", trial=1), dict(id="sample", trial=2)])
-        check(spec, prior, ["sample"])
-        for changed in [dict(repeat=1), dict(suite="changed"), dict(model="model-b"),
-                        dict(engine="codex"), dict(results=prior["results"][:1])]:
-            with self.assertRaises(ValueError):
-                check(spec, {**prior, **changed}, ["sample"])
 
     def test_profiles_resolve_imports_and_keep_answers_out_of_the_prompt(self):
         settings, _, cases = environment.profile(Path("tests/eval/profile.toml"))

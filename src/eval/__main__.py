@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from . import environment, forge, grading, model, session, transport
+from . import environment, forge, grading, model, reports, session, transport
 
 
 def options():
@@ -78,62 +78,6 @@ def lane(case, live):
     if "repair" in case:
         return "recovery"
     return "tools" if "name" in case["recorded"] else "recorded replies"
-
-
-def check(report, previous, ids):
-    for field in ("suite", "model", "engine", "repeat"):
-        if report[field] != previous[field]:
-            raise ValueError(f"Cannot compare different {field} values")
-    expected = [(trial + 1, name) for trial in range(report["repeat"]) for name in ids]
-    if [(row["trial"], row["id"]) for row in previous["results"]] != expected:
-        raise ValueError("The prior report is incomplete or out of order")
-
-
-def save(path, report):
-    if path:
-        path.parent.mkdir(exist_ok=True, parents=True)
-        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-            pending = Path(directory) / "report.json"
-            pending.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            pending.replace(path)
-
-
-def finish(args, report, previous):
-    rows = report["results"]
-    save(args.report, report)
-    if report.get("allow_index"):
-        consulted = sum(row["consulted"] for row in rows)
-        print(f"Answered an initial memory index request in {consulted}/{len(rows)} trials")
-    if previous:
-        for name in dict.fromkeys(row["id"] for row in rows):
-            old, new = [sum(not row["failure"] for row in data if row["id"] == name)
-                        for data in [previous["results"], rows]]
-            if old != new:
-                print(f"{name}  {old}/{report['repeat']} -> {new}/{report['repeat']}")
-    for group in sorted({row["lane"] for row in rows}):
-        results = [row for row in rows if row["lane"] == group]
-        passes = sum(not row["failure"] for row in results)
-        before = ""
-        if previous:
-            old = sum(not row["failure"] for row in previous["results"] if row["lane"] == group)
-            before = f"{old}/{len(results)} -> "
-        print(f"{group}  {before}{passes}/{len(results)}  {passes / len(results):.1%}")
-        if group == "model":
-            for split in sorted({row["split"] for row in results}):
-                subset = [row for row in results if row["split"] == split]
-                print(f"  {split}  {sum(not row['failure'] for row in subset)}/{len(subset)}")
-    checks = [row for row in rows if not row["lane"].startswith("recorded ")]
-    if len({row["lane"] for row in checks}) > 1:
-        passed = sum(not row["failure"] for row in checks)
-        before = ""
-        if previous:
-            old = sum(not row["failure"] for row in previous["results"] if not row["lane"].startswith("recorded "))
-            before = f"{old}/{len(checks)} -> "
-        print(f"Forge checks  {before}{passed}/{len(checks)}  {passed / len(checks):.1%}")
-    unexpected = [row for row in rows if bool(row["failure"]) != row.get("expected_miss", False)]
-    if unexpected:
-        print("Unexpected results for " + ", ".join(dict.fromkeys(row["id"] for row in unexpected)))
-    return int(bool(unexpected))
 
 
 def actions(args, cases, prompts, trial, reused, root, binary, threads):
@@ -216,25 +160,15 @@ def run(args, root):
             print(f"{case['id']:22}  {case['split']:10}  {case['source']}")
         return 0
     previous = environment.load(args.compare.resolve()) if args.compare else reused
-    scenarios = [{key: value for key, value in case.items() if key != "expected_miss"} for case in selected]
-    suite = transport.WAIT if args.transport else [threads, scenarios]
-    if args.after_error:
-        suite = ["after-error", suite]
-    if args.native:
-        suite = ["native", suite]
-    if args.allow_index:
-        suite = ["allow-index", suite]
     report = {
-        "suite": environment.fingerprint(suite),
+        "suite": reports.fingerprint(args, threads, selected),
         "native": args.native,
         "after_error": args.after_error,
         "allow_index": args.allow_index,
         "engine": args.engine, "model": args.model, "repeat": args.repeat, "root": root, "results": [],
     }
-    ids = ["wait_for_agents"] if args.transport else [case["id"] for case in selected]
-    for prior in (previous, reused):
-        if prior:
-            check(report, prior, ids)
+    previous = reports.matching(previous, report, args, threads, selected, cases)
+    reused = reports.matching(reused, report, args, threads, selected, cases)
     binary = args.binary.resolve() if args.binary else forge.build()
     catalog = forge.execute(binary, args.engine, threads, [[]], root)["environment"]
     if args.transport:
@@ -242,7 +176,7 @@ def run(args, root):
         report["timeout_ms"] = catalog["timeout"]
         report["results"].append(dict(id="wait_for_agents", trial=1, lane="transport", failure=failure))
         print(f"wait_for_agents  {failure or 'pass'}")
-        return finish(args, report, previous)
+        return reports.finish(args, report, previous)
     layers = environment.layers(settings, args.engine, catalog)
     if args.show_prompt:
         request, = prepare(args, layers, selected, binary, threads, root)
@@ -276,8 +210,8 @@ def run(args, root):
                 outcome = f"expected miss ({failure})" if failure else "unexpected pass"
             print(f"{case['id']:22}  {outcome}", flush=True)
         if trial < args.repeat:
-            save(args.report, report)
-    return finish(args, report, previous)
+            reports.save(args.report, report)
+    return reports.finish(args, report, previous)
 
 
 if __name__ == "__main__":
