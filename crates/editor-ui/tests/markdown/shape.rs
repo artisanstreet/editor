@@ -10,6 +10,17 @@ fn whole(source: &str) -> Vec<u64> {
     signed(&ShapedSource::new(source, None).expect("shaped"))
 }
 
+fn changed_leaves(before: &ShapedSource, after: &ShapedSource) -> Vec<usize> {
+    before
+        .signatures()
+        .iter()
+        .zip(after.signatures().iter())
+        .enumerate()
+        .filter(|(_, (before, after))| before != after)
+        .map(|(leaf, _)| leaf)
+        .collect()
+}
+
 #[test]
 fn a_body_appended_at_any_split_signs_the_same_leaves_as_one_read_whole() {
     for split in (0..=REPLY.len()).filter(|split| REPLY.is_char_boundary(*split)) {
@@ -29,14 +40,17 @@ fn a_late_link_definition_changes_only_the_paragraph_that_uses_it() {
     let after = before
         .append("[the guide]: https://guide.example\n")
         .expect("appended");
-    let changed: Vec<usize> = signed(&before)
-        .iter()
-        .zip(signed(&after))
-        .enumerate()
-        .filter(|(_, (before, after))| **before != *after)
-        .map(|(leaf, _)| leaf)
-        .collect();
-    assert_eq!(changed, [1]);
+    assert_eq!(changed_leaves(&before, &after), [1]);
+}
+
+#[test]
+fn another_table_row_changes_the_previous_last_row_but_keeps_the_closed_code() {
+    let head = "```rust\nlet count = 1;\n```\n\n| item | count |\n| --- | ---: |\n| café | 1 |\n";
+    let tail = "| tea | 2 |\n";
+    let before = ShapedSource::new(head, None).expect("a table after code");
+    let after = before.append(tail).expect("another table row");
+    assert_eq!(signed(&after), whole(&format!("{head}{tail}")));
+    assert_eq!(changed_leaves(&before, &after), [2]);
 }
 
 #[test]

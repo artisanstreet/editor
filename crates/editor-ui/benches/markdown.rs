@@ -183,6 +183,12 @@ fn prepare_after_a_long_closed_fence(bencher: Bencher<'_, '_>) {
     prepare_growing(bencher, &long_fence());
 }
 
+#[divan::bench]
+fn shape_after_a_long_closed_fence(bencher: Bencher<'_, '_>) {
+    let shape = ShapedSource::new(&long_fence(), None).expect("bench: shape");
+    bencher.bench_local(|| shape.append(" more").expect("bench: append"));
+}
+
 #[divan::bench(sample_count = 10)]
 fn prepare_after_many_fences(bencher: Bencher<'_, '_>) {
     prepare_growing(bencher, &many_fences());
