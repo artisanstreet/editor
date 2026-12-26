@@ -1,6 +1,6 @@
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, RunId, Status, ThreadId, ToolKind,
+    ProjectId, Run, RunId, RunOutcome, Status, ThreadId, ThreadsQuery, ToolKind,
 };
 use forge_store::{NewItem, Store};
 use serde::Deserialize;
@@ -162,6 +162,70 @@ fn reply(text: &str) -> ItemKind {
     }
 }
 
+fn running(thread: &ThreadId, id: RunId) -> Run {
+    Run {
+        config: None,
+        id,
+        thread_id: thread.clone(),
+        engine: EngineId::Codex,
+        model: None,
+        input_cutoff: 0,
+        state: artisan_api::RunState::Running,
+        usage: artisan_api::Usage::default(),
+        session_id: None,
+        seq: 0,
+        started_at: 1,
+        continuation: None,
+        seat: artisan_api::Seat::Primary,
+    }
+}
+
+#[tokio::test]
+async fn thread_pages_read_only_the_last_started_run_in_each_history() {
+    let name = "thread_page_steps_across_run_history";
+    let budget = budget(name);
+    let counted = Counted::open();
+    let store = &counted.store;
+    let recovered = thread(store).await;
+    let failing = thread(store).await;
+    let empty = thread(store).await;
+    let finish = async |thread: &ThreadId, outcome| {
+        let mut run = running(thread, RunId::new());
+        run.finish(outcome, None, 2).unwrap();
+        store.upsert_run(run).await.unwrap()
+    };
+    let mut old = finish(&recovered, RunOutcome::Failed).await;
+    let failed = finish(&failing, RunOutcome::Failed).await;
+    for _ in 1..100 {
+        finish(&recovered, RunOutcome::Failed).await;
+    }
+    let latest = finish(&recovered, RunOutcome::Done).await;
+    old.usage.input = 100;
+    store.upsert_run(old).await.unwrap();
+
+    store
+        .threads_page(ThreadsQuery::default())
+        .await
+        .expect("warm the read connection");
+    let (steps, (full, compact)) = counted
+        .steps_of(async {
+            let full = store.threads_page(ThreadsQuery::default()).await.unwrap();
+            let compact = store
+                .threads_page_compact(ThreadsQuery::default())
+                .await
+                .unwrap();
+            (full, compact)
+        })
+        .await;
+    assert!(full.threads.iter().any(|thread| thread.id == empty));
+    assert_eq!(full.threads, compact.threads);
+    let mut expected = [failed.clone(), latest];
+    expected.sort_unstable_by(|a, b| a.thread_id.cmp(&b.thread_id));
+    assert_eq!(full.runs, expected);
+    assert_eq!(compact.runs, [failed]);
+    report(name, steps, &budget);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn collapsed_work_costs_the_same_however_much_of_it_is_hidden() {
     const HIDDEN: usize = 2_000;
@@ -214,21 +278,7 @@ async fn a_page_of_live_work_does_not_visit_the_rest_of_the_run() {
     let thread = thread(store).await;
     let run = RunId::from("active");
     store
-        .upsert_run(artisan_api::Run {
-            config: None,
-            id: run.clone(),
-            thread_id: thread.clone(),
-            engine: EngineId::Codex,
-            model: None,
-            input_cutoff: 0,
-            state: artisan_api::RunState::Running,
-            usage: artisan_api::Usage::default(),
-            session_id: None,
-            seq: 0,
-            started_at: 1,
-            continuation: None,
-            seat: artisan_api::Seat::Primary,
-        })
+        .upsert_run(running(&thread, run.clone()))
         .await
         .expect("start the run");
     let mut first = None;
