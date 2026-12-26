@@ -11,6 +11,15 @@ def result(text, refused=False):
 
 
 class ToolDecisions(unittest.TestCase):
+    def test_seeded_memories_are_not_evidence_of_a_successful_lookup(self):
+        entry = dict(name="paper", kind="project", description="Stock", body="Uncoated")
+        case = dict(id="seed", memories=[entry])
+        self.assertEqual(grading.setup(case), [dict(name="remember", arguments=entry)])
+        self.assertEqual(grading.observations(case, [result("stored"), result("empty")]), [result("empty")])
+        for replies in [[], [result("invalid", refused=True)], [{"error": {"code": -32602}}]]:
+            with self.assertRaises(ValueError):
+                grading.observations(case, replies)
+
     def test_expired_and_unknown_tool_errors_do_not_mask_each_other(self):
         expect = dict(name="recall", rpc=-32001, has=["live run"])
         case = dict(phase="between", tools=["recall"], expect=expect)

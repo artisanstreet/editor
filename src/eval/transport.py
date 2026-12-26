@@ -81,8 +81,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 result = dict(tools=catalog["tools"])
             case "tools/call":
                 call = request["params"]
-                self.server.calls.append(dict(server=name, name=call["name"], arguments=call.get("arguments", {})))
-                if self.server.delay:
+                action = dict(server=name, name=call["name"], arguments=call.get("arguments", {}))
+                with self.server.lock:
+                    self.server.calls.append(action)
+                    first = len(self.server.calls) == 1
+                if first and self.server.index is not None and action in (
+                    dict(server="artisan", name="recall", arguments={}),
+                    dict(server="artisan", name="recall", arguments={"names": []}),
+                ):
+                    result = self.server.index
+                    self.server.consulted = True
+                elif self.server.delay:
                     self.server.started = time.monotonic()
                     if self.server.finished.wait(timeout=self.server.delay):
                         return
@@ -98,9 +107,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
-def capture(catalog, delay=None):
+def capture(catalog, delay=None, index=None):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.catalog = catalog
+        server.index = index
+        server.consulted = False
+        server.lock = threading.Lock()
         server.listed = set()
         server.delay = delay
         server.finished = threading.Event()
@@ -122,9 +134,10 @@ def first_action(server, expected, reply):
     missing = set(server.catalog) - server.listed
     if missing:
         raise RuntimeError(f"The client did not discover {sorted(missing)}")
-    if not server.calls:
+    position = int(server.consulted)
+    if len(server.calls) <= position:
         return {"reply": reply}
-    first = server.calls[0]
+    first = server.calls[position]
     name = first["name"] if first["server"] == expected else first["server"] + "." + first["name"]
     return {"name": name, "arguments": first["arguments"]}
 

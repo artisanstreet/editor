@@ -16,6 +16,7 @@ def options():
     parser.add_argument("--split", choices=["observed", "holdout", "control", "guard"])
     parser.add_argument("--after-error", action="store_true", help="Give the model the actual rejection before choosing a correction")
     parser.add_argument("--native", action="store_true", help="Capture actual Claude or Codex calls to the complete loopback MCP catalog")
+    parser.add_argument("--allow-index", action="store_true", help="In native mode, answer one initial recall before grading the next tool")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--show-prompt", action="store_true", help="Print the exact adapter request for a single --case")
@@ -29,6 +30,8 @@ def options():
     args = parser.parse_args()
     if args.native and (args.adapter or not (args.model or args.list or args.show_prompt)):
         parser.error("--native requires --model, --show-prompt or --list and a built-in client")
+    if args.allow_index and not args.native:
+        parser.error("--allow-index requires --native")
     if args.transport and (args.ids or args.split or args.engine not in (None, "claude")):
         parser.error("--transport is a standalone Claude Code check")
     if args.after_error and not (args.model or args.list or args.show_prompt):
@@ -90,6 +93,9 @@ def save(path, report):
 def finish(args, report, previous):
     rows = report["results"]
     save(args.report, report)
+    if report.get("allow_index"):
+        consulted = sum(row["consulted"] for row in rows)
+        print(f"Answered an initial memory index request in {consulted}/{len(rows)} trials")
     if previous:
         for name in dict.fromkeys(row["id"] for row in rows):
             old, new = [sum(not row["failure"] for row in data if row["id"] == name)
@@ -108,6 +114,10 @@ def finish(args, report, previous):
             for split in sorted({row["split"] for row in results}):
                 subset = [row for row in results if row["split"] == split]
                 print(f"  {split}  {sum(not row['failure'] for row in subset)}/{len(subset)}")
+    checks = [row for row in rows if not row["lane"].startswith("recorded ")]
+    if len({row["lane"] for row in checks}) > 1:
+        passed = sum(not row["failure"] for row in checks)
+        print(f"Forge checks  {passed}/{len(checks)}  {passed / len(checks):.1%}")
     unexpected = [row for row in rows if bool(row["failure"]) != row.get("expected_miss", False)]
     if unexpected:
         print("Unexpected results for " + ", ".join(dict.fromkeys(row["id"] for row in unexpected)))
@@ -116,30 +126,46 @@ def finish(args, report, previous):
 
 def actions(args, cases, prompts, trial, reused, root):
     if reused:
-        return [row["action"] for row in reused["results"] if row["trial"] == trial]
+        return [(row["action"], row.get("consulted", False)) for row in reused["results"] if row["trial"] == trial]
     if not args.model:
-        return [case["recorded"] for case in cases]
+        return [(case["recorded"], False) for case in cases]
     output = []
     for case, request in zip(cases, prompts, strict=True):
         print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
         server = "artisan_browser" if "extension" in case else "artisan"
         if args.native:
-            with transport.capture(request["mcp"]) as capture:
+            with transport.capture(request["mcp"], index=request.get("index")) as capture:
                 reply = model.complete(request, args.engine, args.model, None, root, capture)
-                output.append(transport.first_action(capture, server, reply))
+                output.append((transport.first_action(capture, server, reply), capture.consulted))
             continue
         if "cwd" in case:
             server = "functions"
-        output.append(grading.parse(model.complete(request, args.engine, args.model, args.adapter, root), server))
+        reply = model.complete(request, args.engine, args.model, args.adapter, root)
+        output.append((grading.parse(reply, server), False))
     return output
+
+
+def execute(binary, engine, threads, cases, outputs, root):
+    requests = [grading.setup(case) + grading.calls(case, action)
+                for case, action in zip(cases, outputs, strict=True)]
+    results = forge.execute(binary, engine, threads, requests, root)["results"]
+    return [grading.observations(case, row) for case, row in zip(cases, results, strict=True)]
 
 
 def prepare(args, layers, cases, binary, threads, root):
     prompts = [environment.prompt(layers, case, native=args.native) for case in cases]
+    if args.allow_index:
+        lookups = [grading.setup(case) + [{"name": "recall", "arguments": {}}] for case in cases]
+        results = forge.execute(binary, args.engine, threads, lookups, root)["results"]
+        for case, prompt, rows in zip(cases, prompts, results, strict=True):
+            lookup, = grading.observations(case, rows)
+            if "error" in lookup or lookup["result"]["isError"]:
+                raise ValueError(f"Cannot load the memory index for {case['id']}")
+            if case["expect"].get("name") != "recall":
+                prompt["index"] = lookup["result"]
     if not args.after_error:
         return prompts
-    requests = [grading.calls(case, case["recorded"]) for case in cases]
-    observations = forge.execute(binary, args.engine, threads, requests, root)["results"]
+    observations = execute(binary, args.engine, threads, cases, [case["recorded"] for case in cases], root)
     return [environment.correction(prompt, case, replies)
             for prompt, case, replies in zip(prompts, cases, observations, strict=True)]
 
@@ -152,6 +178,8 @@ def run(args, root):
         args.model = reused["model"]
         args.repeat = reused["repeat"]
         args.native = reused.get("native", False)
+        args.after_error = reused.get("after_error", False)
+        args.allow_index = reused.get("allow_index", False)
         root = reused["root"]
         if not args.model or args.repeat < 1:
             raise ValueError("--reuse needs a completed model report")
@@ -167,9 +195,13 @@ def run(args, root):
         suite = ["after-error", suite]
     if args.native:
         suite = ["native", suite]
+    if args.allow_index:
+        suite = ["allow-index", suite]
     report = {
         "suite": environment.fingerprint(suite),
         "native": args.native,
+        "after_error": args.after_error,
+        "allow_index": args.allow_index,
         "engine": args.engine, "model": args.model, "repeat": args.repeat, "root": root, "results": [],
     }
     ids = ["wait_for_agents"] if args.transport else [case["id"] for case in selected]
@@ -196,15 +228,16 @@ def run(args, root):
     prompts = prepare(args, layers, selected, binary, threads, root) if args.model and not reused else []
     if prompts:
         report["prompts"] = environment.fingerprint(prompts)
-        report["after_error"] = args.after_error
     for trial in range(1, args.repeat + 1):
-        outputs = actions(args, selected, prompts, trial, reused, root)
-        requests = [grading.calls(case, action) for case, action in zip(selected, outputs, strict=True)]
-        results = forge.execute(binary, args.engine, threads, requests, root)["results"]
-        for case, action, responses in zip(selected, outputs, results, strict=True):
+        decisions = actions(args, selected, prompts, trial, reused, root)
+        outputs = [action for action, _ in decisions]
+        results = execute(binary, args.engine, threads, selected, outputs, root)
+        for case, (action, consulted), responses in zip(selected, decisions, results, strict=True):
             failure = grading.grade(case, action, responses, replay=not args.model)
             row = {"id": case["id"], "split": case["split"], "trial": trial,
                    "lane": lane(case, args.model), "action": action, "failure": failure}
+            if args.allow_index:
+                row["consulted"] = consulted
             if row["lane"] in ("recorded decisions", "recorded replies"):
                 row["expected_miss"] = case.get("expected_miss", False)
             report["results"].append(row)

@@ -12,6 +12,24 @@ def send(url, method, **params):
 
 
 class NativeDecisions(unittest.TestCase):
+    def test_only_one_empty_index_call_can_precede_the_graded_action(self):
+        catalog = {"artisan": dict(instructions="Workspace", tools=[dict(name="recall"), dict(name="remember")])}
+        index = dict(content=[dict(type="text", text="No memories yet.")], isError=False)
+        with transport.capture(catalog, index=index) as server:
+            url = server.endpoints["artisan"]
+            send(url, "tools/list")
+            self.assertEqual(send(url, "tools/call", name="recall", arguments={"names": []}), index)
+            self.assertEqual(transport.first_action(server, "artisan", "Done"), {"reply": "Done"})
+            self.assertTrue(send(url, "tools/call", name="recall", arguments={})["isError"])
+            send(url, "tools/call", name="remember", arguments={"name": "paper"})
+            self.assertEqual(transport.first_action(server, "artisan", ""), dict(name="recall", arguments={}))
+        with transport.capture(catalog, index=index) as server:
+            url = server.endpoints["artisan"]
+            send(url, "tools/list")
+            send(url, "tools/call", name="recall", arguments={"names": ["ink"]})
+            send(url, "tools/call", name="remember", arguments={"name": "paper"})
+            self.assertEqual(transport.first_action(server, "artisan", "")["arguments"], {"names": ["ink"]})
+
     def test_capture_distinguishes_a_real_first_call_from_text_and_followup_calls(self):
         catalog = {
             "artisan": dict(instructions="Workspace", tools=[dict(name="recall")]),

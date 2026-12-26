@@ -79,7 +79,7 @@ def complete(request, engine, model, adapter, directory, capture=None):
             claude(), "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
             "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
             "--disable-slash-commands", "--no-session-persistence", "--permission-mode", "dontAsk",
-            "--max-turns", "1", "--model", model, "--output-format", "json",
+            "--max-turns", "2" if capture and capture.index else "1", "--model", model, "--output-format", "json",
             *servers, "--system-prompt-file", str(system),
         ],
         cwd=directory,
