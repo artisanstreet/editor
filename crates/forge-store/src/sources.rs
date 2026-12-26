@@ -73,16 +73,16 @@ impl Store {
                 .map_err(StorageError::ReadSlot)?,
         );
         let (read_id, worker) = (id.clone(), Arc::clone(&permit));
-        let format = query.format;
+        let read_query = query.clone();
         let built = self
             .read(move |conn| {
                 let _permit = worker;
-                source_index::prepare(conn, &read_id, format)
+                source_index::prepare(conn, &read_id, &read_query)
             })
             .await?;
         match built {
             source_index::Prepared::Missing => return Ok(None),
-            source_index::Prepared::Indexed => {}
+            source_index::Prepared::Indexed(page) => return Ok(Some(page)),
             source_index::Prepared::Built(prepared) => {
                 if !self.persist_index(prepared, permit).await? {
                     return Ok(None);
@@ -110,11 +110,11 @@ impl Store {
             }
         }
         self.write(move |tx| {
-            let _permit = permit;
             source_index::publish(&tx.stamped(), prepared)
+                .map(|published| (permit, published.is_some()))
         })
         .await
-        .map(|published| published.is_some())
+        .map(|(_permit, published)| published)
     }
 
     pub async fn collection_range<T: serde::de::DeserializeOwned + Send + 'static>(
