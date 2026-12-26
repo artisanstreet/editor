@@ -409,17 +409,9 @@ impl MarkdownIndex {
         let settled = self
             .definitions
             .partition_point(|definition| definition.start < point.boundary);
-        if settled < self.definitions.len() || !parsed.definitions.is_empty() {
-            let mut definitions = self.definitions.split_at(settled).0.to_vec();
-            for definition in parsed.definitions {
-                if !definitions
-                    .iter()
-                    .any(|known| known.label == definition.label)
-                {
-                    definitions.push(definition);
-                }
-            }
-            next.definitions = definitions.into();
+        let (known, replaced) = self.definitions.split_at(settled);
+        if replaced != parsed.definitions {
+            next.definitions = definitions::merged(known, parsed.definitions);
         }
         next
     }
