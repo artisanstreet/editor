@@ -496,25 +496,23 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
     assert_eq!(page.start, offset);
     assert_eq!(page.version.size, offset + 9);
     assert_eq!(page.bytes, b"last page");
-    let outside = dir.path().join("unrelated.txt");
-    std::fs::write(&outside, b"unrelated notes").unwrap();
-    let refused = editor
+    let outside = tempfile::tempdir().unwrap();
+    let notes = outside.path().join("notes.txt");
+    std::fs::write(&notes, b"unrelated notes").unwrap();
+    let page = editor
         .http
         .get(&endpoint)
-        .query(&[("path", &outside)])
-        .query(&[("offset", 3)])
+        .query(&[("path", &notes)])
+        .query(&[("offset", 10)])
         .send()
         .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<artisan_api::ResourceRange>()
+        .await
         .unwrap();
-    assert_eq!(refused.status(), 400);
-    assert!(matches!(
-        refused
-            .json::<artisan_api::ApiError>()
-            .await
-            .unwrap()
-            .failure,
-        artisan_api::Failure::Resource(artisan_api::ResourceFailure::Refused { .. })
-    ));
+    assert_eq!(page.bytes, b"notes");
     assert_eq!(
         editor
             .http

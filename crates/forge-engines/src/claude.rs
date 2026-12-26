@@ -2,7 +2,6 @@ mod cost;
 mod decoder;
 mod door;
 mod mcp;
-pub mod permissions;
 mod resident;
 mod side;
 pub(crate) mod tools;

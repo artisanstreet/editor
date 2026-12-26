@@ -8,7 +8,6 @@ description = "Unifies the workspace's dependency features so every cargo comman
 
 ### BEGIN HAKARI SECTION
 [dependencies]
-aho-corasick = { version = "1" }
 arrayvec = { version = "0.7" }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "original-uri", "query", "ws"] }
 base64 = { version = "0.22" }
@@ -43,7 +42,7 @@ peg-runtime = { version = "0.8", default-features = false, features = ["std"] }
 percent-encoding = { version = "2" }
 potential_utf = { version = "0.1", default-features = false, features = ["alloc", "zerovec"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["serde"] }
-regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa-backtrack", "perf-inline", "perf-literal", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls", "stream", "zstd"] }
 ring = { version = "0.17" }
@@ -99,7 +98,6 @@ zerocopy = { version = "0.8", default-features = false, features = ["derive", "s
 aead = { version = "0.6", default-features = false, features = ["alloc"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "clipboard", "file_chooser", "remote_desktop", "screencast"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
-bstr = { version = "1", default-features = false, features = ["std"] }
 bytemuck = { version = "1", default-features = false, features = ["avx512_simd"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 crossbeam-utils = { version = "0.8" }

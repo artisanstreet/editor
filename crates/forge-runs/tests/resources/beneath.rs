@@ -1,7 +1,5 @@
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed};
-use crate::resources::{Access, ResourceError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
 
 const OUTSIDE: &[u8] = b"the user's private key";
 
@@ -13,14 +11,12 @@ fn link_folder(target: &Path, link: &Path) {
 }
 
 struct Planted {
-    home: tempfile::TempDir,
     project: tempfile::TempDir,
     outside: tempfile::TempDir,
 }
 
 fn planted() -> Planted {
     let planted = Planted {
-        home: tempfile::tempdir().unwrap(),
         project: tempfile::tempdir().unwrap(),
         outside: tempfile::tempdir().unwrap(),
     };
@@ -32,38 +28,6 @@ fn planted() -> Planted {
     .unwrap();
     std::fs::write(planted.outside.path().join("secret.txt"), OUTSIDE).unwrap();
     planted
-}
-
-#[test]
-fn a_folder_swapped_for_a_link_between_the_check_and_the_open_reads_nothing_outside() {
-    let planted = planted();
-    let project = planted.project.path().to_path_buf();
-    let outside = planted.outside.path().to_path_buf();
-    let access = Access::load(planted.home.path(), &project);
-    let barrier = Arc::new(Barrier::new(2));
-    let swapper = std::thread::spawn({
-        let barrier = Arc::clone(&barrier);
-        let project = project.clone();
-        move || {
-            barrier.wait();
-            std::fs::rename(project.join("images"), project.join("images.old")).unwrap();
-            link_folder(&outside, &project.join("images"));
-            barrier.wait();
-        }
-    });
-
-    let located = access
-        .locate(&project.join("images/secret.txt"))
-        .expect("the file is inside the project and allowed when checked");
-    barrier.wait();
-    barrier.wait();
-    swapper.join().unwrap();
-    let read = access.open(&located);
-
-    assert!(
-        matches!(read, Err(ResourceError::Linked { .. })),
-        "read through the swapped folder: {read:?}"
-    );
 }
 
 #[test]
@@ -185,44 +149,5 @@ fn a_project_replaced_after_it_was_opened_is_not_trusted_as_the_project() {
     assert!(
         matches!(confirmed, Err(OpenRootError::Replaced { .. })),
         "{confirmed:?}"
-    );
-}
-
-fn read(access: &Access, path: &Path) -> Result<Vec<u8>, ResourceError> {
-    let file = access.open(&access.locate(path)?)?;
-    crate::resources::read_regular(file, path)
-}
-
-#[test]
-fn a_project_reached_through_a_link_the_user_made_still_opens() {
-    let nested = nested();
-    let linked = nested.folders.join("shortcut");
-    link_folder(&nested.project, &linked);
-    let home = tempfile::tempdir().unwrap();
-
-    let read = read(
-        &Access::load(home.path(), &linked),
-        &linked.join("secret.txt"),
-    );
-
-    assert_eq!(read.unwrap(), b"the project's own notes");
-}
-
-#[test]
-fn dot_dot_cannot_climb_out_of_the_project() {
-    let planted = planted();
-    let project = planted.project.path();
-    let climbing = project
-        .join("images/../..")
-        .join(planted.outside.path().file_name().unwrap());
-    let access = Access::load(planted.home.path(), project);
-    let outside = read(&access, &climbing.join("secret.txt"));
-    assert!(
-        matches!(outside, Err(ResourceError::Outside { .. })),
-        "{outside:?}"
-    );
-    assert_eq!(
-        read(&access, &project.join("images/../images/./secret.txt")).unwrap(),
-        b"an innocent image"
     );
 }
