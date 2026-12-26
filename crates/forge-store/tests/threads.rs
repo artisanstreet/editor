@@ -396,56 +396,6 @@ fn explain_plan(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
         .expect("collect EXPLAIN QUERY PLAN rows")
 }
 
-async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &ProjectId) -> ThreadId {
-    let agent = artisan_api::ItemId::new();
-    let child = ThreadId::new();
-    store
-        .spawn_agent(
-            forge_store::NewItem {
-                id: agent.clone(),
-                thread_id: parent.clone(),
-                run_id: None,
-                parent_id: None,
-                native_id: None,
-                status: artisan_api::Status::Running,
-                kind: artisan_api::ItemKind::Agent {
-                    name: None,
-                    description: "task".into(),
-                    prompt: None,
-                    agent_id: None,
-                    context_used: None,
-                    model: None,
-                    background: false,
-                    result: None,
-                    label: None,
-                    engine: Some(EngineId::Claude),
-                    thread: Some(child.clone()),
-                    machine: None,
-                },
-            },
-            CreateThread {
-                id: child.clone(),
-                project_id: project_id.clone(),
-                config: EngineConfig::new(EngineId::Claude),
-                title: Some("child".into()),
-                parent_thread_id: Some(parent.clone()),
-                spawned_by: Some(agent),
-            },
-            artisan_api::SendMessage {
-                id: artisan_api::ItemId::new(),
-                text: "go".into(),
-                images: Vec::new(),
-                config: None,
-                draft: None,
-                steer: artisan_api::Steer::Queue,
-            },
-            forge_store::Acceptance::default(),
-        )
-        .await
-        .expect("spawn benchmark agent");
-    child
-}
-
 #[tokio::test]
 async fn worker_discovery_keeps_live_and_waiting_threads_distinct_across_archives() {
     use forge_store::discovery::Query;
@@ -522,6 +472,56 @@ async fn worker_discovery_keeps_live_and_waiting_threads_distinct_across_archive
         .unwrap();
     assert_eq!(visible.workers.len(), 1);
     assert_eq!(visible.workers[0].thread.id, parent.id);
+}
+
+async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &ProjectId) -> ThreadId {
+    let agent = artisan_api::ItemId::new();
+    let child = ThreadId::new();
+    store
+        .spawn_agent(
+            forge_store::NewItem {
+                id: agent.clone(),
+                thread_id: parent.clone(),
+                run_id: None,
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Running,
+                kind: artisan_api::ItemKind::Agent {
+                    name: None,
+                    description: "task".into(),
+                    prompt: None,
+                    agent_id: None,
+                    context_used: None,
+                    model: None,
+                    background: false,
+                    result: None,
+                    label: None,
+                    engine: Some(EngineId::Claude),
+                    thread: Some(child.clone()),
+                    machine: None,
+                },
+            },
+            CreateThread {
+                id: child.clone(),
+                project_id: project_id.clone(),
+                config: EngineConfig::new(EngineId::Claude),
+                title: Some("child".into()),
+                parent_thread_id: Some(parent.clone()),
+                spawned_by: Some(agent),
+            },
+            artisan_api::SendMessage {
+                id: artisan_api::ItemId::new(),
+                text: "go".into(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            forge_store::Acceptance::default(),
+        )
+        .await
+        .expect("spawn benchmark agent");
+    child
 }
 
 #[tokio::test]
