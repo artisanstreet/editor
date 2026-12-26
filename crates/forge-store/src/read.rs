@@ -46,6 +46,14 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
+struct JsonBody<T>(Result<T>);
+
+impl<T: DeserializeOwned> rusqlite::types::FromSql for JsonBody<T> {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Ok(Self(from_body(value.as_str()?)))
+    }
+}
+
 pub(crate) fn one<T: DeserializeOwned>(
     conn: &Connection,
     step: &'static str,
@@ -54,10 +62,10 @@ pub(crate) fn one<T: DeserializeOwned>(
 ) -> Result<Option<T>> {
     conn.prepare_cached(sql)
         .at(step)?
-        .query_row(params, |row| row.get::<_, String>(0))
+        .query_row(params, |row| row.get::<_, JsonBody<T>>(0))
         .optional()
         .at(step)?
-        .map(|body| from_body(&body))
+        .map(|body| body.0)
         .transpose()
 }
 
@@ -69,9 +77,9 @@ pub(crate) fn many<T: DeserializeOwned>(
 ) -> Result<Vec<T>> {
     let mut statement = conn.prepare_cached(sql).at(step)?;
     let rows = statement
-        .query_map(params, |row| row.get::<_, String>(0))
+        .query_map(params, |row| row.get::<_, JsonBody<T>>(0))
         .at(step)?;
-    rows.map(|body| from_body(&body.at(step)?)).collect()
+    rows.map(|body| body.at(step)?.0).collect()
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
