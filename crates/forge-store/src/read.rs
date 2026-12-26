@@ -334,19 +334,21 @@ pub(crate) fn items_awaiting_user(conn: &Connection) -> Result<Vec<artisan_api::
 }
 
 pub(crate) fn items_holding_the_turn(conn: &Connection) -> Result<Vec<artisan_api::PendingItem>> {
-    Ok(items(
-        conn,
-        "items/running.sql",
-        include_str!("sql/items/running.sql"),
-        [],
-    )?
-    .into_iter()
-    .filter(Item::holds_the_turn)
-    .map(|item| artisan_api::PendingItem {
-        id: item.id,
-        thread_id: item.thread_id,
-    })
-    .collect())
+    let step = "items/running.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/items/running.sql"))
+        .at(step)?;
+    let mut rows = statement.query([]).at(step)?;
+    let mut holders = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        if item_body(row).at(step)?.holds_the_turn() {
+            holders.push(artisan_api::PendingItem {
+                id: ItemId(row.get(1).at(step)?),
+                thread_id: ThreadId(row.get(2).at(step)?),
+            });
+        }
+    }
+    Ok(holders)
 }
 
 pub(crate) fn pending_threads(
