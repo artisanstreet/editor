@@ -1197,15 +1197,37 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn park(
+    pub(crate) fn settle_thread(
         &mut self,
         run: &Run,
+        background_work: bool,
+        park: Option<crate::Park>,
+        attempted: &[ItemId],
+    ) -> Result<bool, WriteFailure> {
+        let current = self.set_background_work(&run.thread_id, background_work)?;
+        if run.status().is_stopped() {
+            return Ok(false);
+        }
+        let due = if let Some(park) = park.filter(|_| run.status() == RunStatus::Failed)
+            && let Some(thread) = &current
+            && self.park(run, thread, park, attempted)?
+        {
+            Some(park.due_at)
+        } else {
+            self.clear_continue_unless_woken(&run.thread_id)?;
+            None
+        };
+        self.set_parked(current, due)?;
+        Ok(due.is_some())
+    }
+
+    fn park(
+        &mut self,
+        run: &Run,
+        thread: &Thread,
         park: crate::Park,
         attempted: &[ItemId],
     ) -> Result<bool, WriteFailure> {
-        let Some(thread) = read::thread(self, &run.thread_id)? else {
-            return Ok(false);
-        };
         if !thread.archived && (thread.is_daemon() || thread.is_drone()) {
             for id in attempted {
                 if let Some(old) = read::item(self, id)?
@@ -1221,7 +1243,7 @@ impl Tx<'_> {
                     self.save_item(input, Some(old))?;
                 }
             }
-        } else if !self.may_carry_on(run, Some(&thread))? {
+        } else if !self.may_carry_on(run, Some(thread))? {
             return Ok(false);
         }
         self.sql
@@ -1234,7 +1256,6 @@ impl Tx<'_> {
                 park.due_at
             ])
             .at("continues/park.sql")?;
-        self.set_parked(&run.thread_id, Some(park.due_at))?;
         Ok(true)
     }
 
@@ -1245,7 +1266,7 @@ impl Tx<'_> {
             .at("continues/unpark.sql")?
             .execute([thread.as_str()])
             .at("continues/unpark.sql")?;
-        self.set_parked(thread, None)?;
+        self.set_parked(read::thread(self, thread)?, None)?;
         Ok(dropped > 0)
     }
 
@@ -1273,21 +1294,22 @@ impl Tx<'_> {
         }
     }
 
-    pub(crate) fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<()> {
-        if let Some(mut saved) = read::thread(self, thread)?
-            && saved.background_work != running
-        {
+    fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<Option<Thread>> {
+        let Some(mut saved) = read::thread(self, thread)? else {
+            return Ok(None);
+        };
+        if saved.background_work != running {
             saved.background_work = running;
-            self.write_thread_metadata(saved)?;
+            saved = self.write_thread_metadata(saved)?;
             if !running && let Some(run) = read::latest_run(self, thread)? {
                 self.notify_stopped(&run);
             }
         }
-        Ok(())
+        Ok(Some(saved))
     }
 
-    fn set_parked(&mut self, thread: &ThreadId, until: Option<Timestamp>) -> Result<()> {
-        if let Some(mut saved) = read::thread(self, thread)?
+    fn set_parked(&mut self, thread: Option<Thread>, until: Option<Timestamp>) -> Result<()> {
+        if let Some(mut saved) = thread
             && saved.parked_until != until
         {
             saved.parked_until = until;
@@ -1354,13 +1376,13 @@ impl Tx<'_> {
         Ok(changed)
     }
 
-    pub(crate) fn clear_continue_unless_woken(&mut self, thread: &ThreadId) -> Result<()> {
+    fn clear_continue_unless_woken(&self, thread: &ThreadId) -> Result<()> {
         self.sql
             .prepare_cached(include_str!("sql/continues/clear_unwoken.sql"))
             .at("continues/clear_unwoken.sql")?
             .execute(params![thread.as_str(), tag(&Continuation::Background)])
             .at("continues/clear_unwoken.sql")?;
-        self.set_parked(thread, None)
+        Ok(())
     }
 
     pub(crate) fn clear_pending(&mut self, thread: &mut Thread) -> Result<(), WriteFailure> {
@@ -1396,7 +1418,7 @@ impl Tx<'_> {
 
     pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
         let reason = self.drop_continue(thread)?;
-        self.set_parked(thread, None)?;
+        self.set_parked(read::thread(self, thread)?, None)?;
         Ok(reason)
     }
 

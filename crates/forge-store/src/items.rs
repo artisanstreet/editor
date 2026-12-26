@@ -795,14 +795,7 @@ impl Store {
                     tx.save_item(item, Some(old))?;
                 }
             }
-            tx.set_background_work(&run.thread_id, background_work)?;
-            let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
-                Some(park) => tx.park(&run, park, &attempted)?,
-                None => false,
-            };
-            if !parked && !run.status().is_stopped() {
-                tx.clear_continue_unless_woken(&run.thread_id)?;
-            }
+            let parked = tx.settle_thread(&run, background_work, park, &attempted)?;
             let undelivered = match run.status() {
                 RunStatus::Failed | RunStatus::Refused if !parked => Some(Status::Failed),
                 RunStatus::Cancelled => Some(Status::Cancelled),
