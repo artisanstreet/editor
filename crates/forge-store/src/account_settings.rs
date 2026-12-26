@@ -157,13 +157,13 @@ impl Store {
     ) -> Result<(), SetMapEntryError> {
         let changed = entry.clone();
         self.write(move |tx| {
-            let mut map = tx.object_setting(key)?;
-            match value {
-                Some(value) => map.insert(entry, value),
-                None => map.remove(&entry),
-            };
-            tx.save_setting(key.to_owned(), serde_json::Value::Object(map))
-                .map(drop)
+            tx.edit_object_setting(key, |map| {
+                match value {
+                    Some(value) => map.insert(entry, value),
+                    None => map.remove(&entry),
+                };
+                Ok(())
+            })
         })
         .await
         .map_err(|cause| SetMapEntryError {
