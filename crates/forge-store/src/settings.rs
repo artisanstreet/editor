@@ -174,7 +174,7 @@ impl Store {
             if read::setting(tx, &key)?.is_some() {
                 return Ok(false);
             }
-            tx.save_setting(key, value)?;
+            tx.save_setting_over(key, value, None)?;
             Ok(true)
         })
         .await
@@ -187,12 +187,14 @@ impl Store {
     pub async fn bump_revision(&self, key: String) -> Result<u64, BumpRevisionError> {
         let bumped = key.clone();
         self.write(move |tx| {
-            let revision = read::setting(tx, &key)?
-                .and_then(|value| value.as_u64())
+            let old = read::setting(tx, &key)?;
+            let revision = old
+                .as_ref()
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(SettingFailure::RevisionExhausted)?;
-            tx.save_setting(key, serde_json::json!(revision))?;
+            tx.save_setting_over(key, serde_json::json!(revision), old.as_ref())?;
             Ok(revision)
         })
         .await
@@ -214,26 +216,11 @@ impl Store {
         mutations: Vec<artisan_api::McpMutation>,
     ) -> Result<McpChange, MutateMcpError> {
         let bytes = crate::encoded::len(&mutations);
-        self.write_carrying(bytes, move |tx| {
-            let mut servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
-                .map(read::from_value)
-                .transpose()?
-                .unwrap_or_default();
-            let mut forgotten = Vec::new();
-            for mutation in mutations {
-                forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
-            }
-            servers.sort_by(|a, b| a.name.cmp(&b.name));
-            tx.save_setting("mcp_servers".into(), read::to_value(&servers)?)?;
-            Ok(McpChange {
-                servers,
-                forgotten: ForgottenMcpServers(forgotten),
+        self.write_carrying(bytes, move |tx| change_servers(tx, mutations))
+            .await
+            .map_err(|cause| MutateMcpError {
+                cause: Box::new(cause),
             })
-        })
-        .await
-        .map_err(|cause| MutateMcpError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn set_default_access(
@@ -447,22 +434,13 @@ impl Store {
             if let Some(PromptEdit { base, text }) = prompt {
                 save_prompt(tx, base, text)?;
             }
-            let mut forgotten = Vec::new();
-            if !mcp.is_empty() {
-                let mut servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
-                    .map(read::from_value)
-                    .transpose()?
-                    .unwrap_or_default();
-                for mutation in mcp {
-                    forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
-                }
-                servers.sort_by(|a, b| a.name.cmp(&b.name));
-                tx.save_setting("mcp_servers".into(), read::to_value(&servers)?)?;
-            }
+            let forgotten = if mcp.is_empty() {
+                ForgottenMcpServers(Vec::new())
+            } else {
+                change_servers(tx, mcp)?.forgotten
+            };
             tx.save_setting(CONFIG_SYNC_KEY.to_owned(), record)?;
-            Ok(BundleCommit::Applied {
-                forgotten: ForgottenMcpServers(forgotten),
-            })
+            Ok(BundleCommit::Applied { forgotten })
         })
         .await
         .map_err(|cause| ApplyConfigBundleError {
@@ -690,17 +668,50 @@ fn forget_mcp_secrets(tx: &crate::writer::Tx<'_>, server: &str) -> Result<(), St
     Ok(())
 }
 
+fn setting_list<T: serde::de::DeserializeOwned + Default>(
+    value: Option<&serde_json::Value>,
+) -> Result<T, StorageError> {
+    match value {
+        Some(value) => T::deserialize(value).map_err(StorageError::decode::<T>),
+        None => Ok(T::default()),
+    }
+}
+
+fn change_servers(
+    tx: &mut crate::writer::Tx<'_>,
+    mutations: Vec<artisan_api::McpMutation>,
+) -> Result<McpChange, SettingFailure> {
+    let old = read::setting(tx, "mcp_servers")?;
+    let mut servers = setting_list(old.as_ref())?;
+    let mut forgotten = Vec::new();
+    for mutation in mutations {
+        forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    tx.save_setting_over(
+        "mcp_servers".into(),
+        read::to_value(&servers)?,
+        old.as_ref(),
+    )?;
+    Ok(McpChange {
+        servers,
+        forgotten: ForgottenMcpServers(forgotten),
+    })
+}
+
 fn turn_skills(
     tx: &mut crate::writer::Tx<'_>,
     turn: impl FnOnce(&mut std::collections::BTreeSet<String>),
 ) -> Result<(), WriteFailure> {
-    let mut disabled: std::collections::BTreeSet<String> = read::setting(tx, "disabled_skills")?
-        .map(read::from_value)
-        .transpose()?
-        .unwrap_or_default();
+    let old = read::setting(tx, "disabled_skills")?;
+    let mut disabled = setting_list(old.as_ref())?;
     turn(&mut disabled);
-    tx.save_setting("disabled_skills".into(), read::to_value(&disabled)?)
-        .map(drop)
+    tx.save_setting_over(
+        "disabled_skills".into(),
+        read::to_value(&disabled)?,
+        old.as_ref(),
+    )
+    .map(drop)
 }
 
 fn save_prompt(
