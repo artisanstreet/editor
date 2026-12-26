@@ -1,4 +1,5 @@
-use super::{TwoMachines, app_in, gateway, linked_machines};
+use super::super::linked_machines;
+use super::{TwoMachines, app_in, gateway};
 use artisan_api::{Answer, Decision, EngineId, ItemId, SendMessage, Steer, ThreadId};
 use forge_browser::{BrowserMcp, Peers};
 use serde::{Deserialize, Serialize};
