@@ -56,7 +56,7 @@ pub fn with_thread_mentions(text: &str, threads: &[(ThreadId, String)]) -> Strin
         "the Artisan threads"
     };
     format!(
-        "{text}\n\n(The user mentioned {noun} {}: read what this request needs with the artisan thread_read tool.)",
+        "{text}\n\n(The user mentioned {noun} {}. Use the artisan read_thread tool to read the relevant context.)",
         mentioned.join(", ")
     )
 }
