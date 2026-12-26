@@ -1,4 +1,1 @@
-SELECT c.bytes, c.lines, r.count
-FROM (SELECT ?1 AS id) AS wanted
-JOIN content AS c USING (id)
-JOIN content_collections AS r ON r.content_id = c.id
+SELECT c.bytes,c.lines,r.count FROM content c JOIN content_collections r ON r.content_id=c.id WHERE c.id=?1
