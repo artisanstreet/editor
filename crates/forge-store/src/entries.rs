@@ -26,11 +26,15 @@ pub(crate) fn numbered<'t>(
         .map(|number| NumberedThread::new(thread, number)))
 }
 
-pub(crate) fn number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {
-    if let Some(known) = numbered(conn, thread)? {
-        return Ok(known);
+pub(crate) fn number<'t>(
+    conn: &Connection,
+    thread: &'t ThreadId,
+    known: Option<i64>,
+) -> Result<NumberedThread<'t>> {
+    match known {
+        Some(number) => Ok(NumberedThread::new(thread, number)),
+        None => assign_number(conn, thread),
     }
-    assign_number(conn, thread)
 }
 
 pub(crate) fn number_for_insert<'t>(
@@ -47,10 +51,7 @@ pub(crate) fn number_for_insert<'t>(
         .ok_or_else(|| crate::WriteFailure::ThreadNotFound {
             thread: thread.clone(),
         })?;
-    match known {
-        Some(number) => Ok(NumberedThread::new(thread, number)),
-        None => Ok(assign_number(conn, thread)?),
-    }
+    number(conn, thread, known).map_err(Into::into)
 }
 
 fn assign_number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {

@@ -78,11 +78,11 @@ pub(crate) struct StoredRow {
 }
 
 impl StoredRow {
-    pub(crate) fn read(conn: &Connection, item: &ItemId) -> Result<Self> {
+    pub(crate) fn read(conn: &Connection, item: &ItemId) -> Result<(Self, Option<i64>)> {
         conn.prepare_cached(include_str!("sql/items/placement.sql"))
             .at("items/placement.sql")?
             .query_row([item.as_str()], |row| {
-                Ok(Self {
+                let stored = Self {
                     status: row.get(0)?,
                     placement: Placement {
                         run_id: row.get(1)?,
@@ -95,7 +95,8 @@ impl StoredRow {
                             .zip(row.get::<_, Option<u64>>(7)?)
                             .map(|(added, removed)| EditTotals { added, removed }),
                     },
-                })
+                };
+                Ok((stored, row.get(8)?))
             })
             .at("items/placement.sql")
     }
