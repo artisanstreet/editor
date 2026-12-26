@@ -82,7 +82,6 @@ fn record_key(encoded: &str) -> Result<(Option<String>, Option<String>)> {
     Ok((key, label))
 }
 
-const CONTENT_EXISTS: &str = include_str!("sql/content/exists.sql");
 const INSERT_CONTENT: &str = include_str!("sql/collection/insert_content.sql");
 const INSERT_COLLECTION: &str = include_str!("sql/collection/insert.sql");
 const INSERT_RECORD: &str = include_str!("sql/collection/insert_record.sql");
@@ -95,22 +94,23 @@ fn check_dependencies(
     source: &ContentId,
     dependencies: &BTreeSet<ContentId>,
 ) -> Result<()> {
-    for child in dependencies {
-        if child == source {
-            return Err(ContentError::SelfDependency {
-                content: child.clone(),
-            });
-        }
-        let exists: bool = conn
-            .query_row(CONTENT_EXISTS, [child.as_str()], |row| row.get(0))
-            .at("content/exists.sql")?;
-        if !exists {
-            return Err(ContentError::MissingDependency {
-                content: child.clone(),
-            });
-        }
+    if dependencies.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let step = "collection/invalid_dependency.sql";
+    let invalid: Option<String> = conn
+        .prepare_cached(include_str!("sql/collection/invalid_dependency.sql"))
+        .at(step)?
+        .query_row(
+            params![crate::read::to_body(dependencies)?, source.as_str()],
+            |row| row.get(0),
+        )
+        .at(step)?;
+    match invalid.map(ContentId) {
+        Some(content) if &content == source => Err(ContentError::SelfDependency { content }),
+        Some(content) => Err(ContentError::MissingDependency { content }),
+        None => Ok(()),
+    }
 }
 
 fn record_dependencies(

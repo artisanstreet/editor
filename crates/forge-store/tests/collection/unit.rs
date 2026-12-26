@@ -200,6 +200,31 @@ fn byte_budget_bounds_a_page_even_when_count_limit_is_not_reached() {
     assert!(encoded <= artisan_api::COLLECTION_RANGE_BYTES);
 }
 #[test]
+fn a_collection_reports_its_first_invalid_dependency_before_saving_records() {
+    let conn = database();
+    let records = steps(3);
+    let parent = forge_content::collection_ref(&records).unwrap().source.id;
+    let earlier = ContentId("0".repeat(64));
+    let later = ContentId("f".repeat(64));
+    let mut dependencies = BTreeSet::from([later, parent.clone(), earlier.clone()]);
+    assert!(matches!(
+        store(&stamped(&conn), &records, &dependencies, 0, 0),
+        Err(ContentError::MissingDependency { content }) if content == earlier
+    ));
+    dependencies.remove(&earlier);
+    assert!(matches!(
+        store(&stamped(&conn), &records, &dependencies, 0, 0),
+        Err(ContentError::SelfDependency { content }) if content == parent
+    ));
+    assert_eq!(
+        conn.query_row(include_str!("record_rows.sql"), [], |row| row
+            .get::<_, u64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn nested_sources_survive_item_updates_then_collect_after_parent_grace() {
     let conn = database();
     let mut text = TextContent::Inline("a large step\n".repeat(3000));
