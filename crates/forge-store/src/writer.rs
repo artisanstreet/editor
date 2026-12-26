@@ -840,7 +840,7 @@ impl Tx<'_> {
     pub(crate) fn settle_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
         let saved = self.save_run(run)?;
         if saved.run.status() == RunStatus::Interrupted {
-            self.continue_after_restart(&saved.run)?;
+            self.continue_after_restart(&saved)?;
         }
         self.mark_run_activity(saved)
     }
@@ -1081,7 +1081,7 @@ impl Tx<'_> {
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
             let saved = self.save_run(run)?;
-            if self.continue_after_restart(&saved.run)? {
+            if self.continue_after_restart(&saved)? {
                 continued += 1;
             }
         }
@@ -1128,7 +1128,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn continue_after_restart(&self, run: &Run) -> Result<bool> {
+    fn continue_after_restart(&self, saved: &SavedRun) -> Result<bool> {
         let stored = read::setting(self, CONTINUE_AFTER_RESTART_KEY)?;
         let enabled =
             match artisan_api::switch_decl(CONTINUE_AFTER_RESTART_KEY).switch(stored.as_ref()) {
@@ -1142,21 +1142,22 @@ impl Tx<'_> {
                 }
                 artisan_api::Switch::Stored(on) | artisan_api::Switch::Unset(on) => on,
             };
-        if !enabled || !self.may_carry_on(run)? {
+        if !enabled || !self.may_carry_on(&saved.run, saved.stopped_thread.as_ref())? {
             return Ok(false);
         }
-        self.request_continue(&run.thread_id, Continuation::Restart)?;
+        self.request_continue(&saved.run.thread_id, Continuation::Restart)?;
         Ok(true)
     }
 
-    fn may_carry_on(&self, run: &Run) -> Result<bool> {
+    fn may_carry_on(&self, run: &Run, current: Option<&Thread>) -> Result<bool> {
         if run.session_id.is_none() {
             return Ok(false);
         }
-        let Some(thread) = read::thread(self, &run.thread_id)? else {
-            return Ok(false);
+        let active = match current {
+            Some(thread) => !thread.archived,
+            None => read::thread(self, &run.thread_id)?.is_some_and(|thread| !thread.archived),
         };
-        if thread.archived {
+        if !active {
             return Ok(false);
         }
         let pending: bool = self
@@ -1197,9 +1198,10 @@ impl Tx<'_> {
         park: crate::Park,
         attempted: &[ItemId],
     ) -> Result<bool, WriteFailure> {
-        if read::thread(self, &run.thread_id)?
-            .is_some_and(|thread| !thread.archived && (thread.is_daemon() || thread.is_drone()))
-        {
+        let Some(thread) = read::thread(self, &run.thread_id)? else {
+            return Ok(false);
+        };
+        if !thread.archived && (thread.is_daemon() || thread.is_drone()) {
             for id in attempted {
                 if let Some(old) = read::item(self, id)?
                     && old.thread_id == run.thread_id
@@ -1214,7 +1216,7 @@ impl Tx<'_> {
                     self.save_item(input, Some(old))?;
                 }
             }
-        } else if !self.may_carry_on(run)? {
+        } else if !self.may_carry_on(run, Some(&thread))? {
             return Ok(false);
         }
         self.sql
