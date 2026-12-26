@@ -1318,7 +1318,7 @@ fn answer(
         blocking: false,
         questions,
         answers: saved,
-        ..
+        answer_text,
     } = &mut item.kind
     else {
         return Err(AnswerRefused::EngineStopped.into());
@@ -1334,17 +1334,30 @@ fn answer(
     if item.status != Status::AwaitingUser {
         return Err(AnswerRefused::NotWaiting.into());
     }
+    let mut display = answer_text.is_none().then(String::new);
     let mut text = String::from("Answers to the agent's questions:\n");
     collection::visit_questions(tx, questions, |index, question| {
         text.push_str(&content::resolve(tx, &question.text)?);
         text.push_str("\nAnswer: ");
-        match &answers[index] {
-            Some(answer) => text.push_str(&collection::answer_text(tx, question, answer)?),
-            None => text.push_str("Skipped"),
-        }
+        let rendered = answers[index]
+            .as_ref()
+            .map(|answer| collection::answer_text(tx, question, answer))
+            .transpose()?;
+        text.push_str(rendered.as_deref().unwrap_or("Skipped"));
         text.push_str("\n\n");
+        if let Some(display) = &mut display {
+            collection::append_display_answer(
+                display,
+                questions.len(),
+                index,
+                rendered.as_deref(),
+            )?;
+        }
         Ok(())
     })?;
+    if let Some(display) = display {
+        *answer_text = Some(display.into());
+    }
     *saved = Some(answers.into());
     item.status = Status::Done;
     let item = tx.save_item(item, Some(old))?;
