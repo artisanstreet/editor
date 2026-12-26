@@ -13,7 +13,20 @@ The default run builds the Forge library test with `CARGO_TARGET_DIR=target/inte
 
 The default pack has 32 Forge checks and eight recorded replies. `--all` expands the replay to 50 Forge checks and 38 recorded decisions or replies. The CLI prints which cases changed and groups scores by what they measure. A rejection counts as a pass only when required by the case, with the expected diagnostic. Of the 38 calibration examples, 25 should fail their grader. They carry `expected_miss`. Neither positive nor negative calibration examples contribute to the Forge score. An unexpected outcome returns exit code 1 and still writes the report.
 
-The [saved decisions](../tests/eval/before) come from the original models operating on invented data. The third command above takes Sol's three attempts at reading a remote continuation. All three originally failed with a missing item. All three should succeed unchanged on the revised tools. Remove `--case` to see every original decision, including mistakes that need a new model response to improve.
+The [original](../tests/eval/before) and [revised](../tests/eval/after) decisions come from models operating on invented data. The third command above takes Sol's three attempts at reading a remote continuation. All three originally failed with a missing item. All three should succeed unchanged on the revised tools. Remove `--case` to see every original decision, including mistakes that need a new model response to improve.
+
+Replay either set of decisions on either build. For example, this compares revised Astra decisions on the current build to the original Astra grades.
+
+```sh
+python3 -m src.eval --reuse tests/eval/after/astra.json --compare tests/eval/before/astra.json
+```
+
+| Saved first decisions | Original tools | Revised tools |
+| --- | ---: | ---: |
+| Original instructions and schemas | 144/256 | 193/256 |
+| Revised instructions and schemas | 191/256 | 255/256 |
+
+Moving across a row holds the actual decisions fixed. Moving down a column changes the decisions, which include model sampling variation as well as differences in prompts, skills and tool descriptions. The remaining miss proposed code to find and invoke a browser tool where the task required a direct tool call.
 
 ## What the cases represent
 
@@ -98,11 +111,11 @@ Make the change after the first command. The second repeats the original actions
 
 To compare with the included first decisions, use the default pack and matching model and repeat count. A model sample exits 1 if any decision misses. Inspect the individual grades and the before and after totals in that case.
 
-| Model | Engine | Repeat count | Passes on the original build | Same actions on the revised build |
-| --- | --- | ---: | ---: | ---: |
-| [claude-opus-5-6](../tests/eval/before/opus.json) | claude | 3 | 65/96 | 80/96 |
-| [gpt-6.1-sol](../tests/eval/before/sol.json) | codex | 3 | 47/96 | 66/96 |
-| [gpt-6.3-astra](../tests/eval/before/astra.json) | codex | 2 | 32/64 | 47/64 |
+| Model | Engine | Repeat count | Original | Same actions on revised tools | New actions on revised tools |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [claude-opus-5-6](../tests/eval/before/opus.json) | claude | 3 | 65/96 | 80/96 | [96/96](../tests/eval/after/opus.json) |
+| [gpt-6.1-sol](../tests/eval/before/sol.json) | codex | 3 | 47/96 | 66/96 | [95/96](../tests/eval/after/sol.json) |
+| [gpt-6.3-astra](../tests/eval/before/astra.json) | codex | 2 | 32/64 | 47/64 | [64/64](../tests/eval/after/astra.json) |
 
 ```sh
 python3 -m src.eval --engine codex --model gpt-6.1-sol --repeat 3 --compare tests/eval/before/sol.json
