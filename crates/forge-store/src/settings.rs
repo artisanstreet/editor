@@ -480,11 +480,10 @@ impl Store {
 
     pub async fn draft(&self, scope: &str) -> Result<artisan_api::DraftSnapshot, ReadDraftError> {
         let read_scope = scope.to_owned();
-        let scope = scope.to_owned();
         self.read(move |conn| read::draft(conn, &read_scope))
             .await
             .map_err(|cause| ReadDraftError {
-                scope,
+                scope: scope.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -517,11 +516,15 @@ impl Store {
                     .ok_or(SettingFailure::RevisionExhausted)?,
                 body: request.body,
             };
-            tx.execute(
-                include_str!("sql/settings/set_draft.sql"),
-                params![scope, read::to_body(&current.body)?, current.revision],
-            )
-            .at("settings/set_draft.sql")?;
+            let step = "settings/set_draft.sql";
+            tx.prepare_cached(include_str!("sql/settings/set_draft.sql"))
+                .at(step)?
+                .execute(params![
+                    scope,
+                    read::to_body(&current.body)?,
+                    current.revision
+                ])
+                .at(step)?;
             Ok(artisan_api::DraftWriteResult {
                 saved: true,
                 current,
