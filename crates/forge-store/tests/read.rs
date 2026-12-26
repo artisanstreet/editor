@@ -73,6 +73,43 @@ fn labels(summary: &artisan_api::InspectorSummary) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn reconnect_finds_legacy_turn_holders_without_decoding_unrelated_running_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    for (id, position, parent) in [("read", 1, None), ("child", 2, Some("read"))] {
+        let body = serde_json::json!({
+            "id": id, "thread_id": "t", "position": position, "seq": position,
+            "parent_id": parent, "status": "running", "created_at": 1, "updated_at": 1,
+            "kind": {"type": "tool", "tool": {"kind": "read", "path": "main.rs"}}
+        });
+        conn.execute(
+            include_str!("schema/insert_legacy_item.sql"),
+            rusqlite::params![id, position, "running", body.to_string()],
+        )
+        .unwrap();
+    }
+    let message = serde_json::json!({
+        "id": "message", "thread_id": "t", "position": 3, "seq": 3,
+        "status": "running", "created_at": 1, "updated_at": 1,
+        "kind": {"type": "assistant_message", "text": "Working", "phase": "unknown"}
+    });
+    conn.execute(
+        include_str!("schema/insert_typed_item.sql"),
+        rusqlite::params!["message", 3, "running", message.to_string()],
+    )
+    .unwrap();
+
+    assert_eq!(
+        store.stream_seed().await.unwrap().turn_holders,
+        [artisan_api::PendingItem {
+            id: ItemId::from("read"),
+            thread_id: ThreadId::from("t"),
+        }]
+    );
+}
+
+#[tokio::test]
 async fn replays_report_each_threads_current_edits_only_for_full_items() {
     use artisan_api::{EditTotals, Envelope, FileChange, FileOp, ThreadEdits, ToolKind};
 
