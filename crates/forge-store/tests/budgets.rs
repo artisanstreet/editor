@@ -95,6 +95,66 @@ fn report(name: &str, measured: u64, budget: &Budget) {
     );
 }
 
+#[tokio::test]
+async fn activity_finds_a_live_run_in_finished_history_without_walking_the_history() {
+    const RUNS: u64 = 1_000;
+    let counted = Counted::open();
+    let store = &counted.store;
+    let thread = thread(store).await;
+    let completed = artisan_api::Run {
+        config: None,
+        id: RunId::new(),
+        thread_id: thread.clone(),
+        engine: EngineId::Codex,
+        model: None,
+        input_cutoff: 0,
+        state: artisan_api::RunState::Finished {
+            outcome: artisan_api::RunOutcome::Done,
+            error: None,
+            ended_at: 2,
+        },
+        usage: artisan_api::Usage::default(),
+        session_id: None,
+        seq: 0,
+        started_at: 1,
+        continuation: None,
+        seat: artisan_api::Seat::Primary,
+    };
+    for position in 0..RUNS {
+        let run = if position == RUNS / 2 {
+            artisan_api::Run {
+                state: artisan_api::RunState::Running,
+                ..completed.clone()
+            }
+        } else {
+            artisan_api::Run {
+                id: RunId::new(),
+                ..completed.clone()
+            }
+        };
+        store.upsert_run(run).await.unwrap();
+    }
+    let initial = store.activity().await.unwrap();
+    assert_eq!(initial.running, 1);
+    store.mark_unread(&thread).await.unwrap();
+    let (steps, current) = counted.steps_of(store.activity()).await;
+    let current = current.unwrap();
+    assert_eq!((current.running, current.stopped), (1, 0));
+    assert!(
+        steps < RUNS,
+        "checking the live run took {steps} SQLite steps"
+    );
+
+    store.upsert_run(completed).await.unwrap();
+    let (steps, finished) = counted.steps_of(store.activity()).await;
+    let finished = finished.unwrap();
+    assert_eq!((finished.running, finished.stopped), (0, 1));
+    assert!(
+        steps < RUNS,
+        "checking the stopped thread took {steps} SQLite steps"
+    );
+}
+
 async fn thread(store: &Store) -> ThreadId {
     let project = store
         .create_project(CreateProject {
@@ -316,65 +376,5 @@ async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() 
         "inspector_refresh_steps_with_a_known_outline",
         steps,
         &budget,
-    );
-}
-
-#[tokio::test]
-async fn activity_finds_a_live_run_in_finished_history_without_walking_the_history() {
-    const RUNS: u64 = 1_000;
-    let counted = Counted::open();
-    let store = &counted.store;
-    let thread = thread(store).await;
-    let completed = artisan_api::Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Codex,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunState::Finished {
-            outcome: artisan_api::RunOutcome::Done,
-            error: None,
-            ended_at: 2,
-        },
-        usage: artisan_api::Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: 1,
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    };
-    for position in 0..RUNS {
-        let run = if position == RUNS / 2 {
-            artisan_api::Run {
-                state: artisan_api::RunState::Running,
-                ..completed.clone()
-            }
-        } else {
-            artisan_api::Run {
-                id: RunId::new(),
-                ..completed.clone()
-            }
-        };
-        store.upsert_run(run).await.unwrap();
-    }
-    let initial = store.activity().await.unwrap();
-    assert_eq!(initial.running, 1);
-    store.mark_unread(&thread).await.unwrap();
-    let (steps, current) = counted.steps_of(store.activity()).await;
-    let current = current.unwrap();
-    assert_eq!((current.running, current.stopped), (1, 0));
-    assert!(
-        steps < RUNS,
-        "checking the live run took {steps} SQLite steps"
-    );
-
-    store.upsert_run(completed).await.unwrap();
-    let (steps, finished) = counted.steps_of(store.activity()).await;
-    let finished = finished.unwrap();
-    assert_eq!((finished.running, finished.stopped), (0, 1));
-    assert!(
-        steps < RUNS,
-        "checking the stopped thread took {steps} SQLite steps"
     );
 }
