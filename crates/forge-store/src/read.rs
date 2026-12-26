@@ -74,8 +74,11 @@ pub(crate) fn many<T: DeserializeOwned>(
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
-    conn.query_row(include_str!("sql/state/max_seq.sql"), [], |row| row.get(0))
-        .at("state/max_seq.sql")
+    let step = "state/max_seq.sql";
+    conn.prepare_cached(include_str!("sql/state/max_seq.sql"))
+        .at(step)?
+        .query_row([], |row| row.get(0))
+        .at(step)
 }
 
 pub(crate) fn settled_threads(conn: &Connection) -> Result<u32> {
@@ -822,10 +825,14 @@ pub(crate) fn work_page(
     Ok(page)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm for each kind of change the query names"
-)]
+fn exceeds_change_limit(conn: &Connection, since: Seq, limit: usize) -> Result<bool> {
+    let step = "state/exceeds_change_limit.sql";
+    conn.prepare_cached(include_str!("sql/state/exceeds_change_limit.sql"))
+        .at(step)?
+        .query_row(params![since, limit], |row| row.get(0))
+        .at(step)
+}
+
 pub(crate) fn changes_since(
     conn: &Connection,
     since: Seq,
@@ -833,9 +840,26 @@ pub(crate) fn changes_since(
     summary: bool,
     observed: Option<&ThreadId>,
 ) -> Result<Option<Vec<Envelope>>> {
-    if since > max_seq(conn)? {
-        return Ok(None);
-    }
+    let snapshot =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+            .at("begin a read snapshot")?;
+    let changes = match max_seq(&snapshot)?.checked_sub(since) {
+        None => None,
+        Some(0) => Some(Vec::new()),
+        Some(gap) if gap > limit as Seq && exceeds_change_limit(&snapshot, since, limit)? => None,
+        Some(_) => read_changes(&snapshot, since, limit, summary, observed)?,
+    };
+    snapshot.commit().at("finish a changes read snapshot")?;
+    Ok(changes)
+}
+
+fn read_changes(
+    conn: &Connection,
+    since: Seq,
+    limit: usize,
+    summary: bool,
+    observed: Option<&ThreadId>,
+) -> Result<Option<Vec<Envelope>>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/changes_since.sql"))
         .at("state/changes_since.sql")?;
@@ -933,9 +957,6 @@ pub(crate) fn changes_since(
             edits: None,
             event,
         });
-    }
-    if envelopes.is_empty() && since > max_seq(conn)? {
-        return Ok(None);
     }
     Ok(Some(envelopes))
 }

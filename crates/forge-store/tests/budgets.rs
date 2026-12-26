@@ -130,6 +130,45 @@ fn item(thread: &ThreadId, run: &RunId, kind: ItemKind) -> NewItem {
     }
 }
 
+#[tokio::test]
+async fn replay_counts_surviving_changes_and_skips_loading_an_overflowing_backlog() {
+    const REPLIES: usize = 64;
+    const LIMIT: usize = REPLIES + 3;
+    let counted = Counted::open();
+    let store = &counted.store;
+    let thread = thread(store).await;
+    let run = RunId::from("finished");
+    for _ in 0..REPLIES {
+        store
+            .upsert_item(item(&thread, &run, reply("Done")))
+            .await
+            .expect("store the reply");
+    }
+    for theme in ["dark", "light"] {
+        store
+            .set_setting("theme".into(), theme.into())
+            .await
+            .expect("change the theme");
+    }
+    let (replay_steps, replay) = counted
+        .steps_of(store.changes_since_scoped(0, LIMIT, true, Some(thread.clone())))
+        .await;
+    let changes = replay
+        .expect("read the backlog")
+        .expect("the project, thread, replies and latest setting fit exactly");
+    assert_eq!(changes.len(), LIMIT);
+    assert_eq!(changes.last().expect("the setting").seq, Some(store.head()));
+
+    let (reset_steps, reset) = counted
+        .steps_of(store.changes_since_scoped(0, LIMIT - 1, true, Some(thread)))
+        .await;
+    assert_eq!(reset.expect("check the backlog"), None);
+    assert!(
+        reset_steps * 4 < replay_steps,
+        "rejecting the backlog took {reset_steps} SQLite steps against {replay_steps} to replay it"
+    );
+}
+
 fn prompt(text: &str) -> ItemKind {
     ItemKind::UserMessage {
         text: text.into(),
