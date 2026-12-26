@@ -2417,11 +2417,13 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
                 due_at: now() + 60_000,
             }),
             note: None,
-            background_work: false,
+            background_work: true,
         })
         .await
         .unwrap();
     assert!(parked);
+    let scheduled = store.thread(&thread).await.unwrap().unwrap();
+    assert!(scheduled.background_work && scheduled.parked_until.is_some());
     let events = store.subscribe();
 
     store
@@ -2456,7 +2458,7 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
     );
     assert!(accepted.iter().any(|event| matches!(
         event,
-        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none()
+        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none() && unparked.background_work
     )));
 }
 
