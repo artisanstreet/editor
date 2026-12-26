@@ -293,10 +293,29 @@ pub enum ResourceFailure {
     Outside { path: String },
     #[error("{path} is reached through a symbolic link, which Forge won't follow for the agent.")]
     Linked { path: String },
-    #[error("{path} is covered by a permission rule, so Forge won't read it for the agent.")]
-    Refused { path: String },
+    #[error("{}", refusal(path, rule.as_deref()))]
+    Refused {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<Box<DenyRule>>,
+    },
     #[error("{path} can't be listed.")]
     Unlistable { path: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DenyRule {
+    pub text: String,
+    pub settings: String,
+}
+
+fn refusal(path: &str, rule: Option<&DenyRule>) -> String {
+    rule.map_or_else(
+        || format!("This version of Forge won't open {path}. Update Forge to open it."),
+        |DenyRule { text, settings }| {
+            format!("{path} is blocked by the rule {text} in {settings}.")
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]

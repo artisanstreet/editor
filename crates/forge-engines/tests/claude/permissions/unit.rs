@@ -12,7 +12,7 @@ fn rules(home: &Path, project: &Path, ask: &Value, deny: &Value) -> Rules {
 }
 
 fn withheld(rules: &Rules, path: &Path) -> bool {
-    matches!(rules.may_read(path), Err(ReadRefusal::Rule { .. }))
+    matches!(rules.may_read(path), Err(ReadDenied { .. }))
 }
 
 #[test]
@@ -22,8 +22,13 @@ fn a_relative_read_rule_withholds_the_absolute_path_it_names() {
     let rules = rules(
         home.path(),
         project.path(),
-        &json!(["Read(secrets/**)"]),
-        &json!(["Read(.env)", "Edit(/locked/**)", "Bash(cat:*)"]),
+        &json!(["Read(drafts/**)"]),
+        &json!([
+            "Read(.env)",
+            "Read(secrets/**)",
+            "Edit(/locked/**)",
+            "Bash(cat:*)"
+        ]),
     );
     let root = project.path();
     assert!(withheld(&rules, &root.join(".env")));
@@ -34,7 +39,11 @@ fn a_relative_read_rule_withholds_the_absolute_path_it_names() {
     assert!(withheld(&rules, &root.join("sub/../.env")));
     assert!(
         withheld(&rules, &root.join("secrets/key.pem")),
-        "ask withholds too"
+        "a denied folder"
+    );
+    assert!(
+        !withheld(&rules, &root.join("drafts/a.txt")),
+        "ask rules leave replies alone"
     );
     assert!(
         !withheld(&rules, &root.join("sub/secrets/key.pem")),
@@ -65,78 +74,44 @@ fn a_symlink_does_not_dodge_a_read_rule() {
 }
 
 #[test]
-fn an_unreadable_or_bare_read_rule_withholds_every_file() {
+fn only_a_whole_tool_read_rule_withholds_every_file() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
-    for deny in [json!(["Read(unclosed"]), json!(["Read"])] {
-        let rules = rules(home.path(), project.path(), &json!([]), &deny);
-        assert!(withheld(&rules, &project.path().join("anything")), "{deny}");
+    let file = project.path().join("anything");
+    for (deny, expected) in [("Read", true), ("Read(unclosed", false)] {
+        let rules = rules(home.path(), project.path(), &json!([]), &json!([deny]));
+        assert_eq!(withheld(&rules, &file), expected, "{deny}");
     }
 }
 
-fn loaded_with(settings: &[u8]) -> Rules {
+#[test]
+fn a_broken_settings_file_blocks_nothing_and_leaves_the_other_files_rules_in_force() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let dir = project.path().join(".claude");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), settings).unwrap();
-    Rules::load(home.path(), project.path())
-}
-
-#[test]
-fn an_absent_settings_file_is_no_policy_and_no_failure() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let rules = Rules::load(home.path(), project.path());
-    rules.may_read(&project.path().join("a.txt")).unwrap();
-}
-
-#[test]
-fn a_settings_file_that_cannot_be_read_as_policy_refuses_every_read() {
-    let oversized = format!(
-        r#"{{"permissions": {{"deny": ["Read"]}}, "pad": "{}"}}"#,
-        " ".repeat(usize::try_from(MAX_SETTINGS_BYTES).unwrap())
-    );
-    for (settings, expected) in [
-        (
-            &br#"{"permissions": {"deny": ["Read"]"#[..],
-            "not valid JSON",
-        ),
-        (br#"["Read"]"#, "malformed `settings`"),
-        (br#"{"permissions": ["Read"]}"#, "malformed `permissions`"),
-        (
-            br#"{"permissions": {"deny": "Read"}}"#,
-            "malformed `permissions.deny`",
-        ),
-        (
-            br#"{"permissions": {"ask": [{"tool": "Read"}]}}"#,
-            "malformed `permissions.ask`",
-        ),
-        (
-            br#"{"permissions": {"defaultMode": 1}}"#,
-            "malformed `permissions.defaultMode`",
-        ),
-        (oversized.as_bytes(), "could not read"),
+    let local = dir.join("settings.local.json");
+    std::fs::write(&local, r#"{"permissions": {"deny": ["Read(.env)"]}}"#).unwrap();
+    for broken in [
+        r#"{"permissions": {"deny": ["Read"]"#,
+        r#"["Read"]"#,
+        r#"{"permissions": ["Read"]}"#,
+        r#"{"permissions": {"deny": "Read"}}"#,
     ] {
-        let rules = loaded_with(settings);
-        let Err(ReadRefusal::Unsettled(error)) = rules.may_read(Path::new("/anything")) else {
-            panic!("{expected}: loaded as if it held no rules");
-        };
-        assert!(
-            error.to_string().contains(expected),
-            "{expected}: said {error}"
+        std::fs::write(dir.join("settings.json"), broken).unwrap();
+        let rules = Rules::load(home.path(), project.path());
+        assert_eq!(
+            rules.may_read(&project.path().join("a.txt")),
+            Ok(()),
+            "{broken}"
+        );
+        assert_eq!(
+            rules.may_read(&project.path().join(".env")),
+            Err(ReadDenied {
+                rule: "Read(.env)".to_owned(),
+                settings: local.clone(),
+            }),
+            "{broken}"
         );
     }
-}
-
-#[test]
-fn a_settings_path_that_is_a_folder_is_a_load_failure() {
-    let home = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join(".claude/settings.json")).unwrap();
-    let rules = Rules::load(home.path(), project.path());
-    let Err(ReadRefusal::Unsettled(error)) = rules.may_read(Path::new("/anything")) else {
-        panic!("a folder in place of the settings file loaded as no rules");
-    };
-    assert!(matches!(*error, LoadSettingsError::Unreadable { .. }));
 }

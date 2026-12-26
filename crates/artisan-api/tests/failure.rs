@@ -1,5 +1,6 @@
 use artisan_api::{
-    ApiError, DraftFailure, ErrorCode, Failure, RunFailure, ThreadFailure, ThreadId,
+    ApiError, DraftFailure, ErrorCode, Failure, ResourceFailure, RunFailure, ThreadFailure,
+    ThreadId,
 };
 use serde_json::json;
 
@@ -17,6 +18,27 @@ fn an_older_forge_refusal_without_a_failure_decodes_as_legacy_keeping_its_code()
         }
     );
     assert_eq!(refusal.message, "thread t1 not found");
+}
+
+#[test]
+fn a_file_an_older_forge_refuses_without_naming_a_rule_asks_for_an_update() {
+    let refusal: ApiError = serde_json::from_value(json!({
+        "code": "bad_request",
+        "message": "take.mp3 is covered by a permission rule",
+        "failure": { "family": "resource", "kind": "refused", "path": "take.mp3" },
+    }))
+    .expect("the shape an older Forge refuses a file with");
+    assert_eq!(
+        refusal.failure,
+        Failure::Resource(ResourceFailure::Refused {
+            path: "take.mp3".to_owned(),
+            rule: None,
+        })
+    );
+    assert_eq!(
+        refusal.failure.to_string(),
+        "This version of Forge won't open take.mp3. Update Forge to open it."
+    );
 }
 
 #[test]

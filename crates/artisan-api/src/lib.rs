@@ -58,7 +58,7 @@ pub use extensions::{
     ResolvePrompt, SavePrompt, SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
 };
 pub use failure::{
-    AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,
+    AgentFailure, AnswerRefusal, ApiError, AuthFailure, DenyRule, DraftFailure, EngineFailure,
     ExtensionFailure, Failure, Limited, McpFailure, ProjectFailure, ResourceFailure, RunFailure,
     SettingFailure, ThreadFailure,
 };

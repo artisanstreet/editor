@@ -354,15 +354,15 @@ fn kept_at(fixture: &Fixture, item: &ItemId, path: &str) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_none_of_them() {
+async fn a_reply_keeps_any_file_it_links_wherever_it_is_unless_a_rule_denies_it() {
     let outside = tempfile::tempdir().unwrap();
-    let key = outside.path().join("id_ed25519");
-    std::fs::write(&key, b"private key").unwrap();
-    let absolute = key.display().to_string();
+    let take = outside.path().join("take.mp3");
+    std::fs::write(&take, b"ID3 a take").unwrap();
+    let absolute = take.display().to_string().replace('\\', "/");
     let shown = absolute.clone();
     let fixture = fixture(Arc::new(move |_, io| {
         let text = format!(
-            "![key]({shown}) ![linked](linked.png) ![through](keys/id_ed25519) ![env](secrets/env.png) ![ok](ok.png)"
+            "[take](<{shown}>) [linked](linked.mp3) [through](takes/take.mp3) [denied](secrets/take.mp3)"
         );
         Box::pin(async move {
             io.emit(reply("reply", &text)).await;
@@ -372,22 +372,21 @@ async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_non
     .await;
     let project = fixture.dir.path();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&key, project.join("linked.png")).unwrap();
+    std::os::unix::fs::symlink(&take, project.join("linked.mp3")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(&key, project.join("linked.png")).unwrap();
+    std::os::windows::fs::symlink_file(&take, project.join("linked.mp3")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), project.join("keys")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.join("takes")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(outside.path(), project.join("keys")).unwrap();
+    std::os::windows::fs::symlink_dir(outside.path(), project.join("takes")).unwrap();
     std::fs::create_dir_all(project.join("secrets")).unwrap();
-    std::fs::write(project.join("secrets/env.png"), b"API_KEY=1").unwrap();
+    std::fs::write(project.join("secrets/take.mp3"), b"ID3 unreleased").unwrap();
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(
         project.join(".claude/settings.json"),
         r#"{ "permissions": { "deny": ["Read(./secrets/**)"] } }"#,
     )
     .unwrap();
-    std::fs::write(project.join("ok.png"), b"plot").unwrap();
 
     fixture
         .hub
@@ -396,8 +395,19 @@ async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_non
         .unwrap();
     fixture.settled().await;
     let item = fixture.by_native("reply").await.id;
+    outside.close().unwrap();
 
-    assert!(kept_at(&fixture, &item, "ok.png").is_file());
+    let written = |path: &str| Written {
+        path: path.to_owned(),
+        from_home: false,
+    };
+    for path in [absolute.as_str(), "linked.mp3", "takes/take.mp3"] {
+        assert_eq!(
+            kept(&fixture, &item, &written(path)).await,
+            b"ID3 a take",
+            "{path}"
+        );
+    }
     let thread = fixture
         .hub
         .store()
@@ -405,29 +415,15 @@ async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_non
         .await
         .unwrap()
         .unwrap();
-    for path in [
-        absolute.as_str(),
-        "linked.png",
-        "keys/id_ed25519",
-        "secrets/env.png",
-    ] {
-        assert!(!kept_at(&fixture, &item, path).exists(), "{path} was kept");
-        let written = Written {
-            path: path.to_owned(),
-            from_home: false,
-        };
-        let shown = fixture
-            .hub
-            .read_resource(&thread, Some(&item), &written)
-            .await;
-        assert!(
-            matches!(
-                shown,
-                Err(ResourceError::NotAnImage { .. } | ResourceError::Refused { .. })
-            ),
-            "{path} reached the Editor: {shown:?}"
-        );
-    }
+    let denied = fixture
+        .hub
+        .read_resource(&thread, Some(&item), &written("secrets/take.mp3"))
+        .await;
+    assert!(!kept_at(&fixture, &item, "secrets/take.mp3").exists());
+    let Err(ResourceError::Denied { source, .. }) = denied else {
+        panic!("a denied file reached the Editor: {denied:?}");
+    };
+    assert_eq!(source.rule, "Read(./secrets/**)");
 }
 
 fn absolute_rule(folder: &Path) -> String {
@@ -497,7 +493,7 @@ async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied(
         .read_resource(&thread, Some(&item), &written(&denied))
         .await;
     assert!(
-        matches!(shown, Err(ResourceError::Refused { .. })),
+        matches!(shown, Err(ResourceError::Denied { .. })),
         "a denied screenshot reached the Editor: {shown:?}"
     );
 }
@@ -541,23 +537,22 @@ async fn shown_under(settings: &str) -> (Result<Vec<u8>, ResourceError>, bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_that_denies_reading_or_has_broken_settings_shows_and_keeps_no_file() {
+async fn only_a_deny_rule_stops_a_reply_from_showing_and_keeping_its_file() {
+    let (shown, kept) = shown_under(r#"{ "permissions": { "deny": ["Read"] } }"#).await;
+    assert!(!kept);
+    assert!(
+        matches!(shown, Err(ResourceError::Denied { .. })),
+        "{shown:?}"
+    );
     for settings in [
-        r#"{ "permissions": { "deny": ["Read"] } }"#,
         r#"{ "permissions": { "ask": ["Read"] } }"#,
-        r#"{ "permissions": { "deny": "Read" } }"#,
+        r#"{ "permissions": { "deny": ["Bash"] } }"#,
         "{ not json",
     ] {
         let (shown, kept) = shown_under(settings).await;
-        assert!(!kept, "kept under {settings}");
-        assert!(
-            matches!(shown, Err(ResourceError::Refused { .. })),
-            "shown under {settings}: {shown:?}"
-        );
+        assert!(kept, "not kept under {settings}");
+        assert_eq!(shown.unwrap(), b"plot", "{settings}");
     }
-    let (shown, kept) = shown_under(r#"{ "permissions": { "deny": ["Bash"] } }"#).await;
-    assert!(kept);
-    assert_eq!(shown.unwrap(), b"plot");
 }
 
 #[tokio::test]
@@ -603,61 +598,4 @@ async fn a_reply_keeps_the_file_as_it_was_when_the_reply_was_published() {
         from_home: false,
     };
     assert_eq!(kept(&fixture, &item, &written).await, b"as replied");
-}
-
-#[test]
-fn svg_detection_requires_an_svg_root_element() {
-    use crate::resources::is_svg;
-    assert!(is_svg(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"));
-    assert!(is_svg(
-        b"\xEF\xBB\xBF  <?xml version=\"1.0\"?><!-- icon --><svg/>"
-    ));
-    assert!(is_svg(b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg></svg>"));
-    assert!(!is_svg(b"<html><body><svg></svg></body></html>"));
-    assert!(!is_svg(b"<!DOCTYPE html><svg></svg>"));
-    assert!(!is_svg(b"<svgfoo></svgfoo>"));
-    assert!(!is_svg(b"not an image"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn reply_keeps_external_video_but_rejects_text_disguised_as_video() {
-    let outside = tempfile::tempdir().unwrap();
-    let clip = outside.path().join("clip.mp4");
-    let fake = outside.path().join("fake.mp4");
-    let bytes = b"\0\0\0\x14ftypisom\0\0\0\0mp41";
-    std::fs::write(&clip, bytes).unwrap();
-    std::fs::write(&fake, b"private text").unwrap();
-    let path = |file: &Path| file.display().to_string().replace('\\', "/");
-    let clip = path(&clip);
-    let fake = path(&fake);
-    let markdown = format!("[clip](<{clip}>) [fake](<{fake}>)");
-    let fixture = fixture(Arc::new(move |_, io| {
-        let text = markdown.clone();
-        Box::pin(async move {
-            io.emit(reply("reply", &text)).await;
-            Outcome::done()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("show"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
-    outside.close().unwrap();
-    assert_eq!(
-        kept(
-            &fixture,
-            &item,
-            &Written {
-                path: clip,
-                from_home: false
-            }
-        )
-        .await,
-        bytes
-    );
-    assert!(!kept_at(&fixture, &item, &fake).exists());
 }
