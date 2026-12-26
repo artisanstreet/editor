@@ -536,11 +536,11 @@ pub(crate) fn append_display_answer(
     Ok(())
 }
 
-pub(crate) fn derive_answer_text(
+pub(crate) fn derive_answer_text<'a>(
     conn: &Connection,
-    kind: &mut artisan_api::ItemKind,
+    kind: &'a mut artisan_api::ItemKind,
     old: Option<&artisan_api::ItemKind>,
-) -> Result<()> {
+) -> Result<Option<&'a mut artisan_api::TextContent>> {
     let artisan_api::ItemKind::Question {
         questions,
         answers: Some(answers),
@@ -548,10 +548,10 @@ pub(crate) fn derive_answer_text(
         ..
     } = kind
     else {
-        return Ok(());
+        return Ok(None);
     };
     if display.is_some() {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(artisan_api::ItemKind::Question {
         questions: old_questions,
@@ -562,8 +562,7 @@ pub(crate) fn derive_answer_text(
         && *questions == *old_questions
         && *answers == *old_answers
     {
-        *display = Some(text.clone());
-        return Ok(());
+        return Ok(Some(display.insert(text.clone())));
     }
     if answers.len() != questions.len() {
         return Err(ContentError::SavedAnswerCount {
@@ -606,8 +605,7 @@ pub(crate) fn derive_answer_text(
             .transpose()?;
         append_display_answer(&mut text, questions.len(), index, rendered.as_deref())
     })?;
-    *display = Some(text.into());
-    Ok(())
+    Ok(Some(display.insert(text.into())))
 }
 
 #[derive(Default, Clone, Copy)]

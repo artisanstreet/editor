@@ -146,16 +146,11 @@ pub(crate) fn normalize(
         normalize_text(conn, text)
     })?;
     crate::collection::normalize_item(conn, &mut item.kind)?;
-    crate::collection::derive_answer_text(
+    if let Some(text) = crate::collection::derive_answer_text(
         conn.conn,
         &mut item.kind,
         previous.map(|item| &item.kind),
-    )?;
-    if let artisan_api::ItemKind::Question {
-        answer_text: Some(text),
-        ..
-    } = &mut item.kind
-    {
+    )? {
         normalize_text(conn, text)?;
     }
     bytes = 0;
