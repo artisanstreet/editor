@@ -250,32 +250,41 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         })?;
     item.require_full()?;
     let mut kind = item.kind;
+    let needs_resolution = |text: &artisan_api::TextContent| {
+        text.inline().is_none_or(|value| value.len() > ENTRY_BYTES)
+    };
     let mut texts = Vec::new();
     let Ok(()) = kind.try_visit_texts(|text| {
-        texts.push(text.clone());
+        if needs_resolution(text) {
+            texts.push(text.clone());
+        }
         Ok::<(), Infallible>(())
     });
-    let mut resolved = Vec::with_capacity(texts.len());
-    for text in texts {
-        let text = store
-            .resolve_text(&text)
-            .await
-            .map_err(|source| ContextError::Text {
-                item: id.clone(),
-                source,
-            })?;
-        resolved.push(bounded(&text, ENTRY_BYTES));
+    if !texts.is_empty() {
+        let mut resolved = Vec::with_capacity(texts.len());
+        for text in texts {
+            let text = store
+                .resolve_text(&text)
+                .await
+                .map_err(|source| ContextError::Text {
+                    item: id.clone(),
+                    source,
+                })?;
+            resolved.push(bounded(&text, ENTRY_BYTES));
+        }
+        let mut resolved = resolved.into_iter();
+        let Ok(()) = kind.try_visit_texts_mut(|text| {
+            if needs_resolution(text) {
+                *text = resolved
+                    .next()
+                    .unwrap_or_else(|| {
+                        unreachable!("invariant: item {id} visits the texts it was resolved from")
+                    })
+                    .into();
+            }
+            Ok::<(), Infallible>(())
+        });
     }
-    let mut resolved = resolved.into_iter();
-    let Ok(()) = kind.try_visit_texts_mut(|text| {
-        *text = resolved
-            .next()
-            .unwrap_or_else(|| {
-                unreachable!("invariant: item {id} visits the texts it was resolved from")
-            })
-            .into();
-        Ok::<(), Infallible>(())
-    });
     let encode = |kind: &ItemKind| {
         serde_json::to_string(kind).map_err(|source| ContextError::Encode {
             item: id.clone(),
