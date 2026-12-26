@@ -414,22 +414,30 @@ impl Store {
                 .await
                 .map_err(StorageError::Task)?
                 .map_err(BlobFailure::KeptImages)?;
-        let kept = match kept {
+        let mut protected = match kept {
             KeptImages::Listed(kept) => kept,
             KeptImages::Unlisted(kept) => return Ok(BlobCollection::Awaits { kept }),
         };
         let inner = std::sync::Arc::clone(&self.inner);
-        let (seen, candidates) = tokio::task::spawn_blocking(move || {
-            let (seen, mut referenced) = inner.with_reader(|conn| {
-                let snapshot = conn.unchecked_transaction().at("begin a read snapshot")?;
-                let seen = crate::read::max_seq(&snapshot)?;
-                Ok::<_, BlobFailure>((seen, referenced_since(&snapshot, 0)?))
-            })?;
-            referenced.extend(kept);
-            Ok::<_, BlobFailure>((seen, unreferenced(&inner.blob_dir, &referenced)?))
+        let mut candidates = tokio::task::spawn_blocking(move || {
+            inner.with_reader(|conn| crate::blob_owners::protect_owned(conn, &mut protected))?;
+            unclaimed(&inner.blob_dir, &protected)
         })
         .await
         .map_err(StorageError::Task)??;
+        if candidates.is_empty() {
+            return Ok(BlobCollection::Removed(0));
+        }
+        let (seen, candidates) = self
+            .scan(move |conn| {
+                let snapshot = conn.unchecked_transaction().at("begin a read snapshot")?;
+                let seen = crate::read::max_seq(&snapshot)?;
+                let referenced = referenced_since(&snapshot, 0)?;
+                snapshot.commit().at("end the read snapshot")?;
+                candidates.retain(|candidate| !referenced.contains(&candidate.hash));
+                Ok::<_, StorageError>((seen, candidates))
+            })
+            .await?;
         if candidates.is_empty() {
             return Ok(BlobCollection::Removed(0));
         }
@@ -489,7 +497,7 @@ struct Candidate {
     path: PathBuf,
 }
 
-fn unreferenced(dir: &Path, referenced: &HashSet<String>) -> Result<Vec<Candidate>> {
+fn unclaimed(dir: &Path, protected: &HashSet<String>) -> Result<Vec<Candidate>> {
     let cutoff = SystemTime::now() - GC_MIN_AGE;
     let mut candidates = Vec::new();
     for shard in fs::read_dir(dir).map_err(io("list", dir))? {
@@ -502,11 +510,14 @@ fn unreferenced(dir: &Path, referenced: &HashSet<String>) -> Result<Vec<Candidat
             let name = file.file_name();
             let name = name.to_string_lossy();
             let hash = name.strip_suffix(".webp").unwrap_or(&name);
+            if protected.contains(hash) {
+                continue;
+            }
             let modified = file
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .map_err(io("read the age of", &file.path()))?;
-            if !referenced.contains(hash) && modified <= cutoff {
+            if modified <= cutoff {
                 candidates.push(Candidate {
                     hash: hash.to_owned(),
                     path: file.path(),
