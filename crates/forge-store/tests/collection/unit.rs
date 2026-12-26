@@ -380,6 +380,39 @@ fn selected_option_lookup_uses_opaque_keys_and_preserves_duplicate_labels() {
     .expect_err("the same choice twice is refused");
 }
 #[test]
+fn saved_options_check_opaque_keys_even_at_the_end_of_a_long_selection() {
+    let conn = database();
+    let options = (0..130)
+        .map(|index| artisan_api::QuestionOption {
+            id: format!("雪\n\"{index}\0id"),
+            label: format!("Choice {index}"),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    let reference = store(&stamped(&conn), &options, &BTreeSet::new(), 0, 0).unwrap();
+    let question = artisan_api::Question {
+        id: "many".into(),
+        header: None,
+        text: "Pick".into(),
+        multi_select: true,
+        options: artisan_api::Collection::Stored(reference),
+    };
+    let mut ids: Vec<_> = options
+        .iter()
+        .rev()
+        .skip(1)
+        .map(|option| option.id.clone())
+        .collect();
+    let answer = |ids: Vec<String>| artisan_api::QuestionAnswer::Choices { ids: ids.into() };
+    validate_answer(&conn, &question, Some(&answer(ids.clone()))).unwrap();
+    ids[128].push('x');
+    assert!(matches!(
+        validate_answer(&conn, &question, Some(&answer(ids))),
+        Err(ContentError::Refused(AnswerRefused::UnknownChoice))
+    ));
+}
+
+#[test]
 fn five_thousand_saved_answer_records_and_choice_ids_keep_nested_ownership() {
     let conn = database();
     let mut kind = artisan_api::ItemKind::Question {
