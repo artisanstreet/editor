@@ -491,7 +491,7 @@ impl Failure {
             reason: crate::core::Problem::caused_by(
                 fault.map_or_else(
                     || format!("Lost the connection to {}.", client.name()),
-                    |fault| fault.sentence(client.name()),
+                    |fault| fault.sentence(&client.name()),
                 ),
                 error,
             ),

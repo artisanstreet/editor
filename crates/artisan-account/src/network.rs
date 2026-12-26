@@ -1,4 +1,5 @@
 pub mod fleet;
+pub mod machine_label;
 pub mod passkeys;
 pub mod plan;
 pub mod push;

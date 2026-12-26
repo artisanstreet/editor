@@ -625,6 +625,14 @@ impl HostData {
         host.restore_snapshot(snapshot);
         host
     }
+    pub(crate) fn rename(&mut self, name: &str) -> bool {
+        if self.name == name {
+            return false;
+        }
+        name.clone_into(&mut self.name);
+        self.client.rename(name);
+        true
+    }
     pub fn instance(&self) -> HostInstance {
         self.instance
     }

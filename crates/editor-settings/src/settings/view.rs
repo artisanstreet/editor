@@ -1,4 +1,5 @@
 pub use super::browser_view::PairingDialog;
+pub use super::computers_view::RenameDialog;
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
@@ -75,6 +76,10 @@ pub enum ViewAction {
     ForgeOpen(String),
     ForgeConnect(String),
     ForgeRemove(String),
+    RenameComputer(String),
+    ComputerNameEdited,
+    SaveComputerRename,
+    CancelComputerRename,
     SubagentLimit(
         editor_core::HostId,
         editor_core::HostInstance,
@@ -195,6 +200,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             | ViewAction::MemoryPresentationChanged
             | ViewAction::AccountPresentationChanged
             | ViewAction::EnginePresentationChanged
+            | ViewAction::ComputerNameEdited
     ) {
         return true;
     }
@@ -308,6 +314,18 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }),
         ViewAction::ForgeConnect(machine) => core.connect_machine(&machine),
         ViewAction::ForgeRemove(machine) => core.account_mut().remove_machine(machine),
+        ViewAction::RenameComputer(machine) => {
+            controller.open_rename(core, machine);
+            return true;
+        }
+        ViewAction::SaveComputerRename => {
+            controller.save_rename(core);
+            return true;
+        }
+        ViewAction::CancelComputerRename => {
+            controller.renaming = None;
+            return true;
+        }
         ViewAction::SubagentMenu(open) => controller.reported_menus.report(Menu::Subagents, open),
         ViewAction::SubagentLimit(host, instance, limit) => controller.set_host_setting_for(
             core,
@@ -366,6 +384,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::ReloadMemories => controller.reload_memories(core),
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
+        | ViewAction::ComputerNameEdited
         | ViewAction::AccountEdited
         | ViewAction::AccountBrowser(_)
         | ViewAction::AccountPresentationChanged
@@ -2749,25 +2768,30 @@ pub fn gear_menu(
     let entries = match &gear {
         Gear::Computer(id) => {
             let open = core.machine_live(id).then(|| {
-                [
-                    Entry::Item(MenuItem::new(
-                        ViewAction::ForgeOpen(id.clone()),
-                        "Open computer",
-                        Icon::Laptop,
-                    )),
-                    Entry::Separator,
-                ]
+                [Entry::Item(MenuItem::new(
+                    ViewAction::ForgeOpen(id.clone()),
+                    "Open computer",
+                    Icon::Laptop,
+                ))]
             });
             open.into_iter()
                 .flatten()
-                .chain([Entry::Item(
-                    MenuItem::new(
-                        ViewAction::ForgeRemove(id.clone()),
-                        "Delete computer",
-                        Icon::Trash,
-                    )
-                    .danger(),
-                )])
+                .chain([
+                    Entry::Item(MenuItem::new(
+                        ViewAction::RenameComputer(id.clone()),
+                        "Rename computer",
+                        Icon::Pencil,
+                    )),
+                    Entry::Separator,
+                    Entry::Item(
+                        MenuItem::new(
+                            ViewAction::ForgeRemove(id.clone()),
+                            "Delete computer",
+                            Icon::Trash,
+                        )
+                        .danger(),
+                    ),
+                ])
                 .collect()
         }
         Gear::Mcp(server) => {

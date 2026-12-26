@@ -35,7 +35,7 @@ enum InitialState {
 
 #[derive(Debug, Clone)]
 pub struct ForgeClient {
-    name: ForgeName,
+    name: Arc<std::sync::RwLock<ForgeName>>,
     http: reqwest::Client,
     transport: Transport,
     initial_state: Arc<std::sync::Mutex<InitialState>>,
@@ -141,7 +141,7 @@ impl ForgeClient {
                 source,
             })?;
         Ok(Self {
-            name: ForgeName::Unnamed,
+            name: Arc::new(std::sync::RwLock::new(ForgeName::Unnamed)),
             http,
             transport: Transport::Direct(format!("https://{address}")),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
@@ -151,14 +151,24 @@ impl ForgeClient {
     #[must_use]
     pub(crate) fn on(self, computer: &str) -> Self {
         Self {
-            name: ForgeName::on(computer),
+            name: Arc::new(std::sync::RwLock::new(ForgeName::on(computer))),
             ..self
         }
     }
 
     #[must_use]
-    pub(crate) const fn name(&self) -> &ForgeName {
-        &self.name
+    pub(crate) fn name(&self) -> ForgeName {
+        self.name
+            .read()
+            .expect("invariant: the Forge name lock is never poisoned")
+            .clone()
+    }
+
+    pub(crate) fn rename(&self, computer: &str) {
+        *self
+            .name
+            .write()
+            .expect("invariant: the Forge name lock is never poisoned") = ForgeName::on(computer);
     }
 
     #[must_use]
@@ -328,7 +338,7 @@ impl ForgeClient {
             finish(bytes).await
         };
         let failed = |failure| CallError {
-            forge: self.name.clone(),
+            forge: self.name(),
             method: method.clone(),
             path: path.clone(),
             failure: Box::new(failure),
@@ -355,7 +365,7 @@ impl ForgeClient {
             *slot = InitialState::Pending(rx);
         }
         let client = Self {
-            name: self.name.clone(),
+            name: Arc::clone(&self.name),
             http: self.http.clone(),
             transport: self.transport.clone(),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
@@ -1540,7 +1550,7 @@ impl ForgeClient {
             });
         }
         Ok(Self {
-            name: ForgeName::Unnamed,
+            name: Arc::new(std::sync::RwLock::new(ForgeName::Unnamed)),
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes::Routes::new(relay, None))),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),

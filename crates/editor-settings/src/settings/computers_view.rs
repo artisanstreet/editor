@@ -1,3 +1,8 @@
+mod rename;
+
+pub use rename::RenameDialog;
+pub(crate) use rename::Renaming;
+
 use super::{
     controller::Gear,
     search::{Row, Section},

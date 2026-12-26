@@ -1545,6 +1545,7 @@ impl Core {
         if self.hosts.insert(id.clone(), host).is_some() {
             self.mcp_sign_ins.end_host(&id);
         }
+        self.follow_machine_names();
         self.hold_visited_threads();
         self.refresh_subscriptions();
         self.events.push(CoreEvent::HostsChanged);
@@ -1630,6 +1631,44 @@ impl Core {
             let landing = self.landing(Screen::Home);
             self.show(landing);
             self.screen_changed();
+        }
+    }
+    fn follow_machine_names(&mut self) {
+        let machines = self.account.machines();
+        let saved_under_old_name = machines.iter().any(|machine| {
+            self.hosts_file
+                .hosts
+                .iter()
+                .any(|config| config.id.0 == machine.id && config.name != machine.label)
+        });
+        if saved_under_old_name {
+            let saved = self.files.update_hosts(|file| {
+                for config in &mut file.hosts {
+                    if let Some(machine) = machines.iter().find(|known| known.id == config.id.0) {
+                        config.name.clone_from(&machine.label);
+                    }
+                }
+            });
+            match saved {
+                Ok(file) => self.hosts_file = file,
+                Err(error) => tracing::warn!(
+                    error = %::diagnostics::chain(&error),
+                    "couldn't save the new names of this account's computers"
+                ),
+            }
+        }
+        let mut renamed = false;
+        for machine in machines {
+            let id = HostId(machine.id);
+            if let Some(config) = self.relay_configs.get_mut(&id) {
+                config.name.clone_from(&machine.label);
+            }
+            if let Some(host) = self.hosts.get_mut(&id) {
+                renamed |= host.rename(&machine.label);
+            }
+        }
+        if renamed {
+            self.events.push(CoreEvent::HostsChanged);
         }
     }
     fn reconcile(&mut self) {
@@ -1719,6 +1758,7 @@ impl Core {
         {
             self.navigate(screen);
         }
+        self.follow_machine_names();
         self.refresh_subscriptions();
         self.events.push(CoreEvent::AccessChanged);
     }
