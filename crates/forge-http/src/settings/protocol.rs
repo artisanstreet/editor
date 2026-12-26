@@ -263,12 +263,9 @@ impl Client {
                 return Err(RequestError::Account);
             }
             let Some(last) = page.entries.last().map(|entry| entry.revision) else {
-                return Ok(Pulled {
-                    reached: after.max(page.head),
-                    entries,
-                });
+                after = after.max(page.head);
+                break;
             };
-            after = last;
             for Changed {
                 key,
                 revision,
@@ -278,7 +275,15 @@ impl Client {
                 let entry = value.map(|value| cipher.open(&key, &value)).transpose()?;
                 entries.insert(key, Incoming { revision, entry });
             }
+            after = last;
+            if after == page.head {
+                break;
+            }
         }
+        Ok(Pulled {
+            reached: after,
+            entries,
+        })
     }
 
     pub(super) async fn push(&self, edits: &[Edit]) -> Result<Vec<Outcome>, RequestError> {

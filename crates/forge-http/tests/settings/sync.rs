@@ -19,6 +19,7 @@ use test_support::http::StubServer;
 struct Account {
     head: u32,
     entries: BTreeMap<String, (u32, Option<String>)>,
+    pulls: Vec<u64>,
 }
 
 type Core = Arc<Mutex<Account>>;
@@ -29,7 +30,8 @@ async fn key() -> Json<Value> {
 
 async fn pull(State(core): State<Core>, Json(body): Json<Value>) -> Json<Value> {
     let after = body["after"].as_u64().unwrap();
-    let account = core.lock().unwrap();
+    let mut account = core.lock().unwrap();
+    account.pulls.push(after);
     let mut changed: Vec<_> = account
         .entries
         .iter()
@@ -369,6 +371,53 @@ async fn a_projects_memories_wait_until_the_computer_has_the_project() {
     let there = mini.project("mini-app", remote).await;
     mini.sync().await;
     assert_eq!(mini.memories().await, [(there, "ask first".to_owned())]);
+}
+
+#[tokio::test]
+async fn sync_stops_on_the_page_that_reaches_the_account_head() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    desktop.set("suggestions", json!(false)).await;
+    desktop.sync().await;
+    core.lock().unwrap().pulls.clear();
+
+    mini.sync().await;
+    assert_eq!(core.lock().unwrap().pulls, [0]);
+    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+
+    for index in 0..10 {
+        let name = format!("note-{index}");
+        desktop.remember(MemoryScope::Global, &name, &name).await;
+    }
+    desktop.sync().await;
+    core.lock().unwrap().pulls.clear();
+
+    mini.sync().await;
+    assert_eq!(core.lock().unwrap().pulls, [1, 4, 7, 10]);
+    assert_eq!(mini.memories().await.len(), 10);
+}
+
+#[tokio::test]
+async fn sync_follows_a_short_page_until_a_revision_gap_is_confirmed_empty() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    desktop.set("suggestions", json!(false)).await;
+    desktop.sync().await;
+    {
+        let mut account = core.lock().unwrap();
+        account.head += 1;
+        account.pulls.clear();
+    }
+
+    mini.sync().await;
+    assert_eq!(core.lock().unwrap().pulls, [0, 1]);
+    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+    let joined = mini.hub().store().account_settings("alice").await.unwrap();
+    assert_eq!(joined.cursor, Some(2));
 }
 
 #[tokio::test]
