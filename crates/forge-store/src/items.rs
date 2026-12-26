@@ -698,18 +698,19 @@ impl Store {
                 include_str!("sql/pending/undelivered_inputs.sql"),
                 params![thread.as_str()],
             )?;
+            let count = inputs.len();
             let mut activity = None;
-            for old in &inputs {
+            for old in inputs {
                 let input = Item {
                     status: Status::Running,
                     ..old.clone()
                 };
-                activity = Some(tx.save_item(input, Some(old.clone()))?.seq);
+                activity = Some(tx.save_item(input, Some(old))?.seq);
             }
             if let Some(seq) = activity {
                 tx.mark_activity(&thread, seq)?;
             }
-            Ok(inputs.len())
+            Ok(count)
         })
         .await
         .map_err(|cause| RestoreInputsError {
