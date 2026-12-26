@@ -721,7 +721,7 @@ impl Tx<'_> {
         };
         let outline = read::outline_entry(self, &item)?;
         let placement = Placement::of(&item, outline, edits);
-        item_row::save(
+        let rowid = item_row::save(
             self,
             thread,
             &item,
@@ -735,7 +735,7 @@ impl Tx<'_> {
             &item,
             previous.as_ref().map(|previous| &previous.item),
         )?;
-        crate::recall::index(self, &item)?;
+        crate::recall::index(self, &item, rowid)?;
         if question {
             self.attention.push(crate::Attention::Question {
                 thread: item.thread_id.clone(),
