@@ -1,3 +1,5 @@
+#[path = "client/content.rs"]
+mod content;
 #[path = "client/resource.rs"]
 mod resource;
 

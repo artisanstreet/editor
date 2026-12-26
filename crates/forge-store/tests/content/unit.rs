@@ -80,7 +80,7 @@ fn ranges_reconstruct_multimegabyte_unicode_without_item_reads() {
         &source.id,
         &ContentQuery {
             offset: 0,
-            limit: Some(65537),
+            limit: Some(u32::try_from(artisan_api::RESOURCE_RANGE_BYTES + 1).unwrap()),
         },
     )
     .expect_err("a limit over the range cap is refused");

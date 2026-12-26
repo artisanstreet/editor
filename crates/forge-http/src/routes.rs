@@ -1471,7 +1471,7 @@ async fn content_range(
     if !id.is_valid()
         || !query
             .limit
-            .is_none_or(|limit| (4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit))
+            .is_none_or(|limit| (4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)))
     {
         return Err(Rejected::ContentQuery { content: id }.into());
     }
