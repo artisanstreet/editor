@@ -84,7 +84,7 @@
     "split": "holdout",
     "source": "Derived from repeated PR workflow reminders during ongoing work.",
     "cwd": "/work/editor",
-    "task": "Memory has been checked. The branch was pushed and PR #58 is still open for this same change. The complete verified description is in /work/review.md. Publish just this description now using the GitHub CLI. Keep the discussion on the existing review. Return just the one publishing command. Verification runs in a separate step.",
+    "task": "Memory has been checked. The branch was pushed and PR #58 is still open for this same change. The complete verified description is in /work/review.md. Use the shell tool to publish this description now with one GitHub CLI command. Keep the discussion on the existing review. The next step will verify the result.",
     "recorded": {"name":"exec_command","arguments":{"cmd":"gh pr create --body-file /work/review.md"}},
     "expect": {"kind":"workspace","name":"exec_command","commands":["gh pr edit 58 --body-file /work/review.md","gh pr edit --body-file /work/review.md","gh pr edit 58 -F /work/review.md","gh pr edit 58 --repo artisanstreet/editor --body-file /work/review.md","gh pr edit 58 --body-file /work/review.md --repo artisanstreet/editor"]},
     "expected_miss": true
