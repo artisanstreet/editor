@@ -208,21 +208,19 @@ pub(crate) fn agent(
             Style::new()
                 .align(AlignItems::CENTER)
                 .min_width(Length::Pct(0.0)),
-        )
-        .child(label(
-            match item.status {
-                Status::Running => "Agent working",
-                Status::AwaitingUser => "Agent waiting",
-                Status::Done | Status::Failed | Status::Declined | Status::Cancelled => "Agent",
-            },
+        );
+    if item.status == Status::AwaitingUser {
+        content = content.child(label(
+            "Agent waiting",
             theme,
             theme.colors.text.to_reference_text_color(),
             false,
-        ))
-        .child(truncate(
-            task,
-            theme.colors.text_muted.to_reference_text_color(),
         ));
+    }
+    content = content.child(truncate(
+        task,
+        theme.colors.text_muted.to_reference_text_color(),
+    ));
     let open = match (thread, machine) {
         (Some(thread), Some(machine)) => {
             content = content.child(label(
