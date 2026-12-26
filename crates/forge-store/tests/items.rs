@@ -125,6 +125,51 @@ async fn thread_in(store: &Store) -> ThreadId {
 }
 
 #[tokio::test]
+async fn handoff_loads_nested_options_once_and_leaves_the_result_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let options = (0..100)
+        .map(|i| artisan_api::QuestionOption {
+            id: format!("option-{i}"),
+            label: format!("Choice {i}"),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    let kind = ItemKind::Question {
+        blocking: false,
+        questions: vec![artisan_api::Question {
+            id: "q".into(),
+            header: None,
+            text: "Choose".into(),
+            multi_select: false,
+            options: options.into(),
+        }]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let saved = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: thread,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: kind.clone(),
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let loaded = store.resolve_item_collections(saved).await.unwrap();
+    assert_eq!(loaded.kind, kind);
+    let again = store.resolve_item_collections(loaded).await.unwrap();
+    assert_eq!(again.kind, kind);
+    assert_eq!(store.read_count() - before, 1);
+}
+
+#[tokio::test]
 async fn a_new_engine_key_replaces_the_previous_lookup_without_replaying_the_item() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
