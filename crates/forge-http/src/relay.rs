@@ -1463,6 +1463,9 @@ async fn dispatch_request(
     app: &axum::Router,
     auth: crate::routes::TunnelAuth,
 ) -> artisan_api::TunnelResponse {
+    use artisan_api::BYTES_ENVELOPE_KEY;
+    use base64::Engine as _;
+    use serde_json::Value;
     use tower::ServiceExt as _;
     let method = match request.method.as_str() {
         "GET" => axum::http::Method::GET,
@@ -1525,7 +1528,7 @@ async fn dispatch_request(
             );
         }
     };
-    if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    if let Ok(body) = serde_json::from_slice::<Value>(&bytes)
         && (mime.starts_with("application/json") || body.is_object() || body.is_array())
     {
         return artisan_api::TunnelResponse {
@@ -1535,13 +1538,15 @@ async fn dispatch_request(
             content_type: None,
         };
     }
+    let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+    let envelope = Value::from_iter([
+        ("content_type", Value::String(mime.clone())),
+        ("b64u", Value::String(b64u)),
+    ]);
     artisan_api::TunnelResponse {
         id: request.id.clone(),
         status,
-        body: serde_json::json!({"$bytes": {
-            "content_type": mime,
-            "b64u": base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &bytes),
-        }}),
+        body: Value::from_iter([(BYTES_ENVELOPE_KEY, envelope)]),
         content_type: Some(mime),
     }
 }
