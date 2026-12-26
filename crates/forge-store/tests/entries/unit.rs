@@ -174,7 +174,8 @@ pub(crate) fn assert_entries_match_items(conn: &Connection, when: &str) {
         .map(|row| {
             let (number, body) = row.unwrap();
             let item: Item = from_body(&body).unwrap();
-            let row = StoredRow::read(conn, &item.id).unwrap();
+            let (row, stored_number) = StoredRow::read(conn, &item.id).unwrap();
+            assert_eq!(stored_number, Some(number), "{when}: {}", item.id);
             let place = row.placement.place();
             let projection = Projection::of(&item, &drawn(conn, &item).unwrap().kind).unwrap();
             Expected {

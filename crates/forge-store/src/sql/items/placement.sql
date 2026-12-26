@@ -1,2 +1,4 @@
-SELECT status, run_id, parent_id, work, kind_type, outline, edit_added, edit_removed
-FROM items WHERE id=?1
+SELECT i.status, i.run_id, i.parent_id, i.work, i.kind_type, i.outline, i.edit_added, i.edit_removed, n.no
+FROM items AS i
+LEFT JOIN thread_numbers AS n ON n.thread_id = i.thread_id
+WHERE i.id = ?1

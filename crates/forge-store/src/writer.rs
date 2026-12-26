@@ -688,10 +688,10 @@ impl Tx<'_> {
             if item == old {
                 return Ok(old);
             }
-            let row = StoredRow::read(self, &old.id)?;
+            let (row, number) = StoredRow::read(self, &old.id)?;
             (
                 Some(item_row::Stored { item: old, row }),
-                crate::entries::number(self, &item.thread_id)?,
+                crate::entries::number(self, &item.thread_id, number)?,
             )
         } else {
             (
