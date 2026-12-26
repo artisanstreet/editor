@@ -268,14 +268,14 @@ impl ComposerOwner {
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
-    ) -> Option<(crate::composer::picker::Axis, Element)> {
+    ) -> Option<(model_options::Tuning, Element)> {
         let (_, choices) = self.opened_model(host, |picker, target, config, model| {
             let axis = picker.axis?;
             let tuning = model_options::tunings(picker, config, model)
                 .into_iter()
                 .find(|tuning| tuning.axis == axis)?;
             let menu = model_options::choices(theme, target, &tuning, viewport, &self.dispatch);
-            Some((axis, menu))
+            Some((tuning, menu))
         })?;
         Some(choices)
     }

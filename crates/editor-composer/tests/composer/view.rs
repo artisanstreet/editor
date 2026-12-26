@@ -2416,10 +2416,15 @@ fn a_setting_menu_closes_alone_and_leaves_the_model_options_open() {
 fn a_setting_menu_opened_from_the_keyboard_starts_at_the_current_choice() {
     use crate::composer::picker::Axis;
     let mut open = OpenModelMenu::new();
+    open.act(ComposerAction::ChooseAxis {
+        target: argon(),
+        axis: Axis::Thinking,
+        index: 2,
+    });
     open.show_argon_options();
-    let selector = open.node("composer-tuning-Permission");
+    let selector = open.node("composer-tuning-Thinking");
     open.app.tree_mut().set_focused(selector);
-    open.act(ComposerAction::SelectPane(Some(Axis::Permission)));
+    open.act(ComposerAction::SelectPane(Some(Axis::Thinking)));
     let focused = open.app.tree().focused().unwrap();
     let record = open.app.tree().get(focused).unwrap();
     assert_eq!(record.semantics.role, aqua_core::Role::RadioButton);

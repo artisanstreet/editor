@@ -67,6 +67,19 @@ impl Tuning {
         format!("composer-tuning-{axis:?}")
     }
 
+    fn choice_key(axis: Axis, index: usize) -> String {
+        format!("composer-tuning-{axis:?}-{index}")
+    }
+
+    pub(super) fn current_choice_key(&self) -> String {
+        let current = self
+            .options
+            .iter()
+            .position(|option| option.selected)
+            .unwrap_or(0);
+        Self::choice_key(self.axis, current)
+    }
+
     pub(super) fn choosable(&self) -> bool {
         self.options.len() > 1 || self.options.iter().any(|option| !option.selected)
     }
@@ -305,7 +318,7 @@ pub(super) fn choices(
                     });
                 })
                 .build()
-                .with_key(format!("composer-tuning-{axis:?}-{index}"))
+                .with_key(Tuning::choice_key(axis, index))
                 .role(Role::RadioButton)
                 .aria_label(option.label.clone())
                 .aria_checked(option.selected)
