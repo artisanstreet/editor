@@ -1256,8 +1256,9 @@ fn current_goal(
     };
     let keys = thread.everything();
     let Some((state, objective)) = conn
+        .prepare_cached(include_str!("sql/inspector/goal.sql"))
+        .at("inspector/goal.sql")?
         .query_row(
-            include_str!("sql/inspector/goal.sql"),
             params![
                 thread.id.as_str(),
                 keys.after,
