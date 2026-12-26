@@ -10,8 +10,9 @@ use artisan_api::{
         shared::{
             At, Button, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardContent,
             ClipboardFailure, ClipboardText, Codecs, Command, Content, ControlCommand, DisplayId,
-            EntryFailure, Envelope, Event, InputFailure, KeyChange, Modifiers, Notice, PROTOCOL,
-            Refusal, Reply, Request, SessionToken, TypedText, Update, Watch, Wheel,
+            EntryFailure, Envelope, Event, InputFailure, KeyChange, Modifiers, Notice, Obstacle,
+            PROTOCOL, Permission, Refusal, Reply, Request, SessionToken, TypedText, Update, Watch,
+            Wheel,
         },
     },
 };
@@ -170,7 +171,25 @@ const fn refused(refusal: &Refusal) -> Failure {
     }
 }
 
-fn noticed(notice: Notice) -> Option<old::Reply> {
+#[derive(Clone, Copy)]
+enum Progress {
+    NothingShown,
+    Showing,
+}
+
+const fn blocked(obstacle: Obstacle, progress: Progress) -> Option<Failure> {
+    match (obstacle, progress) {
+        (Obstacle::Permission(Permission::DesktopPortal), _) => Some(Failure::Declined),
+        (Obstacle::Permission(_), _) => Some(Failure::Permissions),
+        (Obstacle::SystemForbids | Obstacle::AnotherAccount, Progress::NothingShown) => {
+            Some(Failure::DesktopUnavailable)
+        }
+        (Obstacle::SystemForbids | Obstacle::AnotherAccount, Progress::Showing)
+        | (Obstacle::DisplayAsleep, _) => None,
+    }
+}
+
+fn noticed(notice: Notice, progress: Progress) -> Option<old::Reply> {
     match notice {
         Notice::Clipboard(failure) => Some(old::Reply::ClipboardFailed(match failure {
             ClipboardFailure::NotHolding | ClipboardFailure::Denied => ClipboardError::Denied,
@@ -181,7 +200,10 @@ fn noticed(notice: Notice) -> Option<old::Reply> {
         })),
         Notice::Capture(CaptureFailure::Failed) => Some(old::Reply::Failed(Failure::Capture)),
         Notice::Input(InputFailure::Failed) => Some(old::Reply::Failed(Failure::Input)),
-        Notice::Capture(CaptureFailure::DisplayGone { .. } | CaptureFailure::Blocked(_))
+        Notice::Capture(CaptureFailure::Blocked(obstacle)) => {
+            blocked(obstacle, progress).map(old::Reply::Failed)
+        }
+        Notice::Capture(CaptureFailure::DisplayGone { .. })
         | Notice::Input(
             InputFailure::NotHolding
             | InputFailure::Blocked(_)
@@ -419,11 +441,16 @@ impl<B: Backend> Legacy<B> {
                     seen.picture = Some(picture.id);
                     seen.extent = (picture.extent.width, picture.extent.height);
                 }
+                let progress = if seen.picture.is_some() {
+                    Progress::Showing
+                } else {
+                    Progress::NothingShown
+                };
                 update
                     .notices
                     .iter()
                     .copied()
-                    .find_map(noticed)
+                    .find_map(|notice| noticed(notice, progress))
                     .unwrap_or_else(|| frame(update, &reply, seen.extent))
             }
             Reply::Welcome { .. } | Reply::Opened { .. } | Reply::Closed | Reply::Refused(_) => {

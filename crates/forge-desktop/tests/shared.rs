@@ -11,8 +11,9 @@ use artisan_api::{
             Button, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardContent,
             ClipboardFailure, ClipboardText, Codecs, Command, Content, Control, Display, DisplayId,
             Displays, EntryFailure, Envelope, Event, Extent, Host, HostPlatform, InputFailure,
-            KeyChange, Modifiers, PROTOCOL, PhysicalKey, PictureId, Position, Refusal, Reply,
-            Request, Rotation, Scale, Scene, SessionToken, Setup, Stage, VideoCodec, Watch,
+            KeyChange, Modifiers, Obstacle, PROTOCOL, Permission, PhysicalKey, PictureId, Position,
+            Refusal, Reply, Request, Rotation, Scale, Scene, SessionToken, Setup, Stage,
+            VideoCodec, Watch,
         },
     },
 };
@@ -67,7 +68,18 @@ struct Seen {
 struct Behaviour {
     video: bool,
     allows: bool,
+    sight: Allowance,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Allowance {
+    #[default]
+    Given,
+    Missing,
+    LostUnnoticed,
+}
+
+const UNSEEN: Obstacle = Obstacle::Permission(Permission::ScreenRecording);
 
 #[derive(Default)]
 struct World {
@@ -346,9 +358,15 @@ impl Observer for Eyes {
             }],
         );
         Ok(Sight {
-            stage: Stage::Showing {
-                scene: self.scene,
-                control: Control::Possible,
+            stage: match WORLD.with_borrow(|world| world.behaviour.sight) {
+                Allowance::Given | Allowance::LostUnnoticed => Stage::Showing {
+                    scene: self.scene,
+                    control: Control::Possible,
+                },
+                Allowance::Missing => Stage::Hidden {
+                    scene: self.scene,
+                    obstacle: UNSEEN,
+                },
             },
             displays: Some(displays.expect("one display")),
             pointer: Pointer::Hidden,
@@ -359,6 +377,9 @@ impl Observer for Eyes {
 
 impl Capture for Lens {
     fn grab(&mut self, _display: DisplayId) -> impl Future<Output = Result<Image, CaptureFailure>> {
+        if WORLD.with_borrow(|world| world.behaviour.sight) != Allowance::Given {
+            return ready(Err(CaptureFailure::Blocked(UNSEEN)));
+        }
         self.0 = self.0.wrapping_add(1);
         let size = Size::new(32, 16).expect("a small screen");
         let surface = Surface::new(size, vec![self.0; size.bytes()]).expect("packed pixels");
@@ -868,6 +889,7 @@ async fn an_older_viewer_still_connects_sees_double_clicks_and_copies() {
     let behaviour = Behaviour {
         video: true,
         allows: true,
+        ..Behaviour::default()
     };
     let setting = start(Access::AskSomeone, behaviour);
     setting.ready().await;
@@ -942,4 +964,74 @@ async fn an_older_viewer_still_connects_sees_double_clicks_and_copies() {
             .collect()
     });
     assert_eq!(clicks, [1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_computer_that_may_not_show_its_screen_says_so_before_asking_anyone() {
+    let behaviour = Behaviour {
+        allows: true,
+        sight: Allowance::Missing,
+        ..Behaviour::default()
+    };
+    let setting = start(Access::AskSomeone, behaviour);
+    setting
+        .hub
+        .subscribe()
+        .wait_for(|facts| facts.displays.is_some() && facts.host.setup != Setup::ServiceMissing)
+        .await
+        .expect("the helper describes the desktop");
+    let version = PROTOCOL.agree(PROTOCOL).expect("one version");
+    let name = "Laptop".to_owned();
+    let reply = ask(
+        &setting.hub,
+        &setting.device,
+        Request::Open { version, name },
+    )
+    .await;
+    assert_eq!(
+        reply.message,
+        Reply::Refused(Refusal::Entry(EntryFailure::PermissionMissing(
+            Permission::ScreenRecording
+        )))
+    );
+    let older = Legacy::new(Arc::clone(&setting.hub))
+        .serve(&DeviceId::new(), old::Request::Open)
+        .await;
+    assert!(
+        matches!(older, old::Reply::Failed(old::Failure::Permissions)),
+        "expected missing permissions, got {older:?}"
+    );
+    assert_eq!(seen(|seen| seen.prompts), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_viewer_stops_waiting_when_the_approved_screen_may_not_be_shown() {
+    let behaviour = Behaviour {
+        allows: true,
+        sight: Allowance::LostUnnoticed,
+        ..Behaviour::default()
+    };
+    let setting = start(Access::AskSomeone, behaviour);
+    setting.ready().await;
+    let legacy = Legacy::new(Arc::clone(&setting.hub));
+    let device = DeviceId::new();
+    let old::Reply::Opened(session) = legacy.serve(&device, old::Request::Open).await else {
+        panic!("expected a session");
+    };
+    for sequence in 0..10 {
+        let request = old::Request::Update {
+            session: session.clone(),
+            sequence,
+            poll: poll(Vec::new()),
+        };
+        let reply = legacy.serve(&device, request).await;
+        if matches!(reply, old::Reply::Failed(old::Failure::Permissions)) {
+            return;
+        }
+        assert!(
+            matches!(reply, old::Reply::AwaitingApproval),
+            "expected missing permissions, got {reply:?}"
+        );
+    }
+    panic!("the older viewer still waits for approval");
 }
