@@ -500,15 +500,14 @@ impl Tx<'_> {
     pub(crate) fn record_daemon_usage(
         &mut self,
         run: &artisan_api::Run,
+        thread: &Thread,
     ) -> Result<(), WriteFailure> {
         let usage = Tokens {
             input: run.usage.input,
             cached: run.usage.cache_read,
             output: run.usage.output,
         };
-        if let Some(thread) = read::thread(self, &run.thread_id)?
-            && let Some(role) = thread.daemon_role()
-        {
+        if let Some(role) = thread.daemon_role() {
             let artisan_api::RunState::Finished {
                 outcome, ended_at, ..
             } = run.state
@@ -530,7 +529,7 @@ impl Tx<'_> {
                 .record_usage(&thread.project_id, role, run.started_at, usage);
             board.record(Activity {
                 at: ended_at,
-                project: thread.project_id,
+                project: thread.project_id.clone(),
                 role,
                 detail: Detail::Run {
                     engine: run.engine,
@@ -538,7 +537,7 @@ impl Tx<'_> {
                     outcome,
                     usage,
                 },
-                thread: Some(thread.id),
+                thread: Some(thread.id.clone()),
             });
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }

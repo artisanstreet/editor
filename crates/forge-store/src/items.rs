@@ -826,11 +826,7 @@ impl Store {
                     }
                 }
             }
-            let run = tx.save_run(run)?;
-            if run.status() == RunStatus::Interrupted {
-                tx.continue_after_restart(&run)?;
-            }
-            tx.mark_activity(&run.thread_id, run.seq)?;
+            let run = tx.settle_run(run)?;
             Ok((run, parked))
         })
         .await
