@@ -24,12 +24,12 @@ def options():
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--show-prompt", action="store_true", help="Print the exact adapter request for a single --case")
     mode.add_argument("--model", help="Opt in to fresh one-turn completions using this exact model ID")
-    mode.add_argument("--reuse", type=Path, help="Run a previous model report's actions against this build")
+    mode.add_argument("--reuse", type=Path, help="Replay a model report or a directory of reports on this build")
     mode.add_argument("--transport", action="store_true", help="Run a 65-second Claude Code wait on loopback")
     parser.add_argument("--adapter", type=Path, help="Use this executable for model completions")
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--report", type=Path, help="Save grades and scenario answers to JSON")
-    parser.add_argument("--compare", type=Path, help="Compare with a report from the same cases and model")
+    parser.add_argument("--report", type=Path, help="Save grades and actions to JSON, one file per input for a directory")
+    parser.add_argument("--compare", type=Path, help="Compare matching reports for the same cases and models")
     args = parser.parse_args()
     if args.all and (args.model or args.reuse or args.show_prompt or args.transport):
         parser.error("--all is for recorded replays and --list. Use --cases or --profile for model runs")
@@ -47,6 +47,8 @@ def options():
         parser.error("Repeats must be positive. --adapter and repeated completions require --model")
     if args.report and args.report.resolve() in [p.resolve() for p in (args.reuse, args.compare) if p]:
         parser.error("Choose a new path for the report to preserve the input")
+    if args.compare and args.compare.is_dir() != bool(args.reuse and args.reuse.is_dir()):
+        parser.error("When comparing directories, both --reuse and --compare must point to directories")
     if args.model and args.engine in ("antigravity", "opencode") and not args.adapter:
         parser.error("Pass --adapter for OpenCode or Antigravity completions")
     return args
@@ -134,7 +136,7 @@ def prepare(args, layers, cases, binary, threads, root):
             for prompt, case, replies in zip(prompts, cases, observations, strict=True)]
 
 
-def run(args, root):
+def evaluate(args, root, *, brief=False):
     settings, threads, cases = environment.profile(args.profile, args.cases, args.all)
     settings["skills"].extend(path.resolve() for path in args.skill or [])
     reused = environment.load(args.reuse.resolve()) if args.reuse else None
@@ -158,7 +160,7 @@ def run(args, root):
     if args.list:
         for case in selected:
             print(f"{case['id']:22}  {case['split']:10}  {case['source']}")
-        return 0
+        return None
     previous = environment.load(args.compare.resolve()) if args.compare else reused
     report = {
         "suite": reports.fingerprint(args, threads, selected),
@@ -176,15 +178,16 @@ def run(args, root):
         report["timeout_ms"] = catalog["timeout"]
         report["results"].append(dict(id="wait_for_agents", trial=1, lane="transport", failure=failure))
         print(f"wait_for_agents  {failure or 'pass'}")
-        return reports.finish(args, report, previous)
+        return report, previous
     layers = environment.layers(settings, args.engine, catalog)
     if args.show_prompt:
         request, = prepare(args, layers, selected, binary, threads, root)
         print(json.dumps(request, ensure_ascii=False, indent=2))
-        return 0
+        return None
     report["environment"] = environment.fingerprint(layers)
     if reused:
-        print("Replaying saved model actions without new completions")
+        if not brief:
+            print("Replaying saved model actions without new completions")
         report["sampled_environment"] = reused.get("sampled_environment", reused["environment"])
     prompts = prepare(args, layers, selected, binary, threads, root) if args.model and not reused else []
     if prompts:
@@ -208,10 +211,29 @@ def run(args, root):
             outcome = failure or "pass"
             if row.get("expected_miss"):
                 outcome = f"expected miss ({failure})" if failure else "unexpected pass"
-            print(f"{case['id']:22}  {outcome}", flush=True)
+            if not brief:
+                print(f"{case['id']:22}  {outcome}", flush=True)
         if trial < args.repeat:
             reports.save(args.report, report)
-    return reports.finish(args, report, previous)
+    return report, previous
+
+
+def run(args, root):
+    if not args.reuse or not args.reuse.is_dir():
+        result = evaluate(args, root)
+        return 0 if result is None else reports.finish(args, *result)
+    files = reports.samples(args.reuse, args.compare)
+    binary = args.binary or Path(forge.build())
+    pairs = []
+    for source, baseline in files:
+        print(f"Replaying {source.name} without new completions", flush=True)
+        replay = argparse.Namespace(**dict(vars(args), binary=binary, reuse=source, compare=baseline, report=None))
+        pairs.append(evaluate(replay, root, brief=True))
+    status = reports.summary(pairs)
+    if args.report:
+        for (source, _), (current, _) in zip(files, pairs, strict=True):
+            reports.save(args.report / source.name, current)
+    return status
 
 
 if __name__ == "__main__":

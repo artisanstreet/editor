@@ -1,4 +1,5 @@
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 
@@ -6,6 +7,35 @@ from src.eval import environment, reports
 
 
 class Comparisons(unittest.TestCase):
+    def test_folder_replay_requires_the_same_models_on_both_sides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            baseline = source / "baseline"
+            baseline.mkdir()
+            with self.assertRaises(ValueError):
+                reports.samples(source, None)
+            (source / "ink.json").touch()
+            (baseline / "paper.json").touch()
+            with self.assertRaises(ValueError):
+                reports.samples(source, baseline)
+            (source / "paper.json").touch()
+            (baseline / "ink.json").touch()
+            self.assertEqual(reports.samples(source, baseline), [
+                (source / name, baseline / name) for name in ("ink.json", "paper.json")
+            ])
+
+    def test_directory_scores_count_individual_trials_and_disallow_double_counting(self):
+        def sample(model, grades):
+            return dict(engine="claude", model=model, suite="ink",
+                        results=[dict(id="proof", failure=failure) for failure in grades])
+        proof = (sample("a", [None, None, None]), sample("a", ["wrong", None, None]))
+        local = (sample("b", ["wrong"]), sample("b", ["wrong"]))
+        self.assertEqual(reports.totals([proof, local]), (2, 3, 4))
+        with self.assertRaises(ValueError):
+            reports.totals([proof, proof])
+        with self.assertRaises(ValueError):
+            reports.totals([proof, (dict(local[0], suite="other"), local[1])])
+
     def test_calibration_requires_both_catching_mistakes_and_accepting_controls(self):
         examples = [dict(id="wrong", failure="missing tab", expected_miss=True),
                     dict(id="right", failure=None, expected_miss=False)]

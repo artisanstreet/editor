@@ -60,6 +60,37 @@ def score(rows, rubric):
                for row, case in zip(rows, rubric, strict=True))
 
 
+def samples(directory, comparison):
+    files = sorted(directory.glob("*.json"))
+    if not files:
+        raise ValueError(f"No saved JSON reports in {directory}")
+    if comparison and {file.name for file in files} != {file.name for file in comparison.glob("*.json")}:
+        raise ValueError("Both sample directories must have the same report filenames")
+    return [(file, comparison / file.name if comparison else file) for file in files]
+
+
+def totals(pairs):
+    if len({latest["suite"] for latest, _ in pairs}) != 1:
+        raise ValueError("Only reports for the same tasks and mode can be combined")
+    if len({(latest["engine"], latest["model"]) for latest, _ in pairs}) != len(pairs):
+        raise ValueError("A sample directory must contain one report per engine and model")
+    rows = [row for latest, _ in pairs for row in latest["results"]]
+    previous = [row for _, earlier in pairs for row in earlier["results"]]
+    return score(previous, rows), score(rows, rows), len(rows)
+
+
+def summary(pairs):
+    before, passed, count = totals(pairs)
+    for current, previous in pairs:
+        old, new, size = totals([(current, previous)])
+        print(f'{current["engine"]} {current["model"]}  {old}/{size} -> {new}/{size}')
+        for row in current["results"]:
+            if row["failure"]:
+                print(f'  {row["id"]} (trial {row["trial"]})  {row["failure"]}')
+    print(f"Total  {before}/{count} -> {passed}/{count}  {passed / count:.1%}")
+    return int(passed != count)
+
+
 def finish(args, report, previous):
     rows = report["results"]
     save(args.report, report)

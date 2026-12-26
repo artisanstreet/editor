@@ -15,11 +15,15 @@ The default pack has 32 Forge checks and eight recorded replies. `--all` expands
 
 The [original](../tests/eval/before) and [revised](../tests/eval/after) decisions come from models operating on invented data. The third command above takes Sol's three attempts at reading a remote continuation. All three originally failed with a missing item. All three should succeed unchanged on the revised tools. Remove `--case` to see every original decision, including mistakes that need a new model response to improve.
 
-Replay either set of decisions on either build. For example, this compares revised Astra decisions on the current build to the original Astra grades.
+To reproduce the full first-decision result, point the runner at the two sample directories. The first command uses the revised decisions. The second holds the original decisions fixed to isolate changes to tool behavior. The last command selects just one model.
 
 ```sh
+python3 -m src.eval --reuse tests/eval/after --compare tests/eval/before
+python3 -m src.eval --reuse tests/eval/before
 python3 -m src.eval --reuse tests/eval/after/astra.json --compare tests/eval/before/astra.json
 ```
+
+The full comparison prints each model, missed trial and total. Each trial has equal weight. A miss returns exit code 1, including the one remaining miss in the revised sample. Add `--case peer-continuation` for the eight trials of that incident, or `--split observed` for the original incident families. With directories, `--report target/scores` saves one file per model. Use matching JSON filenames, one report per engine and model, and the same tasks and mode throughout.
 
 | Saved first decisions | Original tools | Revised tools |
 | --- | ---: | ---: |
