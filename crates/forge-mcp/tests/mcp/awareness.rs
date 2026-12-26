@@ -159,6 +159,68 @@ async fn discovery_results_keep_the_contract_they_advertise() {
 }
 
 #[tokio::test]
+async fn inspecting_an_agent_keeps_its_worker_when_the_thread_id_is_also_an_agent_id() {
+    let fixture = fixture().await;
+    let store = fixture.hub.store();
+    let parent = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
+    for (agent, thread) in [("first-agent", "shared"), ("shared", "second-thread")] {
+        let id = ThreadId::from(thread);
+        let agent = store
+            .upsert_item(forge_store::NewItem {
+                id: artisan_api::ItemId::from(agent),
+                thread_id: parent.id.clone(),
+                run_id: None,
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Done,
+                kind: artisan_api::ItemKind::Agent {
+                    name: None,
+                    description: "Review".into(),
+                    prompt: None,
+                    agent_id: None,
+                    context_used: None,
+                    model: None,
+                    background: true,
+                    result: None,
+                    label: None,
+                    engine: Some(parent.config.engine),
+                    thread: Some(id.clone()),
+                    machine: None,
+                },
+            })
+            .await
+            .unwrap();
+        store
+            .create_thread(CreateThread {
+                id,
+                project_id: parent.project_id.clone(),
+                config: parent.config.clone(),
+                title: None,
+                parent_thread_id: Some(parent.id.clone()),
+                spawned_by: Some(agent.id),
+            })
+            .await
+            .unwrap();
+    }
+    let result = call(
+        &fixture.mcp,
+        &parent.id,
+        "get_agent",
+        json!({"agent":"first-agent"}),
+    )
+    .await;
+    assert_eq!(result["worker"]["thread"], "shared", "{result}");
+    assert!(
+        matches!(
+            super::resolve_agent(&fixture.hub, "shared", Some(&parent.project_id)).await,
+            Err(super::AwarenessError::Worker { found: 2, .. })
+        ),
+        "a direct lookup of the shared ID must report both matches"
+    );
+    fixture.hub.shutdown();
+}
+
+#[tokio::test]
 async fn a_thread_cannot_restart_an_unrelated_conversation() {
     let Fixture {
         _directory,

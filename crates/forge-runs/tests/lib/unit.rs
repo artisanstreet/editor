@@ -855,7 +855,7 @@ async fn input_skips_catalog_reads_for_embedded_sigils_and_native_skills() {
             .await
             .unwrap();
         let before = store.read_count();
-        let input = fixture.hub.user_input(&item, engine).await.unwrap();
+        let input = fixture.hub.user_input(&item, engine, None).await.unwrap();
         let delivered = images.deliver(&input).await;
         if let Some(thread) = mentioned {
             assert!(delivered.text.contains(thread.as_str()), "{typed}");
@@ -1880,7 +1880,7 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
         .send(Inbound::Steer(
             fixture
                 .hub
-                .user_input(&item, EngineId::Claude)
+                .user_input(&item, EngineId::Claude, None)
                 .await
                 .expect("fixture input is valid"),
             artisan_api::Steer::Queue,
@@ -3857,6 +3857,98 @@ async fn asking(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_completed_session_only_requests_suggestions_on_engines_with_side_queries() {
+    for engine in EngineId::ALL {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let harness: Arc<dyn Harness> = Arc::new(Asking {
+            run: Arc::new(|_, _| Box::pin(async { Outcome::done() })),
+            side: Arc::new(|_| r#"{"suggestion":"Next"}"#.to_owned()),
+            asked: Arc::clone(&asked),
+        });
+        let fixture =
+            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
+        fixture
+            .hub
+            .store()
+            .set_setting(SUMMARY_TITLES_KEY.to_owned(), serde_json::json!(false))
+            .await
+            .unwrap();
+        fixture
+            .hub
+            .send_message(&fixture.thread_id, message("one"))
+            .await
+            .unwrap();
+        let runs = fixture.settled().await;
+        fixture.quiescent().await;
+        assert_eq!(runs[0].status(), RunStatus::Done, "{engine}");
+        assert_eq!(
+            runs[0].session_id.as_deref(),
+            Some("session one"),
+            "{engine}"
+        );
+        let supported = engine != EngineId::Antigravity;
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            usize::from(supported),
+            "{engine}"
+        );
+        let (_, snapshot) = fixture.hub.live_snapshot();
+        assert_eq!(
+            snapshot.contains(&Event::Suggestion {
+                thread_id: fixture.thread_id.clone(),
+                text: Some("Next".to_owned()),
+            }),
+            supported,
+            "{engine}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_turn_prevents_a_pending_side_query_from_reaching_the_harness() {
+    use futures::FutureExt;
+
+    let (fixture, asked) = asking(
+        Arc::new(|_, _| Box::pin(async { Outcome::done() })),
+        |turn| {
+            assert_eq!(turn.session_id.as_deref(), Some("session two"));
+            r#"{"suggestion":"Next"}"#.to_owned()
+        },
+    )
+    .await;
+    let hub = &fixture.hub;
+    let thread = &fixture.thread_id;
+    for key in [SUMMARY_TITLES_KEY, SUGGESTIONS_KEY] {
+        hub.store()
+            .set_setting(key.to_owned(), serde_json::json!(false))
+            .await
+            .unwrap();
+    }
+    hub.send_message(thread, message("one")).await.unwrap();
+    let first = fixture.settled().await;
+    fixture.quiescent().await;
+    hub.store()
+        .set_setting(SUGGESTIONS_KEY.to_owned(), serde_json::json!(true))
+        .await
+        .unwrap();
+    let mut pending = Box::pin(hub.after_turn(thread.clone(), first[0].id.clone()));
+    {
+        let _homes = hub.extensions().homes_lock().unwrap();
+        assert!(pending.as_mut().now_or_never().is_none());
+    }
+
+    hub.send_message(thread, message("two")).await.unwrap();
+    fixture.settled().await;
+    fixture.quiescent().await;
+    pending.await;
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(hub.live_snapshot().1.contains(&Event::Suggestion {
+        thread_id: thread.clone(),
+        text: Some("Next".to_owned()),
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     let (fixture, _) = asking(
         Arc::new(|_, _| Box::pin(async { Outcome::done() })),
@@ -4982,6 +5074,39 @@ async fn approval_card(hub: &Hub, thread: &ThreadId) -> Item {
     })
     .await;
     waiting().await.expect("an approval card")
+}
+
+#[tokio::test]
+async fn parent_messages_reach_the_child_verbatim_without_another_thread_read() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (_, child) = interrupted_agent(&fixture).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = store.thread(&child).await.unwrap().unwrap();
+    let (item, _, engine) = store
+        .send_message(
+            child.clone(),
+            message("/compact the example"),
+            forge_store::Acceptance {
+                sender: Some(artisan_api::Sender {
+                    thread: fixture.thread_id.clone(),
+                    engine: EngineId::Claude,
+                    title: Some("Parent".into()),
+                    machine: None,
+                }),
+                ..forge_store::Acceptance::default()
+            },
+        )
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let input = hub
+        .user_input(&item, engine, thread.parent_thread_id.as_ref())
+        .await
+        .unwrap();
+    let images = images::ThreadImages::of(hub.cache_dir(), &child);
+    assert_eq!(images.deliver(&input).await.text, "/compact the example");
+    assert_eq!(store.read_count(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]

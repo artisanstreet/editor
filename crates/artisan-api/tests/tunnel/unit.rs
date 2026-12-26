@@ -48,16 +48,34 @@ fn corrupt_envelopes_fail_loudly() {
         request_body_bytes(Some(&body)),
         Err(BodyDecodeError::MalformedEnvelope(_))
     ));
+    let body = serde_json::json!({
+        "$bytes": {"content_type": "image/webp", "b64u": "aGk", "extra": true}
+    });
+    assert!(matches!(
+        request_body_bytes(Some(&body)),
+        Err(BodyDecodeError::MalformedEnvelope(_))
+    ));
     let body = serde_json::json!({"$bytes": {"content_type": "image/webp", "b64u": "aGk"}});
     assert_eq!(
         request_body_bytes(Some(&body)).unwrap(),
         ("image/webp".to_owned(), b"hi".to_vec())
     );
-    let body = serde_json::json!({"text": "hi"});
-    let (content_type, raw) = request_body_bytes(Some(&body)).unwrap();
-    assert_eq!(content_type, "application/json");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
-        body
-    );
+}
+
+#[test]
+fn a_request_stays_json_unless_bytes_is_its_only_field() {
+    for body in [
+        serde_json::json!({"text": "hi"}),
+        serde_json::json!({
+            "$bytes": {"content_type": "image/webp", "b64u": "aGk"},
+            "text": "hi"
+        }),
+    ] {
+        let (content_type, raw) = request_body_bytes(Some(&body)).unwrap();
+        assert_eq!(content_type, "application/json");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
+            body
+        );
+    }
 }

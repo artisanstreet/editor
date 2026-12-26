@@ -16,12 +16,22 @@ const PROMPT: &str = "global_prompt";
 const SERVERS: &str = "mcp_servers";
 const DISABLED_SKILLS: &str = "disabled_skills";
 const SKILLS_REVISION: &str = "skills_revision";
+const EXTRA_SETTINGS: [&str; 6] = [
+    DEFAULT_ENGINE,
+    PROMPT,
+    SERVERS,
+    artisan_api::MODEL_CONFIGS_KEY,
+    artisan_api::HARNESS_CONFIGS_KEY,
+    artisan_api::MODEL_GROUPS_KEY,
+];
 const REMOTE_LIFETIME: Duration = Duration::from_mins(10);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadLocalError {
     #[error(transparent)]
     Setting(#[from] forge_store::ReadSettingError),
+    #[error(transparent)]
+    Settings(#[from] forge_store::ReadSettingsError),
     #[error("decode this computer's {key}")]
     Decode {
         key: &'static str,
@@ -116,25 +126,16 @@ fn shared_settings() -> impl Iterator<Item = &'static SettingDecl> {
 }
 
 pub(super) fn shares(key: &str) -> bool {
-    [
-        DEFAULT_ENGINE,
-        PROMPT,
-        SERVERS,
-        DISABLED_SKILLS,
-        SKILLS_REVISION,
-        artisan_api::MODEL_CONFIGS_KEY,
-        artisan_api::HARNESS_CONFIGS_KEY,
-        artisan_api::MODEL_GROUPS_KEY,
-    ]
-    .contains(&key)
+    matches!(key, DISABLED_SKILLS | SKILLS_REVISION)
+        || EXTRA_SETTINGS.contains(&key)
         || shared_settings().any(|decl| decl.key == key)
 }
 
-async fn stored<T: DeserializeOwned + Default>(
-    hub: &Hub,
+fn stored<T: DeserializeOwned + Default>(
     key: &'static str,
+    value: Option<Value>,
 ) -> Result<T, ReadLocalError> {
-    match hub.store().setting(key).await? {
+    match value {
         None | Some(Value::Null) => Ok(T::default()),
         Some(value) => {
             serde_json::from_value(value).map_err(|source| ReadLocalError::Decode { key, source })
@@ -150,14 +151,19 @@ impl Local {
             unreadable: BTreeSet::new(),
         };
         local.read_settings(hub).await?;
-        local.read_extensions(hub).await?;
+        local.read_skills(hub).await?;
         local.read_memories(hub, remotes).await?;
         Ok(local)
     }
 
     async fn read_settings(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
+        let keys: Vec<_> = shared_settings()
+            .map(|decl| decl.key)
+            .chain(EXTRA_SETTINGS)
+            .collect();
+        let mut settings = hub.store().settings(&keys).await?;
         for decl in shared_settings() {
-            let Some(value) = hub.store().setting(decl.key).await? else {
+            let Some(value) = settings.remove(decl.key) else {
                 continue;
             };
             let item = Item::Setting {
@@ -173,37 +179,32 @@ impl Local {
                 }
             }
         }
-        if let Some(value) = hub.store().setting(DEFAULT_ENGINE).await? {
+        if let Some(value) = settings.remove(DEFAULT_ENGINE) {
             self.values.insert(Item::DefaultEngine, value);
         }
-        for (model, value) in
-            stored::<Map<String, Value>>(hub, artisan_api::MODEL_CONFIGS_KEY).await?
-        {
+        let mut configs = |key| stored::<Map<String, Value>>(key, settings.remove(key));
+        for (model, value) in configs(artisan_api::MODEL_CONFIGS_KEY)? {
             self.values.insert(Item::ModelConfig { model }, value);
         }
-        for (engine, value) in
-            stored::<Map<String, Value>>(hub, artisan_api::HARNESS_CONFIGS_KEY).await?
-        {
+        for (engine, value) in configs(artisan_api::HARNESS_CONFIGS_KEY)? {
             self.values.insert(Item::HarnessConfig { engine }, value);
         }
-        for (engine, value) in
-            stored::<Map<String, Value>>(hub, artisan_api::MODEL_GROUPS_KEY).await?
-        {
+        for (engine, value) in configs(artisan_api::MODEL_GROUPS_KEY)? {
             self.values.insert(Item::ModelGroups { engine }, value);
         }
-        let prompt = stored::<String>(hub, PROMPT).await?;
+        let prompt = stored::<String>(PROMPT, settings.remove(PROMPT))?;
         if !prompt.is_empty() {
             self.values.insert(Item::Prompt, Value::String(prompt));
         }
-        Ok(())
-    }
-
-    async fn read_extensions(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
-        for server in stored::<Vec<McpServer>>(hub, SERVERS).await? {
+        for server in stored::<Vec<McpServer>>(SERVERS, settings.remove(SERVERS))? {
             let value = serde_json::to_value(&server).expect("invariant: MCP servers serialize");
             self.values
                 .insert(Item::Server { name: server.name }, value);
         }
+        Ok(())
+    }
+
+    async fn read_skills(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
         let skills = hub
             .extensions()
             .pack_skills()
@@ -227,7 +228,8 @@ impl Local {
                 }
             }
         }
-        for id in stored::<BTreeSet<String>>(hub, DISABLED_SKILLS).await? {
+        let disabled = hub.store().setting(DISABLED_SKILLS).await?;
+        for id in stored::<BTreeSet<String>>(DISABLED_SKILLS, disabled)? {
             self.values
                 .insert(Item::DisabledSkill { id }, Value::Bool(true));
         }

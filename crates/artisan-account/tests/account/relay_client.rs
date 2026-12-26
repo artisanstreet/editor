@@ -34,6 +34,28 @@ fn a_tunneled_document_preserves_its_bytes_even_when_its_contents_look_like_json
     assert_eq!(decode_tunnel_bytes(&answer).unwrap(), document);
 }
 
+#[test]
+fn response_bytes_allow_sibling_fields_but_validate_the_whole_envelope() {
+    let mut answer = TunnelResponse::ok(
+        "read",
+        serde_json::json!({
+            "$bytes": {"content_type": "image/png", "b64u": "-_8"},
+            "name": "photo.png"
+        }),
+    );
+    assert_eq!(decode_tunnel_bytes(&answer).unwrap(), [0xfb, 0xff]);
+    answer.body["$bytes"]["b64u"] = serde_json::json!("+/8=");
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Base64(_))
+    ));
+    answer.body["$bytes"]["extra"] = serde_json::json!(true);
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Envelope(_))
+    ));
+}
+
 #[tokio::test]
 async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
     let (listener, url) = listen().await;
@@ -495,6 +517,52 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
         .receive_responder_confirm(&reply, &public(&forge_secret))
         .unwrap();
     (editor, forge)
+}
+
+#[test]
+fn uploads_crossing_the_plaintext_budget_send_ordered_chunks_until_the_queue_is_full() {
+    let channel = ChannelId::new(7).unwrap();
+    let (noise, mut forge) = confirmed_ends(&channel.to_string());
+    let (out, mut sent) = mpsc::channel(2);
+    let mut conn = Conn {
+        socket: Socket {
+            out: Writer::Dedicated(out),
+            frames: mpsc::channel(1).1,
+            token: CancellationToken::new(),
+        },
+        hop: Some(RelayHop::Hosted),
+        channel,
+        noise,
+        pending: VecDeque::new(),
+        reassembly: Reassembly::new(),
+        stream_decoder: None,
+    };
+    let mut receive = || {
+        let Outbound::Binary(bytes) = sent.try_recv().unwrap() else {
+            panic!("a tunneled request must be binary");
+        };
+        let frame = Frame::decode(&bytes).unwrap();
+        forge.receive_data(&frame.payload).unwrap()
+    };
+    let mut upload = request("PUT", "/blobs", Some(serde_json::json!("")));
+    let envelope = serde_json::to_vec(&upload).unwrap().len();
+    let budget = artisan_api::TUNNEL_PLAINTEXT_BUDGET;
+    upload.body = Some(serde_json::Value::String("a".repeat(budget - envelope)));
+    conn.send_request(&upload).unwrap();
+    assert_eq!(receive(), serde_json::to_vec(&upload).unwrap());
+
+    upload.body = Some(serde_json::Value::String("b".repeat(budget + 1 - envelope)));
+    conn.send_request(&upload).unwrap();
+    for chunk in artisan_api::chunk_bytes(&upload.id, &serde_json::to_vec(&upload).unwrap()) {
+        assert_eq!(receive(), serde_json::to_vec(&chunk).unwrap());
+    }
+
+    upload.body = Some(serde_json::Value::String("c".repeat(2 * budget)));
+    let error = conn.send_request(&upload).unwrap_err();
+    assert!(
+        matches!(error, ExchangeError::Socket(SocketError::Full)),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

@@ -602,10 +602,7 @@ impl Tx<'_> {
 
     pub(crate) fn save_thread(&mut self, mut thread: Thread) -> Result<Thread> {
         let old = read::thread(self, &thread.id)?;
-        let is_new = old.is_none();
-        let advances_activity = old
-            .as_ref()
-            .is_none_or(|old| thread.activity_seq > old.activity_seq);
+        let previous_activity = old.as_ref().map(|old| old.activity_seq);
         if let Some(old) = old {
             thread.activity_at = old.activity_at;
             thread.seq = old.seq;
@@ -614,13 +611,21 @@ impl Tx<'_> {
                 return Ok(old);
             }
         }
+        self.write_thread(thread, previous_activity)
+    }
+
+    fn write_thread(
+        &mut self,
+        mut thread: Thread,
+        previous_activity: Option<Seq>,
+    ) -> Result<Thread> {
         thread.seq = self.next_seq();
-        if is_new && thread.activity_seq == 0 {
+        if previous_activity.is_none() && thread.activity_seq == 0 {
             thread.activity_seq = thread.seq;
             thread.read_seq = thread.seq;
         }
         thread.updated_at = self.updated_at();
-        if advances_activity {
+        if previous_activity.is_none_or(|seq| thread.activity_seq > seq) {
             thread.activity_at = thread.updated_at;
         }
         self.sql
@@ -667,7 +672,7 @@ impl Tx<'_> {
             && old
                 .as_ref()
                 .is_none_or(|prior| prior.status != Status::AwaitingUser);
-        let previous = if let Some(old) = old {
+        let (previous, thread) = if let Some(old) = old {
             item.thread_id = old.thread_id.clone();
             item.position = old.position;
             item.seq = old.seq;
@@ -676,20 +681,15 @@ impl Tx<'_> {
                 return Ok(old);
             }
             let row = StoredRow::read(self, &old.id)?;
-            Some(item_row::Stored { item: old, row })
+            (
+                Some(item_row::Stored { item: old, row }),
+                crate::entries::number(self, &item.thread_id)?,
+            )
         } else {
-            let exists: bool = self
-                .sql
-                .prepare_cached(include_str!("sql/state/thread_exists.sql"))
-                .at("state/thread_exists.sql")?
-                .query_row([item.thread_id.as_str()], |row| row.get(0))
-                .at("state/thread_exists.sql")?;
-            if !exists {
-                return Err(WriteFailure::ThreadNotFound {
-                    thread: item.thread_id,
-                });
-            }
-            None
+            (
+                None,
+                crate::entries::number_for_insert(self, &item.thread_id)?,
+            )
         };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
@@ -715,7 +715,7 @@ impl Tx<'_> {
         let placement = Placement::of(&item, outline, edits);
         item_row::save(
             self,
-            crate::entries::number(self, &item.thread_id)?,
+            thread,
             &item,
             &placement,
             native_id,
@@ -808,8 +808,11 @@ impl Tx<'_> {
     pub(crate) fn mark_activity(&mut self, id: &ThreadId, seq: Seq) -> Result<(), WriteFailure> {
         let mut thread = read::thread(self, id)?
             .ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })?;
-        thread.activity_seq = thread.activity_seq.max(seq);
-        self.save_thread(thread)?;
+        let previous = thread.activity_seq;
+        if seq > previous {
+            thread.activity_seq = seq;
+            self.write_thread(thread, Some(previous))?;
+        }
         Ok(())
     }
 

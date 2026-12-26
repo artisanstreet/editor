@@ -52,6 +52,49 @@ async fn described_agent(
     (parent.id, agent, child, prompt)
 }
 
+#[tokio::test]
+async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (_, agent, child, _) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: child.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::Question {
+                answer_text: None,
+                blocking: true,
+                questions: vec![artisan_api::Question {
+                    id: "scope".into(),
+                    header: None,
+                    text: "What should I review?".into(),
+                    multi_select: false,
+                    options: vec![].into(),
+                }]
+                .into(),
+                answers: None,
+            },
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    fixture.hub.agent_attention(&child).await;
+    assert_eq!(
+        store.read_count() - before,
+        3,
+        "child, agent and waiting status"
+    );
+    assert_eq!(
+        store.item(&agent).await.unwrap().unwrap().status,
+        Status::AwaitingUser
+    );
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
@@ -280,4 +323,39 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "scoped watch channels must be cleaned up when no waiters remain"
     );
     fixture.hub.shutdown();
+}
+
+#[tokio::test]
+async fn a_peer_waiting_for_an_ordinary_thread_sees_it_start_before_the_turn_ends() {
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            io.cancel.cancelled().await;
+            Outcome::cancelled()
+        })
+    }))
+    .await;
+    let hub = &fixture.hub;
+    let thread = &fixture.thread_id;
+    let watch = hub.watch_thread(
+        thread,
+        artisan_api::PeerWatch {
+            after: Some(AgentState::Cancelled),
+            wait_seconds: 20,
+        },
+    );
+    let send = async {
+        test_support::wait::eventually(
+            "the peer to watch the idle thread",
+            test_support::wait::LIVENESS,
+            || async { hub.inner.agents.scoped_channel_count() == 1 },
+        )
+        .await;
+        hub.send_message(thread, message("Review the change"))
+            .await
+            .unwrap();
+    };
+    let (seen, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(12), watch), send);
+    assert_eq!(seen.unwrap().unwrap().state, AgentState::Working);
+    hub.cancel(thread).await.unwrap();
+    fixture.settled().await;
 }

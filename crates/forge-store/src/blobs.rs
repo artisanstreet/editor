@@ -374,6 +374,9 @@ impl Store {
         &self,
         images: Vec<BlobHash>,
     ) -> Result<Vec<PathBuf>, InputImagesError> {
+        if images.is_empty() {
+            return Ok(Vec::new());
+        }
         let count = images.len();
         let dir = self.inner.blob_dir.clone();
         let found = tokio::task::spawn_blocking(move || {

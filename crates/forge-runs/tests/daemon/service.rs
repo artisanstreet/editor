@@ -80,6 +80,107 @@ async fn observe_tool(fixture: &Fixture, kind: ItemKind, status: Status) -> Item
         .unwrap()
 }
 
+#[tokio::test]
+async fn daemon_ignores_live_output_before_and_after_activation_but_observes_shell_results() {
+    let fixture = fixture(Arc::new(|_, _| panic!("no requests expected"))).await;
+    let store = fixture.hub.store();
+    let stream = || {
+        let unfiltered = store.subscribe();
+        let target = LiveTarget::Shell {
+            item_id: ItemId::new(),
+        };
+        let chunk = "x".repeat(4 * 1024);
+        for n in 1..=64 {
+            store.publish_live(Event::Live {
+                thread_id: fixture.thread_id.clone(),
+                target: target.clone(),
+                text: chunk.clone(),
+                append: true,
+                coverage: artisan_api::LiveCoverage {
+                    start: 0,
+                    total: n * chunk.len() as u64,
+                },
+            });
+        }
+        assert_eq!(store.unread_live_bytes(), 64 * chunk.len());
+        drop(unfiltered);
+        assert_eq!(store.unread_live_bytes(), 0);
+    };
+    stream();
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    ready(&fixture).await;
+    stream();
+    let finished = test_result(&fixture, "cargo test", true).await;
+    board_when(&fixture, |board| board.cursor >= finished.seq).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_keeps_cross_thread_test_order_and_advances_over_an_archived_tail() {
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("no requests expected"))).await;
+    let store = fixture.hub.store();
+    let original = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let recovery = ThreadId::new();
+    let archived = ThreadId::new();
+    for id in [&recovery, &archived] {
+        store
+            .create_thread(CreateThread {
+                id: id.clone(),
+                project_id: original.project_id.clone(),
+                config: original.config.clone(),
+                title: None,
+                parent_thread_id: None,
+                spawned_by: None,
+            })
+            .await
+            .unwrap();
+    }
+    store
+        .set_setting(PROFILE.into(), json!({"initiative":"proactive"}))
+        .await
+        .unwrap();
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    let passed = |thread_id| {
+        store.upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: test_shell("cargo test", true),
+        })
+    };
+    test_result(&fixture, "cargo test", false).await;
+    passed(recovery).await.unwrap();
+    let failed = test_result(&fixture, "cargo test", false).await;
+    for _ in 0..63 {
+        passed(archived.clone()).await.unwrap();
+    }
+    let last = passed(archived.clone()).await.unwrap();
+    store
+        .update_thread(
+            &archived,
+            artisan_api::UpdateThread {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    fixture.activate();
+    fixture.hub.runtime_changed();
+    let board = board_when(&fixture, |board| board.cursor >= last.seq).await;
+    assert_eq!(board.pending.len(), 1);
+    assert_eq!(board.pending[0].id, failed.id.test_incident());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reminders_survive_mode_changes_and_old_failures_are_not_replayed() {
     let fixture = dormant().await;
