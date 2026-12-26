@@ -3792,6 +3792,7 @@ version = "0.0.5"
 dependencies = [
  "artisan-api",
  "artisan-markdown-index",
+ "artisan-mentions",
  "artisan-paths",
  "base64 0.22.1",
  "diagnostics",

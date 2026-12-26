@@ -122,6 +122,13 @@ impl MentionNames {
 
 const MAX_THREAD_TITLE_BYTES: usize = 512;
 
+pub fn thread_title_prefixes(text: &str) -> impl Iterator<Item = &str> {
+    mention_starts(text, '@').map(|(_, rest)| {
+        rest.split_at(rest.floor_char_boundary(MAX_THREAD_TITLE_BYTES))
+            .0
+    })
+}
+
 #[must_use]
 pub fn valid_thread_title(title: &str) -> bool {
     !title.is_empty()

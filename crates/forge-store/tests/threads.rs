@@ -85,6 +85,28 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
 }
 
 #[tokio::test]
+async fn pasted_addresses_leave_both_long_and_short_thread_mentions_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let mut expected = Vec::new();
+    for title in ["Draft", "example.org", "Fix", "Fix card", "Other", "Åse"] {
+        let mut request = thread(&project.id);
+        request.title = Some(title.into());
+        let created = store.create_thread(request).await.unwrap();
+        if matches!(title, "Fix" | "Fix card" | "Other" | "Åse") {
+            expected.push((created.id, title.to_owned()));
+        }
+    }
+
+    let paste = "person@example.org @   ".repeat(100);
+    let text = format!("@Other {paste}\u{2003}@Fix card, @Never {paste}@Fix balloon. @Åse!");
+    let mut candidates = store.thread_title_candidates(&text).await.unwrap();
+    candidates.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(candidates, expected);
+}
+
+#[tokio::test]
 async fn a_thread_title_or_config_past_its_limit_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

@@ -162,43 +162,53 @@ fn title_candidates(
     conn: &rusqlite::Connection,
     text: &str,
 ) -> Result<Vec<(ThreadId, String)>, StorageError> {
-    let starts = memchr::memchr_iter(b'@', text.as_bytes());
-    let more_threads_than_starts = conn
+    let mut more_threads_than_keys = conn
         .prepare_cached(include_str!("sql/state/seek_titles.sql"))
-        .at("state/seek_titles.sql")?
-        .query_row([starts.clone().count()], |row| row.get::<_, bool>(0))
         .at("state/seek_titles.sql")?;
-    if !more_threads_than_starts {
-        return thread_titles(conn);
+    let mut pending = Vec::new();
+    for key in artisan_mentions::thread_title_prefixes(text) {
+        if pending.last() == Some(&key) {
+            continue;
+        }
+        pending.push(key);
+        if pending.len().is_power_of_two()
+            && !more_threads_than_keys
+                .query_row([pending.len()], |row| row.get::<_, bool>(0))
+                .at("state/seek_titles.sql")?
+        {
+            return thread_titles(conn);
+        }
     }
+    pending.sort_unstable();
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/title_before.sql"))
         .at("state/title_before.sql")?;
-    let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
-    for start in starts {
-        let (_, rest) = text.split_at(start + 1);
-        let (mut key, _) = rest.split_at(rest.floor_char_boundary(crate::MAX_TITLE_BYTES));
-        while !key.is_empty() && seen.insert(key) {
-            let Some((id, title)) = statement
-                .query_row([key], title_row)
-                .optional()
-                .at("state/title_before.sql")?
-            else {
-                break;
-            };
-            let shared = key
-                .bytes()
-                .zip(title.bytes())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let shorter = if shared == title.len() {
-                found.push((id, title));
-                shared - 1
-            } else {
-                shared
-            };
-            key = key.split_at(key.floor_char_boundary(shorter)).0;
+    while let Some(largest) = pending.last() {
+        let Some((id, title)) = statement
+            .query_row([largest], title_row)
+            .optional()
+            .at("state/title_before.sql")?
+        else {
+            break;
+        };
+        let group_start = pending.partition_point(|&key| key < title.as_str());
+        let smallest = pending[group_start];
+        pending.truncate(group_start);
+        let shared = smallest
+            .bytes()
+            .zip(title.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let shorter = if shared == title.len() {
+            found.push((id, title));
+            shared - 1
+        } else {
+            shared
+        };
+        let prefix = smallest.split_at(smallest.floor_char_boundary(shorter)).0;
+        if !prefix.is_empty() && pending.last().is_none_or(|&other| other < prefix) {
+            pending.push(prefix);
         }
     }
     Ok(found)
