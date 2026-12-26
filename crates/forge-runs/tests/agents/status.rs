@@ -52,6 +52,49 @@ async fn described_agent(
     (parent.id, agent, child, prompt)
 }
 
+#[tokio::test]
+async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (_, agent, child, _) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: child.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::Question {
+                answer_text: None,
+                blocking: true,
+                questions: vec![artisan_api::Question {
+                    id: "scope".into(),
+                    header: None,
+                    text: "What should I review?".into(),
+                    multi_select: false,
+                    options: vec![].into(),
+                }]
+                .into(),
+                answers: None,
+            },
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    fixture.hub.agent_attention(&child).await;
+    assert_eq!(
+        store.read_count() - before,
+        3,
+        "child, agent and waiting status"
+    );
+    assert_eq!(
+        store.item(&agent).await.unwrap().unwrap().status,
+        Status::AwaitingUser
+    );
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
