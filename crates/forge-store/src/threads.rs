@@ -287,8 +287,11 @@ impl Store {
             if thread.title != expected {
                 return Ok(None);
             }
+            if thread.title.as_ref() == Some(&title) {
+                return Ok(Some(thread));
+            }
             thread.title = Some(title);
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.write_thread_metadata(thread)?))
         })
         .await
         .map_err(|cause| ReplaceTitleError {
@@ -336,8 +339,11 @@ impl Store {
             let Some(mut thread) = read::thread(tx, &id)? else {
                 return Ok(None);
             };
+            if thread.marked_unread {
+                return Ok(Some(thread));
+            }
             thread.marked_unread = true;
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.write_thread_metadata(thread)?))
         })
         .await
         .map_err(|cause| MarkUnreadError {
@@ -354,9 +360,10 @@ impl Store {
         let thread = id.clone();
         let id = id.clone();
         self.write(move |tx| {
-            let Some(mut thread) = read::thread(tx, &id)? else {
+            let Some(original) = read::thread(tx, &id)? else {
                 return Ok(None);
             };
+            let mut thread = original.clone();
             if observed_seq >= thread.activity_seq {
                 if read::latest_run(tx, &id)?.is_some_and(|run| run.status().is_live())
                     || thread.background_work
@@ -368,7 +375,7 @@ impl Store {
             } else {
                 thread.settled_seq = thread.settled_seq.max(observed_seq);
             }
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.save_thread_edit(&original, thread)?))
         })
         .await
         .map_err(|cause| SettleThreadError {
