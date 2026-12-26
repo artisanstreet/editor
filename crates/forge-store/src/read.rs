@@ -138,11 +138,15 @@ pub(crate) fn thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>>
     )
 }
 
-pub(crate) fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+fn item_body(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let body = row.get_ref(0)?.as_str()?;
-    let item: Item = serde_json::from_str(body).map_err(|error| {
+    serde_json::from_str(body).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })?;
+    })
+}
+
+pub(crate) fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    let item = item_body(row)?;
     Ok(Item {
         id: ItemId(row.get(1)?),
         thread_id: ThreadId(row.get(2)?),
@@ -520,13 +524,13 @@ pub(crate) fn last_reply(
     conn: &Connection,
     thread: &ThreadId,
 ) -> Result<Option<crate::AgentReply>, ContentError> {
-    let item = items(
-        conn,
-        "state/last_reply.sql",
-        include_str!("sql/state/last_reply.sql"),
-        [thread.as_str()],
-    )?
-    .pop();
+    let step = "state/last_reply.sql";
+    let item = conn
+        .prepare_cached(include_str!("sql/state/last_reply.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], item_body)
+        .optional()
+        .at(step)?;
     let Some(artisan_api::ItemKind::AssistantMessage { text, .. }) = item.map(|item| item.kind)
     else {
         return Ok(None);
