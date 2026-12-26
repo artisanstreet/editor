@@ -264,17 +264,16 @@ pub(crate) fn range<T: DeserializeOwned>(
         return Err(ContentError::CollectionLimit { limit });
     }
     let step = "collection/header.sql";
-    let Some((bytes, lines, total)) = conn
+    let mut header = conn
         .prepare_cached(include_str!("sql/collection/header.sql"))
-        .at(step)?
-        .query_row([id.as_str()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .optional()
-        .at(step)?
-    else {
+        .at(step)?;
+    let mut headers = header.query([id.as_str()]).at(step)?;
+    let Some(row) = headers.next().at(step)? else {
         return Ok(None);
     };
+    let bytes = row.get(0).at(step)?;
+    let lines = row.get(1).at(step)?;
+    let total = row.get(2).at(step)?;
     if query.offset > total {
         return Err(ContentError::RecordOffsetPastEnd {
             content: id.clone(),
@@ -327,13 +326,14 @@ pub(crate) fn range<T: DeserializeOwned>(
         start: query.offset,
         end: page_end,
         total,
-        records: read_records(conn, id, &spans)?,
+        records: read_records(conn, id, bytes, &spans)?,
     }))
 }
 
 fn read_records<T: DeserializeOwned>(
     conn: &Connection,
     id: &ContentId,
+    bytes: u64,
     spans: &[Range<u64>],
 ) -> Result<Vec<T>> {
     let mut records = Vec::with_capacity(spans.len());
@@ -347,11 +347,7 @@ fn read_records<T: DeserializeOwned>(
             run = rest;
             let size =
                 u32::try_from(end - start).expect("invariant: a batch fits in one content range");
-            let request = artisan_api::ContentQuery {
-                offset: start,
-                limit: Some(size.max(4)),
-            };
-            let source = crate::content::range(conn, id, &request)?.ok_or_else(|| missing(id))?;
+            let source = crate::content::read_range(conn, id, bytes, start, size.max(4))?;
             if !(source.start == start && source.end >= end) {
                 return Err(damaged(id, Damage::IncompleteRecord));
             }
