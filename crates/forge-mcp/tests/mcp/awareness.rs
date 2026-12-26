@@ -160,7 +160,7 @@ async fn discovery_results_keep_the_contract_they_advertise() {
 
 #[tokio::test]
 async fn inspecting_an_agent_keeps_its_worker_when_the_thread_id_is_also_an_agent_id() {
-    let fixture = fixture().await;
+    let fixture = fixture("/repo").await;
     let store = fixture.hub.store();
     let parent = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
     for (agent, thread) in [("first-agent", "shared"), ("shared", "second-thread")] {
