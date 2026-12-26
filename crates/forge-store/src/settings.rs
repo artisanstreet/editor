@@ -125,16 +125,16 @@ impl Store {
             let mut statement = conn
                 .prepare_cached(include_str!("sql/settings/values.sql"))
                 .at(step)?;
-            let mut rows = statement.query([requested]).at(step)?;
+            let rows = statement
+                .query_map([requested], read::setting_row)
+                .at(step)?;
             let mut settings = BTreeMap::new();
-            while let Some(row) = rows.next().at(step)? {
-                let key: String = row.get(0).at(step)?;
-                let body: String = row.get(1).at(step)?;
-                let value =
-                    serde_json::from_str(&body).map_err(|source| ReadSettingsError::Decode {
-                        key: key.clone(),
-                        source,
-                    })?;
+            for row in rows {
+                let (key, body) = row.at(step)?;
+                let value = body.map_err(|source| ReadSettingsError::Decode {
+                    key: key.clone(),
+                    source,
+                })?;
                 settings.insert(key, value);
             }
             Ok(settings)

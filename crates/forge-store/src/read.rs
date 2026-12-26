@@ -46,12 +46,24 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
-struct JsonBody<T>(Result<T>);
+struct JsonBody<T>(serde_json::Result<T>);
+
+impl<T> JsonBody<T> {
+    fn decode(self) -> Result<T> {
+        self.0.map_err(StorageError::decode::<T>)
+    }
+}
 
 impl<T: DeserializeOwned> rusqlite::types::FromSql for JsonBody<T> {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        Ok(Self(from_body(value.as_str()?)))
+        Ok(Self(serde_json::from_str(value.as_str()?)))
     }
+}
+
+pub(crate) fn setting_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(String, serde_json::Result<serde_json::Value>)> {
+    Ok((row.get(0)?, row.get::<_, JsonBody<serde_json::Value>>(1)?.0))
 }
 
 pub(crate) fn one<T: DeserializeOwned>(
@@ -65,7 +77,7 @@ pub(crate) fn one<T: DeserializeOwned>(
         .query_row(params, |row| row.get::<_, JsonBody<T>>(0))
         .optional()
         .at(step)?
-        .map(|body| body.0)
+        .map(JsonBody::decode)
         .transpose()
 }
 
@@ -79,7 +91,7 @@ pub(crate) fn many<T: DeserializeOwned>(
     let rows = statement
         .query_map(params, |row| row.get::<_, JsonBody<T>>(0))
         .at(step)?;
-    rows.map(|body| body.at(step)?.0).collect()
+    rows.map(|body| body.at(step)?.decode()).collect()
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
@@ -453,7 +465,7 @@ pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(
     let mut rows = statement.query([parent.as_str()]).at(step)?;
     let mut found = Vec::new();
     while let Some(row) = rows.next().at(step)? {
-        let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.0?;
+        let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.decode()?;
         if !matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
             found.push((thread, item_row(row).at(step)?));
         }
@@ -479,7 +491,7 @@ pub(crate) fn watched_agent(
             Ok((item, row.get::<_, Option<JsonBody<Thread>>>(4)?))
         })
         .at(step)?;
-    Ok((item, thread.map(|body| body.0).transpose()?))
+    Ok((item, thread.map(JsonBody::decode).transpose()?))
 }
 
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
@@ -670,7 +682,7 @@ pub(crate) fn draft(conn: &Connection, scope: &str) -> Result<artisan_api::Draft
     match row {
         Some((revision, body)) => Ok(artisan_api::DraftSnapshot {
             revision,
-            body: body.0?,
+            body: body.decode()?,
         }),
         None => Ok(artisan_api::DraftSnapshot::default()),
     }
