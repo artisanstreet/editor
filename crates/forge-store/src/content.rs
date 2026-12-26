@@ -454,12 +454,7 @@ pub(crate) fn range(
     }))
 }
 
-fn read_stored<T>(
-    conn: &Connection,
-    source: &ContentRef,
-    init: impl FnOnce(usize) -> T,
-    mut visit: impl FnMut(&mut T, &str),
-) -> Result<T> {
+fn validate_reference(source: &ContentRef) -> Result<()> {
     if source.bytes > MAX_SOURCE_BYTES {
         return Err(ContentError::TextTooLarge {
             bytes: source.bytes,
@@ -471,12 +466,39 @@ fn read_stored<T>(
             content: id.clone(),
         });
     }
+    Ok(())
+}
+
+pub(crate) fn source_text(conn: &Connection, source: &ContentRef) -> Result<String> {
+    validate_reference(source)?;
+    read_chunks(conn, source, String::with_capacity, String::push_str)
+}
+
+fn read_stored<T>(
+    conn: &Connection,
+    source: &ContentRef,
+    init: impl FnOnce(usize) -> T,
+    visit: impl FnMut(&mut T, &str),
+) -> Result<T> {
+    validate_reference(source)?;
+    let id = &source.id;
     let total = stored_bytes(conn, id)?.ok_or_else(|| ContentError::Missing {
         content: id.clone(),
     })?;
     if total != source.bytes {
         return Err(damaged(id, Damage::DescriptorMismatch));
     }
+    read_chunks(conn, source, init, visit)
+}
+
+fn read_chunks<T>(
+    conn: &Connection,
+    source: &ContentRef,
+    init: impl FnOnce(usize) -> T,
+    mut visit: impl FnMut(&mut T, &str),
+) -> Result<T> {
+    let id = &source.id;
+    let total = source.bytes;
     let mut read = conn
         .prepare_cached(include_str!("sql/content/all_chunks.sql"))
         .at("content/all_chunks.sql")?;
