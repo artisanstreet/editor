@@ -217,6 +217,80 @@ async fn recent_threads_stay_and_a_removal_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn an_empty_retention_pass_does_not_walk_recent_history() {
+    let (dir, store, project) = open().await;
+    let root = add_thread(&store, &project, None).await;
+    assert!(
+        store
+            .remove_inactive_threads(0, HashSet::new(), 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    let steps = || {
+        let mut scan = conn
+            .prepare(include_str!("../src/retention/threads.sql"))
+            .unwrap();
+        scan.query_map([0], |_| Ok(()))
+            .unwrap()
+            .collect::<rusqlite::Result<()>>()
+            .unwrap();
+        scan.get_status(rusqlite::StatementStatus::VmStep)
+    };
+    let before = steps();
+    for _ in 0..16 {
+        add_thread(&store, &project, Some(&root)).await;
+    }
+    assert_eq!(steps(), before);
+}
+
+#[tokio::test]
+async fn a_recent_handoff_protects_older_threads_on_both_sides_of_it() {
+    let (dir, store, project) = open().await;
+    let root = add_thread(&store, &project, None).await;
+    let middle = add_thread(&store, &project, Some(&root)).await;
+    let leaf = add_thread(&store, &project, Some(&middle)).await;
+    let sibling = add_thread(&store, &project, Some(&root)).await;
+    let idle = add_thread(&store, &project, None).await;
+    let cutoff = store.now() + 60_000;
+    let peer = Store::join_in(
+        dir.path(),
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(move || cutoff + 1),
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
+    peer.mark_unread(&middle).await.unwrap().unwrap();
+    drop(peer);
+
+    let removed = store
+        .remove_inactive_threads(cutoff, HashSet::new(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect::<Vec<_>>(),
+        [idle]
+    );
+
+    let removed = store
+        .remove_inactive_threads(cutoff + 1, HashSet::new(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect::<HashSet<_>>(),
+        HashSet::from([root, middle, leaf, sibling])
+    );
+}
+
+#[tokio::test]
 async fn an_old_thread_with_a_saved_draft_survives_collection() {
     let (_dir, store, project) = open().await;
     let drafted = add_thread(&store, &project, None).await;

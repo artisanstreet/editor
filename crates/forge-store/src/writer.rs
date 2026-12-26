@@ -166,6 +166,8 @@ impl Writer {
         let snapshot = conn.transaction().at("begin a read snapshot")?;
         let publisher = Publisher::new(&snapshot, publishing)?;
         snapshot.commit().at("finish a read snapshot")?;
+        conn.execute_batch(include_str!("retention/index.sql"))
+            .at("retention/index.sql")?;
         Ok(Self {
             conn,
             publisher,
