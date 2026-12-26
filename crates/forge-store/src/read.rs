@@ -1287,25 +1287,19 @@ fn current_plan(
     conn: &Connection,
     thread: &ThreadId,
 ) -> Result<artisan_api::Collection<artisan_api::PlanStep>, ContentError> {
-    let Some((position, steps)) = conn
-        .query_row(
-            include_str!("sql/inspector/current_plan.sql"),
-            [thread.as_str()],
-            |row| Ok((row.get::<_, Seq>(0)?, row.get::<_, String>(1)?)),
-        )
+    let step = "inspector/current_plan.sql";
+    let Some((steps, asked_since)) = conn
+        .prepare_cached(include_str!("sql/inspector/current_plan.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], |row| {
+            Ok((row.get::<_, JsonBody<_>>(0)?, row.get::<_, bool>(1)?))
+        })
         .optional()
-        .at("inspector/current_plan.sql")?
+        .at(step)?
     else {
         return Ok(artisan_api::Collection::default());
     };
-    let plan: artisan_api::Collection<artisan_api::PlanStep> = from_body(&steps)?;
-    let asked_since: bool = conn
-        .query_row(
-            include_str!("sql/inspector/asked_since.sql"),
-            params![thread.as_str(), position],
-            |row| row.get(0),
-        )
-        .at("inspector/asked_since.sql")?;
+    let plan: artisan_api::Collection<artisan_api::PlanStep> = steps.decode()?;
     if !asked_since {
         return Ok(plan);
     }
