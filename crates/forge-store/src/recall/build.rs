@@ -267,8 +267,21 @@ enum Indexed {
     LeftOut,
 }
 
-fn index_item(conn: &Connection, item: &Item) -> Result<Indexed, StorageError> {
-    match super::index(conn, item) {
+fn index_item(
+    conn: &Connection,
+    item: &Item,
+    rowid: i64,
+    stored_id: rusqlite::types::ValueRef<'_>,
+) -> Result<Indexed, StorageError> {
+    let rowid = if stored_id == rusqlite::types::ValueRef::Text(item.id.as_str().as_bytes()) {
+        rowid
+    } else {
+        conn.prepare_cached(include_str!("../sql/recall/rowid.sql"))
+            .at("recall/rowid.sql")?
+            .query_row([item.id.as_str()], |row| row.get(0))
+            .at("recall/rowid.sql")?
+    };
+    match super::index(conn, item, rowid) {
         Ok(()) => Ok(Indexed::Searchable),
         Err(ContentError::Storage(StorageError::Decode { kind, source })) => {
             tracing::warn!(
@@ -356,7 +369,8 @@ pub(crate) fn build_batch(
                 continue;
             }
         };
-        match index_item(conn, &item) {
+        let stored_id = row.get_ref(2).at("recall/items.sql").map_err(read)?;
+        match index_item(conn, &item, rowid, stored_id) {
             Ok(Indexed::Searchable) => items += 1,
             Ok(Indexed::LeftOut) => skipped += 1,
             Err(source) => {
