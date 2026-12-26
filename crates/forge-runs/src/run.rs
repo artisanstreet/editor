@@ -385,14 +385,14 @@ pub(crate) async fn drive(
     hub.agent_attention(thread_id).await;
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
+    items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
-    }
-    items.carry(carried);
-    if route.is_none() {
+    } else if thread.spawned_by.is_none() {
         hub.inner
             .side
             .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+        items.weighed = Some(crate::side::Work::default());
     }
     let adapter_cancel = cancel.child_token();
     items.binary = hub.engines().lease(engine);
@@ -420,8 +420,8 @@ pub(crate) async fn drive(
         Err(error) => Ending::Finished(Outcome::failed(diagnostics::chain(&error))),
     };
     adapter_cancel.cancel();
-    if route.is_none() {
-        hub.inner.side.weigh(thread_id, &items.weighed);
+    if let Some(weighed) = &items.weighed {
+        hub.inner.side.weigh(thread_id, weighed);
     }
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
@@ -1548,7 +1548,7 @@ struct Work {
     lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
-    weighed: crate::side::Work,
+    weighed: Option<crate::side::Work>,
     hidden: Recent<()>,
     errored: bool,
     halted: bool,
@@ -2180,8 +2180,11 @@ async fn apply_item(
         Vec::new()
     };
     let shell_done = status.is_terminal() && matches!(kind, ItemKind::Tool { .. });
-    if status.is_terminal() && !before.is_some_and(Status::is_terminal) {
-        items.weighed.finished(&kind, status);
+    if let Some(weighed) = &mut items.weighed
+        && status.is_terminal()
+        && !before.is_some_and(Status::is_terminal)
+    {
+        weighed.finished(&kind, status);
     }
     hub.snapshot_resources(&thread_id, &id, shown).await;
     let saved = store

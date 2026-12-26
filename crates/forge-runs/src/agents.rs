@@ -1149,10 +1149,6 @@ impl Hub {
         Ok(depth)
     }
 
-    pub(crate) async fn is_agent_thread(&self, thread: &ThreadId) -> bool {
-        matches!(self.store().thread(thread).await, Ok(Some(thread)) if thread.spawned_by.is_some())
-    }
-
     async fn agent_item(
         &self,
         caller: &ThreadId,
