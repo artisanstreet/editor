@@ -1,12 +1,13 @@
 use artisan_api::{
-    Answer, CreateProject, CreateThread, Decision, EngineConfig, EngineId, Item, ItemKind,
-    ItemsQuery, Permissions, ProjectId, TextContent, ThreadId,
+    Answer, Approval, ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig,
+    EngineId, Item, ItemKind, ItemsQuery, Permissions, ProjectId, Question, Status, TextContent,
+    ThreadId, ToolKind,
 };
 use forge_engines::Engines;
 use forge_mcp::machines::Machines;
 use forge_mcp::{ArtisanMcp, server};
 use forge_runs::{Acting, GatewayCaller, Hub};
-use forge_store::Store;
+use forge_store::{NewItem, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -195,6 +196,113 @@ impl Forge {
             .expect("the thread")
             .config
     }
+}
+
+#[tokio::test]
+async fn list_requests_keeps_questions_and_approvals_in_waiting_order_across_threads() {
+    let forge = forge(Permissions::Auto).await;
+    let untitled = forge
+        .store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: forge.project.clone(),
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let approval = Approval {
+        request: ApprovalRequest::Action {
+            description: "Continue?".into(),
+        },
+        reason: None,
+        options: vec![Decision::AllowOnce, Decision::DenyOnce],
+        decision: None,
+    };
+    let tool = ItemKind::Tool {
+        tool: ToolKind::Read {
+            path: "file".into(),
+            range: None,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: Some(approval.clone()),
+    };
+    let question = ItemKind::Question {
+        blocking: true,
+        questions: vec![Question {
+            id: "scope".into(),
+            header: None,
+            text: "Which file?".into(),
+            multi_select: false,
+            options: Vec::new().into(),
+        }]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let plan = ItemKind::Plan {
+        steps: Vec::new().into(),
+        proposal: Some("Fix the tests".into()),
+        approval: Some(approval),
+    };
+    for (id, thread, kind) in [
+        ("tool", &forge.caller, tool),
+        ("ask", &untitled.id, question),
+        ("plan", &forge.caller, plan),
+    ] {
+        forge
+            .store
+            .upsert_item(NewItem {
+                id: id.into(),
+                thread_id: thread.clone(),
+                run_id: None,
+                parent_id: None,
+                native_id: None,
+                status: Status::AwaitingUser,
+                kind,
+            })
+            .await
+            .unwrap();
+    }
+
+    let result = forge.call("list_requests", json!({})).await;
+    for id in ["tool", "ask", "plan"] {
+        forge
+            .store
+            .set_item_status(id.into(), Status::Done)
+            .await
+            .unwrap();
+    }
+    let settled = forge.call("list_requests", json!({})).await;
+    forge.hub.shutdown();
+
+    assert_eq!(
+        result["content"][0]["text"],
+        "- A approval in **Caller** `tool`\n- A question in **an untitled thread** `ask`\n- A approval in **Caller** `plan`"
+    );
+    assert_eq!(settled["content"][0]["text"], "Nothing waits on the user.");
+}
+
+#[tokio::test]
+async fn a_thread_can_list_projects_when_an_unrelated_setting_cannot_be_decoded() {
+    let forge = forge(Permissions::Auto).await;
+    let nested = (0..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
+    forge
+        .store
+        .set_setting("nested".into(), nested)
+        .await
+        .expect("store the deeply nested setting");
+
+    let result = forge.call("list_projects", json!({})).await;
+    forge.hub.shutdown();
+
+    assert_eq!(result["isError"], false, "{result}");
+    let projects = result["content"][0]["text"].as_str().expect("the list");
+    assert!(projects.contains(forge.project.as_str()), "{projects}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

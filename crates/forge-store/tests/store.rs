@@ -115,6 +115,64 @@ fn text(item: &Item) -> &str {
 }
 
 #[tokio::test]
+async fn peer_pages_resume_at_the_stored_item_sequence_and_cross_gaps_after_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let start = store.head();
+    let peer = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    peer.execute(include_str!("handoff/many_settings.sql"), (start, 255))
+        .unwrap();
+    let item = store
+        .upsert_item(message(&thread, "prompt", "hello"))
+        .await
+        .unwrap();
+    let idle = add_thread(&store).await;
+    store
+        .upsert_run(run(&thread, RunStatus::Running))
+        .await
+        .unwrap();
+    store
+        .remove_inactive_threads(now() + 60_000, std::collections::HashSet::new(), 8)
+        .await
+        .unwrap();
+    store
+        .set_setting("theme".into(), "day".into())
+        .await
+        .unwrap();
+    let through = store.head();
+    store
+        .set_setting("theme".into(), "night".into())
+        .await
+        .unwrap();
+    let stale = Item {
+        id: ItemId::from("old"),
+        thread_id: idle.clone(),
+        position: 0,
+        seq: start,
+        ..item.clone()
+    };
+    peer.execute(
+        include_str!("content/replace_item_body.sql"),
+        (item.id.as_str(), serde_json::to_string(&stale).unwrap()),
+    )
+    .unwrap();
+
+    let first = store.changes_between(start, through).await.unwrap();
+    assert_eq!(first.reached, item.seq);
+    let next = store.changes_between(first.reached, through).await.unwrap();
+    assert_eq!(next.reached, through);
+    assert_eq!(
+        next.changes.last().map(|change| &change.event),
+        Some(&Event::ThreadRemoved { thread_id: idle })
+    );
+    let mut expected = store.changes_since(start, 512).await.unwrap().unwrap();
+    expected.retain(|change| change.seq <= Some(through));
+    let mut observed = first.changes;
+    observed.extend(next.changes);
+    assert_eq!(observed, expected);
+}
+
+#[tokio::test]
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "any other event fails the test"
@@ -1649,6 +1707,55 @@ async fn a_goal_set_again_after_a_clear_shows_the_goal() {
 }
 
 #[tokio::test]
+async fn settling_an_edit_changes_totals_starting_at_its_own_event() {
+    use artisan_api::{EditTotals, FileChange, FileOp, RunOutcome, ThreadEdits};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut live = live_run_with_session(&store, &thread).await;
+    let mut open = Vec::new();
+    for id in ["before", "edit", "after"] {
+        let mut item = reply(&thread, id, Some(&live.id), id, Status::Running);
+        if id == "edit" {
+            item.kind = ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: vec![FileChange {
+                        path: "file".into(),
+                        op: FileOp::Modify,
+                        diff: Some("@@ -0,0 +1 @@\n+added\n".into()),
+                    }]
+                    .into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            };
+        }
+        open.push(store.upsert_item(item).await.unwrap().id);
+    }
+    let events = store.subscribe();
+    live.finish(RunOutcome::Done, None, now()).unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: live,
+            open,
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    let edited = ThreadEdits::Edited(EditTotals {
+        added: 1,
+        removed: 0,
+    });
+    for expected in [ThreadEdits::Unedited, edited.clone(), edited] {
+        assert_eq!(events.try_recv().unwrap().edits, Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn edit_totals_replace_instead_of_double_counting_item_updates() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
@@ -2084,6 +2191,42 @@ async fn live_run_with_session(store: &Store, thread: &ThreadId) -> Run {
 }
 
 #[tokio::test]
+async fn a_final_usage_correction_does_not_announce_the_end_of_a_turn_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut events = store.subscribe_attention();
+    let mut run = live_run_with_session(&store, &thread).await;
+    run.finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    for output in [1, 2] {
+        run.usage.output = output;
+        store
+            .settle_run(forge_store::Settlement {
+                run: run.clone(),
+                open: Vec::new(),
+                attempted: Vec::new(),
+                park: None,
+                note: None,
+                background_work: false,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.run(&run.id).await.unwrap().unwrap().usage.output, 2);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        forge_store::Attention::Stopped {
+            thread,
+            run: run.id
+        }
+    );
+    assert_eq!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
+}
+
+#[tokio::test]
 async fn a_turn_a_restart_cut_short_carries_on_by_itself() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (thread, without_session, waiting) = {
@@ -2359,11 +2502,13 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
                 due_at: now() + 60_000,
             }),
             note: None,
-            background_work: false,
+            background_work: true,
         })
         .await
         .unwrap();
     assert!(parked);
+    let scheduled = store.thread(&thread).await.unwrap().unwrap();
+    assert!(scheduled.background_work && scheduled.parked_until.is_some());
     let events = store.subscribe();
 
     store
@@ -2398,7 +2543,7 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
     );
     assert!(accepted.iter().any(|event| matches!(
         event,
-        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none()
+        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none() && unparked.background_work
     )));
 }
 

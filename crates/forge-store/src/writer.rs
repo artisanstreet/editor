@@ -324,6 +324,11 @@ impl Drop for ShortLockWait<'_> {
     }
 }
 
+struct SavedRun {
+    run: Run,
+    thread: Option<Thread>,
+}
+
 pub(crate) struct Tx<'c> {
     pub(crate) sql: Transaction<'c>,
     seq: Seq,
@@ -400,7 +405,7 @@ impl Tx<'_> {
         self.check_lineage(&request)?;
         let created_at = self.created_at();
         let thread = request.id.clone();
-        self.save_thread(Thread {
+        let created = Thread {
             id: request.id,
             project_id: request.project_id,
             title: request.title,
@@ -418,8 +423,9 @@ impl Tx<'_> {
             spawned_by: request.spawned_by,
             parked_until: None,
             background_work: false,
-        })
-        .map_err(|source| CreateThreadError::Storage { thread, source })
+        };
+        self.write_thread(created, None)
+            .map_err(|source| CreateThreadError::Storage { thread, source })
     }
 
     fn check_lineage(&self, request: &CreateThread) -> Result<(), CreateThreadError> {
@@ -479,9 +485,10 @@ impl Tx<'_> {
         if let Some(bytes) = title_too_long(update.title.as_ref()) {
             return Err(UpdateThreadFailure::TitleTooLong { bytes });
         }
-        let Some(mut thread) = read::thread(self, id)? else {
+        let Some(original) = read::thread(self, id)? else {
             return Ok(None);
         };
+        let mut thread = original.clone();
         if let Some(title) = update.title {
             thread.title = Some(title);
         }
@@ -501,17 +508,24 @@ impl Tx<'_> {
                 thread.marked_unread = false;
             }
         }
-        Ok(Some(self.save_thread(thread)?))
+        Ok(Some(self.save_thread_edit(&original, thread)?))
     }
 
-    pub(crate) fn upsert_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
-        let changed_status =
-            read::run(self, &run.id)?.is_none_or(|old| old.status() != run.status());
-        let run = self.save_run(run)?;
+    pub(crate) fn upsert_run(
+        &mut self,
+        run: Run,
+        current: Option<Thread>,
+    ) -> Result<Run, WriteFailure> {
+        let previous = read::run(self, &run.id)?;
+        let changed_status = previous
+            .as_ref()
+            .is_none_or(|old| old.status() != run.status());
+        let saved = self.save_run_over(run, previous, current)?;
         if changed_status {
-            self.mark_activity(&run.thread_id, run.seq)?;
+            self.mark_run_activity(saved)
+        } else {
+            Ok(saved.run)
         }
-        Ok(run)
     }
 
     pub(crate) fn created_at(&self) -> Timestamp {
@@ -600,27 +614,30 @@ impl Tx<'_> {
         Ok(project)
     }
 
-    pub(crate) fn save_thread(&mut self, mut thread: Thread) -> Result<Thread> {
-        let old = read::thread(self, &thread.id)?;
-        let is_new = old.is_none();
-        let advances_activity = old
-            .as_ref()
-            .is_none_or(|old| thread.activity_seq > old.activity_seq);
-        if let Some(old) = old {
-            thread.activity_at = old.activity_at;
-            thread.seq = old.seq;
-            thread.updated_at = old.updated_at;
-            if thread == old {
-                return Ok(old);
-            }
+    pub(crate) fn save_thread_edit(&mut self, original: &Thread, thread: Thread) -> Result<Thread> {
+        if thread == *original {
+            return Ok(thread);
         }
+        self.write_thread(thread, Some(original.activity_seq))
+    }
+
+    pub(crate) fn write_thread_metadata(&mut self, thread: Thread) -> Result<Thread> {
+        let activity = thread.activity_seq;
+        self.write_thread(thread, Some(activity))
+    }
+
+    fn write_thread(
+        &mut self,
+        mut thread: Thread,
+        previous_activity: Option<Seq>,
+    ) -> Result<Thread> {
         thread.seq = self.next_seq();
-        if is_new && thread.activity_seq == 0 {
+        if previous_activity.is_none() && thread.activity_seq == 0 {
             thread.activity_seq = thread.seq;
             thread.read_seq = thread.seq;
         }
         thread.updated_at = self.updated_at();
-        if advances_activity {
+        if previous_activity.is_none_or(|seq| thread.activity_seq > seq) {
             thread.activity_at = thread.updated_at;
         }
         self.sql
@@ -667,7 +684,7 @@ impl Tx<'_> {
             && old
                 .as_ref()
                 .is_none_or(|prior| prior.status != Status::AwaitingUser);
-        let previous = if let Some(old) = old {
+        let (previous, thread) = if let Some(old) = old {
             item.thread_id = old.thread_id.clone();
             item.position = old.position;
             item.seq = old.seq;
@@ -675,21 +692,16 @@ impl Tx<'_> {
             if item == old {
                 return Ok(old);
             }
-            let row = StoredRow::read(self, &old.id)?;
-            Some(item_row::Stored { item: old, row })
+            let (row, number) = StoredRow::read(self, &old.id)?;
+            (
+                Some(item_row::Stored { item: old, row }),
+                crate::entries::number(self, &item.thread_id, number)?,
+            )
         } else {
-            let exists: bool = self
-                .sql
-                .prepare_cached(include_str!("sql/state/thread_exists.sql"))
-                .at("state/thread_exists.sql")?
-                .query_row([item.thread_id.as_str()], |row| row.get(0))
-                .at("state/thread_exists.sql")?;
-            if !exists {
-                return Err(WriteFailure::ThreadNotFound {
-                    thread: item.thread_id,
-                });
-            }
-            None
+            (
+                None,
+                crate::entries::number_for_insert(self, &item.thread_id)?,
+            )
         };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
@@ -713,9 +725,9 @@ impl Tx<'_> {
         };
         let outline = read::outline_entry(self, &item)?;
         let placement = Placement::of(&item, outline, edits);
-        item_row::save(
+        let rowid = item_row::save(
             self,
-            crate::entries::number(self, &item.thread_id)?,
+            thread,
             &item,
             &placement,
             native_id,
@@ -727,14 +739,19 @@ impl Tx<'_> {
             &item,
             previous.as_ref().map(|previous| &previous.item),
         )?;
-        crate::recall::index(self, &item)?;
+        crate::recall::index(self, &item, rowid)?;
         if question {
             self.attention.push(crate::Attention::Question {
                 thread: item.thread_id.clone(),
                 item: item.id.clone(),
             });
         }
-        let change = read::item_change(self, item.clone())?;
+        let unchanged = self.events.last().filter(|_| {
+            previous
+                .as_ref()
+                .is_some_and(|old| old.row.placement == placement)
+        });
+        let change = read::item_change(self, item.clone(), unchanged)?;
         self.events.push(change);
 
         Ok(item)
@@ -789,12 +806,13 @@ impl Tx<'_> {
         remember_config: bool,
         draft: Option<artisan_api::DraftRevision>,
     ) -> Result<(), WriteFailure> {
+        let previous = thread.activity_seq;
         thread.activity_seq = seq;
         if remember_config {
             self.save_setting("default_engine_config".into(), to_value(&thread.config)?)?;
             self.remember_model_config(&thread.config)?;
         }
-        self.save_thread(thread)?;
+        self.write_thread(thread, Some(previous))?;
         if let Some(draft) = draft {
             self.sql
                 .prepare_cached(include_str!("sql/settings/clear_draft.sql"))
@@ -806,16 +824,56 @@ impl Tx<'_> {
     }
 
     pub(crate) fn mark_activity(&mut self, id: &ThreadId, seq: Seq) -> Result<(), WriteFailure> {
-        let mut thread = read::thread(self, id)?
+        let thread = read::thread(self, id)?
             .ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })?;
-        thread.activity_seq = thread.activity_seq.max(seq);
-        self.save_thread(thread)?;
+        self.advance_activity(thread, seq)
+    }
+
+    pub(crate) fn advance_activity(
+        &mut self,
+        mut thread: Thread,
+        seq: Seq,
+    ) -> Result<(), WriteFailure> {
+        let previous = thread.activity_seq;
+        if seq > previous {
+            thread.activity_seq = seq;
+            self.write_thread(thread, Some(previous))?;
+        }
         Ok(())
     }
 
-    pub(crate) fn save_run(&mut self, mut run: Run) -> Result<Run, WriteFailure> {
+    fn mark_run_activity(&mut self, saved: SavedRun) -> Result<Run, WriteFailure> {
+        match saved.thread {
+            Some(thread) => self.advance_activity(thread, saved.run.seq)?,
+            None => self.mark_activity(&saved.run.thread_id, saved.run.seq)?,
+        }
+        Ok(saved.run)
+    }
+
+    pub(crate) fn settle_run(
+        &mut self,
+        run: Run,
+        current: Option<Thread>,
+    ) -> Result<Run, WriteFailure> {
+        let saved = self.save_run(run, current)?;
+        if saved.run.status() == RunStatus::Interrupted && self.restart_enabled()? {
+            self.continue_after_restart(&saved)?;
+        }
+        self.mark_run_activity(saved)
+    }
+
+    fn save_run(&mut self, run: Run, current: Option<Thread>) -> Result<SavedRun, WriteFailure> {
         let previous = read::run(self, &run.id)?;
-        let stopped = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
+        self.save_run_over(run, previous, current)
+    }
+
+    fn save_run_over(
+        &mut self,
+        mut run: Run,
+        previous: Option<Run>,
+        mut thread: Option<Thread>,
+    ) -> Result<SavedRun, WriteFailure> {
+        let stopping = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
         if let Some(old) = previous {
             if old.thread_id != run.thread_id {
                 return Err(RunMoved {
@@ -825,12 +883,17 @@ impl Tx<'_> {
                 }
                 .into());
             }
-            if old.is_live() && !run.is_live() {
-                self.record_daemon_usage(&run)?;
+            if stopping {
+                if thread.is_none() {
+                    thread = read::thread(self, &run.thread_id)?;
+                }
+                if let Some(thread) = &thread {
+                    self.record_daemon_usage(&run, thread)?;
+                }
             }
             run.seq = old.seq;
             if run == old {
-                return Ok(old);
+                return Ok(SavedRun { run: old, thread });
             }
         }
         run.seq = self.next_seq();
@@ -845,38 +908,57 @@ impl Tx<'_> {
                 to_body(&run)?,
             ])
             .at("runs/save.sql")?;
-        if stopped
-            && read::thread(self, &run.thread_id)?.is_some_and(|thread| !thread.background_work)
+        if stopping
+            && thread
+                .as_ref()
+                .is_some_and(|thread| !thread.background_work)
         {
             self.notify_stopped(&run);
         }
         self.emit(run.seq, Event::Run { run: run.clone() });
-        Ok(run)
+        Ok(SavedRun { run, thread })
     }
 
-    pub(crate) fn object_setting(
-        &self,
+    fn object_setting(
         key: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        match read::setting(self, key)? {
-            None | Some(serde_json::Value::Null) => Ok(serde_json::Map::new()),
-            Some(serde_json::Value::Object(object)) => Ok(object),
+        stored: Option<serde_json::Value>,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        match stored {
+            None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+            Some(serde_json::Value::Object(object)) => object,
             Some(other) => {
                 tracing::warn!(
                     key,
                     found = json_kind(&other),
                     "replacing a damaged setting that should hold an object"
                 );
-                Ok(serde_json::Map::new())
+                serde_json::Map::new()
             }
         }
+    }
+
+    pub(crate) fn edit_object_setting(
+        &mut self,
+        key: &str,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
+    ) -> Result<(), WriteFailure> {
+        let old = read::setting(self, key)?;
+        let mut object = Self::object_setting(key, old.clone());
+        edit(&mut object)?;
+        self.save_setting_over(
+            key.to_owned(),
+            serde_json::Value::Object(object),
+            old.as_ref(),
+        )
+        .map(drop)
     }
 
     pub(crate) fn remembered_model_configs(
         &self,
     ) -> Result<std::collections::BTreeMap<String, artisan_api::EngineConfig>, StorageError> {
         let mut configs = std::collections::BTreeMap::new();
-        for (key, value) in self.object_setting(artisan_api::MODEL_CONFIGS_KEY)? {
+        let key = artisan_api::MODEL_CONFIGS_KEY;
+        for (key, value) in Self::object_setting(key, read::setting(self, key)?) {
             match serde_json::from_value(value) {
                 Ok(config) => {
                     configs.insert(key, config);
@@ -895,39 +977,34 @@ impl Tx<'_> {
         &mut self,
         config: &artisan_api::EngineConfig,
     ) -> Result<(), WriteFailure> {
-        let mut harnesses = self.object_setting(artisan_api::HARNESS_CONFIGS_KEY)?;
-        harnesses.insert(config.engine.to_string(), to_value(config)?);
-        self.save_setting(
-            artisan_api::HARNESS_CONFIGS_KEY.into(),
-            serde_json::Value::Object(harnesses),
-        )?;
+        self.edit_object_setting(artisan_api::HARNESS_CONFIGS_KEY, |harnesses| {
+            harnesses.insert(config.engine.to_string(), to_value(config)?);
+            Ok(())
+        })?;
         let Some(model) = &config.model else {
             return Ok(());
         };
-        let mut configs = self.object_setting(artisan_api::MODEL_CONFIGS_KEY)?;
-        let key = artisan_api::model_config_key(config.engine, model);
-        if let Some(kept) = configs.get(&key)
-            && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
-        {
-            tracing::warn!(
-                key,
-                %error,
-                "a remembered model config doesn't read here, so it is kept and this choice isn't remembered"
-            );
-            return Ok(());
-        }
-        configs.retain(|_, value| {
-            match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
-                Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
-                Err(_kept_unread) => true,
+        self.edit_object_setting(artisan_api::MODEL_CONFIGS_KEY, |configs| {
+            let key = artisan_api::model_config_key(config.engine, model);
+            if let Some(kept) = configs.get(&key)
+                && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
+            {
+                tracing::warn!(
+                    key,
+                    %error,
+                    "a remembered model config doesn't read here, so it is kept and this choice isn't remembered"
+                );
+                return Ok(());
             }
-        });
-        configs.insert(key, to_value(config)?);
-        self.save_setting(
-            artisan_api::MODEL_CONFIGS_KEY.into(),
-            serde_json::Value::Object(configs),
-        )
-        .map(drop)
+            configs.retain(|_, value| {
+                match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
+                    Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
+                    Err(_kept_unread) => true,
+                }
+            });
+            configs.insert(key, to_value(config)?);
+            Ok(())
+        })
     }
 
     pub(crate) fn save_setting(
@@ -936,15 +1013,25 @@ impl Tx<'_> {
         value: serde_json::Value,
     ) -> Result<Seq, WriteFailure> {
         let old = read::setting(self, &key)?;
-        if old.as_ref() == Some(&value) {
+        self.save_setting_over(key, value, old.as_ref())
+    }
+
+    pub(crate) fn save_setting_over(
+        &mut self,
+        key: String,
+        value: serde_json::Value,
+        old: Option<&serde_json::Value>,
+    ) -> Result<Seq, WriteFailure> {
+        if old == Some(&value) {
             return Ok(self.seq);
         }
         let body = to_body(&value)?;
-        let old_bytes = old
-            .as_ref()
-            .map(to_body)
-            .transpose()?
-            .map_or(0, |old| old.len());
+        let old_bytes = match old {
+            Some(value) => {
+                crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)?
+            }
+            None => 0,
+        };
         if body.len() > old_bytes {
             let stored: u64 = self
                 .prepare_cached(include_str!("sql/settings/bytes.sql"))
@@ -1004,12 +1091,13 @@ impl Tx<'_> {
             self.set_background_work(&ThreadId(thread), false)?;
         }
         let interrupted = runs.len();
+        let restart = !runs.is_empty() && self.restart_enabled()?;
         let mut continued = 0;
         for mut run in runs {
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
-            let run = self.save_run(run)?;
-            if self.continue_after_restart(&run)? {
+            let saved = self.save_run(run, None)?;
+            if restart && self.continue_after_restart(&saved)? {
                 continued += 1;
             }
         }
@@ -1056,7 +1144,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn continue_after_restart(&self, run: &Run) -> Result<bool> {
+    fn restart_enabled(&self) -> Result<bool> {
         let stored = read::setting(self, CONTINUE_AFTER_RESTART_KEY)?;
         let enabled =
             match artisan_api::switch_decl(CONTINUE_AFTER_RESTART_KEY).switch(stored.as_ref()) {
@@ -1070,21 +1158,26 @@ impl Tx<'_> {
                 }
                 artisan_api::Switch::Stored(on) | artisan_api::Switch::Unset(on) => on,
             };
-        if !enabled || !self.may_carry_on(run)? {
+        Ok(enabled)
+    }
+
+    fn continue_after_restart(&self, saved: &SavedRun) -> Result<bool> {
+        if !self.may_carry_on(&saved.run, saved.thread.as_ref())? {
             return Ok(false);
         }
-        self.request_continue(&run.thread_id, Continuation::Restart)?;
+        self.request_continue(&saved.run.thread_id, Continuation::Restart)?;
         Ok(true)
     }
 
-    fn may_carry_on(&self, run: &Run) -> Result<bool> {
+    fn may_carry_on(&self, run: &Run, current: Option<&Thread>) -> Result<bool> {
         if run.session_id.is_none() {
             return Ok(false);
         }
-        let Some(thread) = read::thread(self, &run.thread_id)? else {
-            return Ok(false);
+        let active = match current {
+            Some(thread) => !thread.archived,
+            None => read::thread(self, &run.thread_id)?.is_some_and(|thread| !thread.archived),
         };
-        if thread.archived {
+        if !active {
             return Ok(false);
         }
         let pending: bool = self
@@ -1119,15 +1212,37 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn park(
+    pub(crate) fn settle_thread(
         &mut self,
         run: &Run,
+        background_work: bool,
+        park: Option<crate::Park>,
+        attempted: &[ItemId],
+    ) -> Result<Option<Thread>, WriteFailure> {
+        let current = self.set_background_work(&run.thread_id, background_work)?;
+        if run.status().is_stopped() {
+            return Ok(current);
+        }
+        let due = if let Some(park) = park.filter(|_| run.status() == RunStatus::Failed)
+            && let Some(thread) = &current
+            && self.park(run, thread, park, attempted)?
+        {
+            Some(park.due_at)
+        } else {
+            self.clear_continue_unless_woken(&run.thread_id)?;
+            None
+        };
+        Ok(self.set_parked(current, due)?)
+    }
+
+    fn park(
+        &mut self,
+        run: &Run,
+        thread: &Thread,
         park: crate::Park,
         attempted: &[ItemId],
     ) -> Result<bool, WriteFailure> {
-        if read::thread(self, &run.thread_id)?
-            .is_some_and(|thread| !thread.archived && (thread.is_daemon() || thread.is_drone()))
-        {
+        if !thread.archived && (thread.is_daemon() || thread.is_drone()) {
             for id in attempted {
                 if let Some(old) = read::item(self, id)?
                     && old.thread_id == run.thread_id
@@ -1142,7 +1257,7 @@ impl Tx<'_> {
                     self.save_item(input, Some(old))?;
                 }
             }
-        } else if !self.may_carry_on(run)? {
+        } else if !self.may_carry_on(run, Some(thread))? {
             return Ok(false);
         }
         self.sql
@@ -1155,18 +1270,25 @@ impl Tx<'_> {
                 park.due_at
             ])
             .at("continues/park.sql")?;
-        self.set_parked(&run.thread_id, Some(park.due_at))?;
         Ok(true)
     }
 
     pub(crate) fn unpark(&mut self, thread: &ThreadId) -> Result<bool> {
+        self.unpark_saved(thread, read::thread(self, thread)?)
+    }
+
+    pub(crate) fn unpark_saved(
+        &mut self,
+        thread: &ThreadId,
+        saved: Option<Thread>,
+    ) -> Result<bool> {
         let dropped = self
             .sql
             .prepare_cached(include_str!("sql/continues/unpark.sql"))
             .at("continues/unpark.sql")?
             .execute([thread.as_str()])
             .at("continues/unpark.sql")?;
-        self.set_parked(thread, None)?;
+        self.set_parked(saved, None)?;
         Ok(dropped > 0)
     }
 
@@ -1194,27 +1316,32 @@ impl Tx<'_> {
         }
     }
 
-    pub(crate) fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<()> {
-        if let Some(mut saved) = read::thread(self, thread)?
-            && saved.background_work != running
-        {
+    fn set_background_work(&mut self, thread: &ThreadId, running: bool) -> Result<Option<Thread>> {
+        let Some(mut saved) = read::thread(self, thread)? else {
+            return Ok(None);
+        };
+        if saved.background_work != running {
             saved.background_work = running;
-            self.save_thread(saved)?;
+            saved = self.write_thread_metadata(saved)?;
             if !running && let Some(run) = read::latest_run(self, thread)? {
                 self.notify_stopped(&run);
             }
         }
-        Ok(())
+        Ok(Some(saved))
     }
 
-    fn set_parked(&mut self, thread: &ThreadId, until: Option<Timestamp>) -> Result<()> {
-        if let Some(mut saved) = read::thread(self, thread)?
-            && saved.parked_until != until
-        {
-            saved.parked_until = until;
-            self.save_thread(saved)?;
+    fn set_parked(
+        &mut self,
+        thread: Option<Thread>,
+        until: Option<Timestamp>,
+    ) -> Result<Option<Thread>> {
+        match thread {
+            Some(mut saved) if saved.parked_until != until => {
+                saved.parked_until = until;
+                self.write_thread_metadata(saved).map(Some)
+            }
+            current => Ok(current),
         }
-        Ok(())
     }
 
     pub(crate) fn continuation_chain(
@@ -1244,44 +1371,41 @@ impl Tx<'_> {
         let step = "items/parked.sql";
         let carried = serde_json::to_string(carried)
             .expect("invariant: a list of native item ids encodes as JSON");
-        let open: Vec<(String, String)> = self
+        let open: Vec<(Box<Item>, Status)> = self
             .sql
             .prepare_cached(include_str!("sql/items/parked.sql"))
             .at(step)?
             .query_map(params![thread.as_str(), carried], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                let native = row.get_ref(4)?.as_str()?;
+                let status = settled
+                    .iter()
+                    .find(|(key, _)| key == native)
+                    .map_or(Status::Cancelled, |(_, status)| *status);
+                Ok((Box::new(read::item_row(row)?), status))
             })
             .at(step)?
             .collect::<rusqlite::Result<_>>()
             .at(step)?;
-        let mut changed = 0;
-        for (id, native) in open {
-            let id = ItemId::from(id);
-            let status = settled
-                .iter()
-                .find(|(key, _)| *key == native)
-                .map_or(Status::Cancelled, |(_, status)| *status);
-            let Some(old) = read::item(self, &id)? else {
-                unreachable!("invariant: carried item {id} of thread {thread} was just read");
-            };
+        let changed = open.len();
+        for (old, status) in open {
+            let old = *old;
             let item = Item {
                 status: old.next_status(status),
                 ..old.clone()
             };
             self.save_item(item, Some(old))?;
-            changed += 1;
         }
         self.set_background_work(thread, false)?;
         Ok(changed)
     }
 
-    pub(crate) fn clear_continue_unless_woken(&mut self, thread: &ThreadId) -> Result<()> {
+    fn clear_continue_unless_woken(&self, thread: &ThreadId) -> Result<()> {
         self.sql
             .prepare_cached(include_str!("sql/continues/clear_unwoken.sql"))
             .at("continues/clear_unwoken.sql")?
             .execute(params![thread.as_str(), tag(&Continuation::Background)])
             .at("continues/clear_unwoken.sql")?;
-        self.set_parked(thread, None)
+        Ok(())
     }
 
     pub(crate) fn clear_pending(&mut self, thread: &mut Thread) -> Result<(), WriteFailure> {
@@ -1315,10 +1439,13 @@ impl Tx<'_> {
         Ok(activity)
     }
 
-    pub(crate) fn take_continue(&mut self, thread: &ThreadId) -> Result<Option<Continuation>> {
+    pub(crate) fn take_continue(
+        &mut self,
+        thread: &ThreadId,
+    ) -> Result<(Option<Continuation>, Option<Thread>)> {
         let reason = self.drop_continue(thread)?;
-        self.set_parked(thread, None)?;
-        Ok(reason)
+        let current = self.set_parked(read::thread(self, thread)?, None)?;
+        Ok((reason, current))
     }
 
     fn drop_continue(&self, thread: &ThreadId) -> Result<Option<Continuation>> {

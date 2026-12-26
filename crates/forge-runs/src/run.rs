@@ -71,6 +71,12 @@ pub enum PrepareError {
     },
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
+    #[error("read the launch settings for {engine}")]
+    LaunchSettings {
+        engine: EngineId,
+        #[source]
+        source: forge_store::ReadSettingsError,
+    },
     #[error("read the model customizations for {engine}")]
     Customizations {
         engine: EngineId,
@@ -92,11 +98,7 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     Route(#[from] crate::daemon::RouteError),
     #[error(transparent)]
-    Continuation(#[from] forge_store::ReadContinueError),
-    #[error(transparent)]
-    PendingInputs(#[from] forge_store::PendingInputsError),
-    #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    PendingTurn(#[from] forge_store::PendingTurnError),
     #[error("thread {thread} was removed before its run started")]
     ThreadGone { thread: ThreadId },
     #[error(transparent)]
@@ -108,21 +110,13 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     DropWake(#[from] forge_store::TakeContinueError),
     #[error(transparent)]
-    Restore(#[from] forge_store::RestoreInputsError),
-    #[error(transparent)]
     Carried(#[from] forge_store::CarriedItemsError),
 }
 
 impl DriveError {
     pub(crate) const fn retry_later(&self) -> bool {
         match self {
-            Self::Continuation(_)
-            | Self::PendingInputs(_)
-            | Self::ReadThread(_)
-            | Self::Restore(_)
-            | Self::Carried(_)
-            | Self::Begin(_)
-            | Self::DropWake(_) => true,
+            Self::PendingTurn(_) | Self::Carried(_) | Self::Begin(_) | Self::DropWake(_) => true,
             Self::Route(_)
             | Self::ThreadGone { .. }
             | Self::LatestRun(_)
@@ -263,6 +257,8 @@ enum ApplyError {
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
+    AgentLabels(#[from] forge_store::AgentLabelsError),
+    #[error(transparent)]
     ByNative(#[from] forge_store::ItemByNativeError),
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
@@ -324,26 +320,24 @@ pub(crate) async fn drive(
     stop: crate::turns::StopSignal,
 ) -> Result<Drove, DriveError> {
     let store = hub.store();
-    let continuation = store.continue_request(thread_id).await?;
-    if continuation == Some(artisan_api::Continuation::Requested) {
-        store.restore_undelivered_inputs(thread_id.clone()).await?;
-    }
-    let observed = store.pending_inputs(thread_id).await?;
-    let pending = observed.items;
-    let continuation = continuation.filter(|_| pending.is_empty());
-    if pending.is_empty() && continuation.is_none() {
-        return Ok(Drove::Nothing);
-    }
-    let mut thread = store
-        .thread(thread_id)
-        .await?
-        .ok_or_else(|| DriveError::ThreadGone {
-            thread: thread_id.clone(),
-        })?;
+    let (mut thread, pending, cutoff, continuation) = match store.pending_turn(thread_id).await? {
+        forge_store::PendingTurn::Idle => return Ok(Drove::Nothing),
+        forge_store::PendingTurn::ThreadGone => {
+            return Err(DriveError::ThreadGone {
+                thread: thread_id.clone(),
+            });
+        }
+        forge_store::PendingTurn::Messages { thread, inputs } => {
+            (thread, inputs.items, inputs.cutoff, None)
+        }
+        forge_store::PendingTurn::Continue { thread, reason } => {
+            (thread, Vec::new(), 0, Some(reason))
+        }
+    };
     let route = match hub.conversation_route(&thread, &run_id, &pending).await {
         Ok(route) => route,
         Err(error) => {
-            let run = unstarted(&thread, run_id, observed.cutoff, continuation, store.now());
+            let run = unstarted(&thread, run_id, cutoff, continuation, store.now());
             return Box::pin(fail_unstarted(hub, run, &pending, &error.into())).await;
         }
     };
@@ -365,7 +359,7 @@ pub(crate) async fn drive(
     let unstarted = unstarted(
         &thread,
         run_id.clone(),
-        observed.cutoff,
+        cutoff,
         continuation,
         hub.store().now(),
     );
@@ -380,17 +374,21 @@ pub(crate) async fn drive(
         Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
-    hub.agent_attention(thread_id).await;
+    if thread.spawned_by.is_some() {
+        hub.agent_attention(thread_id).await;
+    } else {
+        hub.agent_thread_moved(thread_id);
+    }
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
+    items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
-    }
-    items.carry(carried);
-    if route.is_none() {
+    } else if thread.spawned_by.is_none() {
         hub.inner
             .side
             .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+        items.weighed = Some(crate::side::Work::default());
     }
     let adapter_cancel = cancel.child_token();
     items.binary = hub.engines().lease(engine);
@@ -418,8 +416,8 @@ pub(crate) async fn drive(
         Err(error) => Ending::Finished(Outcome::failed(diagnostics::chain(&error))),
     };
     adapter_cancel.cancel();
-    if route.is_none() {
-        hub.inner.side.weigh(thread_id, &items.weighed);
+    if let Some(weighed) = &items.weighed {
+        hub.inner.side.weigh(thread_id, weighed);
     }
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
@@ -500,22 +498,7 @@ async fn start(
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
-    let status = hub.engines().status(run.engine);
-    let identity = match &run.seat {
-        artisan_api::Seat::Primary => Some(&status.sign_in),
-        artisan_api::Seat::Pooled { account } => status
-            .accounts
-            .iter()
-            .find(|seat| &seat.id == account)
-            .map(|seat| &seat.sign_in),
-    };
-    let account = identity.and_then(|state| {
-        if let artisan_api::SignInState::SignedIn { account, .. } = state {
-            account.clone()
-        } else {
-            None
-        }
-    });
+    let account = hub.engines().seat_account(run.engine, &run.seat);
     let Some(run) = store.claim_run(run, account).await? else {
         return Ok(None);
     };
@@ -826,7 +809,12 @@ async fn execute(
     let preparing = async {
         let mut input = UserInput::default();
         for item in pending {
-            let next = images.deliver(&hub.user_input(item, engine).await?).await;
+            let next = images
+                .deliver(
+                    &hub.user_input(item, engine, thread.parent_thread_id.as_ref())
+                        .await?,
+                )
+                .await;
             if !input.text.is_empty() && !next.text.is_empty() {
                 input.text.push_str("\n\n");
             }
@@ -1389,6 +1377,48 @@ async fn materialize(
     Ok((launch, hub.mcp().issues(&configured, &answering).await))
 }
 
+async fn apply_launch_settings(
+    hub: &Hub,
+    engine: EngineId,
+    launch: &mut forge_engines::Launch,
+) -> Result<(), PrepareError> {
+    let behaviours = engine.behaviours();
+    if behaviours.is_empty() {
+        launch.subagent_limit = hub.store().subagent_limit().await?;
+        return Ok(());
+    }
+    let limit = artisan_api::SUBAGENT_LIMIT_KEY;
+    let keys: Vec<_> = behaviours
+        .iter()
+        .map(|behaviour| behaviour.declaration().key)
+        .chain([limit])
+        .collect();
+    let mut settings = hub
+        .store()
+        .settings(&keys)
+        .await
+        .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+    launch.subagent_limit = settings
+        .remove(limit)
+        .map(serde_json::from_value::<artisan_api::SubagentLimit>)
+        .transpose()
+        .map_err(|source| PrepareError::LaunchSettings {
+            engine,
+            source: forge_store::ReadSettingsError::Decode {
+                key: limit.to_owned(),
+                source,
+            },
+        })?
+        .flatten();
+    let directories = forge_engines::user_directories();
+    for &behaviour in behaviours {
+        let setting = behaviour.declaration();
+        let enabled = setting.switch(settings.get(setting.key)).on();
+        launch.apply_behaviour(behaviour, enabled, &directories);
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
@@ -1435,17 +1465,7 @@ pub(crate) async fn prepare(
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
         }
-        let directories = forge_engines::user_directories();
-        for &behaviour in engine.behaviours() {
-            let setting = behaviour.declaration();
-            let stored = hub.store().setting(setting.key).await?;
-            launch.apply_behaviour(
-                behaviour,
-                setting.switch(stored.as_ref()).on(),
-                &directories,
-            );
-        }
-        launch.subagent_limit = hub.store().subagent_limit().await?;
+        apply_launch_settings(hub, engine, &mut launch).await?;
         launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
@@ -1458,8 +1478,8 @@ pub(crate) async fn prepare(
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {
-        let status = engines.status(engine);
-        if let Some(model) = status.models.iter().find(|model| model.id == id) {
+        let listing = engines.cached_listing(engine);
+        if let Some(model) = listing.models.iter().find(|model| model.id == id) {
             let customizations = hub
                 .store()
                 .setting(artisan_api::MODEL_CUSTOMIZATIONS_KEY)
@@ -1546,7 +1566,7 @@ struct Work {
     lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
-    weighed: crate::side::Work,
+    weighed: Option<crate::side::Work>,
     hidden: Recent<()>,
     errored: bool,
     halted: bool,
@@ -1567,11 +1587,14 @@ impl Work {
         first: bool,
         messages: &[artisan_api::Item],
     ) -> Self {
-        let early_title =
-            (first && !thread.is_daemon() && thread.spawned_by.is_none()).then(|| {
-                hub.inner.side.untitled(&thread.id);
-                Box::new((thread.clone(), messages.to_vec()))
-            });
+        let early_title = if first && !thread.is_daemon() && thread.spawned_by.is_none() {
+            hub.inner.side.untitled(&thread.id);
+            forge_engines::capabilities(thread.config.engine)
+                .early_title_on_session
+                .then(|| Box::new((thread.clone(), messages.to_vec())))
+        } else {
+            None
+        };
         Self {
             early_title,
             ..Self::default()
@@ -1598,24 +1621,25 @@ async fn artisan_title(
                 .unwrap_or_else(|| "an untitled thread".to_owned())
         }));
     }
-    let agents: Vec<&str> = match (input.get("agent"), input.get("agents")) {
-        (Some(serde_json::Value::String(agent)), _) => vec![agent.as_str()],
+    let agents: Vec<ItemId> = match (input.get("agent"), input.get("agents")) {
+        (Some(serde_json::Value::String(agent)), _) => vec![ItemId::from(agent.as_str())],
         (_, Some(serde_json::Value::Array(agents))) => agents
             .iter()
             .filter_map(serde_json::Value::as_str)
+            .map(ItemId::from)
             .collect(),
         _ => return Ok(None),
     };
-    let mut names = Vec::new();
-    for agent in agents {
-        if let Some(name) = store
-            .item(&ItemId::from(agent))
-            .await?
-            .and_then(|item| item.agent_label())
-        {
-            names.push(name);
-        }
+    match agents.as_slice() {
+        [] => return Ok(None),
+        [agent] => return Ok(store.item(agent).await?.and_then(|item| item.agent_label())),
+        [_, _, ..] => {}
     }
+    let labels = store.agent_labels(&agents).await?;
+    let names: Vec<_> = agents
+        .iter()
+        .filter_map(|id| labels.get(id).map(String::as_str))
+        .collect();
     Ok((!names.is_empty()).then(|| names.join(", ")))
 }
 
@@ -1674,11 +1698,11 @@ pub(crate) struct Compaction<'a> {
 }
 
 fn named_model(hub: &Hub, engine: EngineId, model: Option<&str>) -> NamedModel {
-    let status = hub.engines().status(engine);
-    let name = model.or(status.default_model.as_deref()).map_or_else(
+    let listing = hub.engines().cached_listing(engine);
+    let name = model.or(listing.default.as_deref()).map_or_else(
         || engine.display_name().to_owned(),
         |id| {
-            status
+            listing
                 .models
                 .iter()
                 .find(|model| model.id == id)
@@ -1830,9 +1854,7 @@ async fn apply(
                 run.session_id = Some(id);
                 *run = store.upsert_run(run.clone()).await?;
             }
-            if let Some(title) = items.early_title.take()
-                && forge_engines::capabilities(run.engine).early_title_on_session
-            {
+            if let Some(title) = items.early_title.take() {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
             }
@@ -2177,8 +2199,11 @@ async fn apply_item(
         Vec::new()
     };
     let shell_done = status.is_terminal() && matches!(kind, ItemKind::Tool { .. });
-    if status.is_terminal() && !before.is_some_and(Status::is_terminal) {
-        items.weighed.finished(&kind, status);
+    if let Some(weighed) = &mut items.weighed
+        && status.is_terminal()
+        && !before.is_some_and(Status::is_terminal)
+    {
+        weighed.finished(&kind, status);
     }
     hub.snapshot_resources(&thread_id, &id, shown).await;
     let saved = store
@@ -2359,3 +2384,7 @@ fn new_item(
 #[cfg(test)]
 #[path = "../tests/run/ending.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/run/artisan_title.rs"]
+mod artisan_title_tests;

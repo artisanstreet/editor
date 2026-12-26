@@ -89,6 +89,95 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
     .expect_err("a limit over the range cap is refused");
 }
 #[test]
+fn collection_metrics_check_the_source_and_any_supplied_record_count() {
+    let conn = database();
+    let mut reference = store(&stamped(&conn), &steps(2), &BTreeSet::new(), 17, 23).unwrap();
+    let source = &reference.source;
+    let totals = source_metrics(&conn, source).unwrap();
+    assert_eq!(totals.authored, 17);
+    assert_eq!(totals.structural, source.bytes + 23);
+
+    reference.count += 1;
+    assert!(matches!(
+        metrics(&conn, &reference),
+        Err(ContentError::UnknownReference { content }) if content == source.id
+    ));
+    for changed in [
+        ContentRef {
+            bytes: source.bytes + 1,
+            ..source.clone()
+        },
+        ContentRef {
+            lines: source.lines + 1,
+            ..source.clone()
+        },
+    ] {
+        assert!(matches!(
+            source_metrics(&conn, &changed),
+            Err(ContentError::UnknownReference { content }) if content == source.id
+        ));
+    }
+}
+
+#[test]
+fn missing_collection_sources_take_precedence_over_malformed_source_ids() {
+    let conn = database();
+    let mut reference = forge_content::collection_ref(&steps(2)).unwrap();
+    reference.source.id = ContentId("malformed".into());
+    let source = &reference.source;
+    assert!(matches!(
+        source_metrics(&conn, source),
+        Err(ContentError::Missing { content }) if content == source.id
+    ));
+    assert!(matches!(
+        metrics(&conn, &reference),
+        Err(ContentError::InvalidIdentity { content }) if content == source.id
+    ));
+
+    conn.execute(
+        INSERT_COLLECTION,
+        params![source.id.as_str(), reference.count, 0, 0],
+    )
+    .unwrap();
+    assert!(matches!(
+        source_metrics(&conn, source),
+        Err(ContentError::InvalidIdentity { content }) if content == source.id
+    ));
+}
+
+#[test]
+fn a_full_page_of_unicode_records_excludes_separators_from_its_byte_budget() {
+    let conn = database();
+    let mut records = steps(6);
+    for (record, bytes) in records
+        .iter_mut()
+        .zip([190, 32767, 32768, 32768, 32769, 100])
+    {
+        let padding = bytes - encode(record).unwrap().len();
+        let TextContent::Inline(text) = &mut record.text else {
+            panic!("the fixture starts with inline steps")
+        };
+        text.push_str(&"x".repeat(padding));
+    }
+    let reference = store(&stamped(&conn), &records, &BTreeSet::new(), 0, 0).unwrap();
+    let page = |offset| {
+        range::<PlanStep>(
+            &conn,
+            &reference.source.id,
+            CollectionQuery {
+                offset,
+                limit: None,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let first = page(1);
+    assert_eq!(first.records, records[1..5]);
+    assert_eq!(page(first.end).records, records[5..]);
+}
+
+#[test]
 fn byte_budget_bounds_a_page_even_when_count_limit_is_not_reached() {
     let conn = database();
     let original: Vec<_> = (0..4000)

@@ -143,6 +143,37 @@ async fn memories_follow_the_callers_project_across_harnesses() {
 }
 
 #[tokio::test]
+async fn named_recall_keeps_the_requested_order_and_repeats_missing_names() {
+    let fixture = Fixture::new().await;
+    for (scope, name, body) in [
+        ("project", "style", "Use spaces."),
+        ("global", "style", "Use tabs."),
+        ("project", "accent", "Use indigo."),
+    ] {
+        fixture
+            .ok(
+                0,
+                "remember",
+                json!({"name":name,"kind":"feedback","description":"Preference","body":body,"scope":scope}),
+            )
+            .await;
+    }
+    let recalled = fixture
+        .ok(
+            1,
+            "recall",
+            json!({"names":["unknown"," style ","accent","other","style","unknown"]}),
+        )
+        .await;
+    let style = "## style (global, feedback)\nPreference\n\nUse tabs.\n\n## style (project, feedback)\nPreference\n\nUse spaces.\n\n";
+    let accent = "## accent (project, feedback)\nPreference\n\nUse indigo.\n\n";
+    assert_eq!(
+        recalled,
+        format!("{style}{accent}{style}No memory named unknown, other, unknown.\n")
+    );
+}
+
+#[tokio::test]
 async fn corrections_have_a_source_and_forgetting_erases_search_and_history() {
     let fixture = Fixture::new().await;
     for (who, decision) in [(0, "Indigo"), (1, "Vermilion")] {

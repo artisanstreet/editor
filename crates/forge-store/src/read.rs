@@ -9,6 +9,7 @@ use artisan_api::{
 };
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
@@ -45,6 +46,33 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
+struct JsonBody<T>(serde_json::Result<T>);
+
+impl<T> JsonBody<T> {
+    fn decode(self) -> Result<T> {
+        self.0.map_err(StorageError::decode::<T>)
+    }
+}
+
+impl<T: DeserializeOwned> rusqlite::types::FromSql for JsonBody<T> {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        Ok(Self(serde_json::from_str(value.as_str()?)))
+    }
+}
+
+pub(crate) fn json_column<T: DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<serde_json::Result<T>> {
+    Ok(row.get::<_, JsonBody<T>>(index)?.0)
+}
+
+pub(crate) fn setting_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(String, serde_json::Result<serde_json::Value>)> {
+    Ok((row.get(0)?, json_column(row, 1)?))
+}
+
 pub(crate) fn one<T: DeserializeOwned>(
     conn: &Connection,
     step: &'static str,
@@ -53,10 +81,10 @@ pub(crate) fn one<T: DeserializeOwned>(
 ) -> Result<Option<T>> {
     conn.prepare_cached(sql)
         .at(step)?
-        .query_row(params, |row| row.get::<_, String>(0))
+        .query_row(params, |row| row.get::<_, JsonBody<T>>(0))
         .optional()
         .at(step)?
-        .map(|body| from_body(&body))
+        .map(JsonBody::decode)
         .transpose()
 }
 
@@ -68,9 +96,9 @@ pub(crate) fn many<T: DeserializeOwned>(
 ) -> Result<Vec<T>> {
     let mut statement = conn.prepare_cached(sql).at(step)?;
     let rows = statement
-        .query_map(params, |row| row.get::<_, String>(0))
+        .query_map(params, |row| row.get::<_, JsonBody<T>>(0))
         .at(step)?;
-    rows.map(|body| from_body(&body.at(step)?)).collect()
+    rows.map(|body| body.at(step)?.decode()).collect()
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
@@ -78,11 +106,25 @@ pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
         .at("state/max_seq.sql")
 }
 
+fn scalar<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    step: &'static str,
+    sql: &str,
+    params: impl Params,
+) -> Result<T> {
+    conn.prepare_cached(sql)
+        .at(step)?
+        .query_row(params, |row| row.get(0))
+        .at(step)
+}
+
 pub(crate) fn settled_threads(conn: &Connection) -> Result<u32> {
-    conn.query_row(include_str!("sql/state/settled_threads.sql"), [], |row| {
-        row.get(0)
-    })
-    .at("state/settled_threads.sql")
+    scalar(
+        conn,
+        "state/settled_threads.sql",
+        include_str!("sql/state/settled_threads.sql"),
+        [],
+    )
 }
 
 pub(crate) fn project(conn: &Connection, id: &ProjectId) -> Result<Option<Project>> {
@@ -103,11 +145,15 @@ pub(crate) fn thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>>
     )
 }
 
-pub(crate) fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+fn item_body(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let body = row.get_ref(0)?.as_str()?;
-    let item: Item = serde_json::from_str(body).map_err(|error| {
+    serde_json::from_str(body).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })?;
+    })
+}
+
+pub(crate) fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    let item = item_body(row)?;
     Ok(Item {
         id: ItemId(row.get(1)?),
         thread_id: ThreadId(row.get(2)?),
@@ -174,6 +220,30 @@ pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
         .optional()
         .at("items/by_id.sql")
 }
+
+pub(crate) fn item_for_update<'a>(
+    conn: &Connection,
+    id: &ItemId,
+    native_id: Option<&'a str>,
+) -> Result<(Option<Item>, Option<&'a str>)> {
+    let Some(native_id) = native_id else {
+        return Ok((item(conn, id)?, None));
+    };
+    let step = "items/by_id_for_update.sql";
+    let existing = conn
+        .prepare_cached(include_str!("sql/items/by_id_for_update.sql"))
+        .at(step)?
+        .query_row(params![id.as_str(), native_id], |row| {
+            Ok((item_row(row)?, row.get::<_, bool>(4)?))
+        })
+        .optional()
+        .at(step)?;
+    Ok(match existing {
+        Some((item, changed)) => (Some(item), changed.then_some(native_id)),
+        None => (None, Some(native_id)),
+    })
+}
+
 pub(crate) fn item_by_native(
     conn: &Connection,
     thread_id: &ThreadId,
@@ -405,10 +475,12 @@ pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Opti
 }
 
 pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> {
-    conn.prepare_cached(include_str!("sql/items/awaits_user.sql"))
-        .at("items/awaits_user.sql")?
-        .query_row([thread.as_str()], |row| row.get(0))
-        .at("items/awaits_user.sql")
+    scalar(
+        conn,
+        "items/awaits_user.sql",
+        include_str!("sql/items/awaits_user.sql"),
+        [thread.as_str()],
+    )
 }
 
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {
@@ -418,6 +490,43 @@ pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<
         include_str!("sql/state/agent_threads.sql"),
         [parent.as_str()],
     )
+}
+
+pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(Thread, Item)>> {
+    let step = "state/local_agents.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/state/local_agents.sql"))
+        .at(step)?;
+    let mut rows = statement.query([parent.as_str()]).at(step)?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.decode()?;
+        if !matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
+            found.push((thread, item_row(row).at(step)?));
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn watched_agent(
+    conn: &Connection,
+    task: &ItemId,
+    child: &ThreadId,
+) -> Result<(Option<Item>, Option<Thread>)> {
+    let step = "state/watched_agent.sql";
+    let (item, thread) = conn
+        .prepare_cached(include_str!("sql/state/watched_agent.sql"))
+        .at(step)?
+        .query_row([task.as_str(), child.as_str()], |row| {
+            let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
+                None
+            } else {
+                Some(item_row(row)?)
+            };
+            Ok((item, row.get::<_, Option<JsonBody<Thread>>>(4)?))
+        })
+        .at(step)?;
+    Ok((item, thread.map(JsonBody::decode).transpose()?))
 }
 
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
@@ -445,20 +554,32 @@ pub(crate) fn remote_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<
 pub(crate) fn last_reply(
     conn: &Connection,
     thread: &ThreadId,
-) -> Result<Option<String>, ContentError> {
-    let item = items(
-        conn,
-        "state/last_reply.sql",
-        include_str!("sql/state/last_reply.sql"),
-        [thread.as_str()],
-    )?
-    .pop();
-    match item.map(|item| item.kind) {
-        Some(artisan_api::ItemKind::AssistantMessage { text, .. }) => {
-            Ok(Some(crate::content::resolve(conn, &text)?))
+) -> Result<Option<crate::AgentReply>, ContentError> {
+    let step = "state/last_reply.sql";
+    let item = conn
+        .prepare_cached(include_str!("sql/state/last_reply.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], item_body)
+        .optional()
+        .at(step)?;
+    let Some(artisan_api::ItemKind::AssistantMessage { text, .. }) = item.map(|item| item.kind)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match text {
+        artisan_api::TextContent::Inline(value) => crate::AgentReply::Inline(value),
+        artisan_api::TextContent::Stored(ref source) => {
+            let value = crate::content::resolve(conn, &text)?;
+            if value.len() <= artisan_api::INLINE_TEXT_BYTES {
+                crate::AgentReply::Inline(value)
+            } else {
+                crate::AgentReply::Stored {
+                    source: source.clone(),
+                    text: value,
+                }
+            }
         }
-        _ => Ok(None),
-    }
+    }))
 }
 
 pub(crate) fn child_state_snapshot(
@@ -567,34 +688,36 @@ pub(crate) fn subagent_limit(conn: &Connection) -> Result<artisan_api::SubagentL
 }
 
 pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32> {
-    conn.query_row(
+    scalar(
+        conn,
+        "state/active_agents.sql",
         include_str!("sql/state/active_agents.sql"),
         [parent.as_str()],
-        |row| row.get(0),
     )
-    .at("state/active_agents.sql")
 }
 
 pub(crate) fn prompt_version(conn: &Connection) -> Result<u64> {
-    let version: i64 = conn
-        .query_row(include_str!("sql/settings/prompt_version.sql"), [], |row| {
-            row.get(0)
-        })
-        .at("settings/prompt_version.sql")?;
+    let version: i64 = scalar(
+        conn,
+        "settings/prompt_version.sql",
+        include_str!("sql/settings/prompt_version.sql"),
+        [],
+    )?;
     Ok(u64::try_from(version).unwrap_or(0))
 }
 
 pub(crate) fn draft(conn: &Connection, scope: &str) -> Result<artisan_api::DraftSnapshot> {
-    let row: Option<(u64, String)> = conn
-        .query_row(include_str!("sql/settings/draft.sql"), [scope], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+    let step = "settings/draft.sql";
+    let row: Option<(u64, JsonBody<serde_json::Value>)> = conn
+        .prepare_cached(include_str!("sql/settings/draft.sql"))
+        .at(step)?
+        .query_row([scope], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
-        .at("settings/draft.sql")?;
+        .at(step)?;
     match row {
         Some((revision, body)) => Ok(artisan_api::DraftSnapshot {
             revision,
-            body: from_body(&body)?,
+            body: body.decode()?,
         }),
         None => Ok(artisan_api::DraftSnapshot::default()),
     }
@@ -773,6 +896,9 @@ fn page_runs(conn: &Connection, items: &[Item]) -> Result<Vec<Run>> {
         .iter()
         .filter_map(|item| item.run_id.as_ref())
         .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     many(
         conn,
         "runs/by_ids.sql",
@@ -860,6 +986,7 @@ pub(crate) fn changes_since(
         )
         .at("state/changes_since.sql")?;
     let mut envelopes = Vec::new();
+    let mut edits = ReplayEdits::default();
     let mut bytes = 0usize;
     for row in rows {
         let (seq, table, body, id, thread, position) = row.at("state/changes_since.sql")?;
@@ -898,7 +1025,7 @@ pub(crate) fn changes_since(
                 thread_id: from_body(&body)?,
             },
             "item" => {
-                envelopes.push(item_change(conn, item()?)?);
+                envelopes.push(edits.item_change(conn, item()?)?);
                 continue;
             }
             "item_state" => Event::ItemState {
@@ -940,13 +1067,48 @@ pub(crate) fn changes_since(
     Ok(Some(envelopes))
 }
 
-pub(crate) fn item_change(conn: &Connection, item: Item) -> Result<Envelope> {
-    Ok(Envelope {
+#[derive(Default)]
+pub(crate) struct ReplayEdits(HashMap<ThreadId, ThreadEdits>);
+
+impl ReplayEdits {
+    pub(crate) fn item_change(&mut self, conn: &Connection, item: Item) -> Result<Envelope> {
+        let edits = if let Some(edits) = self.0.get(&item.thread_id) {
+            edits.clone()
+        } else {
+            let edits = thread_edits(conn, &item.thread_id)?;
+            self.0.insert(item.thread_id.clone(), edits.clone());
+            edits
+        };
+        Ok(item_envelope(item, edits))
+    }
+}
+
+pub(crate) fn item_change(
+    conn: &Connection,
+    item: Item,
+    previous: Option<&Envelope>,
+) -> Result<Envelope> {
+    let edits = if let Some(Envelope {
+        event: Event::Item { item: prior },
+        edits: Some(edits),
+        ..
+    }) = previous
+        && prior.thread_id == item.thread_id
+    {
+        edits.clone()
+    } else {
+        thread_edits(conn, &item.thread_id)?
+    };
+    Ok(item_envelope(item, edits))
+}
+
+fn item_envelope(item: Item, edits: ThreadEdits) -> Envelope {
+    Envelope {
         seq: Some(item.seq),
         live_revision: 0,
-        edits: Some(thread_edits(conn, &item.thread_id)?),
+        edits: Some(edits),
         event: Event::Item { item },
-    })
+    }
 }
 
 fn thread_edits(conn: &Connection, thread: &ThreadId) -> Result<ThreadEdits> {
@@ -1297,6 +1459,14 @@ pub(crate) fn threads_page(
         sql,
         params![query.archived, cursor, id, search, limit + 1],
     )?;
+    if threads.is_empty() {
+        return Ok(artisan_api::ThreadsPage {
+            threads,
+            runs: Vec::new(),
+            next: None,
+            newer: false,
+        });
+    }
     let more = threads.len() > limit;
     threads.truncate(limit);
     if newer {

@@ -883,6 +883,27 @@ fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
     }
 }
 
+fn compact_model(model: &artisan_api::Model) -> artisan_api::Model {
+    artisan_api::Model {
+        evidence: artisan_api::ModelEvidence::default(),
+        id: model.id.clone(),
+        name: model.name.clone(),
+        description: model.description.clone(),
+        efforts: model.efforts.clone(),
+        default_effort: model.default_effort.clone(),
+        effort_notes: model.effort_notes.clone(),
+        context_window: model.context_window,
+        context_windows: model.context_windows.clone(),
+        supports_images: model.supports_images,
+        speeds: model.speeds.clone(),
+        variants: model.variants.clone(),
+        default_variant: model.default_variant.clone(),
+        lab: model.lab.clone(),
+        group: model.group.clone(),
+        section: model.section.clone(),
+    }
+}
+
 pub(crate) fn compact_engine_status(
     mut status: EngineStatus,
     keep_model: Option<&str>,
@@ -893,7 +914,7 @@ pub(crate) fn compact_engine_status(
         status.partial_commands = true;
     }
     let full_len = status.models.len();
-    let models: Vec<_> = if trim_models && full_len > 1 {
+    if trim_models && full_len > 1 {
         let mut kept: Vec<_> = status
             .models
             .iter()
@@ -901,26 +922,18 @@ pub(crate) fn compact_engine_status(
                 status.default_model.as_deref() == Some(model.id.as_str())
                     || keep_model == Some(model.id.as_str())
             })
-            .cloned()
+            .map(compact_model)
             .collect();
         if kept.is_empty()
             && let Some(first) = status.models.first()
         {
-            kept.push(first.clone());
+            kept.push(compact_model(first));
         }
-        kept
-    } else {
-        status.models.to_vec()
-    };
-    let models: Vec<_> = models
-        .into_iter()
-        .map(|mut model| {
-            model.evidence = artisan_api::ModelEvidence::default();
-            model
-        })
-        .collect();
-    status.partial_models = models.len() < full_len;
-    status.models = Arc::from(models);
+        status.models = Arc::from(kept);
+    } else if status.models.iter().any(|model| !model.evidence.is_empty()) {
+        status.models = status.models.iter().map(compact_model).collect();
+    }
+    status.partial_models = status.models.len() < full_len;
     status
 }
 

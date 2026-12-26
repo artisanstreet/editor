@@ -4,6 +4,19 @@ use crate::writer::WriteFailure;
 use crate::{Store, read};
 use artisan_api::{EngineId, Seq};
 use rusqlite::params;
+use std::collections::BTreeMap;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadSettingsError {
+    #[error("read selected settings")]
+    Read(#[from] StorageError),
+    #[error("decode setting {key}")]
+    Decode {
+        key: String,
+        #[source]
+        source: serde_json::Error,
+    },
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingFailure {
@@ -102,6 +115,33 @@ impl Store {
             })
     }
 
+    pub async fn settings(
+        &self,
+        keys: &[&str],
+    ) -> Result<BTreeMap<String, serde_json::Value>, ReadSettingsError> {
+        let requested = read::to_body(keys)?;
+        self.read(move |conn| {
+            let step = "settings/values.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/settings/values.sql"))
+                .at(step)?;
+            let rows = statement
+                .query_map([requested], read::setting_row)
+                .at(step)?;
+            let mut settings = BTreeMap::new();
+            for row in rows {
+                let (key, body) = row.at(step)?;
+                let value = body.map_err(|source| ReadSettingsError::Decode {
+                    key: key.clone(),
+                    source,
+                })?;
+                settings.insert(key, value);
+            }
+            Ok(settings)
+        })
+        .await
+    }
+
     pub async fn set_setting(
         &self,
         key: String,
@@ -134,7 +174,7 @@ impl Store {
             if read::setting(tx, &key)?.is_some() {
                 return Ok(false);
             }
-            tx.save_setting(key, value)?;
+            tx.save_setting_over(key, value, None)?;
             Ok(true)
         })
         .await
@@ -147,12 +187,14 @@ impl Store {
     pub async fn bump_revision(&self, key: String) -> Result<u64, BumpRevisionError> {
         let bumped = key.clone();
         self.write(move |tx| {
-            let revision = read::setting(tx, &key)?
-                .and_then(|value| value.as_u64())
+            let old = read::setting(tx, &key)?;
+            let revision = old
+                .as_ref()
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
                 .checked_add(1)
                 .ok_or(SettingFailure::RevisionExhausted)?;
-            tx.save_setting(key, serde_json::json!(revision))?;
+            tx.save_setting_over(key, serde_json::json!(revision), old.as_ref())?;
             Ok(revision)
         })
         .await
@@ -174,26 +216,11 @@ impl Store {
         mutations: Vec<artisan_api::McpMutation>,
     ) -> Result<McpChange, MutateMcpError> {
         let bytes = crate::encoded::len(&mutations);
-        self.write_carrying(bytes, move |tx| {
-            let mut servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
-                .map(read::from_value)
-                .transpose()?
-                .unwrap_or_default();
-            let mut forgotten = Vec::new();
-            for mutation in mutations {
-                forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
-            }
-            servers.sort_by(|a, b| a.name.cmp(&b.name));
-            tx.save_setting("mcp_servers".into(), read::to_value(&servers)?)?;
-            Ok(McpChange {
-                servers,
-                forgotten: ForgottenMcpServers(forgotten),
+        self.write_carrying(bytes, move |tx| change_servers(tx, mutations))
+            .await
+            .map_err(|cause| MutateMcpError {
+                cause: Box::new(cause),
             })
-        })
-        .await
-        .map_err(|cause| MutateMcpError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn set_default_access(
@@ -305,28 +332,25 @@ impl Store {
     ) -> Result<(), SetModelGroupError> {
         let name = group.name.clone();
         self.write(move |tx| {
-            let mut groups = tx.object_setting(artisan_api::MODEL_GROUPS_KEY)?;
-            let entry = groups
-                .entry(engine.to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if !entry.is_object() {
-                tracing::warn!(
-                    key = artisan_api::MODEL_GROUPS_KEY,
-                    %engine,
-                    found = crate::writer::json_kind(entry),
-                    "replacing a damaged model group entry that should hold an object"
-                );
-                *entry = serde_json::json!({});
-            }
-            entry
-                .as_object_mut()
-                .expect("invariant: the model group entry was just made an object")
-                .insert(group.name.clone(), serde_json::Value::Bool(group.open));
-            tx.save_setting(
-                artisan_api::MODEL_GROUPS_KEY.into(),
-                serde_json::Value::Object(groups),
-            )
-            .map(drop)
+            tx.edit_object_setting(artisan_api::MODEL_GROUPS_KEY, |groups| {
+                let entry = groups
+                    .entry(engine.to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !entry.is_object() {
+                    tracing::warn!(
+                        key = artisan_api::MODEL_GROUPS_KEY,
+                        %engine,
+                        found = crate::writer::json_kind(entry),
+                        "replacing a damaged model group entry that should hold an object"
+                    );
+                    *entry = serde_json::json!({});
+                }
+                entry
+                    .as_object_mut()
+                    .expect("invariant: the model group entry was just made an object")
+                    .insert(group.name.clone(), serde_json::Value::Bool(group.open));
+                Ok(())
+            })
         })
         .await
         .map_err(|cause| SetModelGroupError {
@@ -407,22 +431,13 @@ impl Store {
             if let Some(PromptEdit { base, text }) = prompt {
                 save_prompt(tx, base, text)?;
             }
-            let mut forgotten = Vec::new();
-            if !mcp.is_empty() {
-                let mut servers: Vec<artisan_api::McpServer> = read::setting(tx, "mcp_servers")?
-                    .map(read::from_value)
-                    .transpose()?
-                    .unwrap_or_default();
-                for mutation in mcp {
-                    forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
-                }
-                servers.sort_by(|a, b| a.name.cmp(&b.name));
-                tx.save_setting("mcp_servers".into(), read::to_value(&servers)?)?;
-            }
+            let forgotten = if mcp.is_empty() {
+                ForgottenMcpServers(Vec::new())
+            } else {
+                change_servers(tx, mcp)?.forgotten
+            };
             tx.save_setting(CONFIG_SYNC_KEY.to_owned(), record)?;
-            Ok(BundleCommit::Applied {
-                forgotten: ForgottenMcpServers(forgotten),
-            })
+            Ok(BundleCommit::Applied { forgotten })
         })
         .await
         .map_err(|cause| ApplyConfigBundleError {
@@ -440,11 +455,10 @@ impl Store {
 
     pub async fn draft(&self, scope: &str) -> Result<artisan_api::DraftSnapshot, ReadDraftError> {
         let read_scope = scope.to_owned();
-        let scope = scope.to_owned();
         self.read(move |conn| read::draft(conn, &read_scope))
             .await
             .map_err(|cause| ReadDraftError {
-                scope,
+                scope: scope.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -477,11 +491,15 @@ impl Store {
                     .ok_or(SettingFailure::RevisionExhausted)?,
                 body: request.body,
             };
-            tx.execute(
-                include_str!("sql/settings/set_draft.sql"),
-                params![scope, read::to_body(&current.body)?, current.revision],
-            )
-            .at("settings/set_draft.sql")?;
+            let step = "settings/set_draft.sql";
+            tx.prepare_cached(include_str!("sql/settings/set_draft.sql"))
+                .at(step)?
+                .execute(params![
+                    scope,
+                    read::to_body(&current.body)?,
+                    current.revision
+                ])
+                .at(step)?;
             Ok(artisan_api::DraftWriteResult {
                 saved: true,
                 current,
@@ -650,17 +668,50 @@ fn forget_mcp_secrets(tx: &crate::writer::Tx<'_>, server: &str) -> Result<(), St
     Ok(())
 }
 
+fn setting_list<T: serde::de::DeserializeOwned + Default>(
+    value: Option<&serde_json::Value>,
+) -> Result<T, StorageError> {
+    match value {
+        Some(value) => T::deserialize(value).map_err(StorageError::decode::<T>),
+        None => Ok(T::default()),
+    }
+}
+
+fn change_servers(
+    tx: &mut crate::writer::Tx<'_>,
+    mutations: Vec<artisan_api::McpMutation>,
+) -> Result<McpChange, SettingFailure> {
+    let old = read::setting(tx, "mcp_servers")?;
+    let mut servers = setting_list(old.as_ref())?;
+    let mut forgotten = Vec::new();
+    for mutation in mutations {
+        forgotten.extend(apply_mcp_mutation(tx, &mut servers, mutation)?);
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    tx.save_setting_over(
+        "mcp_servers".into(),
+        read::to_value(&servers)?,
+        old.as_ref(),
+    )?;
+    Ok(McpChange {
+        servers,
+        forgotten: ForgottenMcpServers(forgotten),
+    })
+}
+
 fn turn_skills(
     tx: &mut crate::writer::Tx<'_>,
     turn: impl FnOnce(&mut std::collections::BTreeSet<String>),
 ) -> Result<(), WriteFailure> {
-    let mut disabled: std::collections::BTreeSet<String> = read::setting(tx, "disabled_skills")?
-        .map(read::from_value)
-        .transpose()?
-        .unwrap_or_default();
+    let old = read::setting(tx, "disabled_skills")?;
+    let mut disabled = setting_list(old.as_ref())?;
     turn(&mut disabled);
-    tx.save_setting("disabled_skills".into(), read::to_value(&disabled)?)
-        .map(drop)
+    tx.save_setting_over(
+        "disabled_skills".into(),
+        read::to_value(&disabled)?,
+        old.as_ref(),
+    )
+    .map(drop)
 }
 
 fn save_prompt(

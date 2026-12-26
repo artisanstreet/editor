@@ -23,6 +23,7 @@ operation_error!(
 operation_error!(UpdateBoardError(WriteFailure), "save Daemon activity");
 operation_error!(ClearCheckpointError(WriteFailure), "clear checkpoint for {project}", project: ProjectId);
 operation_error!(ChangesError(StorageError), "read Daemon events from {after} through {through}", after: Seq, through: Seq);
+operation_error!(ObservationThreadsError(StorageError), "read threads {threads:?} for Daemon observations", threads: Vec<ThreadId>);
 operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
 operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
@@ -58,17 +59,30 @@ fn observations(
 pub(crate) fn delegated(
     conn: &rusqlite::Connection,
     chat: &ThreadId,
-) -> Result<Vec<Thread>, StorageError> {
+) -> Result<Vec<(Thread, Item)>, StorageError> {
     if !chat.is_daemon() || *chat == ProjectId::scratch().conversation() {
         return Ok(Vec::new());
     }
-    let mut workers: Vec<Thread> = read::many(
-        conn,
-        "daemon/delegated.sql",
-        include_str!("sql/daemon/delegated.sql"),
-        [ProjectId::scratch().conversation().as_str(), chat.as_str()],
-    )?;
-    workers.retain(|thread| thread.delegated_to(chat));
+    let step = "daemon/delegated.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/daemon/delegated.sql"))
+        .at(step)?;
+    let mut rows = statement
+        .query([ProjectId::scratch().conversation().as_str(), chat.as_str()])
+        .at(step)?;
+    let mut workers = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let body = row
+            .get_ref(4)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        let thread: Thread = read::from_body(body)?;
+        if thread.delegated_to(chat) {
+            workers.push((thread, read::item_row(row).at(step)?));
+        }
+    }
     Ok(workers)
 }
 
@@ -225,6 +239,59 @@ impl Store {
         })
     }
 
+    pub async fn observation_threads(
+        &self,
+        observations: &[Observation],
+    ) -> Result<std::collections::BTreeMap<ThreadId, Thread>, ObservationThreadsError> {
+        let mut threads = std::collections::BTreeMap::new();
+        let Some((first, rest)) = observations.split_first() else {
+            return Ok(threads);
+        };
+        let id = &first.item.thread_id;
+        if rest.iter().all(|event| event.item.thread_id == *id) {
+            let found = self
+                .thread(id)
+                .await
+                .map_err(|error| ObservationThreadsError {
+                    threads: vec![error.thread],
+                    cause: error.cause,
+                })?;
+            if let Some(thread) = found {
+                threads.insert(id.clone(), thread);
+            }
+            return Ok(threads);
+        }
+        let ids: std::collections::BTreeSet<_> = observations
+            .iter()
+            .map(|observation| &observation.item.thread_id)
+            .collect();
+        let failure = |cause| ObservationThreadsError {
+            threads: ids.iter().copied().cloned().collect(),
+            cause: Box::new(cause),
+        };
+        let requested = read::to_body(&ids).map_err(failure)?;
+        self.read(move |conn| {
+            let step = "daemon/observation_threads.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/daemon/observation_threads.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested]).at(step)?;
+            while let Some(row) = rows.next().at(step)? {
+                let id = ThreadId(row.get(0).at(step)?);
+                let body = row
+                    .get_ref(1)
+                    .at(step)?
+                    .as_str()
+                    .map_err(rusqlite::Error::from)
+                    .at(step)?;
+                threads.insert(id, read::from_body(body)?);
+            }
+            Ok(threads)
+        })
+        .await
+        .map_err(failure)
+    }
+
     pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {
         let id = thread.clone();
         self.read(move |conn| {
@@ -235,13 +302,7 @@ impl Store {
                 include_str!("sql/daemon/working.sql"),
                 [id.as_str()],
             )?;
-            for worker in delegated(&tx, &id)? {
-                if let Some(task) = worker.spawned_by
-                    && let Some(item) = read::item(&tx, &task)?
-                {
-                    workers.push(item);
-                }
-            }
+            workers.extend(delegated(&tx, &id)?.into_iter().map(|(_, item)| item));
             workers.sort_by_key(|item| {
                 (
                     item.status != Status::AwaitingUser,
@@ -439,15 +500,14 @@ impl Tx<'_> {
     pub(crate) fn record_daemon_usage(
         &mut self,
         run: &artisan_api::Run,
+        thread: &Thread,
     ) -> Result<(), WriteFailure> {
         let usage = Tokens {
             input: run.usage.input,
             cached: run.usage.cache_read,
             output: run.usage.output,
         };
-        if let Some(thread) = read::thread(self, &run.thread_id)?
-            && let Some(role) = thread.daemon_role()
-        {
+        if let Some(role) = thread.daemon_role() {
             let artisan_api::RunState::Finished {
                 outcome, ended_at, ..
             } = run.state
@@ -469,7 +529,7 @@ impl Tx<'_> {
                 .record_usage(&thread.project_id, role, run.started_at, usage);
             board.record(Activity {
                 at: ended_at,
-                project: thread.project_id,
+                project: thread.project_id.clone(),
                 role,
                 detail: Detail::Run {
                     engine: run.engine,
@@ -477,7 +537,7 @@ impl Tx<'_> {
                     outcome,
                     usage,
                 },
-                thread: Some(thread.id),
+                thread: Some(thread.id.clone()),
             });
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }

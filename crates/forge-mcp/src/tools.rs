@@ -1245,46 +1245,34 @@ pub(crate) async fn call(
             Ok(format!("Sent to {}", format::thread(hub, &thread)))
         }
         "list_requests" => {
-            let mut requests = Vec::new();
-            for pending in store
-                .items_awaiting_user()
+            let mut out = String::new();
+            for request in store
+                .pending_requests()
                 .await
                 .map_err(forge("list what waits on the user"))?
             {
-                let Some(item) = store
-                    .item(&pending.id)
-                    .await
-                    .map_err(forge("load the item"))?
-                else {
-                    continue;
+                let what = match request.kind {
+                    forge_store::RequestKind::Question => "question",
+                    forge_store::RequestKind::Approval => "approval",
                 };
-                let title = store
-                    .thread(&pending.thread_id)
-                    .await
-                    .map_err(forge("load the thread"))?
-                    .and_then(|thread| thread.title);
-                let what = match &item.kind {
-                    artisan_api::ItemKind::Question { .. } => "question",
-                    artisan_api::ItemKind::UserMessage { .. }
-                    | artisan_api::ItemKind::AssistantMessage { .. }
-                    | artisan_api::ItemKind::Tool { .. }
-                    | artisan_api::ItemKind::Agent { .. }
-                    | artisan_api::ItemKind::Plan { .. }
-                    | artisan_api::ItemKind::Image { .. }
-                    | artisan_api::ItemKind::Compaction { .. }
-                    | artisan_api::ItemKind::Notice { .. }
-                    | artisan_api::ItemKind::Error { .. } => "approval",
-                };
-                requests.push(format!(
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                write!(
+                    out,
                     "- A {what} in **{}** `{}`",
-                    title.as_deref().unwrap_or("an untitled thread"),
-                    item.id
-                ));
+                    request
+                        .thread_title
+                        .as_deref()
+                        .unwrap_or("an untitled thread"),
+                    request.id
+                )
+                .expect(STRING_WRITE);
             }
-            if requests.is_empty() {
+            if out.is_empty() {
                 return Ok("Nothing waits on the user.".to_owned());
             }
-            Ok(requests.join("\n"))
+            Ok(out)
         }
         "list_harnesses" => {
             let mut out = String::new();
@@ -1652,12 +1640,11 @@ pub(crate) async fn call(
             Ok(format!("The Editor is on {} now.", switch.host))
         }
         "list_projects" => {
-            let state = store.state().await.map_err(forge("load the projects"))?;
-            if state.projects.is_empty() {
+            let projects = store.projects().await.map_err(forge("load the projects"))?;
+            if projects.is_empty() {
                 return Ok("No projects.".to_owned());
             }
-            Ok(state
-                .projects
+            Ok(projects
                 .iter()
                 .map(|project| {
                     format!("- **{}** `{}` `{}`", project.name, project.path, project.id)

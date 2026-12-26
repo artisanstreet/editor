@@ -88,12 +88,42 @@ operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} wa
 operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
 
 #[derive(Clone, Debug)]
+pub enum AgentReply {
+    Inline(String),
+    Stored {
+        source: artisan_api::ContentRef,
+        text: String,
+    },
+}
+
+impl AgentReply {
+    #[must_use]
+    pub fn matches(&self, stored: &artisan_api::TextContent) -> bool {
+        match (self, stored) {
+            (Self::Stored { source, .. }, artisan_api::TextContent::Stored(reference)) => {
+                source == reference
+            }
+            (Self::Inline(text), artisan_api::TextContent::Inline(value)) => text == value,
+            (Self::Inline(_), artisan_api::TextContent::Stored(_))
+            | (Self::Stored { .. }, artisan_api::TextContent::Inline(_)) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Inline(text) | Self::Stored { text, .. } => text,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ChildStateSnapshot {
     pub awaits_user: bool,
     pub has_runnable_input: bool,
     pub latest_run: Option<Run>,
     pub continue_pending: bool,
-    pub last_reply: Option<String>,
+    pub last_reply: Option<AgentReply>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +172,26 @@ pub struct WatchedRemoteAgentSnapshot {
 pub enum AgentSnapshot {
     Local(Box<WatchedLocalAgentSnapshot>),
     Remote(Box<WatchedRemoteAgentSnapshot>),
+}
+
+fn requested_items(
+    conn: &rusqlite::Connection,
+    ids: &[ItemId],
+) -> Result<Vec<Option<Item>>, StorageError> {
+    if ids.len() < 3 {
+        return ids.iter().map(|id| read::item(conn, id)).collect();
+    }
+    let step = "items/requested.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/items/requested.sql"))
+        .at(step)?;
+    let mut rows = statement.query([read::to_body(ids)?]).at(step)?;
+    let mut found = vec![None; ids.len()];
+    while let Some(row) = rows.next().at(step)? {
+        let index: usize = row.get(4).at(step)?;
+        found[index] = Some(read::item_row(row).at(step)?);
+    }
+    Ok(found)
 }
 
 impl Store {
@@ -267,8 +317,11 @@ impl Store {
             if thread.title != expected {
                 return Ok(None);
             }
+            if thread.title.as_ref() == Some(&title) {
+                return Ok(Some(thread));
+            }
             thread.title = Some(title);
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.write_thread_metadata(thread)?))
         })
         .await
         .map_err(|cause| ReplaceTitleError {
@@ -316,8 +369,11 @@ impl Store {
             let Some(mut thread) = read::thread(tx, &id)? else {
                 return Ok(None);
             };
+            if thread.marked_unread {
+                return Ok(Some(thread));
+            }
             thread.marked_unread = true;
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.write_thread_metadata(thread)?))
         })
         .await
         .map_err(|cause| MarkUnreadError {
@@ -334,9 +390,10 @@ impl Store {
         let thread = id.clone();
         let id = id.clone();
         self.write(move |tx| {
-            let Some(mut thread) = read::thread(tx, &id)? else {
+            let Some(original) = read::thread(tx, &id)? else {
                 return Ok(None);
             };
+            let mut thread = original.clone();
             if observed_seq >= thread.activity_seq {
                 if read::latest_run(tx, &id)?.is_some_and(|run| run.status().is_live())
                     || thread.background_work
@@ -348,7 +405,7 @@ impl Store {
             } else {
                 thread.settled_seq = thread.settled_seq.max(observed_seq);
             }
-            Ok(Some(tx.save_thread(thread)?))
+            Ok(Some(tx.save_thread_edit(&original, thread)?))
         })
         .await
         .map_err(|cause| SettleThreadError {
@@ -360,7 +417,7 @@ impl Store {
 
     pub async fn upsert_run(&self, run: Run) -> Result<Run, UpsertRunError> {
         let (id, thread) = (run.id.clone(), run.thread_id.clone());
-        self.write(move |tx| tx.upsert_run(run))
+        self.write(move |tx| tx.upsert_run(run, None))
             .await
             .map_err(|cause| UpsertRunError {
                 run: id,
@@ -630,22 +687,22 @@ impl Store {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut local = Vec::new();
-            for thread in read::agent_threads(&tx, &parent)?
-                .into_iter()
-                .chain(crate::daemon::delegated(&tx, &parent)?)
-            {
-                if let Some(agent) = &thread.spawned_by
-                    && let Some(item) = read::item(&tx, agent)?
-                {
-                    let state = read::child_state_snapshot(&tx, &thread.id)?;
-                    let task = read::resolve_agent_task(&tx, &item)?;
-                    local.push(LocalAgentSnapshot {
-                        thread,
-                        item,
-                        state,
-                        task,
-                    });
-                }
+            let mut add_local = |thread: Thread, item: Item| -> Result<(), crate::ContentError> {
+                let state = read::child_state_snapshot(&tx, &thread.id)?;
+                let task = read::resolve_agent_task(&tx, &item)?;
+                local.push(LocalAgentSnapshot {
+                    thread,
+                    item,
+                    state,
+                    task,
+                });
+                Ok(())
+            };
+            for (thread, item) in read::local_agents(&tx, &parent)? {
+                add_local(thread, item)?;
+            }
+            for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
+                add_local(thread, item)?;
             }
             let mut remote = Vec::new();
             for item in read::remote_agents(&tx, &parent)? {
@@ -666,22 +723,17 @@ impl Store {
         &self,
         ids: &[String],
     ) -> Result<Vec<Option<Item>>, LookupAgentItemsError> {
-        let ids = ids.to_vec();
+        let ids: Vec<_> = ids.iter().cloned().map(ItemId).collect();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let mut found = Vec::with_capacity(ids.len());
-            for id in &ids {
-                let item = match read::item(&tx, &ItemId::from(id.as_str()))? {
-                    Some(item) => Some(item),
-                    None => match read::thread(&tx, &ThreadId::from(id.as_str()))? {
-                        Some(thread) => match &thread.spawned_by {
-                            Some(agent) => read::item(&tx, agent)?,
-                            None => None,
-                        },
-                        None => None,
-                    },
-                };
-                found.push(item);
+            let mut found = requested_items(&tx, &ids)?;
+            for (item, id) in found.iter_mut().zip(ids) {
+                if item.is_none()
+                    && let Some(thread) = read::thread(&tx, &ThreadId(id.0))?
+                    && let Some(agent) = thread.spawned_by
+                {
+                    *item = read::item(&tx, &agent)?;
+                }
             }
             tx.commit().at("end the read snapshot")?;
             Ok::<_, StorageError>(found)
@@ -702,8 +754,7 @@ impl Store {
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let item = read::item(&tx, &item_id)?;
-                        let thread = read::thread(&tx, &child)?;
+                        let (item, thread) = read::watched_agent(&tx, &item_id, &child)?;
                         let state = read::child_state_snapshot(&tx, &child)?;
                         let task = item
                             .as_ref()
@@ -778,51 +829,36 @@ impl Store {
     }
 
     pub async fn last_reply(&self, thread: &ThreadId) -> Result<Option<String>, LastReplyError> {
+        Ok(self.agent_reply(thread).await?.map(AgentReply::into_text))
+    }
+
+    pub async fn agent_reply(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<AgentReply>, LastReplyError> {
         let id = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| {
-            let item = read::items(
-                conn,
-                "state/last_reply.sql",
-                include_str!("sql/state/last_reply.sql"),
-                [id.as_str()],
-            )?
-            .pop();
-            match item.map(|item| item.kind) {
-                Some(artisan_api::ItemKind::AssistantMessage { text, .. }) => {
-                    Ok(Some(crate::content::resolve(conn, &text)?))
-                }
-                _ => Ok(None),
-            }
-        })
-        .await
-        .map_err(|cause| LastReplyError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::last_reply(conn, &id))
+            .await
+            .map_err(|cause| LastReplyError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn awaits_user(&self, thread: &ThreadId) -> Result<bool, AwaitsUserError> {
         let id = thread.clone();
         let thread = thread.clone();
-        self.read(move |conn| {
-            conn.query_row(
-                include_str!("sql/items/awaits_user.sql"),
-                [id.as_str()],
-                |row| row.get(0),
-            )
-            .at("items/awaits_user.sql")
-        })
-        .await
-        .map_err(|cause| AwaitsUserError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::awaits_user(conn, &id))
+            .await
+            .map_err(|cause| AwaitsUserError {
+                thread,
+                cause: Box::new(cause),
+            })
     }
 }
 
 fn encoded_len<T: serde::Serialize + ?Sized>(value: &T) -> Result<usize, StorageError> {
-    read::to_body(value).map(|body| body.len())
+    crate::encoded::try_len(value).map_err(StorageError::encode::<T>)
 }
 
 const FIRST_THREAD_RESERVE: usize = 256 * 1024;
@@ -898,17 +934,18 @@ fn settings(
     conn: &rusqlite::Connection,
 ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
     let mut settings = serde_json::Map::new();
+    let step = "state/settings.sql";
     let mut statement = conn
-        .prepare(include_str!("sql/state/settings.sql"))
-        .at("state/settings.sql")?;
-    let mut rows = statement.query([]).at("state/settings.sql")?;
-    while let Some(row) = rows.next().at("state/settings.sql")? {
-        let key: String = row.get(0).at("state/settings.sql")?;
-        let value: String = row.get(1).at("state/settings.sql")?;
-        settings.insert(key, read::from_body(&value)?);
+        .prepare_cached(include_str!("sql/state/settings.sql"))
+        .at(step)?;
+    let rows = statement.query_map([], read::setting_row).at(step)?;
+    for row in rows {
+        let (key, value) = row.at(step)?;
+        settings.insert(
+            key,
+            value.map_err(StorageError::decode::<serde_json::Value>)?,
+        );
     }
-    drop(rows);
-    drop(statement);
     Ok(settings)
 }
 
@@ -992,6 +1029,10 @@ fn snapshot(
 #[cfg(test)]
 #[path = "../tests/threads/activity_time.rs"]
 mod activity_time_tests;
+
+#[cfg(test)]
+#[path = "../tests/threads/budget.rs"]
+mod budget_tests;
 
 #[cfg(test)]
 #[path = "../tests/threads/token_history.rs"]

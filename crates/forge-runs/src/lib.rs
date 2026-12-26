@@ -194,11 +194,28 @@ const LIVE_FOREGROUND_BYTES: usize = 2 * 1024 * 1024;
 const LIVE_TERMINAL_BYTES: usize = 1024 * 1024;
 const LIVE_TARGETS: usize = 128;
 
+#[derive(Clone, Copy, Debug)]
+pub enum LivePreviews<'a> {
+    All,
+    Conversation(&'a ThreadId),
+    None,
+}
+
+impl LivePreviews<'_> {
+    pub fn includes(self, thread_id: &ThreadId, target: &LiveTarget) -> bool {
+        match self {
+            Self::All => true,
+            Self::Conversation(shown) => shown == thread_id && !terminal(target),
+            Self::None => false,
+        }
+    }
+}
+
 const fn terminal(target: &LiveTarget) -> bool {
-    matches!(
-        target,
-        LiveTarget::Shell { .. } | LiveTarget::Progress { .. }
-    )
+    match target {
+        LiveTarget::Shell { .. } | LiveTarget::Progress { .. } => true,
+        LiveTarget::Text { .. } | LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => false,
+    }
 }
 
 fn keep_newest(text: &mut String, bytes: usize) -> usize {
@@ -211,6 +228,23 @@ fn keep_newest(text: &mut String, bytes: usize) -> usize {
 }
 
 impl LiveRun {
+    fn previews(
+        &self,
+        thread_id: &ThreadId,
+        scope: LivePreviews<'_>,
+    ) -> impl Iterator<Item = Event> {
+        self.live
+            .iter()
+            .filter(move |(target, _)| scope.includes(thread_id, target))
+            .map(move |(target, preview)| Event::Live {
+                thread_id: thread_id.clone(),
+                target: target.clone(),
+                text: preview.text.clone(),
+                append: false,
+                coverage: preview.coverage,
+            })
+    }
+
     fn terminal_share(&self, admitting: bool) -> usize {
         let terminals =
             self.live.keys().filter(|target| terminal(target)).count() + usize::from(admitting);
@@ -695,7 +729,13 @@ impl Hub {
             .await?;
         if created
             && let Err(error) = self
-                .dispatch_accepted(thread_id, &item, saved_engine, steer)
+                .dispatch_accepted(
+                    thread_id,
+                    &item,
+                    saved_engine,
+                    steer,
+                    thread.parent_thread_id.as_ref(),
+                )
                 .await
         {
             tracing::warn!(thread = %thread_id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
@@ -710,6 +750,7 @@ impl Hub {
         item: &Item,
         saved_engine: EngineId,
         steer: artisan_api::Steer,
+        parent: Option<&ThreadId>,
     ) -> Result<(), InputError> {
         let live = self
             .lock()
@@ -719,7 +760,7 @@ impl Hub {
             self.lock().undefer(thread_id);
             self.resume_pending();
         } else if let Some((inbox, engine)) = live {
-            let input = self.user_input(item, engine).await?;
+            let input = self.user_input(item, engine, parent).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
             }
@@ -1187,9 +1228,9 @@ impl Hub {
             .await
         {
             failures.push(error.into());
-        }
-        if let Err(error) = self.store().unpark(thread_id.clone()).await {
-            failures.push(error.into());
+            if let Err(error) = self.store().unpark(thread_id.clone()).await {
+                failures.push(error.into());
+            }
         }
         self.end_parked_session(thread_id);
         let stopping = match stopped {
@@ -1293,28 +1334,33 @@ impl Hub {
     }
 
     #[must_use]
+    fn live_snapshot(&self) -> (u64, Vec<Event>) {
+        let (revision, mut events) = self.collect_live_snapshot(LivePreviews::All);
+        sort_snapshot(&mut events);
+        (revision, events)
+    }
+
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the turns stay locked so the snapshot matches its revision"
     )]
-    fn live_snapshot(&self) -> (u64, Vec<Event>) {
+    fn collect_live_snapshot(&self, scope: LivePreviews<'_>) -> (u64, Vec<Event>) {
         let live = self.lock();
-        let mut snapshot: Vec<_> = live
-            .iter()
-            .flat_map(|(thread_id, run)| {
-                run.live.iter().map(|(target, text)| Event::Live {
-                    thread_id: thread_id.clone(),
-                    target: target.clone(),
-                    text: text.text.clone(),
-                    append: false,
-                    coverage: text.coverage,
-                })
-            })
-            .collect();
+        let mut snapshot = match scope {
+            LivePreviews::All => live
+                .iter()
+                .flat_map(|(thread_id, run)| run.previews(thread_id, scope))
+                .collect(),
+            LivePreviews::Conversation(thread_id) => live
+                .get(thread_id)
+                .into_iter()
+                .flat_map(|run| run.previews(thread_id, scope))
+                .collect(),
+            LivePreviews::None => Vec::new(),
+        };
         self.inner.side.with_suggestions(|suggestions| {
             snapshot.extend(suggestions);
             snapshot.extend(self.pending_editor_calls());
-            sort_snapshot(&mut snapshot);
             (self.inner.store.live_revision(), snapshot)
         })
     }
@@ -1506,7 +1552,6 @@ impl Hub {
             if status == Some(artisan_api::RunStatus::Done)
                 && !thread_id.is_daemon()
                 && !hub.inner.shutdown.is_cancelled()
-                && !hub.is_agent_thread(&thread_id).await
             {
                 hub.after_turn(thread_id, run_id).await;
             }
@@ -1536,6 +1581,7 @@ impl Hub {
         &self,
         item: &Item,
         engine: EngineId,
+        parent: Option<&ThreadId>,
     ) -> Result<images::Message, InputError> {
         let ItemKind::UserMessage {
             text,
@@ -1550,16 +1596,8 @@ impl Hub {
             );
         };
         let text = self.store().resolve_text(text).await?;
-        let parent = match sender {
-            Some(_) => self
-                .store()
-                .thread(&item.thread_id)
-                .await?
-                .and_then(|thread| thread.parent_thread_id),
-            None => None,
-        };
         let text = match sender {
-            Some(sender) if parent.as_ref() == Some(&sender.thread) => text,
+            Some(sender) if parent == Some(&sender.thread) => text,
             Some(sender) => format!("{}\n\n{text}", sender_line(sender)),
             None => forge_engines::normalize_command(engine, &text)
                 .map_err(|source| InputError::Command {

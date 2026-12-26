@@ -26,10 +26,35 @@ pub(crate) fn numbered<'t>(
         .map(|number| NumberedThread::new(thread, number)))
 }
 
-pub(crate) fn number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {
-    if let Some(known) = numbered(conn, thread)? {
-        return Ok(known);
+pub(crate) fn number<'t>(
+    conn: &Connection,
+    thread: &'t ThreadId,
+    known: Option<i64>,
+) -> Result<NumberedThread<'t>> {
+    match known {
+        Some(number) => Ok(NumberedThread::new(thread, number)),
+        None => assign_number(conn, thread),
     }
+}
+
+pub(crate) fn number_for_insert<'t>(
+    conn: &Connection,
+    thread: &'t ThreadId,
+) -> Result<NumberedThread<'t>, crate::WriteFailure> {
+    let step = "state/thread_exists.sql";
+    let known: Option<i64> = conn
+        .prepare_cached(include_str!("sql/state/thread_exists.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], |row| row.get(0))
+        .optional()
+        .at(step)?
+        .ok_or_else(|| crate::WriteFailure::ThreadNotFound {
+            thread: thread.clone(),
+        })?;
+    number(conn, thread, known).map_err(Into::into)
+}
+
+fn assign_number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {
     conn.prepare_cached(include_str!("sql/entries/add_number.sql"))
         .at("entries/add_number.sql")?
         .query_row([thread.as_str()], |row| row.get(0))

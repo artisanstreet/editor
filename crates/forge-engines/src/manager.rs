@@ -74,7 +74,40 @@ struct Slot {
     resting: Mutex<std::collections::HashMap<artisan_api::Seat, artisan_api::Timestamp>>,
     model_reading: tokio::sync::Mutex<()>,
     versions: Mutex<Arc<[PublishedVersion]>>,
-    commands: Mutex<Arc<[SlashCommand]>>,
+    commands: Mutex<Commands>,
+}
+
+#[derive(Debug)]
+struct Commands {
+    reported: usize,
+    all: Arc<[SlashCommand]>,
+}
+
+impl Commands {
+    fn new(engine: EngineId) -> Self {
+        Self {
+            reported: 0,
+            all: crate::commands::own(engine).into(),
+        }
+    }
+
+    fn replace(&mut self, engine: EngineId, commands: Vec<SlashCommand>) -> bool {
+        if self.all[..self.reported] == commands {
+            return false;
+        }
+        let reported = commands.len();
+        let mut all = commands;
+        for builtin in crate::commands::own(engine) {
+            if !all.iter().any(|command| command.name == builtin.name) {
+                all.push(builtin);
+            }
+        }
+        *self = Self {
+            reported,
+            all: all.into(),
+        };
+        true
+    }
 }
 
 #[derive(Debug, Default)]
@@ -103,9 +136,9 @@ fn discovery_retry_delay(attempts: u32) -> Duration {
 }
 
 #[derive(Debug, Clone, Default)]
-struct CachedListing {
-    models: Arc<[Model]>,
-    default: Option<String>,
+pub struct CachedListing {
+    pub models: Arc<[Model]>,
+    pub default: Option<String>,
 }
 impl From<Listing> for CachedListing {
     fn from(listing: Listing) -> Self {
@@ -326,7 +359,7 @@ impl Engines {
                 resting: Mutex::new(std::collections::HashMap::new()),
                 model_reading: tokio::sync::Mutex::new(()),
                 versions: Mutex::new(Arc::from([])),
-                commands: Mutex::new(Arc::from([])),
+                commands: Mutex::new(Commands::new(engine)),
             }
         });
         let http = reqwest::Client::builder()
@@ -362,7 +395,7 @@ impl Engines {
     pub fn status(&self, engine: EngineId) -> EngineStatus {
         let slot = self.slot(engine);
         let install = self.install_state(engine);
-        let listing = lock(&slot.models).listing.clone().unwrap_or_default();
+        let listing = self.cached_listing(engine);
         EngineStatus {
             discovery: lock(&slot.models).discovery.clone(),
             engine,
@@ -401,6 +434,14 @@ impl Engines {
     }
 
     #[must_use]
+    pub fn cached_listing(&self, engine: EngineId) -> CachedListing {
+        lock(&self.slot(engine).models)
+            .listing
+            .clone()
+            .unwrap_or_default()
+    }
+
+    #[must_use]
     pub fn discovery_state(&self, engine: EngineId) -> artisan_api::DiscoveryState {
         lock(&self.slot(engine).models).discovery.clone()
     }
@@ -420,27 +461,15 @@ impl Engines {
 
     #[must_use]
     pub fn commands(&self, engine: EngineId) -> Arc<[SlashCommand]> {
-        let reported = lock(&self.slot(engine).commands).clone();
-        let own: Vec<SlashCommand> = crate::commands::own(engine)
-            .into_iter()
-            .filter(|own| !reported.iter().any(|command| command.name == own.name))
-            .collect();
-        if own.is_empty() {
-            return reported;
-        }
-        reported.iter().cloned().chain(own).collect()
+        Arc::clone(&lock(&self.slot(engine).commands).all)
     }
 
     pub fn set_commands(&self, engine: EngineId, commands: Vec<SlashCommand>) {
-        let commands: Arc<[SlashCommand]> = crate::commands::reported(commands).into();
-        {
-            let mut current = lock(&self.slot(engine).commands);
-            if *current == commands {
-                return;
-            }
-            *current = commands;
+        let commands = crate::commands::reported(commands);
+        let changed = lock(&self.slot(engine).commands).replace(engine, commands);
+        if changed {
+            self.publish(engine);
         }
-        self.publish(engine);
     }
 
     fn published(&self, engine: EngineId) -> Arc<[PublishedVersion]> {
@@ -927,13 +956,8 @@ fn commit_model_refresh(
     match result {
         Ok(mut listing) => {
             let commands_changed = listing.commands.take().is_some_and(|commands| {
-                let next: Arc<[SlashCommand]> = crate::commands::reported(commands).into();
-                let mut current = lock(&slot.commands);
-                let changed = *current != next;
-                if changed {
-                    *current = next;
-                }
-                changed
+                let commands = crate::commands::reported(commands);
+                lock(&slot.commands).replace(engine, commands)
             });
             let listing = CachedListing::from(listing);
             let listing_changed = cache.listing.as_ref().is_none_or(|previous| {

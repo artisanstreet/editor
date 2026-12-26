@@ -4,7 +4,7 @@ mod routes;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::AbortOnDropHandle;
-use crate::core::runtime::runtime;
+use crate::core::runtime::{TaskFuture, runtime};
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use artisan_api::{
@@ -18,6 +18,7 @@ pub use error::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::future::ready;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,12 +270,12 @@ impl ForgeClient {
     }
 
     async fn call_empty(&self, request: Request) -> Result<(), CallError> {
-        self.call_decoded(request, BodyLimit::ANSWER, |_bytes| Ok(()))
+        self.receive(request, BodyLimit::ANSWER, |_bytes| ready(Ok(())))
             .await
     }
 
     async fn call_bytes(&self, request: Request, limit: BodyLimit) -> Result<Vec<u8>, CallError> {
-        self.call_decoded(request, limit, Ok).await
+        self.receive(request, limit, |bytes| ready(Ok(bytes))).await
     }
 
     async fn call_decoded<T: Send + 'static>(
@@ -282,6 +283,28 @@ impl ForgeClient {
         request: Request,
         limit: BodyLimit,
         decode: impl FnOnce(Vec<u8>) -> Result<T, CallFailure> + Send + 'static,
+    ) -> Result<T, CallError> {
+        self.receive(request, limit, move |bytes| async move {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                runtime()
+                    .spawn_blocking(move || decode(bytes))
+                    .await
+                    .map_err(CallFailure::Task)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                decode(bytes)
+            }
+        })
+        .await
+    }
+
+    async fn receive<T: Send + 'static, F: TaskFuture<Result<T, CallFailure>>>(
+        &self,
+        request: Request,
+        limit: BodyLimit,
+        finish: impl FnOnce(Vec<u8>) -> F + Send + 'static,
     ) -> Result<T, CallError> {
         let transport = self.transport.clone();
         let Request {
@@ -302,17 +325,7 @@ impl ForgeClient {
                         .map_err(CallFailure::Relay)?
                 }
             };
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                runtime()
-                    .spawn_blocking(move || decode(bytes))
-                    .await
-                    .map_err(CallFailure::Task)?
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                decode(bytes)
-            }
+            finish(bytes).await
         };
         let failed = |failure| CallError {
             forge: self.name.clone(),
@@ -1159,8 +1172,19 @@ impl ForgeClient {
         .await
     }
 
+    async fn engine_details<T: DeserializeOwned + Send + 'static>(
+        &self,
+        request: Request,
+    ) -> Result<T, CallError> {
+        let result = self.call(request).await;
+        if result.is_err() {
+            crate::core::runtime::defer(std::time::Duration::from_secs(1)).await;
+        }
+        result
+    }
+
     pub(crate) async fn engines_compact(&self) -> Result<Vec<EngineStatus>, CallError> {
-        self.call(
+        self.engine_details(
             self.request(reqwest::Method::GET, "/engines")
                 .query(&[("compact", "true")]),
         )
@@ -1171,8 +1195,10 @@ impl ForgeClient {
         &self,
         engine: EngineId,
     ) -> Result<Vec<artisan_api::SlashCommand>, CallError> {
-        self.call(self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")))
-            .await
+        self.engine_details(
+            self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")),
+        )
+        .await
     }
 
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, CallError> {
@@ -1402,35 +1428,35 @@ fn relay_parts(
         path.push('?');
         path.push_str(query);
     }
-    let content_type = match built.headers().get("content-type") {
-        None => String::new(),
+    let content_type = match built
+        .headers()
+        .get("content-type")
+        .filter(|value| !value.is_empty())
+    {
+        None => "application/octet-stream",
         Some(value) => value
             .to_str()
-            .expect("invariant: the Editor's requests carry ASCII content types")
-            .to_owned(),
+            .expect("invariant: the Editor's requests carry ASCII content types"),
     };
     let raw = built
         .body()
         .map(|body| body.as_bytes().ok_or(CallFailure::StreamingBody))
-        .transpose()?
-        .map(<[u8]>::to_vec);
+        .transpose()?;
     let body = match raw {
-        None => None,
-        Some(bytes) if bytes.is_empty() => None,
+        None | Some([]) => None,
+        Some(bytes) if content_type.starts_with("application/json") => {
+            Some(serde_json::from_slice(bytes).map_err(CallFailure::EncodeBody)?)
+        }
         Some(bytes) => {
-            if content_type.starts_with("application/json") {
-                Some(serde_json::from_slice(&bytes).map_err(CallFailure::EncodeBody)?)
-            } else {
-                use base64::Engine as _;
-                Some(serde_json::json!({"$bytes": {
-                    "content_type": if content_type.is_empty() {
-                        "application/octet-stream".to_owned()
-                    } else {
-                        content_type
-                    },
-                    "b64u": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes),
-                }}))
-            }
+            use artisan_api::BYTES_ENVELOPE_KEY;
+            use base64::Engine as _;
+            use serde_json::Value;
+            let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+            let envelope = Value::from_iter([
+                ("content_type", Value::from(content_type)),
+                ("b64u", Value::String(b64u)),
+            ]);
+            Some(Value::from_iter([(BYTES_ENVELOPE_KEY, envelope)]))
         }
     };
     Ok((method, path, body))
@@ -1545,14 +1571,28 @@ fn decode_state(bytes: &[u8]) -> Result<State, CallFailure> {
         protocol: u32,
         forge_version: String,
     }
-    let version: Version = serde_json::from_slice(bytes).map_err(CallFailure::Decode)?;
-    if version.protocol != artisan_api::PROTOCOL_VERSION {
-        return Err(CallFailure::Incompatible {
-            forge_version: version.forge_version,
-            protocol: version.protocol,
-        });
-    }
-    serde_json::from_slice(bytes).map_err(CallFailure::Decode)
+    let version = match serde_json::from_slice::<State>(bytes) {
+        Ok(state) if bytes.trim_ascii_start().starts_with(b"{") => {
+            if state.protocol == artisan_api::PROTOCOL_VERSION {
+                return Ok(state);
+            }
+            Version {
+                protocol: state.protocol,
+                forge_version: state.forge_version,
+            }
+        }
+        decoded => {
+            let version: Version = serde_json::from_slice(bytes).map_err(CallFailure::Decode)?;
+            if version.protocol == artisan_api::PROTOCOL_VERSION {
+                return decoded.map_err(CallFailure::Decode);
+            }
+            version
+        }
+    };
+    Err(CallFailure::Incompatible {
+        forge_version: version.forge_version,
+        protocol: version.protocol,
+    })
 }
 
 async fn read_body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, ReadBodyError> {

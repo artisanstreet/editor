@@ -1,5 +1,6 @@
 mod account_settings;
 pub mod admin;
+mod attention;
 mod blob_owners;
 mod blobs;
 mod changes;
@@ -56,6 +57,7 @@ pub use account_settings::{
     AccountSettings, AppliedSetting, HeldSetting, HoldAccountSettingsError,
     ReadAccountSettingsError, SetMapEntryError, Standing,
 };
+pub use attention::{CurrentAttention, ReadAttentionError};
 pub use blobs::{
     BlobCollection, BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError,
     ImageTarget, InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
@@ -73,11 +75,12 @@ pub use environment::{Connections, Environment};
 pub use error::StorageError;
 pub use feed::{Change, Follower, Published, Subscription};
 pub use items::{
-    AcceptInputsError, Acceptance, AgentByAddressError, AnswerFailure, AnswerQuestionError,
-    AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError,
-    ContinuationChainError, ContinuePendingError, InsertMessageError, ItemByNativeError,
-    ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingThreadsError,
-    ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
+    AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AnswerFailure,
+    AnswerQuestionError, AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError,
+    CarriedItemsError, ContinuationChainError, ContinuePendingError, InsertMessageError,
+    ItemByNativeError, ItemsPageError, NativeIdError, NextParkedError, PendingInputsError,
+    PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn, PendingTurnError,
+    ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError, RequestKind,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
     SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
@@ -108,8 +111,8 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptVersionError,
-    ReadDraftError, ReadSecretError, ReadSettingError, SavePromptError, SecretUpdate,
-    SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
+    ReadDraftError, ReadSecretError, ReadSettingError, ReadSettingsError, SavePromptError,
+    SecretUpdate, SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
     SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError,
     SettingFailure,
 };
@@ -120,8 +123,8 @@ pub use sources::{
 };
 pub use text_search::TextSearchError;
 pub use threads::{
-    ActivityError, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError,
-    AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
+    ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
+    AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
     CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot,
     LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
     MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,

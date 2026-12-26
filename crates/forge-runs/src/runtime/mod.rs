@@ -597,7 +597,15 @@ impl crate::Hub {
     pub async fn distributed_live_snapshot(
         &self,
     ) -> Result<(u64, Vec<artisan_api::Event>), SnapshotError> {
-        let (revision, mut events) = self.live_snapshot();
+        self.distributed_live_snapshot_for(crate::LivePreviews::All)
+            .await
+    }
+
+    pub async fn distributed_live_snapshot_for(
+        &self,
+        scope: crate::LivePreviews<'_>,
+    ) -> Result<(u64, Vec<artisan_api::Event>), SnapshotError> {
+        let (revision, mut events) = self.collect_live_snapshot(scope);
         if let Some(generation) = self
             .generation()
             .filter(|generation| generation.overlapping())
@@ -611,7 +619,16 @@ impl crate::Hub {
                     continue;
                 }
                 match request_as::<Vec<artisan_api::Event>>(&member, &Command::Snapshot).await {
-                    Ok(peer) => events.extend(peer),
+                    Ok(peer) => events.extend(peer.into_iter().filter(|event| {
+                        if let artisan_api::Event::Live {
+                            thread_id, target, ..
+                        } = event
+                        {
+                            scope.includes(thread_id, target)
+                        } else {
+                            true
+                        }
+                    })),
                     Err(error) => {
                         tracing::debug!(generation = %member.id, "snapshot from a retiring generation: {}", diagnostics::chain(&error));
                     }

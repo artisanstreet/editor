@@ -1,4 +1,4 @@
-use crate::content::ContentError;
+use crate::content::{ContentError, source_present};
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
@@ -80,30 +80,32 @@ fn header(
             source_id: id.clone(),
         });
     }
-    conn.query_row(
-        include_str!("sql/sources/index_header.sql"),
-        params![id.as_str(), cache_version(format), format.as_str()],
-        |row| {
-            Ok(SourceIndexHeader {
-                format,
-                source: ContentRef {
-                    id: id.clone(),
-                    bytes: row.get(0)?,
-                    lines: row.get(1)?,
-                },
-                metadata: ContentRef {
-                    id: ContentId(row.get(2)?),
-                    bytes: row.get(3)?,
-                    lines: row.get(4)?,
-                },
-                version: artisan_api::SOURCE_INDEX_VERSION,
-                leaves: row.get(5)?,
-            })
-        },
-    )
-    .optional()
-    .at("sources/index_header.sql")
-    .map_err(Into::into)
+    let step = "sources/index_header.sql";
+    conn.prepare_cached(include_str!("sql/sources/index_header.sql"))
+        .at(step)?
+        .query_row(
+            params![id.as_str(), cache_version(format), format.as_str()],
+            |row| {
+                Ok(SourceIndexHeader {
+                    format,
+                    source: ContentRef {
+                        id: id.clone(),
+                        bytes: row.get(0)?,
+                        lines: row.get(1)?,
+                    },
+                    metadata: ContentRef {
+                        id: ContentId(row.get(2)?),
+                        bytes: row.get(3)?,
+                        lines: row.get(4)?,
+                    },
+                    version: artisan_api::SOURCE_INDEX_VERSION,
+                    leaves: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .at(step)
+        .map_err(Into::into)
 }
 pub(crate) struct PreparedIndex {
     source: ContentRef,
@@ -113,18 +115,19 @@ pub(crate) struct PreparedIndex {
 
 pub(crate) enum Prepared {
     Missing,
-    Indexed,
+    Indexed(SourceIndexRange),
     Built(PreparedIndex),
 }
 
 pub(crate) fn prepare(
     conn: &Connection,
     id: &ContentId,
-    format: SourceIndexFormat,
+    query: &SourceIndexQuery,
 ) -> Result<Prepared> {
-    if header(conn, id, format)?.is_some() {
-        return Ok(Prepared::Indexed);
+    if let Some(page) = range(conn, id, query)? {
+        return Ok(Prepared::Indexed(page));
     }
+    let format = query.format;
     let Some(source) = conn
         .query_row(include_str!("sql/content/size.sql"), [id.as_str()], |row| {
             Ok(ContentRef {
@@ -178,16 +181,6 @@ pub(crate) enum Staging {
     Published,
     Gone,
     Staged(PreparedIndex),
-}
-
-fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            include_str!("sql/sources/present.sql"),
-            params![source.id.as_str(), source.bytes, source.lines],
-            |row| row.get(0),
-        )
-        .at("sources/present.sql")?)
 }
 
 pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) -> Result<Staging> {

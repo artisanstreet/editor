@@ -78,6 +78,39 @@ async fn remembering_a_name_again_replaces_it_and_only_its_scope_sees_it() {
 }
 
 #[tokio::test]
+async fn a_batch_matches_individual_scope_lookups_in_one_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = ProjectId::from("app");
+    let here = MemoryScope::Project(project.clone());
+    let elsewhere = MemoryScope::Project(ProjectId::from("game"));
+    for (scope, name, body) in [
+        (&here, "tabs", "spaces"),
+        (&MemoryScope::Global, "tabs", "tabs"),
+        (&elsewhere, "tabs", "other project"),
+        (&elsewhere, "hidden", "private"),
+        (&MemoryScope::Global, "style", "short"),
+        (&here, "accent", "indigo"),
+    ] {
+        store.remember(memory(scope, name, body)).await.unwrap();
+    }
+    let names: Vec<_> = ["tabs", "missing", "style", "hidden", "accent"]
+        .into_iter()
+        .cycle()
+        .take(20)
+        .map(|name| MemoryName::parse(name).unwrap())
+        .collect();
+    let mut expected = Vec::new();
+    for name in &names {
+        expected.push(store.read_memory(&project, name).await.unwrap());
+    }
+    let before = store.read_count();
+    let found = store.read_memories(&project, &names).await.unwrap();
+    assert_eq!(found, expected);
+    assert_eq!(store.read_count() - before, 1, "one read for all names");
+}
+
+#[tokio::test]
 async fn a_full_scope_refuses_new_names_but_still_replaces_existing_ones() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

@@ -298,12 +298,7 @@ fn saved(conn: &Connection, rowid: i64) -> Result<Option<Row>> {
         .at("recall/indexed.sql")?)
 }
 
-pub(crate) fn index(conn: &Connection, item: &Item) -> Result<()> {
-    let rowid: i64 = conn
-        .prepare_cached(include_str!("sql/recall/rowid.sql"))
-        .at("recall/rowid.sql")?
-        .query_row([item.id.as_str()], |row| row.get(0))
-        .at("recall/rowid.sql")?;
+pub(crate) fn index(conn: &Connection, item: &Item, rowid: i64) -> Result<()> {
     let kind = RecallKind::of(&item.kind);
     let searchable = searchable(conn, item)?;
     let old = saved(conn, rowid)?;

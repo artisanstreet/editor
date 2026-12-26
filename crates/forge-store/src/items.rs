@@ -11,6 +11,7 @@ use artisan_api::{
     RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use rusqlite::{OptionalExtension as _, params};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Acceptance {
@@ -18,6 +19,19 @@ pub struct Acceptance {
     pub remember_config: bool,
     pub from_agent: Option<ItemId>,
     pub sender: Option<artisan_api::Sender>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Question,
+    Approval,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRequest {
+    pub id: ItemId,
+    pub thread_title: Option<String>,
+    pub kind: RequestKind,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -179,6 +193,7 @@ operation_error!(AnswerQuestionError(AnswerFailure), "answer question {item}", i
 operation_error!(ValidateAnswersError(AnswerFailure), "check the answers to question {item}", item: ItemId);
 operation_error!(ResolveCollectionsError(ContentError), "resolve the collections of item {item}", item: ItemId);
 operation_error!(ReadItemError(StorageError), "read item {item}", item: ItemId);
+operation_error!(AgentLabelsError(StorageError), "read agent labels for items {items:?}", items: Vec<ItemId>);
 operation_error!(NativeIdError(StorageError), "read the engine id of item {item}", item: ItemId);
 operation_error!(AgentByAddressError(StorageError), "find the agent thread {thread}'s engine calls {address}", thread: ThreadId, address: String);
 operation_error!(ItemByNativeError(StorageError), "find item {native:?} of thread {thread}", thread: ThreadId, native: String);
@@ -189,6 +204,10 @@ operation_error!(WorkPageError(StorageError), "page the work of thread {thread}"
 operation_error!(
     AwaitingItemsError(StorageError),
     "read the items waiting on the user"
+);
+operation_error!(
+    PendingRequestsError(StorageError),
+    "read the requests waiting on the user and their thread titles"
 );
 operation_error!(
     TurnHoldersError(StorageError),
@@ -204,6 +223,58 @@ operation_error!(
 );
 operation_error!(RunnableInputError(StorageError), "read whether thread {thread} has runnable input", thread: ThreadId);
 operation_error!(PendingInputsError(StorageError), "read the pending inputs of thread {thread}", thread: ThreadId);
+
+#[derive(Debug, thiserror::Error)]
+pub enum PendingTurnError {
+    #[error("read the pending turn of thread {thread}")]
+    Read {
+        thread: ThreadId,
+        #[source]
+        source: Box<StorageError>,
+    },
+    #[error(transparent)]
+    Restore(#[from] RestoreInputsError),
+}
+
+#[derive(Debug)]
+pub enum PendingTurn {
+    Idle,
+    ThreadGone,
+    Messages {
+        thread: Box<Thread>,
+        inputs: PendingInputs,
+    },
+    Continue {
+        thread: Box<Thread>,
+        reason: artisan_api::Continuation,
+    },
+}
+
+enum TurnRead {
+    Restore,
+    Observed(PendingTurn),
+}
+
+fn pending_turn(
+    conn: &rusqlite::Connection,
+    id: &ThreadId,
+    blobs: &std::path::Path,
+    continuation: Option<artisan_api::Continuation>,
+) -> Result<PendingTurn, StorageError> {
+    let inputs = read::pending_inputs(conn, id, blobs)?;
+    let continuation = continuation.filter(|_| inputs.items.is_empty());
+    if inputs.items.is_empty() && continuation.is_none() {
+        return Ok(PendingTurn::Idle);
+    }
+    let Some(thread) = read::thread(conn, id)? else {
+        return Ok(PendingTurn::ThreadGone);
+    };
+    let thread = Box::new(thread);
+    Ok(match continuation {
+        Some(reason) => PendingTurn::Continue { thread, reason },
+        None => PendingTurn::Messages { thread, inputs },
+    })
+}
 
 impl Store {
     pub async fn upsert_item(&self, new: NewItem) -> Result<Item, UpsertItemError> {
@@ -391,16 +462,12 @@ impl Store {
                         return Err(WriteFailure::NotAnInput { item: id });
                     }
                     if matches!(old.status, Status::Running | Status::Cancelled) {
-                        let mut kind = old.kind.clone();
-                        if let ItemKind::UserMessage { steer, .. } = &mut kind {
+                        let mut item = old.clone();
+                        if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
                             *steer = delivered == crate::Delivered::Steer;
                         }
-                        let item = Item {
-                            run_id: Some(run.clone()),
-                            status: Status::Done,
-                            kind,
-                            ..old.clone()
-                        };
+                        item.run_id = Some(run.clone());
+                        item.status = Status::Done;
                         tx.save_item(item, Some(old))?;
                     }
                 }
@@ -562,7 +629,7 @@ impl Store {
         thread: ThreadId,
     ) -> Result<Option<artisan_api::Continuation>, TakeContinueError> {
         let taken = thread.clone();
-        self.write(move |tx| tx.take_continue(&thread))
+        self.write(move |tx| tx.take_continue(&thread).map(|(reason, _)| reason))
             .await
             .map_err(|cause| TakeContinueError {
                 thread: taken,
@@ -578,12 +645,14 @@ impl Store {
     ) -> Result<bool, UnparkError> {
         let unparked = thread.clone();
         self.write(move |tx| {
-            if read::thread(tx, &thread)?.and_then(|saved| saved.parked_until) != Some(due_at)
-                || read::latest_run(tx, &thread)?.is_none_or(|latest| latest.id != run)
+            if let Some(saved) = read::thread(tx, &thread)?
+                && saved.parked_until == Some(due_at)
+                && read::latest_run(tx, &thread)?.is_some_and(|latest| latest.id == run)
             {
-                return Ok(false);
+                tx.unpark_saved(&thread, Some(saved))
+            } else {
+                Ok(false)
             }
-            tx.unpark(&thread)
         })
         .await
         .map_err(|cause| UnparkError {
@@ -679,18 +748,19 @@ impl Store {
                 include_str!("sql/pending/undelivered_inputs.sql"),
                 params![thread.as_str()],
             )?;
+            let count = inputs.len();
             let mut activity = None;
-            for old in &inputs {
+            for old in inputs {
                 let input = Item {
                     status: Status::Running,
                     ..old.clone()
                 };
-                activity = Some(tx.save_item(input, Some(old.clone()))?.seq);
+                activity = Some(tx.save_item(input, Some(old))?.seq);
             }
             if let Some(seq) = activity {
                 tx.mark_activity(&thread, seq)?;
             }
-            Ok(inputs.len())
+            Ok(count)
         })
         .await
         .map_err(|cause| RestoreInputsError {
@@ -706,9 +776,10 @@ impl Store {
     ) -> Result<(), CancelInputsError> {
         let cancelled = thread.clone();
         self.write(move |tx| {
-            tx.take_continue(&thread)?;
+            let (_, current) = tx.take_continue(&thread)?;
             if let Some(seq) = tx.cancel_inputs(&thread, through)? {
-                tx.mark_activity(&thread, seq)?;
+                let saved = current.ok_or(WriteFailure::ThreadNotFound { thread })?;
+                tx.advance_activity(saved, seq)?;
             }
             Ok(())
         })
@@ -776,14 +847,11 @@ impl Store {
                     tx.save_item(item, Some(old))?;
                 }
             }
-            tx.set_background_work(&run.thread_id, background_work)?;
-            let parked = match park.filter(|_| run.status() == RunStatus::Failed) {
-                Some(park) => tx.park(&run, park, &attempted)?,
-                None => false,
-            };
-            if !parked && !run.status().is_stopped() {
-                tx.clear_continue_unless_woken(&run.thread_id)?;
-            }
+            let current = tx.settle_thread(&run, background_work, park, &attempted)?;
+            let parked = run.status() == RunStatus::Failed
+                && current
+                    .as_ref()
+                    .is_some_and(|thread| thread.parked_until.is_some());
             let undelivered = match run.status() {
                 RunStatus::Failed | RunStatus::Refused if !parked => Some(Status::Failed),
                 RunStatus::Cancelled => Some(Status::Cancelled),
@@ -807,11 +875,7 @@ impl Store {
                     }
                 }
             }
-            let run = tx.save_run(run)?;
-            if run.status() == RunStatus::Interrupted {
-                tx.continue_after_restart(&run)?;
-            }
-            tx.mark_activity(&run.thread_id, run.seq)?;
+            let run = tx.settle_run(run, current)?;
             Ok((run, parked))
         })
         .await
@@ -885,6 +949,34 @@ impl Store {
                 item,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn agent_labels(
+        &self,
+        ids: &[ItemId],
+    ) -> Result<HashMap<ItemId, String>, AgentLabelsError> {
+        let failure = |cause| AgentLabelsError {
+            items: ids.to_vec(),
+            cause: Box::new(cause),
+        };
+        let requested = read::to_body(ids).map_err(failure)?;
+        self.read(move |conn| {
+            let step = "items/by_ids.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/items/by_ids.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested]).at(step)?;
+            let mut labels = HashMap::new();
+            while let Some(row) = rows.next().at(step)? {
+                let item = read::item_row(row).at(step)?;
+                if let Some(label) = item.agent_label() {
+                    labels.insert(item.id, label);
+                }
+            }
+            Ok(labels)
+        })
+        .await
+        .map_err(failure)
     }
 
     pub async fn native_id(&self, id: &ItemId) -> Result<Option<String>, NativeIdError> {
@@ -1080,6 +1172,32 @@ impl Store {
             })
     }
 
+    pub async fn pending_requests(&self) -> Result<Vec<PendingRequest>, PendingRequestsError> {
+        self.read(|conn| {
+            let step = "items/pending_requests.sql";
+            conn.prepare_cached(include_str!("sql/items/pending_requests.sql"))
+                .at(step)?
+                .query_map([read::WAITING_ITEMS], |row| {
+                    Ok(PendingRequest {
+                        id: ItemId(row.get(0)?),
+                        thread_title: row.get(1)?,
+                        kind: if row.get(2)? {
+                            RequestKind::Question
+                        } else {
+                            RequestKind::Approval
+                        },
+                    })
+                })
+                .at(step)?
+                .collect::<rusqlite::Result<_>>()
+                .at(step)
+        })
+        .await
+        .map_err(|cause| PendingRequestsError {
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn items_holding_the_turn(
         &self,
     ) -> Result<Vec<artisan_api::PendingItem>, TurnHoldersError> {
@@ -1124,6 +1242,43 @@ impl Store {
                 thread: asked,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn pending_turn(&self, thread: &ThreadId) -> Result<PendingTurn, PendingTurnError> {
+        let failed = |source| PendingTurnError::Read {
+            thread: thread.clone(),
+            source: Box::new(source),
+        };
+        let id = thread.clone();
+        let blobs = self.inner.blob_dir.clone();
+        let observed = self
+            .read(move |conn| {
+                let reason = read::continue_request(conn, &id)?;
+                if reason == Some(artisan_api::Continuation::Requested) {
+                    return Ok(TurnRead::Restore);
+                }
+                pending_turn(conn, &id, &blobs, reason).map(TurnRead::Observed)
+            })
+            .await
+            .map_err(failed)?;
+        match observed {
+            TurnRead::Observed(turn) => Ok(turn),
+            TurnRead::Restore => {
+                self.restore_undelivered_inputs(thread.clone()).await?;
+                let id = thread.clone();
+                let blobs = self.inner.blob_dir.clone();
+                self.read(move |conn| {
+                    pending_turn(
+                        conn,
+                        &id,
+                        &blobs,
+                        Some(artisan_api::Continuation::Requested),
+                    )
+                })
+                .await
+                .map_err(failed)
+            }
+        }
     }
 
     pub async fn pending_inputs(
@@ -1208,8 +1363,8 @@ fn answer(
 
 impl Tx<'_> {
     fn begin_run(&mut self, run: Run, account: Option<String>) -> Result<Run, WriteFailure> {
-        self.take_continue(&run.thread_id)?;
-        let saved = self.upsert_run(run)?;
+        let (_, current) = self.take_continue(&run.thread_id)?;
+        let saved = self.upsert_run(run, current)?;
         if let Some(account) = account {
             self.prepare_cached(include_str!("sql/runs/account.sql"))
                 .at("runs/account.sql")?
@@ -1220,8 +1375,8 @@ impl Tx<'_> {
     }
 
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
-        let native_id = new.native_id.clone();
-        let old = read::item(self, &new.id)?;
+        let requested = new.native_id.take();
+        let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1280,11 +1435,11 @@ impl Tx<'_> {
                 kind,
             };
             let item = self.save_item(item, Some(old))?;
-            self.set_native_id(&item.id, native_id.as_deref())?;
+            self.set_native_id(&item.id, native_id)?;
             item
         } else {
             let created_at = self.created_at();
-            self.save_native_item(fresh_item(new, created_at), None, native_id.as_deref())?
+            self.save_native_item(fresh_item(new, created_at), None, native_id)?
         };
         Ok(item)
     }

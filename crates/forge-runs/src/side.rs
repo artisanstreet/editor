@@ -685,6 +685,9 @@ impl Hub {
         parts: Parts,
         cancel: CancellationToken,
     ) -> Result<Option<Answer>, AskError> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let store = self.store();
         let thread = store
             .thread(thread_id)
@@ -697,6 +700,9 @@ impl Hub {
                 thread: thread_id.clone(),
             })?;
         let engine = thread.config.engine;
+        if !forge_engines::capabilities(engine).side_queries {
+            return Ok(None);
+        }
         let prepare_failed = |source| AskError::Prepare {
             thread: thread_id.clone(),
             engine,
@@ -710,7 +716,7 @@ impl Hub {
                 source,
             })?;
         let launch = crate::launch::LaunchSession::current(engine, latest.as_ref());
-        if launch.resume().is_none() {
+        if launch.resume().is_none() || cancel.is_cancelled() {
             return Ok(None);
         }
         let lease = self.engines().lease(engine);
@@ -732,6 +738,9 @@ impl Hub {
         )
         .await
         .map_err(prepare_failed)?;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let reply = (self.inner.harness_for)(engine)
             .side_query(turn, cancel)
             .await

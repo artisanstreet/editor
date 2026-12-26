@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 pub const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -247,20 +247,15 @@ pub(crate) fn range<T: DeserializeOwned>(
     if !(1..=artisan_api::COLLECTION_RANGE_ENTRIES).contains(&limit) {
         return Err(ContentError::CollectionLimit { limit });
     }
+    let step = "collection/header.sql";
     let Some((bytes, lines, total)) = conn
-        .query_row(
-            include_str!("sql/collection/header.sql"),
-            [id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, u64>(2)?,
-                ))
-            },
-        )
+        .prepare_cached(include_str!("sql/collection/header.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()
-        .at("collection/header.sql")?
+        .at(step)?
     else {
         return Ok(None);
     };
@@ -277,54 +272,34 @@ pub(crate) fn range<T: DeserializeOwned>(
     let mut rows = select
         .query(params![id.as_str(), query.offset, limit])
         .at("collection/records.sql")?;
-    let mut records = Vec::new();
+    let mut spans = Vec::with_capacity(limit as usize);
     let mut loaded_bytes = 0usize;
     let mut byte_limited = false;
     while let Some(row) = rows.next().at("collection/records.sql")? {
         let ordinal: u64 = row.get(0).at("collection/records.sql")?;
         let start: u64 = row.get(1).at("collection/records.sql")?;
         let end: u64 = row.get(2).at("collection/records.sql")?;
-        if !(ordinal == query.offset + records.len() as u64 && end >= start && end <= bytes) {
+        if !(ordinal == query.offset + spans.len() as u64 && end >= start && end <= bytes) {
             return Err(damaged(id, Damage::RecordIndex));
         }
         let size = to_usize(end - start);
-        if size > forge_content::INLINE_COLLECTION_BYTES {
+        if size > forge_content::INLINE_COLLECTION_BYTES
+            || size > artisan_api::CONTENT_RANGE_BYTES as usize
+        {
             return Err(damaged(id, Damage::OversizedRecord));
         }
         if loaded_bytes + size > artisan_api::COLLECTION_RANGE_BYTES {
             byte_limited = true;
             break;
         }
-        let source = crate::content::range(
-            conn,
-            id,
-            &artisan_api::ContentQuery {
-                offset: start,
-                limit: Some(
-                    u32::try_from(size.max(4)).map_or(artisan_api::CONTENT_RANGE_BYTES, |size| {
-                        size.min(artisan_api::CONTENT_RANGE_BYTES)
-                    }),
-                ),
-            },
-        )?
-        .ok_or_else(|| missing(id))?;
-        if !(source.start == start && source.end >= end) {
-            return Err(damaged(id, Damage::IncompleteRecord));
-        }
-        let record = source
-            .text
-            .get(..size)
-            .ok_or_else(|| damaged(id, Damage::IncompleteRecord))?;
-        records.push(crate::read::from_body::<T>(record)?);
+        spans.push(start..end);
         loaded_bytes += size;
     }
-    if query.offset != total && records.is_empty() {
+    if query.offset != total && spans.is_empty() {
         return Err(damaged(id, Damage::RecordIndex));
     }
-    if !(byte_limited
-        || query.offset + records.len() as u64
-            == query.offset.saturating_add(u64::from(limit)).min(total))
-    {
+    let page_end = query.offset + spans.len() as u64;
+    if !byte_limited && page_end != query.offset.saturating_add(u64::from(limit)).min(total) {
         return Err(damaged(id, Damage::MissingTrailingRecord));
     }
     Ok(Some(CollectionRange {
@@ -334,10 +309,46 @@ pub(crate) fn range<T: DeserializeOwned>(
             lines,
         },
         start: query.offset,
-        end: query.offset + records.len() as u64,
+        end: page_end,
         total,
-        records,
+        records: read_records(conn, id, &spans)?,
     }))
+}
+
+fn read_records<T: DeserializeOwned>(
+    conn: &Connection,
+    id: &ContentId,
+    spans: &[Range<u64>],
+) -> Result<Vec<T>> {
+    let mut records = Vec::with_capacity(spans.len());
+    for mut run in spans.chunk_by(|a, b| b.start == a.end.saturating_add(1)) {
+        while let Some((first, tail)) = run.split_first() {
+            let start = first.start;
+            let max_end = start.saturating_add(u64::from(artisan_api::CONTENT_RANGE_BYTES));
+            let count = tail.partition_point(|span| span.end <= max_end);
+            let end = run[count].end;
+            let (batch, rest) = run.split_at(count + 1);
+            run = rest;
+            let size =
+                u32::try_from(end - start).expect("invariant: a batch fits in one content range");
+            let request = artisan_api::ContentQuery {
+                offset: start,
+                limit: Some(size.max(4)),
+            };
+            let source = crate::content::range(conn, id, &request)?.ok_or_else(|| missing(id))?;
+            if !(source.start == start && source.end >= end) {
+                return Err(damaged(id, Damage::IncompleteRecord));
+            }
+            for span in batch {
+                let record = source
+                    .text
+                    .get(to_usize(span.start - start)..to_usize(span.end - start))
+                    .ok_or_else(|| damaged(id, Damage::IncompleteRecord))?;
+                records.push(crate::read::from_body::<T>(record)?);
+            }
+        }
+    }
+    Ok(records)
 }
 
 fn validate_answer(
@@ -531,42 +542,61 @@ pub(crate) struct Metrics {
     pub authored: u64,
     pub structural: u64,
 }
+
 fn metrics(conn: &Connection, reference: &CollectionRef) -> Result<Metrics> {
-    if !reference.source.id.is_valid() {
+    read_metrics(conn, &reference.source, Some(reference.count))
+}
+
+pub(crate) fn source_metrics(conn: &Connection, source: &ContentRef) -> Result<Metrics> {
+    read_metrics(conn, source, None)
+}
+
+fn read_metrics(
+    conn: &Connection,
+    source: &ContentRef,
+    expected_count: Option<u64>,
+) -> Result<Metrics> {
+    if !source.id.is_valid() {
+        if expected_count.is_none() {
+            conn.query_row(RECORD_COUNT, [source.id.as_str()], |row| {
+                row.get::<_, u64>(0)
+            })
+            .optional()
+            .at("collection/count.sql")?
+            .ok_or_else(|| missing(&source.id))?;
+        }
         return Err(ContentError::InvalidIdentity {
-            content: reference.source.id.clone(),
+            content: source.id.clone(),
         });
     }
-    let value = conn
-        .query_row(
-            include_str!("sql/collection/metrics.sql"),
-            [reference.source.id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, u64>(0)?,
-                    row.get::<_, u64>(1)?,
-                    row.get::<_, u64>(2)?,
-                    row.get::<_, u64>(3)?,
-                    row.get::<_, u64>(4)?,
-                ))
-            },
-        )
+    let (count, bytes, lines, totals): (u64, u64, u64, Metrics) = conn
+        .prepare_cached(include_str!("sql/collection/metrics.sql"))
+        .at("collection/metrics.sql")?
+        .query_row([source.id.as_str()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                Metrics {
+                    authored: row.get(3)?,
+                    structural: row.get(4)?,
+                },
+            ))
+        })
         .optional()
         .at("collection/metrics.sql")?
-        .ok_or_else(|| missing(&reference.source.id))?;
-    if !(reference.count == value.0
-        && reference.source.bytes == value.1
-        && reference.source.lines == value.2)
+        .ok_or_else(|| missing(&source.id))?;
+    if expected_count.is_some_and(|expected| expected != count)
+        || source.bytes != bytes
+        || source.lines != lines
     {
         return Err(ContentError::UnknownReference {
-            content: reference.source.id.clone(),
+            content: source.id.clone(),
         });
     }
-    Ok(Metrics {
-        authored: value.3,
-        structural: value.4,
-    })
+    Ok(totals)
 }
+
 fn dependency(text: &artisan_api::TextContent, ids: &mut BTreeSet<ContentId>) -> u64 {
     if let artisan_api::TextContent::Stored(source) = text {
         ids.insert(source.id.clone());
@@ -705,26 +735,6 @@ pub(crate) fn normalize_item(
         | ItemKind::Error { .. } => {}
     }
     Ok(())
-}
-pub(crate) fn source_metrics(conn: &Connection, source: &ContentRef) -> Result<Metrics> {
-    let Some(count) = conn
-        .query_row(
-            include_str!("sql/collection/count.sql"),
-            [source.id.as_str()],
-            |row| row.get::<_, u64>(0),
-        )
-        .optional()
-        .at("collection/count.sql")?
-    else {
-        return Err(missing(&source.id));
-    };
-    metrics(
-        conn,
-        &CollectionRef {
-            source: source.clone(),
-            count,
-        },
-    )
 }
 
 pub(crate) fn resolve<T: DeserializeOwned>(

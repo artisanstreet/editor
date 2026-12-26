@@ -52,6 +52,139 @@ async fn described_agent(
     (parent.id, agent, child, prompt)
 }
 
+#[tokio::test]
+async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (_, agent, child, _) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: child.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::Question {
+                answer_text: None,
+                blocking: true,
+                questions: vec![artisan_api::Question {
+                    id: "scope".into(),
+                    header: None,
+                    text: "What should I review?".into(),
+                    multi_select: false,
+                    options: vec![].into(),
+                }]
+                .into(),
+                answers: None,
+            },
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    fixture.hub.agent_attention(&child).await;
+    assert_eq!(
+        store.read_count() - before,
+        3,
+        "child, agent and waiting status"
+    );
+    assert_eq!(
+        store.item(&agent).await.unwrap().unwrap().status,
+        Status::AwaitingUser
+    );
+    fixture.hub.shutdown();
+}
+
+#[tokio::test]
+async fn reading_a_long_agent_reply_does_not_publish_it_again() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (parent, agent, child, prompt) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+    let run = RunId::new();
+    store
+        .accept_inputs(
+            child.clone(),
+            run.clone(),
+            vec![prompt.id],
+            forge_store::Delivered::Initial,
+        )
+        .await
+        .unwrap();
+    let answer = |text: &str| forge_store::NewItem {
+        id: ItemId::new(),
+        thread_id: child.clone(),
+        run_id: Some(run.clone()),
+        parent_id: None,
+        native_id: None,
+        status: Status::Done,
+        kind: ItemKind::AssistantMessage {
+            text: text.into(),
+            phase: Phase::Final,
+        },
+    };
+    let first = "a".repeat(artisan_api::INLINE_TEXT_BYTES + 1);
+    store.upsert_item(answer(&first)).await.unwrap();
+    store
+        .upsert_run(artisan_api::Run {
+            id: run.clone(),
+            thread_id: child.clone(),
+            engine: EngineId::Claude,
+            config: None,
+            model: None,
+            input_cutoff: prompt.seq,
+            state: artisan_api::RunState::Finished {
+                outcome: artisan_api::RunOutcome::Done,
+                error: None,
+                ended_at: artisan_api::now(),
+            },
+            usage: artisan_api::Usage::default(),
+            session_id: None,
+            seq: 0,
+            started_at: artisan_api::now(),
+            continuation: None,
+            seat: artisan_api::Seat::Primary,
+        })
+        .await
+        .unwrap();
+    let status = fixture
+        .hub
+        .agent_status(&parent, agent.as_str())
+        .await
+        .unwrap();
+    assert_eq!(status.state, AgentState::Done);
+    assert_eq!(status.result.as_deref(), Some(first.as_str()));
+    let before = store.commits();
+    let listed = fixture.hub.agents(&parent).await.unwrap();
+    assert_eq!(listed[0].result, status.result);
+    let direct = fixture
+        .hub
+        .agent_status(&parent, agent.as_str())
+        .await
+        .unwrap();
+    assert_eq!(direct.result, status.result);
+    let waited = fixture
+        .hub
+        .wait_agents(&parent, &[agent.to_string()], false, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(waited[0].result, status.result);
+    assert_eq!(store.commits() - before, 0);
+    let replacement = "b".repeat(first.len());
+    store.upsert_item(answer(&replacement)).await.unwrap();
+    let listed = fixture.hub.agents(&parent).await.unwrap();
+    assert_eq!(listed[0].result.as_deref(), Some(replacement.as_str()));
+    let stored = store.item(&agent).await.unwrap().unwrap();
+    let ItemKind::Agent {
+        result: Some(result),
+        ..
+    } = stored.kind
+    else {
+        panic!("the parent lost the agent result")
+    };
+    assert_eq!(store.resolve_text(&result).await.unwrap(), replacement);
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
@@ -280,4 +413,39 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "scoped watch channels must be cleaned up when no waiters remain"
     );
     fixture.hub.shutdown();
+}
+
+#[tokio::test]
+async fn a_peer_waiting_for_an_ordinary_thread_sees_it_start_before_the_turn_ends() {
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            io.cancel.cancelled().await;
+            Outcome::cancelled()
+        })
+    }))
+    .await;
+    let hub = &fixture.hub;
+    let thread = &fixture.thread_id;
+    let watch = hub.watch_thread(
+        thread,
+        artisan_api::PeerWatch {
+            after: Some(AgentState::Cancelled),
+            wait_seconds: 20,
+        },
+    );
+    let send = async {
+        test_support::wait::eventually(
+            "the peer to watch the idle thread",
+            test_support::wait::LIVENESS,
+            || async { hub.inner.agents.scoped_channel_count() == 1 },
+        )
+        .await;
+        hub.send_message(thread, message("Review the change"))
+            .await
+            .unwrap();
+    };
+    let (seen, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(12), watch), send);
+    assert_eq!(seen.unwrap().unwrap().state, AgentState::Working);
+    hub.cancel(thread).await.unwrap();
+    fixture.settled().await;
 }
