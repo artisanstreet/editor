@@ -1396,7 +1396,7 @@ impl Hub {
         let store = self.store();
         let (state, error) = self.child_state(child).await?;
         let result = if state.is_settled() {
-            store.last_reply(child).await?
+            store.agent_reply(child).await?
         } else {
             None
         };
@@ -1414,7 +1414,7 @@ impl Hub {
         child: &ThreadId,
         config: Option<EngineConfig>,
         (state, error): (AgentState, Option<String>),
-        result: Option<String>,
+        result: Option<forge_store::AgentReply>,
         resolved_task: Option<String>,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
         let ItemKind::Agent {
@@ -1439,9 +1439,12 @@ impl Hub {
         };
         let next = state.status();
         let changed = item.status != next
-            || result.as_deref().is_some_and(|reply| {
-                stored.as_ref().and_then(artisan_api::TextContent::inline) != Some(reply)
+            || result.as_ref().is_some_and(|reply| {
+                stored
+                    .as_ref()
+                    .is_none_or(|current| !reply.matches(current))
             });
+        let result = result.map(forge_store::AgentReply::into_text);
         let update = changed.then(|| NewItem {
             id: item.id.clone(),
             thread_id: item.thread_id.clone(),

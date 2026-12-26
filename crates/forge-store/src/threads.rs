@@ -88,12 +88,42 @@ operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} wa
 operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
 
 #[derive(Clone, Debug)]
+pub enum AgentReply {
+    Inline(String),
+    Stored {
+        source: artisan_api::ContentRef,
+        text: String,
+    },
+}
+
+impl AgentReply {
+    #[must_use]
+    pub fn matches(&self, stored: &artisan_api::TextContent) -> bool {
+        match (self, stored) {
+            (Self::Stored { source, .. }, artisan_api::TextContent::Stored(reference)) => {
+                source == reference
+            }
+            (Self::Inline(text), artisan_api::TextContent::Inline(value)) => text == value,
+            (Self::Inline(_), artisan_api::TextContent::Stored(_))
+            | (Self::Stored { .. }, artisan_api::TextContent::Inline(_)) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Inline(text) | Self::Stored { text, .. } => text,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ChildStateSnapshot {
     pub awaits_user: bool,
     pub has_runnable_input: bool,
     pub latest_run: Option<Run>,
     pub continue_pending: bool,
-    pub last_reply: Option<String>,
+    pub last_reply: Option<AgentReply>,
 }
 
 #[derive(Clone, Debug)]
@@ -793,28 +823,20 @@ impl Store {
     }
 
     pub async fn last_reply(&self, thread: &ThreadId) -> Result<Option<String>, LastReplyError> {
+        Ok(self.agent_reply(thread).await?.map(AgentReply::into_text))
+    }
+
+    pub async fn agent_reply(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<AgentReply>, LastReplyError> {
         let id = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| {
-            let item = read::items(
-                conn,
-                "state/last_reply.sql",
-                include_str!("sql/state/last_reply.sql"),
-                [id.as_str()],
-            )?
-            .pop();
-            match item.map(|item| item.kind) {
-                Some(artisan_api::ItemKind::AssistantMessage { text, .. }) => {
-                    Ok(Some(crate::content::resolve(conn, &text)?))
-                }
-                _ => Ok(None),
-            }
-        })
-        .await
-        .map_err(|cause| LastReplyError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::last_reply(conn, &id))
+            .await
+            .map_err(|cause| LastReplyError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn awaits_user(&self, thread: &ThreadId) -> Result<bool, AwaitsUserError> {
