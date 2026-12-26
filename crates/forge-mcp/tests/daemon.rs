@@ -214,6 +214,37 @@ async fn with_worker() -> (
 }
 
 #[tokio::test]
+async fn search_and_grep_respect_project_scope_even_with_a_host_filter() {
+    let (fixture, _, outside, _) = with_worker().await;
+    for (tool, field) in [("search_threads", "query"), ("grep_threads", "pattern")] {
+        let query = json!({(field):"storyboard"});
+        for scope in [None, Some("host"), Some("project")] {
+            let mut args = query.clone();
+            if let Some(scope) = scope {
+                args["scope"] = json!(scope);
+            }
+            let result = fixture.ok(0, tool, args.clone()).await;
+            assert_eq!(
+                result.contains(outside.id.as_str()),
+                scope != Some("project"),
+                "{tool}: {result}"
+            );
+            assert_eq!(
+                result.contains("Confidential"),
+                scope != Some("project"),
+                "{tool}: {result}"
+            );
+            for restricted in [3, 5] {
+                let result = fixture.ok(restricted, tool, args.clone()).await;
+                assert!(!result.contains("Confidential"), "{tool}: {result}");
+            }
+        }
+        let args = json!({(field):"storyboard","scope":"project","project":outside.project_id});
+        assert!(fixture.ok(0, tool, args).await.contains("Confidential"));
+    }
+}
+
+#[tokio::test]
 async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_scope() {
     let (fixture, own, outside, private) = with_worker().await;
     for who in [3, 5] {

@@ -27,8 +27,9 @@ use forge_runs::{Hub, Refused};
 use serde_json::Value;
 
 const INSTRUCTIONS: &str = "Artisan provides access to this workspace. \
-Use search_threads and read_thread for past decisions. Discovery defaults to \
-the caller's project on this Forge. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
+Use search_threads and read_thread for past decisions. Search and grep cover all accessible projects on this Forge by default. \
+Use scope=project for this project. Lists and file activity default to this project. \
+Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
 can only be answered by the user. Memory is shared by every harness: call recall at the start \
@@ -125,13 +126,13 @@ impl ArtisanMcp {
                 .get("agent")
                 .and_then(Value::as_str)
                 .ok_or(ArtisanError::Missing { field: "agent" })?;
-            let thread = awareness::resolve_agent(&self.hub, agent, project).await?;
+            let target = awareness::resolve_agent(&self.hub, agent, project).await?;
             arguments
                 .as_object_mut()
                 .expect("invariant: arguments with an agent field are an object")
                 .remove("agent");
-            arguments["thread"] = serde_json::json!(thread);
-            let text = tools::call(&self.hub, caller, "read_thread", arguments).await?;
+            arguments["thread"] = serde_json::json!(target);
+            let text = tools::call(&self.hub, &thread, "read_thread", arguments).await?;
             return Ok(ToolResult::text(text));
         }
         if let Some(text) =
@@ -148,7 +149,7 @@ impl ArtisanMcp {
         if let Some(text) = usage::call(&self.hub, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
-        let text = tools::call(&self.hub, caller, canonical, arguments).await?;
+        let text = tools::call(&self.hub, &thread, canonical, arguments).await?;
         Ok(ToolResult::text(text))
     }
 }
