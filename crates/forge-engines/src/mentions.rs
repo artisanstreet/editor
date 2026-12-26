@@ -1,8 +1,18 @@
 use artisan_api::{EngineId, ThreadId};
 
 #[must_use]
+pub fn needs_skill_catalog(engine: EngineId, text: &str) -> bool {
+    engine != EngineId::Codex && artisan_mentions::has_mention_start(text, '$')
+}
+
+#[must_use]
+pub fn needs_thread_titles(text: &str) -> bool {
+    artisan_mentions::has_mention_start(text, '@')
+}
+
+#[must_use]
 pub fn with_skill_mentions(engine: EngineId, text: &str, skills: &[artisan_api::Skill]) -> String {
-    if engine == EngineId::Codex {
+    if !needs_skill_catalog(engine, text) {
         return text.to_owned();
     }
     let names = skills

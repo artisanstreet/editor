@@ -9,6 +9,25 @@ pub struct Mention {
     pub range: Range<usize>,
 }
 
+fn mention_starts(text: &str, sigil: char) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices(sigil)
+        .filter_map(move |(start, matched)| {
+            let (before, word) = text.split_at(start);
+            let (_, rest) = word.split_at(matched.len());
+            (before.chars().next_back().is_none_or(char::is_whitespace)
+                && rest
+                    .chars()
+                    .next()
+                    .is_some_and(|next| !next.is_whitespace()))
+            .then_some((start, rest))
+        })
+}
+
+#[must_use]
+pub fn has_mention_start(text: &str, sigil: char) -> bool {
+    mention_starts(text, sigil).next().is_some()
+}
+
 #[must_use]
 pub fn skill_mentions(text: &str, names: &[&str]) -> Vec<Mention> {
     named_mentions(text, names, '$')
@@ -79,14 +98,7 @@ impl MentionNames {
             return;
         }
         let mut names = Vec::new();
-        let mut previous = None;
-        for (start, character) in text.char_indices() {
-            let after_space = previous.is_none_or(char::is_whitespace);
-            previous = Some(character);
-            if character != sigil || !after_space {
-                continue;
-            }
-            let (_, rest) = text.split_at(start + sigil.len_utf8());
+        for (start, rest) in mention_starts(text, sigil) {
             names.clear();
             for (index, next) in rest.char_indices() {
                 if index > longest {
@@ -109,6 +121,13 @@ impl MentionNames {
 }
 
 const MAX_THREAD_TITLE_BYTES: usize = 512;
+
+pub fn thread_title_prefixes(text: &str) -> impl Iterator<Item = &str> {
+    mention_starts(text, '@').map(|(_, rest)| {
+        rest.split_at(rest.floor_char_boundary(MAX_THREAD_TITLE_BYTES))
+            .0
+    })
+}
 
 #[must_use]
 pub fn valid_thread_title(title: &str) -> bool {
@@ -173,14 +192,7 @@ impl ThreadTitles {
             return Vec::new();
         }
         let mut mentions = Vec::new();
-        let mut previous = None;
-        for (start, character) in text.char_indices() {
-            let after_space = previous.is_none_or(char::is_whitespace);
-            previous = Some(character);
-            if character != '@' || !after_space {
-                continue;
-            }
-            let (_, rest) = text.split_at(start + 1);
+        for (start, rest) in mention_starts(text, '@') {
             let mut longest = None;
             self.matches_at(rest, |title| longest = Some(title));
             if let Some(title) = longest {
@@ -200,14 +212,7 @@ impl ThreadTitles {
         }
         let mut mentions = Vec::new();
         let mut titles = Vec::new();
-        let mut previous = None;
-        for (start, character) in text.char_indices() {
-            let after_space = previous.is_none_or(char::is_whitespace);
-            previous = Some(character);
-            if character != '@' || !after_space {
-                continue;
-            }
-            let (_, rest) = text.split_at(start + 1);
+        for (start, rest) in mention_starts(text, '@') {
             titles.clear();
             self.matches_at(rest, |title| titles.push(title));
             mentions.extend(titles.iter().rev().map(|title| Mention {

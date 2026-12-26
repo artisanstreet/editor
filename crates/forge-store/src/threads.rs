@@ -6,6 +6,7 @@ use artisan_api::{
     CreateProject, CreateThread, Envelope, Item, ItemId, Project, ProjectId, Run, RunId, Seq,
     Thread, ThreadId, UpdateThread,
 };
+use rusqlite::OptionalExtension;
 
 pub const MAX_LIVE_PROJECTS: usize = 1000;
 pub const MAX_PROJECT_PATH_BYTES: usize = 4096;
@@ -142,6 +143,75 @@ pub struct WatchedRemoteAgentSnapshot {
 pub enum AgentSnapshot {
     Local(Box<WatchedLocalAgentSnapshot>),
     Remote(Box<WatchedRemoteAgentSnapshot>),
+}
+
+fn title_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(ThreadId, String)> {
+    Ok((ThreadId::from(row.get::<_, String>(0)?), row.get(1)?))
+}
+
+fn thread_titles(conn: &rusqlite::Connection) -> Result<Vec<(ThreadId, String)>, StorageError> {
+    conn.prepare_cached(include_str!("sql/state/titles.sql"))
+        .at("state/titles.sql")?
+        .query_map([], title_row)
+        .at("state/titles.sql")?
+        .collect::<rusqlite::Result<_>>()
+        .at("state/titles.sql")
+}
+
+fn title_candidates(
+    conn: &rusqlite::Connection,
+    text: &str,
+) -> Result<Vec<(ThreadId, String)>, StorageError> {
+    let mut more_threads_than_keys = conn
+        .prepare_cached(include_str!("sql/state/seek_titles.sql"))
+        .at("state/seek_titles.sql")?;
+    let mut pending = Vec::new();
+    for key in artisan_mentions::thread_title_prefixes(text) {
+        if pending.last() == Some(&key) {
+            continue;
+        }
+        pending.push(key);
+        if pending.len().is_power_of_two()
+            && !more_threads_than_keys
+                .query_row([pending.len()], |row| row.get::<_, bool>(0))
+                .at("state/seek_titles.sql")?
+        {
+            return thread_titles(conn);
+        }
+    }
+    pending.sort_unstable();
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/state/title_before.sql"))
+        .at("state/title_before.sql")?;
+    let mut found = Vec::new();
+    while let Some(largest) = pending.last() {
+        let Some((id, title)) = statement
+            .query_row([largest], title_row)
+            .optional()
+            .at("state/title_before.sql")?
+        else {
+            break;
+        };
+        let group_start = pending.partition_point(|&key| key < title.as_str());
+        let smallest = pending[group_start];
+        pending.truncate(group_start);
+        let shared = smallest
+            .bytes()
+            .zip(title.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let shorter = if shared == title.len() {
+            found.push((id, title));
+            shared - 1
+        } else {
+            shared
+        };
+        let prefix = smallest.split_at(smallest.floor_char_boundary(shorter)).0;
+        if !prefix.is_empty() && pending.last().is_none_or(|&other| other < prefix) {
+            pending.push(prefix);
+        }
+    }
+    Ok(found)
 }
 
 fn requested_items(
@@ -585,17 +655,23 @@ impl Store {
     }
 
     pub async fn thread_titles(&self) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+        self.read(thread_titles)
+            .await
+            .map_err(|cause| ThreadTitlesError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn thread_title_candidates(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+        let text = text.to_owned();
         self.read(move |conn| {
-            let mut statement = conn
-                .prepare_cached(include_str!("sql/state/titles.sql"))
-                .at("state/titles.sql")?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((ThreadId::from(row.get::<_, String>(0)?), row.get(1)?))
-                })
-                .at("state/titles.sql")?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .at("state/titles.sql")
+            let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let titles = title_candidates(&tx, &text)?;
+            tx.commit().at("end the read snapshot")?;
+            Ok(titles)
         })
         .await
         .map_err(|cause| ThreadTitlesError {

@@ -744,6 +744,68 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
     );
 }
 
+#[tokio::test]
+async fn thread_mentions_keep_overlapping_titles_and_follow_the_most_recent_active_duplicate() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let store = fixture.hub.store();
+    let source = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    for (id, title) in [
+        ("older", "Møt"),
+        ("newer", "Møt"),
+        ("near", "Møt é"),
+        ("nested", "Åse"),
+        ("long", "Møt @Åse"),
+    ] {
+        store
+            .create_thread(CreateThread {
+                id: ThreadId::from(id),
+                project_id: source.project_id.clone(),
+                config: source.config.clone(),
+                title: Some(title.to_owned()),
+                parent_thread_id: None,
+                spawned_by: None,
+            })
+            .await
+            .unwrap();
+    }
+    store.mark_unread(&ThreadId::from("older")).await.unwrap();
+    let typed = "See\u{2003}@Møt ê then @Møt @Åse\".";
+    let (item, _, _) = store
+        .send_message(
+            fixture.thread_id.clone(),
+            message(typed),
+            forge_store::Acceptance::default(),
+        )
+        .await
+        .unwrap();
+    let images = images::ThreadImages::of(fixture.dir.path(), &fixture.thread_id);
+    let check = async |winner: &str| {
+        let input = fixture
+            .hub
+            .user_input(&item, EngineId::Claude, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            images.deliver(&input).await.text,
+            forge_engines::with_thread_mentions(
+                typed,
+                &[
+                    (ThreadId::from(winner), "Møt".to_owned()),
+                    (ThreadId::from("long"), "Møt @Åse".to_owned()),
+                    (ThreadId::from("nested"), "Åse".to_owned()),
+                ]
+            )
+        );
+    };
+    check("newer").await;
+    store
+        .replace_thread_title(&ThreadId::from("newer"), Some("Møt".into()), "Other".into())
+        .await
+        .unwrap();
+    check("older").await;
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_image_the_engine_saved_is_shown_from_a_blob() {
     let png = tempfile::NamedTempFile::with_suffix(".png").unwrap();
@@ -837,6 +899,43 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
         "the thread keeps what the user typed; Claude reads which skills to load: \
          Artisan's own counts, one the user turned off doesn't"
     );
+}
+
+#[tokio::test]
+async fn input_skips_catalog_reads_for_embedded_sigils_and_native_skills() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let target = second_thread(&fixture, Permissions::Full).await;
+    let store = fixture.hub.store();
+    let images = images::ThreadImages::of(fixture.dir.path(), &fixture.thread_id);
+    for (engine, typed, mentioned) in [
+        (EngineId::Claude, "mail me@example.org about A$20", None),
+        (EngineId::Claude, "lone @\u{2003}and $", None),
+        (EngineId::Codex, "use $artisan-editor", None),
+        (
+            EngineId::Codex,
+            "mail me@example.org about\u{2003}@Full access work.",
+            Some(&target),
+        ),
+    ] {
+        let (item, _, _) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = fixture.hub.user_input(&item, engine, None).await.unwrap();
+        let delivered = images.deliver(&input).await;
+        if let Some(thread) = mentioned {
+            assert!(delivered.text.contains(thread.as_str()), "{typed}");
+        } else {
+            assert_eq!(store.read_count(), before, "{typed}");
+            assert_eq!(delivered.text, typed);
+        }
+    }
+    fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

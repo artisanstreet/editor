@@ -163,6 +163,8 @@ impl Writer {
     ) -> Result<Self> {
         conn.pragma_update(None, "synchronous", "NORMAL")
             .at("set the commit durability")?;
+        conn.execute_batch(include_str!("sql/state/index_titles.sql"))
+            .at("state/index_titles.sql")?;
         let snapshot = conn.transaction().at("begin a read snapshot")?;
         let publisher = Publisher::new(&snapshot, publishing)?;
         snapshot.commit().at("finish a read snapshot")?;
