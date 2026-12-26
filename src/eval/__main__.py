@@ -9,6 +9,7 @@ from . import environment, forge, grading, model, session, transport
 def options():
     parser = argparse.ArgumentParser(description="Replay agent decisions against isolated Forges.")
     parser.add_argument("--profile", type=Path, default=forge.ROOT / "tests/eval/profile.toml")
+    parser.add_argument("--skill", type=Path, action="append", help="Append a local skill or reference document to this profile")
     parser.add_argument("--cases", type=Path, action="append", help="Override the profile's case files")
     parser.add_argument("--binary", type=Path, help="Use a previously built forge-http lib test executable")
     parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], help="Defaults to Claude or the reused report's engine")
@@ -183,6 +184,7 @@ def prepare(args, layers, cases, binary, threads, root):
 
 def run(args, root):
     settings, threads, cases = environment.profile(args.profile, args.cases)
+    settings["skills"].extend(path.resolve() for path in args.skill or [])
     reused = environment.load(args.reuse.resolve()) if args.reuse else None
     args.engine = args.engine or (reused["engine"] if reused else "claude")
     if reused:

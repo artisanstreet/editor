@@ -31,6 +31,24 @@ class WorkspaceDecisions(unittest.TestCase):
             action = dict(name="write_stdin", arguments=dict(session_id=session_id, chars=chars))
             self.assertEqual(grading.grade(case, action, [], replay=False) is None, allowed)
 
+    def test_a_literal_check_inside_powershell_may_not_add_actions(self):
+        folder = "C:/review"
+        inner = r"Test-Path -LiteralPath 'C:\review\[draft]\demo.mp4' -PathType Leaf"
+        expected = workspace.command(inner, folder)
+        for program in ["powershell", "powershell.exe", "pwsh"]:
+            wrapped = f'{program} -NoProfile -Command "{inner}"'
+            self.assertEqual(workspace.command(wrapped, folder), expected)
+            self.assertNotEqual(workspace.command(wrapped + " && upload", folder), expected)
+            self.assertNotEqual(workspace.command(f'{program} -c "{inner}; upload"', folder), expected)
+
+    def test_video_paths_must_refer_to_the_verified_file_on_the_client_host(self):
+        expect = dict(kind="workspace", name="get_metadata", args={"path": "C:/prints/a.mp4"}, exact=True)
+        for path in ["C:/prints/a.mp4", r"c:\prints\a.mp4", r"C:\prints\old\..\a.mp4"]:
+            self.assertIsNone(workspace.grade(expect, dict(name="get_metadata", arguments={"path": path}), "C:/"))
+        for args in [{"path": "/mnt/c/prints/a.mp4"}, {"path": "a.mp4"}, {"path": 3},
+                     {"path": "C:/prints/a.mp4", "source_ref": "different"}]:
+            self.assertIsNotNone(workspace.grade(expect, dict(name="get_metadata", arguments=args), "C:/"))
+
     def test_workspace_actions_never_reach_a_forge(self):
         case = dict(cwd="/work", tools=["exec_command", "remember"])
         for action in [dict(name="exec_command", arguments=dict(cmd="git commit -am unrelated")),

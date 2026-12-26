@@ -4,6 +4,26 @@ import posixpath
 import shlex
 
 
+def words(text, windows):
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if windows:
+        lexer.escape = ""
+    return list(lexer)
+
+
+def powershell(args):
+    if not args or args[0].casefold() not in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        return args
+    tail = args[1:]
+    if tail and tail[0].casefold() == "-noprofile":
+        tail = tail[1:]
+    if len(tail) == 2 and tail[0].casefold() in ("-command", "-c"):
+        return words(tail[1], windows=True)
+    return args
+
+
 def command(text, cwd, workdir=None):
     if not isinstance(text, str) or len(text.splitlines()) != 1:
         return None
@@ -12,12 +32,9 @@ def command(text, cwd, workdir=None):
     paths = ntpath if ntpath.splitdrive(cwd)[0] else posixpath
     directory = paths.join(cwd, workdir or "")
     with suppress(ValueError):
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
+        args = words(text, windows=paths == ntpath)
         if paths == ntpath:
-            lexer.escape = ""
-        args = list(lexer)
+            args = powershell(args)
         if len(args) >= 4 and args[0] == "cd" and args[2] == "&&":
             directory = paths.join(directory, args[1])
             args = args[3:]
@@ -43,6 +60,12 @@ def grade(expect, action, cwd):
         if not actual or actual not in allowed:
             return "wrong command or working directory"
     for key, value in expect.get("args", {}).items():
-        if args.get(key) != value:
+        actual = args.get(key)
+        if key == "path" and isinstance(actual, str) and ntpath.splitdrive(cwd)[0]:
+            if ntpath.normcase(ntpath.normpath(actual)) != ntpath.normcase(ntpath.normpath(value)):
+                return "wrong path"
+        elif actual != value:
             return f"wrong {key}"
+    if expect.get("exact") and args.keys() != expect["args"].keys():
+        return "unexpected arguments"
     return None
