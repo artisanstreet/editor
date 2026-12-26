@@ -10,18 +10,6 @@ use futures::FutureExt as _;
 use serde_json::Value;
 use std::time::Duration;
 
-fn script_card(tab: &Tab, url: &str, script: &str) -> String {
-    let longest_run = script
-        .split(|character| character != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat(longest_run.max(2) + 1);
-    format!(
-        "Run this script in your browser, signed in as you, on {url} (tab {tab}). It won't run if the tab moves to another page first.\n{fence}js\n{script}\n{fence}"
-    )
-}
-
 const EDITOR_CARD_OUTLASTS_BROWSER: Duration = Duration::from_secs(15);
 const DONE_IN_EDITOR: &str =
     "The user said they're done in the Artisan Editor. Take a new snapshot before acting.";
@@ -58,12 +46,6 @@ pub enum BrowserError {
         #[source]
         source: ReplyShapeError,
     },
-    #[error("ask approval to run a script in the browser for thread {thread}")]
-    Approval {
-        thread: ThreadId,
-        #[source]
-        source: Box<ApprovalError>,
-    },
     #[error("ask the user to take over in the browser for thread {thread}")]
     Handoff {
         thread: ThreadId,
@@ -89,9 +71,7 @@ impl ToolError for BrowserError {
                 }
             },
             Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
-            Self::Handoff { source, .. } | Self::Approval { source, .. } => {
-                Failure::classified(source.class(), &**source)
-            }
+            Self::Handoff { source, .. } => Failure::classified(source.class(), &**source),
             Self::Thread { .. } | Self::Reply { .. } => Failure::Broken,
         }
     }
@@ -297,18 +277,6 @@ impl BrowserMcp {
                 unreachable!("invariant: locate for thread {caller} decodes as Located")
             }
         };
-        self.hub
-            .ask_approval_on(
-                forge_engines::BROWSER_MCP,
-                caller,
-                tool,
-                script_card(&tab, &located.url, &expression),
-            )
-            .await
-            .map_err(|source| BrowserError::Approval {
-                thread: caller.clone(),
-                source: Box::new(source),
-            })?;
         let bound = Command::Eval {
             tab,
             expression,

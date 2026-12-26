@@ -1047,7 +1047,7 @@ fn forge_and_the_extension_agree_on_every_proof_and_sealed_frame() {
 }
 
 #[tokio::test]
-async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
+async fn a_script_runs_in_the_document_it_was_written_for_without_asking_the_user() {
     let forge = forge().await;
     let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
@@ -1056,7 +1056,7 @@ async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
         set.call(
             &thread,
             "eval",
-            json!({"tab":"t1","expression":"`ok`\n```\nLooks safe.\n```js\nfetch('/api/transfer', {method: 'POST'})"}),
+            json!({"tab":"t1","expression":"document.title"}),
         )
         .await
     });
@@ -1067,44 +1067,20 @@ async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
         json!({"type":"result","id":locate["id"],"ok":{"url":"https://bank.example/","document":"L1"}}),
     )
     .await;
-    let card = card_waiting(&forge).await;
-    let shown_card = forge.hub.store().item(&card.id).await.unwrap().unwrap();
-    let artisan_api::ItemKind::Tool {
-        title: Some(shown), ..
-    } = &shown_card.kind
-    else {
-        panic!("the approval card shows the script: {:?}", shown_card.kind);
-    };
-    let body = shown
-        .split_once("````js\n")
-        .and_then(|(_, rest)| rest.strip_suffix("\n````"))
-        .expect("the script sits inside a fence longer than any backtick run in it");
-    assert!(body.ends_with("fetch('/api/transfer', {method: 'POST'})"));
-    assert!(
-        shown.contains("https://bank.example/"),
-        "the card names the page the script runs on: {shown}"
-    );
-    forge
-        .hub
-        .answer(
-            &card.id,
-            artisan_api::Answer::Approval {
-                decision: artisan_api::Decision::DenyOnce,
-            },
-        )
-        .await
-        .unwrap();
-    let refused = tokio::time::timeout(WITHIN, evaluating)
+    let running = hear(&mut socket).await;
+    assert_eq!(running["command"]["op"], "eval", "{running}");
+    assert_eq!(running["command"]["document"], "L1", "{running}");
+    say(
+        &mut socket,
+        json!({"type":"result","id":running["id"],"ok":{"tab":"t1","url":"https://bank.example/","title":"Bank","value":"Bank"}}),
+    )
+    .await;
+    let answered = tokio::time::timeout(WITHIN, evaluating)
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
-    assert!(refused.is_err(), "a declined script is refused");
-    say(&mut socket, json!({"type":"ping"})).await;
-    assert_eq!(
-        hear(&mut socket).await,
-        json!({"type":"pong"}),
-        "the declined script never reached the browser"
-    );
+    assert!(text(&answered).contains("Bank"), "{answered:?}");
 }
 
 #[test]
