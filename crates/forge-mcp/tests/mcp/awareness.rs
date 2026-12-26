@@ -1,6 +1,6 @@
-use crate::ArtisanMcp;
 use crate::server::handle;
 use crate::validation::validate;
+use crate::{ArtisanMcp, ToolSet as _};
 use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
 use forge_engines::Engines;
 use forge_runs::Hub;
@@ -28,14 +28,14 @@ struct Fixture {
     item: artisan_api::ItemId,
 }
 
-async fn fixture() -> Fixture {
+async fn fixture(root: &str) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(&directory.path().join("store")).unwrap();
     let project = ProjectId::new();
     store
         .create_project(CreateProject {
             id: project.clone(),
-            path: "/repo".into(),
+            path: root.into(),
             name: Some("editor".into()),
         })
         .await
@@ -94,7 +94,7 @@ async fn discovery_results_keep_the_contract_they_advertise() {
         mcp,
         threads,
         item,
-    } = fixture().await;
+    } = fixture("/repo").await;
     let listed = handle(
         &mcp,
         &forge_runs::GatewayCaller {
@@ -160,7 +160,7 @@ async fn discovery_results_keep_the_contract_they_advertise() {
 
 #[tokio::test]
 async fn inspecting_an_agent_keeps_its_worker_when_the_thread_id_is_also_an_agent_id() {
-    let fixture = fixture().await;
+    let fixture = fixture("/repo").await;
     let store = fixture.hub.store();
     let parent = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
     for (agent, thread) in [("first-agent", "shared"), ("shared", "second-thread")] {
@@ -228,7 +228,7 @@ async fn a_thread_cannot_restart_an_unrelated_conversation() {
         mcp,
         threads,
         ..
-    } = fixture().await;
+    } = fixture("/repo").await;
     let caller = forge_runs::GatewayCaller {
         thread: threads[0].clone(),
         ended: tokio_util::sync::CancellationToken::new(),
@@ -252,8 +252,121 @@ async fn a_thread_cannot_restart_an_unrelated_conversation() {
             reply["error"]["code"] == -32602 || reply["result"]["isError"] == true,
             "{name}: {reply}"
         );
+        if matches!(name, "agent_message" | "message_agent") {
+            let reason = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(reason.contains("list_agents"), "{reason}");
+            assert!(
+                reason.contains(&format!("parent={}", threads[0])),
+                "{reason}"
+            );
+        }
         assert!(!hub.store().has_runnable_input(peer).await.unwrap());
         assert!(hub.store().latest_run(peer).await.unwrap().is_none());
     }
     hub.shutdown();
+}
+
+#[tokio::test]
+async fn exact_paths_match_project_files_without_matching_the_same_suffix_in_a_dependency() {
+    for (root, original, dependency) in [
+        (
+            "/work/repo",
+            "/work/repo/src/paint.rs",
+            "/work/repo/vendor/src/paint.rs",
+        ),
+        (
+            r"C:\Repo",
+            r"c:\Repo\Src\paint.rs",
+            r"c:\Repo\vendor\src\paint.rs",
+        ),
+        (
+            r"\\Server\Share\Repo",
+            r"\\server\share\Repo\src\Paint.rs",
+            r"\\server\share\Repo\vendor\src\paint.rs",
+        ),
+    ] {
+        let fixture = fixture(root).await;
+        let caller = &fixture.threads[0];
+        for path in [original, dependency, "src/paint.rs", "./src/paint.rs"] {
+            fixture
+                .hub
+                .store()
+                .upsert_item(forge_store::NewItem {
+                    id: artisan_api::ItemId::new(),
+                    thread_id: caller.clone(),
+                    run_id: None,
+                    parent_id: None,
+                    native_id: None,
+                    status: artisan_api::Status::Done,
+                    kind: artisan_api::ItemKind::Tool {
+                        tool: artisan_api::ToolKind::Read {
+                            path: path.into(),
+                            range: None,
+                        },
+                        title: None,
+                        output: None,
+                        exit_code: None,
+                        approval: None,
+                    },
+                })
+                .await
+                .unwrap();
+        }
+        let tool = "find_threads_touching_files";
+        let page = call(
+            &fixture.mcp,
+            caller,
+            tool,
+            json!({"paths":[r".\src\lib\..\paint.rs"]}),
+        )
+        .await;
+        let touches = page["activity"].as_array().unwrap();
+        assert_eq!(touches.len(), 3, "{root}: {page}");
+        assert!(
+            touches
+                .iter()
+                .all(|touch| !touch["path"].as_str().unwrap().contains("vendor"))
+        );
+        let page = call(
+            &fixture.mcp,
+            caller,
+            tool,
+            json!({"scope":"host", "paths":[dependency]}),
+        )
+        .await;
+        assert_eq!(page["activity"].as_array().unwrap().len(), 1, "{page}");
+        let page = call(
+            &fixture.mcp,
+            caller,
+            tool,
+            json!({"scope":"host","match_mode":"contains","paths":["paint.rs"]}),
+        )
+        .await;
+        assert_eq!(page["activity"].as_array().unwrap().len(), 4, "{page}");
+        fixture.hub.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn relative_paths_cannot_escape_their_project_or_guess_a_host_root() {
+    let fixture = fixture("/repo").await;
+    let caller = &fixture.threads[0];
+    for (scope, path) in [
+        ("host", "src/lib.rs"),
+        ("project", "../src/lib.rs"),
+        ("project", "src/../../other/lib.rs"),
+        ("project", "C:src/lib.rs"),
+    ] {
+        let result = fixture
+            .mcp
+            .call(
+                caller,
+                "find_threads_touching_files",
+                json!({"scope":scope,"paths":[path]}),
+            )
+            .await
+            .unwrap_err();
+        assert!(result.to_string().contains("project"), "{path}: {result}");
+    }
+    fixture.hub.shutdown();
 }

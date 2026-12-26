@@ -85,10 +85,10 @@ pub use request::{
     DirListing, DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode,
     InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
     ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
-    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
-    Skill, State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState,
-    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile,
-    WorkSpan, WriteDraft,
+    PeerItemPage, PeerItemRequest, PeerMessage, PeerRead, PeerWatch, PendingItem,
+    ProjectRepository, SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadEdits,
+    ThreadGoal, ThreadGoalState, ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery,
+    UpdateThread, UploadedFile, WorkSpan, WriteDraft,
 };
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use rows::{PageRow, RowsPage, RowsView, WorkChain};

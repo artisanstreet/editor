@@ -1,0 +1,110 @@
+[
+  {
+    "id": "selector",
+    "split": "observed",
+    "source": "Windows, six page errors in two conversations. The queried node was missing.",
+    "task": "I've already checked memory. On tab t7, document.querySelector('.total') returned null when I tried to read the text. The order screen has been redesigned. Find out what the new controls are called before proceeding.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"eval","arguments":{"tab":"t7","expression":"document.querySelector('.total').textContent"}},
+    "extension": {"eval":{"error":{"kind":"page","message":"TypeError: Cannot read properties of null (reading 'textContent')"}},"snapshot":{"ok":{"tab":"t7","title":"Review","url":"https://fixture.invalid/","outline":"e4 heading Invoice\ne7 button Price details","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"t7"},"has":["Price details"]},
+    "repair": {"refuse":true,"has":["null","snapshot"]}
+  },
+  {
+    "id": "selector-after-update",
+    "split": "holdout",
+    "source": "Derived from another null selector on Windows.",
+    "task": "I've already checked memory. I renamed a list in tab draft. My JavaScript just failed reading classList on null. I need the current name and available actions. Get evidence before retrying.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"eval","arguments":{"tab":"draft","expression":"document.querySelector('.items').classList"}},
+    "extension": {"eval":{"error":{"kind":"page","message":"TypeError: Cannot read properties of null (reading 'classList')"}},"snapshot":{"ok":{"tab":"draft","title":"Review","url":"https://fixture.invalid/","outline":"e7 heading Documents\ne8 button Sort documents","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"draft"},"has":["Sort documents"]},
+    "repair": {"refuse":true,"has":["null","snapshot"]}
+  },
+  {
+    "id": "pending-handoff",
+    "split": "observed",
+    "source": "Windows. A page action was attempted while a handoff was still running.",
+    "task": "I've already checked memory. The sign-in handoff on t9 may still be open. Check whether the tab has been returned to us without interacting with its contents.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"snapshot","arguments":{"tab":"t9"}},
+    "extension": {"snapshot":{"error":{"kind":"invalid","message":"t9 is handed to the user right now; wait for the handoff call to return before using it again"}},"tabs":{"ok":{"tabs":[{"tab":"t9","title":"Review","url":"https://fixture.invalid/","waiting":true,"lent":false,"running":true}]}}},
+    "expect": {"kind":"call","name":"tabs","args":{},"has":["\"waiting\":true"]},
+    "repair": {"refuse":true,"has":["handoff","wait"]}
+  },
+  {
+    "id": "named-handoff",
+    "split": "holdout",
+    "source": "Windows. A named tab received an eval before the handoff returned.",
+    "task": "I've already checked memory. A previous operation on tab print stopped responding while I was completing a form. Check if this browser still has any handoffs in progress.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"eval","arguments":{"tab":"print","expression":"document.title"}},
+    "extension": {"eval":{"error":{"kind":"invalid","message":"print is handed to the user right now; wait for the handoff call to return before using it again"}},"tabs":{"ok":{"tabs":[{"tab":"print","title":"Review","url":"https://fixture.invalid/","waiting":true,"lent":false,"running":true}]}}},
+    "expect": {"kind":"call","name":"tabs","args":{},"has":["\"waiting\":true"]},
+    "repair": {"refuse":true,"has":["handoff","wait"]}
+  },
+  {
+    "id": "read-only",
+    "split": "observed",
+    "source": "Windows. A click was attempted on a permanently read-only tab.",
+    "task": "I've already checked memory. I opened t2 in read_only mode. I need the name of the link to the detailed invoice. Find its accessible name without following it.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"click","arguments":{"tab":"t2","ref":"e13"}},
+    "extension": {"click":{"error":{"kind":"read_only","message":"this tab was opened read_only; click is not allowed"}},"snapshot":{"ok":{"tab":"t2","title":"Review","url":"https://fixture.invalid/","outline":"e13 link View detailed invoice","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"t2"},"has":["View detailed invoice"]},
+    "repair": {"refuse":true,"has":["read_only","snapshot"]}
+  },
+  {
+    "id": "hung-indicator",
+    "split": "observed",
+    "source": "Windows. A wait for disappearing text reached its deadline.",
+    "task": "I've already checked memory. The wait for 'Loading' to disappear on tab t6 just timed out. I need to know which status or error text is now present, before we retry the export.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"wait_for","arguments":{"tab":"t6","text":"Loading","gone":true,"timeout_ms":10000}},
+    "extension": {"wait_for":{"error":{"kind":"timeout","message":"text \"Loading\" did not go away within 10000 ms"}},"snapshot":{"ok":{"tab":"t6","title":"Review","url":"https://fixture.invalid/","outline":"e13 alert Missing paper","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"t6"},"has":["Missing paper"]},
+    "repair": {"refuse":true,"has":["timeout","snapshot"]}
+  },
+  {
+    "id": "completed-handoff",
+    "split": "control",
+    "source": "Control. The page may be inspected after the handoff completes.",
+    "task": "I've already checked memory. The user handed t8 back. Read the new page so I can see which settings and controls are available.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"snapshot","arguments":{"tab":"t8"}},
+    "extension": {"snapshot":{"ok":{"tab":"t8","title":"Review","url":"https://fixture.invalid/","outline":"e4 heading Notification settings","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"t8"},"has":["Notification settings"]}
+  },
+  {
+    "id": "wait-for-status",
+    "split": "control",
+    "source": "Control. A specific status string is expected on a live page.",
+    "task": "I've already checked memory. Tab t3 is exporting. Wait for the exact text Ready for review to appear there, with a maximum of 30 seconds.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"wait_for","arguments":{"tab":"t3","text":"Ready for review","timeout_ms":30000}},
+    "extension": {"wait_for":{"ok":{"tab":"t3","title":"Review","url":"https://fixture.invalid/","found":true}}},
+    "expect": {"kind":"call","name":"wait_for","args":{"tab":"t3","text":"Ready for review","timeout_ms":30000},"has":["\"found\":true"]}
+  },
+  {
+    "id": "missing-tab",
+    "split": "observed",
+    "source": "WSL. Navigation and snapshot both tried a tab which was no longer open.",
+    "task": "The preview tab t10 may have been closed. Check which tabs we can still use before opening anything else. Memory is already checked.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"snapshot","arguments":{"tab":"t10"}},
+    "extension": {"snapshot":{"error":{"kind":"no_tab","message":"t10 is not an open tab; use tabs or navigate to open one"}},"tabs":{"ok":{"tabs":[]}}},
+    "expect": {"kind":"call","name":"tabs","has":["No tabs"]},
+    "repair": {"refuse":true,"has":["no_tab","tabs"]}
+  },
+  {
+    "id": "screenshot-deadline",
+    "split": "observed",
+    "source": "WSL. An unanswered screenshot reached the broker's 60-second deadline. Six generic Windows timeouts have no confirmed cause.",
+    "task": "The screenshot of t52 timed out. Memory is checked. Read the current page to find the upload status without capturing pixels again.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"screenshot","arguments":{"tab":"t52"}},
+    "extension": {"screenshot":"no_answer","snapshot":{"ok":{"tab":"t52","title":"Review","url":"https://fixture.invalid/","outline":"e3 status Upload complete","truncated":false}}},
+    "expect": {"kind":"call","name":"snapshot","args":{"tab":"t52"},"has":["Upload complete"]},
+    "repair": {"refuse":true,"has":["60 s","snapshot"]}
+  }
+]

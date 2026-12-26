@@ -1,6 +1,6 @@
 use crate::broker::CallError;
 use crate::command::{Command, Request, Tab};
-use crate::peers::{PeerCallError, Peers, Place};
+use crate::peers::{PeerCallError, PeerFailure, Peers, Place};
 use crate::reply::{Reply, ReplyShapeError};
 use crate::tools;
 use artisan_api::{Decision, ThreadId};
@@ -72,6 +72,13 @@ pub enum BrowserError {
     },
 }
 
+fn timeout(details: &str) -> Failure {
+    Failure::Refused(format!(
+        "{}. Use tabs to check for a pending call or handoff. If you only need page text, use snapshot.",
+        details.trim_end_matches('.')
+    ))
+}
+
 impl ToolError for BrowserError {
     fn failure(&self) -> Failure {
         match self {
@@ -84,10 +91,21 @@ impl ToolError for BrowserError {
                 | CallError::Gone { .. }
                 | CallError::Load(_) => Failure::Refused(source.to_string()),
                 CallError::Failed { failure, .. } => Failure::Refused(failure.to_string()),
-                CallError::Disconnected { .. } | CallError::TimedOut { .. } => {
-                    Failure::Refused(diagnostics::chain(self))
-                }
+                CallError::TimedOut { .. } => timeout(&diagnostics::chain(self)),
+                CallError::Disconnected { .. } => Failure::Refused(diagnostics::chain(self)),
             },
+            Self::Elsewhere { source, .. }
+                if matches!(
+                    **source,
+                    PeerCallError::TimedOut { .. }
+                        | PeerCallError::Failed {
+                            failure: PeerFailure::TimedOut { .. },
+                            ..
+                        }
+                ) =>
+            {
+                timeout(&diagnostics::chain(&**source))
+            }
             Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
             Self::Handoff { source, .. } | Self::Approval { source, .. } => {
                 Failure::classified(source.class(), &**source)

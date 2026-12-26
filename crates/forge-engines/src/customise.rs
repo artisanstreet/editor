@@ -702,6 +702,16 @@ pub(crate) fn is_gateway_mcp(name: &str) -> bool {
 }
 
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
+    const TIMEOUT: &str = "MCP_TOOL_TIMEOUT";
+    if engine == EngineId::Claude
+        && !launch.env.iter().any(|(key, _)| key == TIMEOUT)
+        && std::env::var_os(TIMEOUT).is_none()
+    {
+        let longest_call = std::time::Duration::from_mins(11);
+        launch
+            .env
+            .push((TIMEOUT.into(), longest_call.as_millis().to_string()));
+    }
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),
         url: Some(url.to_owned()),

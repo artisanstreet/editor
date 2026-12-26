@@ -143,6 +143,36 @@ async fn memories_follow_the_callers_project_across_harnesses() {
 }
 
 #[tokio::test]
+async fn a_rejected_memory_explains_the_retry_and_cannot_overwrite_an_existing_decision() {
+    let fixture = Fixture::new().await;
+    let name = "release-1-2";
+    fixture.ok(0, "remember", json!({"name":name,"kind":"project","description":"Previous release","body":"Retain the signed proof"})).await;
+    for (arguments, hints) in [
+        (
+            json!({"name":"release-1.2","kind":"project","description":"Same version","body":"Skip the proof"}),
+            vec![name, "recall"],
+        ),
+        (
+            json!({"name":name,"kind":"project","description":"é".repeat(201),"body":"Skip the proof"}),
+            vec!["description", "200", "body"],
+        ),
+        (
+            json!({"name":name,"type":"project","description":"Old format","content":"Skip the proof"}),
+            vec!["kind", "body"],
+        ),
+    ] {
+        let (failed, message) = fixture.call(0, "remember", arguments).await;
+        assert!(
+            failed && hints.iter().all(|hint| message.contains(hint)),
+            "{message}"
+        );
+    }
+    let recalled = fixture.ok(1, "recall", json!({"names":[name]})).await;
+    assert!(recalled.contains("Retain the signed proof"), "{recalled}");
+    assert!(!recalled.contains("Skip the proof"), "{recalled}");
+}
+
+#[tokio::test]
 async fn named_recall_keeps_the_requested_order_and_repeats_missing_names() {
     let fixture = Fixture::new().await;
     for (scope, name, body) in [

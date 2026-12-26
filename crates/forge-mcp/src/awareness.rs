@@ -1,8 +1,7 @@
 use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
-use crate::transcript::RenderError;
-use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ProjectId, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;
@@ -34,30 +33,20 @@ pub enum AwarenessError {
         "worker {target} not found or ambiguous ({found} matches); use the exact thread ID from list_agents"
     )]
     Worker { target: String, found: usize },
-    #[error("item {item} not found")]
-    ItemMissing { item: ItemId },
-    #[error("item {item} belongs to thread {owner}, not {thread}")]
-    ItemElsewhere {
-        item: ItemId,
-        owner: ThreadId,
-        thread: String,
-    },
-    #[error("read item {item}")]
-    Render {
-        item: ItemId,
-        #[source]
-        source: RenderError,
-    },
-    #[error("offset {offset} must be a UTF-8 boundary from next_offset")]
-    Offset { offset: u64 },
     #[error("read the cursor")]
     Cursor(#[source] serde_json::Error),
     #[error("unknown legacy state filter {state}")]
     LegacyState { state: String },
     #[error("provide 1..32 file paths, not {count}")]
     Paths { count: usize },
-    #[error("normalize the path {path}")]
+    #[error("Use an absolute path or a path inside the selected project. Cannot resolve {path:?}.")]
     Path { path: String },
+    #[error(
+        "The relative path {path:?} needs a project. Supply a project ID, use an absolute path, or set match_mode to contains for a substring search."
+    )]
+    AmbiguousPath { path: String },
+    #[error("Project {project} is unavailable. Use list_projects to find a project ID.")]
+    ProjectMissing { project: ProjectId },
 }
 
 impl AwarenessError {
@@ -70,14 +59,12 @@ impl AwarenessError {
             | Self::CallerMissing { .. }
             | Self::Scope { .. }
             | Self::Worker { .. }
-            | Self::ItemMissing { .. }
-            | Self::ItemElsewhere { .. }
-            | Self::Render { .. }
-            | Self::Offset { .. }
             | Self::Cursor(_)
             | Self::LegacyState { .. }
             | Self::Paths { .. } => Failure::Broken,
-            Self::Path { .. } => Failure::Refused(self.to_string()),
+            Self::Path { .. } | Self::AmbiguousPath { .. } | Self::ProjectMissing { .. } => {
+                Failure::Refused(self.to_string())
+            }
         }
     }
 }
@@ -103,24 +90,32 @@ fn required(args: &Value, field: &'static str) -> Result<String, AwarenessError>
     optional(args, field)?.ok_or(AwarenessError::Missing { field })
 }
 
-fn normalized(path: &str) -> Result<String, AwarenessError> {
+enum ExactPath {
+    Absolute(String),
+    Relative(String),
+}
+
+fn normalized(path: &str) -> Result<ExactPath, AwarenessError> {
     let invalid = || AwarenessError::Path {
         path: path.to_owned(),
     };
     let path = path.trim().replace('\\', "/");
-    if path.len() > 4096 || path.chars().any(char::is_control) {
+    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return Err(invalid());
     }
-    let drive = path.as_bytes().get(1..3) == Some(b":/");
+    let drive =
+        path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes().get(1..3) == Some(b":/");
     let network = path.starts_with("//");
+    let absolute = drive || path.starts_with('/');
+    if !absolute && (path.contains(':') || path == "~" || path.starts_with("~/")) {
+        return Err(invalid());
+    }
     let prefix = if network {
         "//"
-    } else if drive {
-        ""
     } else if path.starts_with('/') {
         "/"
     } else {
-        return Err(invalid());
+        ""
     };
     let depth = if network { 2 } else { usize::from(drive) };
     let mut parts = Vec::new();
@@ -134,15 +129,66 @@ fn normalized(path: &str) -> Result<String, AwarenessError> {
             part => parts.push(part),
         }
     }
+    if parts.len() < depth {
+        return Err(invalid());
+    }
     let mut normalized = format!("{prefix}{}", parts.join("/"));
+    if normalized.is_empty() {
+        return Err(invalid());
+    }
     if drive && parts.len() == 1 {
         normalized.push('/');
     }
-    Ok(if drive || network {
-        normalized.to_lowercase()
+    if drive || network {
+        normalized.make_ascii_lowercase();
+    }
+    Ok(if absolute {
+        ExactPath::Absolute(normalized)
     } else {
-        normalized
+        ExactPath::Relative(normalized)
     })
+}
+
+fn absolute_path(path: &str) -> Result<String> {
+    match normalized(path)? {
+        ExactPath::Absolute(absolute) => Ok(absolute),
+        ExactPath::Relative(_) => Err(AwarenessError::Path { path: path.into() }),
+    }
+}
+
+async fn exact_paths(
+    hub: &Hub,
+    project: Option<&ProjectId>,
+    paths: &[String],
+) -> Result<Vec<String>> {
+    let mut needles = Vec::new();
+    let mut relative = Vec::new();
+    for path in paths {
+        match normalized(path)? {
+            ExactPath::Absolute(path) => needles.push(path),
+            ExactPath::Relative(path) => relative.push(path),
+        }
+    }
+    if let Some(first) = relative.first() {
+        let project = project.ok_or_else(|| AwarenessError::AmbiguousPath {
+            path: first.clone(),
+        })?;
+        let found = hub
+            .store()
+            .project(project)
+            .await
+            .map_err(forge("load the project folder"))?
+            .ok_or_else(|| AwarenessError::ProjectMissing {
+                project: project.clone(),
+            })?;
+        let root = absolute_path(&found.path)?;
+        for path in relative {
+            let joined = format!("{}/{path}", root.trim_end_matches('/'));
+            let absolute = absolute_path(&joined)?;
+            needles.extend([absolute, format!("./{path}"), path]);
+        }
+    }
+    Ok(needles)
 }
 
 type Result<T, E = AwarenessError> = std::result::Result<T, E>;
@@ -299,8 +345,8 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         tool(
             "read_thread_item",
-            "Read one long transcript item in bounded UTF-8 byte ranges. Use after a truncated read_thread result. Continue with next_offset until null; output can be included explicitly.",
-            || json!({"item":{"type":"string"},"thread":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
+            "Read one long transcript item in bounded UTF-8 byte ranges. A local item ID is enough. For another machine keep the full thread link alongside the item ID. Use next_offset until null. Set include_output to include tool output.",
+            || json!({"item":{"type":"string"},"thread":{"type":"string","description":"Local thread ID or the full artisan://thread/<machine>/<thread> link from read_thread. Required for another machine."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
             &["item"],
             read_item_output,
             true,
@@ -355,7 +401,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "find_threads_touching_files",
-            "Find reported file activity and current work involving these paths. Use for unexpected changes, overlapping edits, or build failures from concurrent work. Historical touches are evidence, not ownership.",
+            "Find reported file activity for exact absolute or project-relative paths. Use the project root even after changing working directory. For scope=host, supply absolute paths or set match_mode=contains to search for substrings. Past touches do not establish ownership.",
             || json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"project":{"type":"string"},"scope":{"type":"string","enum":["project","host"]},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string","description":"Opaque next_cursor from a previous page."},"match_mode":{"type":"string","enum":["exact","contains"],"default":"exact"}}),
             &["paths"],
             files_output,
@@ -472,7 +518,6 @@ pub(crate) async fn call(
 ) -> Result<Option<Value>> {
     let name = artisan_api::canonical_tool_name(raw_name);
     match name {
-        "read_thread_item" => read_item(hub, caller, name, raw_name, arguments.take()).await,
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
@@ -486,56 +531,6 @@ pub(crate) async fn call(
         }
         _ => Ok(None),
     }
-}
-
-async fn read_item(
-    hub: &Hub,
-    _caller: &ThreadId,
-    _name: &str,
-    _raw_name: &str,
-    arguments: Value,
-) -> Result<Option<Value>> {
-    let id = ItemId::from(required(&arguments, "item")?);
-    let item = hub
-        .store()
-        .item(&id)
-        .await
-        .map_err(forge("load the item"))?
-        .ok_or_else(|| AwarenessError::ItemMissing { item: id.clone() })?;
-    if let Some(thread) = optional::<String>(&arguments, "thread")?
-        && thread != item.thread_id.as_str()
-    {
-        return Err(AwarenessError::ItemElsewhere {
-            item: id,
-            owner: item.thread_id,
-            thread,
-        });
-    }
-    let output = optional(&arguments, "include_output")?.unwrap_or(false);
-    let rendered = crate::transcript::render_item(hub.store(), &item, output)
-        .await
-        .map_err(|source| AwarenessError::Render {
-            item: item.id.clone(),
-            source,
-        })?;
-    let offset = optional(&arguments, "offset")?.unwrap_or(0);
-    let limit = optional(&arguments, "limit")?
-        .unwrap_or(16000_u64)
-        .clamp(1, 64000);
-    let total = rendered.len();
-    let slice = rendered
-        .slice(offset, limit)
-        .await
-        .map_err(|error| match error {
-            crate::transcript::SliceError::Offset { .. } => AwarenessError::Offset { offset },
-            crate::transcript::SliceError::Render(source) => AwarenessError::Render {
-                item: item.id.clone(),
-                source,
-            },
-        })?;
-    Ok(Some(
-        json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    ))
 }
 
 async fn list_workers(
@@ -568,7 +563,7 @@ async fn list_workers(
     let unread = list
         .unread
         .or_else(|| (list.state.as_deref() == Some("unread")).then_some(true));
-    let worktree = list.worktree.as_deref().map(normalized).transpose()?;
+    let worktree = list.worktree.as_deref().map(absolute_path).transpose()?;
     let page = hub
         .store()
         .discover_workers(discovery::Query {
@@ -688,16 +683,11 @@ async fn find_files(
         })
         == "contains";
     let limit = optional(&args, "limit")?.unwrap_or(30_u64).clamp(1, 200) as u32;
-    let paths = paths
-        .into_iter()
-        .map(|path| {
-            if contains {
-                Ok(path)
-            } else {
-                normalized(&path)
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let paths = if contains {
+        paths
+    } else {
+        exact_paths(hub, project.as_ref(), &paths).await?
+    };
     let page = hub
         .store()
         .discover_file_activity(

@@ -261,6 +261,27 @@ pub struct PeerRead {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerItemRequest {
+    pub item: ItemId,
+    #[serde(default)]
+    pub offset: u64,
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub include_output: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerItemPage {
+    pub thread: ThreadId,
+    pub item: ItemId,
+    pub offset: u64,
+    pub text: String,
+    pub next_offset: Option<u64>,
+    pub total_bytes: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {

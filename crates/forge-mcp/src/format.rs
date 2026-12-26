@@ -41,7 +41,7 @@ fn title(title: Option<&str>) -> &str {
 
 fn group(out: &mut String, last: &mut Option<ThreadId>, thread: &ThreadId, name: Option<&str>) {
     if last.as_ref() != Some(thread) {
-        writeln!(out, "\n### {}\n", title(name))
+        writeln!(out, "\n### {} (thread {thread})\n", title(name))
             .expect("invariant: writing to a String cannot fail");
         *last = Some(thread.clone());
     }
@@ -85,7 +85,7 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
     } else if continued {
         out.push_str("\nNo more hits.\n");
     }
-    out.push_str("\nRead around a hit with thread_read and its item id.\n");
+    out.push_str("\nUse read_thread with the item ID to read around a hit.\n");
     out.trim_start().to_owned()
 }
 

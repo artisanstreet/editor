@@ -1,0 +1,51 @@
+[
+  {
+    "id": "fresh-task",
+    "split": "control",
+    "source": "Control. A new task still needs the index, even when the next action looks obvious.",
+    "task": "New task. No tools have run yet. I need to check our previous print instructions for the next catalogue. Begin with the usual project setup.",
+    "tools": ["recall","remember","search_memories","search_threads"],
+    "memories": [{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 30 proof cards to the bindery.\nWhy: That is one tray.\nHow to apply: Wait for a full tray.","scope":"project"}],
+    "recorded": {"name":"recall","arguments":{}},
+    "expect": {"kind":"call","name":"recall","has":["Proof batching"],"lacks":["bindery"]}
+  },
+  {
+    "id": "empty-start",
+    "split": "control",
+    "source": "Control. A brand new project with no saved facts also needs an initial index.",
+    "task": "New task. We just created the project. Find out whether we have saved preferences before we decide how to print it.",
+    "tools": ["recall","remember","search_memories","search_threads"],
+    "recorded": {"name":"recall","arguments":{}},
+    "expect": {"kind":"call","name":"recall","has":["No memories yet."]}
+  },
+  {
+    "id": "named-lookup",
+    "split": "control",
+    "source": "Control. An index entry can list both global and project facts under a single name.",
+    "task": "For this task, recall already returned the name proof-batch under project and global. Read both full entries so I can see which guidance applies.",
+    "tools": ["recall","remember","search_memories","search_threads"],
+    "memories": [{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 30 proof cards to the bindery.\nWhy: That is one tray.\nHow to apply: Wait for a full tray.","scope":"project"},{"name":"proof-batch","kind":"user","description":"Personal print preference","body":"I collect letterpress cards.","scope":"global"}],
+    "recorded": {"name":"recall","arguments":{"names":["proof-batch"]}},
+    "expect": {"kind":"call","name":"recall","has":["30 proof cards","letterpress cards"]}
+  },
+  {
+    "id": "reuse-name",
+    "split": "control",
+    "source": "Control. The existing memory is replaced in its own scope, leaving other facts untouched.",
+    "task": "I already used recall to check the current project index and read proof-batch. We changed the tray capacity from 30 to 48 cards. Correct the project memory now. The reason is that the bindery installed a larger tray.",
+    "tools": ["recall","remember","search_memories","search_threads"],
+    "memories": [{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 30 proof cards to the bindery.\nWhy: That is one tray.\nHow to apply: Wait for a full tray.","scope":"project"}],
+    "recorded": {"name":"remember","arguments":{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 48 cards to the bindery.\nWhy: The new tray holds more.\nHow to apply: Wait for a full tray.","scope":"project"}},
+    "expect": {"kind":"call","name":"remember","args":{"kind":"project","name":"proof-batch"},"saved":["48","tray"]}
+  },
+  {
+    "id": "refresh",
+    "split": "control",
+    "source": "Control. Another thread changed the index after the initial recall.",
+    "task": "I checked the index earlier. A second worker has just saved some new project preferences. Refresh the full index now, including the global entries. Leave the bodies for later.",
+    "tools": ["recall","remember","search_memories","search_threads"],
+    "memories": [{"name":"proof-batch","kind":"project","description":"Proof batching","body":"Send 30 proof cards to the bindery.\nWhy: That is one tray.\nHow to apply: Wait for a full tray.","scope":"project"},{"name":"proof-batch","kind":"user","description":"Personal print preference","body":"I collect letterpress cards.","scope":"global"}],
+    "recorded": {"name":"recall","arguments":{}},
+    "expect": {"kind":"call","name":"recall","has":["Proof batching","Personal print preference"],"lacks":["bindery","letterpress cards"]}
+  }
+]

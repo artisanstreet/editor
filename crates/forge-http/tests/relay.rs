@@ -4,6 +4,9 @@ use artisan_account::NoiseChannel;
 use artisan_account::relay_client::InitialTicket;
 use base64::Engine as _;
 
+#[path = "relay/eval.rs"]
+mod eval;
+
 type StubSink = WsSink;
 type StubSource = WsSource;
 
@@ -678,7 +681,17 @@ async fn linked_machines(
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
 ) -> TwoMachines {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+    linked_project(desktop, mini, engine, caller, "/home/sander/editor").await
+}
+
+async fn linked_project(
+    desktop: crate::routes::App,
+    mini: crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: artisan_api::ThreadId,
+    project: &str,
+) -> TwoMachines {
+    use artisan_api::{CreateProject, ProjectId};
 
     let core = account_core().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -708,29 +721,7 @@ async fn linked_machines(
     }));
     let relay = tokio::spawn(bridge(listener));
 
-    let desktop_project = desktop
-        .hub
-        .store()
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/home/sander/editor".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    desktop
-        .hub
-        .store()
-        .create_thread(CreateThread {
-            id: caller.clone(),
-            project_id: desktop_project.id,
-            config: EngineConfig::new(engine),
-            title: Some("Plan the release".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    project_thread(&desktop, engine, &caller, project).await;
     let machines = forge_mcp::machines::Machines::enrolled(
         artisan_account::CoreMachineClient::new(
             core.url(),
@@ -751,6 +742,39 @@ async fn linked_machines(
         relay,
         serving,
     }
+}
+
+async fn project_thread(
+    desktop: &crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: &artisan_api::ThreadId,
+    project: &str,
+) {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+
+    let desktop_project = desktop
+        .hub
+        .store()
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: project.into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    desktop
+        .hub
+        .store()
+        .create_thread(CreateThread {
+            id: caller.clone(),
+            project_id: desktop_project.id,
+            config: EngineConfig::new(engine),
+            title: Some("Plan the release".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -898,6 +922,12 @@ impl forge_engines::Harness for Parked {
 
 fn parked_desktop() -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
+    parked_in(dir)
+}
+
+fn parked_in(
+    dir: &std::path::Path,
+) -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let engine_dir = dir.join("engines").join("claude");
     let entry = engine_dir
         .join("versions/1.0.0")

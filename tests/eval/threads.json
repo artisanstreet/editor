@@ -1,0 +1,31 @@
+[
+  {
+    "project": "current",
+    "id": "palette",
+    "title": "Canvas colours",
+    "items": [
+      {"type": "message", "id": "palette-decision", "text": "Use ultramarine on canvas. Keep the brush soft.", "padding": 0},
+      {"type": "read", "id": "palette-reader", "path": "src/palette.rs"},
+      {"type": "read", "id": "other-reader", "path": "vendor/src/palette.rs"},
+      {"type": "read", "id": "shapes-reader", "path": "src/brush/shape.rs"},
+      {"type": "message", "id": "local-log", "text": "Local result: rødt.", "padding": 4600}
+    ]
+  },
+  {
+    "project": "other",
+    "id": "catalog",
+    "title": "Print catalogue",
+    "items": [
+      {"type": "message", "id": "print-decision", "text": "Use ultramarine for the catalogue cover. Keep the ink matte.", "padding": 0}
+    ]
+  },
+  {
+    "project": "peer",
+    "id": "proof",
+    "title": "Print proof",
+    "items": [
+      {"type": "message", "id": "peer-log", "text": "Remote result: blått.", "padding": 5500},
+      {"type": "message", "id": "peer-check", "text": "The proof was accepted.", "padding": 0}
+    ]
+  }
+]

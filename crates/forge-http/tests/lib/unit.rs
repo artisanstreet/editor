@@ -2098,6 +2098,10 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
         found.contains("zebra-42"),
         "search shows the match: {found}"
     );
+    assert!(
+        found.contains(earlier.id.as_str()),
+        "search identifies the owning thread: {found}"
+    );
     let hits = ids(found);
     assert!(!hits.is_empty(), "each hit names its item: {found}");
     for hit in hits {

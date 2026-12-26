@@ -373,7 +373,15 @@ async fn call<T: ToolSet>(
         .iter()
         .any(|tool| tool.name == set.canonical_name(name))
     {
-        return Err((-32602, format!("Unknown tool {name}")));
+        let hint = if set.name() == "artisan"
+            && name == "thread_send"
+            && tools.iter().any(|tool| tool.name == "message_thread")
+        {
+            "Use message_agent for your own child agent. For another thread, message_thread requires user approval."
+        } else {
+            "Refresh tools/list to see which tools are available to this thread."
+        };
+        return Err((-32602, format!("Unknown tool {name}. {hint}")));
     }
     let arguments = params
         .get("arguments")

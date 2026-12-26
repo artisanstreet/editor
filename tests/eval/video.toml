@@ -1,0 +1,8 @@
+system = "crates/forge-runs/src/system_prompt.md"
+global = "tests/eval/global.md"
+agents = "AGENTS.md"
+claude = "CLAUDE.md"
+skills = ["skills/artisan-editor/SKILL.md"]
+threads = "tests/eval/threads.json"
+workspace = "tests/eval/video-tools.json"
+cases = ["tests/eval/video.json"]

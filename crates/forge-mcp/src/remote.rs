@@ -38,7 +38,7 @@ pub(crate) fn thread_ref(value: &str) -> ThreadRef {
     }
 }
 
-fn thread_link(machine: &str, thread: &ThreadId) -> String {
+pub(crate) fn thread_link(machine: &str, thread: &ThreadId) -> String {
     format!("{THREAD_LINK}{machine}/{thread}")
 }
 
@@ -214,7 +214,7 @@ fn take_string(arguments: &mut Value, field: &str) -> Option<String> {
 
 const HERE: &str = "here";
 
-async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
+pub(crate) async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
     if host.trim().eq_ignore_ascii_case(HERE) {
         return Ok(Target::Here);
     }

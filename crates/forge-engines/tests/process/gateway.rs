@@ -36,6 +36,23 @@ async fn lines(mut process: EngineProcess) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn claude_can_wait_for_agents_and_browser_handoffs_in_one_process() {
+    let home = tempfile::tempdir().unwrap();
+    let mut turn = claude_turn(home.path(), artisan_api::Permissions::Full);
+    crate::with_gateway_mcp(
+        EngineId::Claude,
+        &mut turn.launch,
+        crate::BROWSER_MCP,
+        GATEWAY,
+    );
+    let wait = r#"test "$MCP_TOOL_TIMEOUT" -gt 540000 && printf 'can finish\n'"#;
+    let process = spawn(&turn, &["-c".into(), wait.into(), "sh".into()])
+        .await
+        .unwrap();
+    assert_eq!(lines(process).await, ["can finish"]);
+}
+
+#[tokio::test]
 async fn claude_reaches_the_gateway_through_its_own_environment_not_a_shared_file() {
     let home = tempfile::tempdir().unwrap();
     let turn = claude_turn(home.path(), artisan_api::Permissions::Full);

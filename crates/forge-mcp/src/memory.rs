@@ -3,8 +3,8 @@ use crate::tools::{CallToolError, forge};
 use artisan_api::{ProjectId, ThreadId};
 use forge_runs::{Hub, Refused};
 use forge_store::memories::{
-    Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope, NewMemory,
-    RememberFailure, Remembered, Revision,
+    InvalidMemory, Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope,
+    NewMemory, RememberFailure, Remembered, Revision,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,9 +39,9 @@ pub(crate) fn tools() -> Vec<Tool> {
             description: "Save one fact to Artisan memory, shared by every harness. Saving a name that already exists in that scope replaces it. Kinds: user (who the user is), feedback (how they want you to work, with why), project (goals and constraints the code doesn't show), reference (pointers to external resources).",
             properties: || {
                 json!({
-                    "name": { "type": "string", "description": "Short kebab-case slug, unique within the scope" },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern":"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "description": "Use lowercase letters, digits and internal hyphens. Replace dots in versions with hyphens and keep the exact version in the body." },
                     "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
-                    "description": { "type": "string", "maxLength": 200, "description": "One line used to decide relevance from the index" },
+                    "description": { "type": "string", "maxLength": 200, "description": "Write a short index line. Put the details in body." },
                     "inferred": { "type": "boolean", "description": "True for an inference. Leave false for a fact the user stated." },
                     "body": { "type": "string", "description": "The fact. For feedback and project, follow it with Why: and How to apply: lines" },
                     "scope": scope_schema(),
@@ -81,7 +81,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "recall",
-            description: "Without names: the index of memories this thread sees (global ones, then this project's), one line each. With names: their full text. Call it without names at the start of a task.",
+            description: "Call once without names when a new task starts to get the index, global memories first and then this project's. Reuse that index until it changes. Pass names to read the full entries.",
             properties: || {
                 json!({
                     "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_RECALLED },
@@ -160,7 +160,18 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
         &asked.description,
         &asked.body,
     )
-    .map_err(refuse)?;
+    .map_err(|error| {
+        if let InvalidMemory::Name { name } = &error
+            && name.contains('.')
+            && let Ok(slug) = MemoryName::parse(&name.replace('.', "-"))
+        {
+            return Refused(format!(
+                "{error}. Check recall before saving as {slug}. Keep the original version in body."
+            ))
+            .into();
+        }
+        refuse(error)
+    })?;
     let name = memory.entry().name.clone();
     let origin = if asked.inferred {
         MemoryOrigin::Inferred {

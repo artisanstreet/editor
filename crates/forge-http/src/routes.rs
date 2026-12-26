@@ -143,6 +143,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/messages", post(send_message))
         .route("/threads/{id}/peer-messages", post(send_from_peer))
         .route("/threads/{id}/read", post(read_for_peer))
+        .route("/threads/{id}/read-item", post(read_item_for_peer))
         .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/restarts/{run}/{due}", delete(cancel_restart))
@@ -758,6 +759,7 @@ route_errors! {
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
     ReadForPeer(forge_mcp::CallToolError) => internal,
+    ReadItemForPeer(forge_mcp::ReadItemError) => forge_mcp::ReadItemError::wire,
     WatchForPeer(forge_runs::WatchThreadError) => forge_runs::WatchThreadError::wire,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
@@ -1625,6 +1627,16 @@ async fn read_for_peer(
     Ok(Json(artisan_api::PeerRead {
         text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
     }))
+}
+
+async fn read_item_for_peer(
+    AppState(app): AppState<App>,
+    Path(thread): Path<ThreadId>,
+    Json(request): Json<artisan_api::PeerItemRequest>,
+) -> Result<Json<artisan_api::PeerItemPage>> {
+    Ok(Json(
+        forge_mcp::read_item_for_peer(&app.hub, Some(&thread), request).await?,
+    ))
 }
 
 async fn watch_for_peer(
