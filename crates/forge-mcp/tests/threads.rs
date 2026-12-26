@@ -197,6 +197,24 @@ impl Forge {
     }
 }
 
+#[tokio::test]
+async fn a_thread_can_list_projects_when_an_unrelated_setting_cannot_be_decoded() {
+    let forge = forge(Permissions::Auto).await;
+    let nested = (0..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
+    forge
+        .store
+        .set_setting("nested".into(), nested)
+        .await
+        .expect("store the deeply nested setting");
+
+    let result = forge.call("list_projects", json!({})).await;
+    forge.hub.shutdown();
+
+    assert_eq!(result["isError"], false, "{result}");
+    let projects = result["content"][0]["text"].as_str().expect("the list");
+    assert!(projects.contains(forge.project.as_str()), "{projects}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_starts_with_the_images_its_prompt_came_with() {
     let forge = forge(Permissions::Auto).await;

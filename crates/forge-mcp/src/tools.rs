@@ -1652,12 +1652,11 @@ pub(crate) async fn call(
             Ok(format!("The Editor is on {} now.", switch.host))
         }
         "list_projects" => {
-            let state = store.state().await.map_err(forge("load the projects"))?;
-            if state.projects.is_empty() {
+            let projects = store.projects().await.map_err(forge("load the projects"))?;
+            if projects.is_empty() {
                 return Ok("No projects.".to_owned());
             }
-            Ok(state
-                .projects
+            Ok(projects
                 .iter()
                 .map(|project| {
                     format!("- **{}** `{}` `{}`", project.name, project.path, project.id)

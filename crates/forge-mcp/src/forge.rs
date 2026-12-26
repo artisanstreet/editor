@@ -66,7 +66,7 @@ pub enum ForgeError {
     #[error(transparent)]
     RemoveProject(#[from] forge_store::RemoveProjectError),
     #[error(transparent)]
-    State(#[from] forge_store::StateError),
+    ReadProjects(#[from] forge_store::ReadProjectsError),
     #[error(transparent)]
     TokenHistory(#[from] forge_store::TokenHistoryError),
     #[error(transparent)]
@@ -151,7 +151,7 @@ impl ForgeError {
             | Self::TranscriptPage(_)
             | Self::AwaitingItems(_)
             | Self::ReadSetting(_)
-            | Self::State(_)
+            | Self::ReadProjects(_)
             | Self::ReadProject(_)
             | Self::RemoveProject(_)
             | Self::DiscoverWorkers(_)
