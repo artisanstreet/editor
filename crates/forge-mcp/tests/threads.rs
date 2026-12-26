@@ -1,7 +1,7 @@
 use artisan_api::{
-    Answer, Approval, ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig,
-    EngineId, Item, ItemKind, ItemsQuery, Permissions, ProjectId, Question, Status, TextContent,
-    ThreadId, ToolKind,
+    Approval, ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig, EngineId, Item,
+    ItemKind, ItemsQuery, Permissions, ProjectId, Question, Status, TextContent, ThreadId,
+    ToolKind,
 };
 use forge_engines::Engines;
 use forge_mcp::machines::Machines;
@@ -10,8 +10,6 @@ use forge_runs::{Acting, GatewayCaller, Hub};
 use forge_store::{NewItem, Store};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const PNG: [u8; 70] = [
@@ -126,48 +124,6 @@ impl Forge {
         self.calling(name, arguments)
             .await
             .expect("the tool call task")
-    }
-
-    async fn answer_the_question(&self, decision: Decision) {
-        let asked = Arc::new(Mutex::new(None));
-        test_support::wait::eventually(
-            "the question to reach the user",
-            Duration::from_secs(10),
-            || {
-                let store = self.store.clone();
-                let asked = Arc::clone(&asked);
-                async move {
-                    let found = store
-                        .items_awaiting_user()
-                        .await
-                        .expect("what waits on the user")
-                        .into_iter()
-                        .next()
-                        .map(|item| item.id);
-                    let present = found.is_some();
-                    *asked.lock().expect("the asked lock") = found;
-                    present
-                }
-            },
-        )
-        .await;
-        let item = asked
-            .lock()
-            .expect("the asked lock")
-            .take()
-            .expect("the question");
-        self.hub
-            .answer(&item, Answer::Approval { decision })
-            .await
-            .expect("answer the question");
-    }
-
-    async fn asked_nothing(&self) -> bool {
-        self.store
-            .items_awaiting_user()
-            .await
-            .expect("what waits on the user")
-            .is_empty()
     }
 
     async fn user_messages(&self, thread: &ThreadId) -> Vec<Item> {
@@ -417,19 +373,19 @@ async fn changing_a_threads_settings_keeps_the_rest_and_never_raises_access_past
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_the_user_allowed_reaches_a_thread_the_caller_did_not_start() {
+async fn a_message_reaches_a_thread_the_caller_did_not_start_without_asking_the_user() {
     let forge = forge(Permissions::Auto).await;
     let target = forge
         .thread("Other work", EngineConfig::new(EngineId::Claude))
         .await;
     let image = forge.file("shot.png", &PNG);
 
-    let calling = forge.calling(
-        "message_thread",
-        json!({"thread": target, "text": "Look at this", "images": [image]}),
-    );
-    forge.answer_the_question(Decision::AllowOnce).await;
-    let result = calling.await.expect("the tool call task");
+    let result = forge
+        .call(
+            "message_thread",
+            json!({"thread": target, "text": "Look at this", "images": [image]}),
+        )
+        .await;
     let messages = forge.user_messages(&target).await;
     forge.hub.shutdown();
 
@@ -465,35 +421,27 @@ async fn a_message_the_user_allowed_reaches_a_thread_the_caller_did_not_start() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_thread_with_full_access_still_wakes_no_other_thread_the_user_did_not_allow() {
-    let forge = forge(Permissions::Full).await;
-    let target = forge
-        .thread("Other work", EngineConfig::new(EngineId::Claude))
+async fn an_interrupt_reaches_an_engine_that_needs_none_as_a_plain_message() {
+    let forge = forge(Permissions::Auto).await;
+    let codex = forge
+        .thread("Codex work", EngineConfig::new(EngineId::Codex))
         .await;
 
-    let calling = forge.calling(
-        "message_thread",
-        json!({"thread": target, "text": "Continue"}),
-    );
-    forge.answer_the_question(Decision::DenyOnce).await;
-    let result = calling.await.expect("the tool call task");
-    let messages = forge.user_messages(&target).await;
-    let runnable = forge
-        .store
-        .has_runnable_input(&target)
-        .await
-        .expect("runnable input");
-    let run = forge.store.latest_run(&target).await.expect("latest run");
+    let result = forge
+        .call(
+            "message_thread",
+            json!({"thread": codex, "text": "Read this", "interrupt": true}),
+        )
+        .await;
+    let delivered = forge.user_messages(&codex).await;
     forge.hub.shutdown();
 
-    assert_eq!(result["isError"], json!(true), "{result}");
-    assert!(messages.is_empty(), "{messages:?}");
-    assert!(!runnable, "the declined message waits to run");
-    assert!(run.is_none(), "{run:?}");
+    assert_ne!(result["isError"], json!(true), "{result}");
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_that_cannot_be_sent_is_refused_without_asking_the_user() {
+async fn a_message_that_cannot_be_sent_is_refused() {
     let forge = forge(Permissions::Auto).await;
     let codex = forge
         .thread("Codex work", EngineConfig::new(EngineId::Codex))
@@ -506,38 +454,22 @@ async fn a_message_that_cannot_be_sent_is_refused_without_asking_the_user() {
             json!({"thread": codex, "text": "Look at this", "images": [notes]}),
         )
         .await;
-    let interrupting = forge
-        .call(
-            "message_thread",
-            json!({"thread": codex, "text": "Stop and read this", "interrupt": true}),
-        )
-        .await;
     let to_itself = forge
         .call(
             "message_thread",
             json!({"thread": forge.caller, "text": "Note to self"}),
         )
         .await;
-    let asked_nothing = forge.asked_nothing().await;
     let delivered = forge.user_messages(&codex).await;
     let own = forge.user_messages(&forge.caller).await;
     forge.hub.shutdown();
 
     for (what, result) in [
         ("a file that is not an image", &not_an_image),
-        ("an interrupt for Codex", &interrupting),
         ("a message to itself", &to_itself),
     ] {
         assert_eq!(result["isError"], json!(true), "{what}: {result}");
     }
-    assert!(
-        interrupting.to_string().contains("without interrupt"),
-        "{interrupting}"
-    );
-    assert!(
-        asked_nothing,
-        "the user was asked about a message that cannot be sent"
-    );
     assert!(delivered.is_empty(), "{delivered:?}");
     assert!(own.is_empty(), "{own:?}");
 }

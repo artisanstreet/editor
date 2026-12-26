@@ -583,13 +583,6 @@ pub enum MessageThreadError {
         #[source]
         refused: Refused,
     },
-    #[error("ask the user whether thread {caller} may message thread {thread}")]
-    Approval {
-        caller: ThreadId,
-        thread: ThreadId,
-        #[source]
-        source: Box<crate::ApprovalError>,
-    },
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
@@ -602,7 +595,6 @@ impl MessageThreadError {
         match self {
             Self::Empty { .. } => ErrorClass::BadRequest,
             Self::Refused { .. } => ErrorClass::Conflict,
-            Self::Approval { source, .. } => source.class(),
             Self::Send(send) => send.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
@@ -1700,33 +1692,20 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| refused(format!("There is no thread {thread}.")))?;
-        if message.steer == artisan_api::Steer::Interrupt {
-            let engine = self
-                .lock()
-                .get(thread)
-                .and_then(|run| run.engine)
-                .unwrap_or(target.config.engine);
-            if engine != EngineId::Claude {
-                return Err(refused(format!(
-                    "{} takes a message while it works, so it needs no interrupt; send it without interrupt.",
-                    engine.display_name()
-                )));
-            }
-        }
-        self.ask_user(
-            caller,
-            "message_thread",
-            format!(
-                "Send a message to the thread {}",
-                target.title.as_deref().unwrap_or("without a title")
-            ),
-        )
-        .await
-        .map_err(|source| MessageThreadError::Approval {
-            caller: caller.clone(),
-            thread: thread.clone(),
-            source: Box::new(source),
-        })?;
+        let engine = self
+            .lock()
+            .get(thread)
+            .and_then(|run| run.engine)
+            .unwrap_or(target.config.engine);
+        let message = ThreadMessage {
+            steer: match engine {
+                EngineId::Claude => message.steer,
+                EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => {
+                    artisan_api::Steer::Queue
+                }
+            },
+            ..message
+        };
         self.send_as_agent(caller, thread, message)
             .await
             .map_err(|error| MessageThreadError::Send(Box::new(error)))?;

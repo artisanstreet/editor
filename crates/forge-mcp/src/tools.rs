@@ -273,13 +273,13 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_thread",
-            description: "Sends a message to an existing thread, as this thread. Asks the user first, every time. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
+            description: "Sends a message to an existing thread, as this thread. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
             properties: || {
                 json!({
                     "thread": { "type": "string", "description": "The thread's id or artisan:// link. A thread on another machine takes text only." },
                     "text": { "type": "string" },
                     "images": images_schema(),
-                    "interrupt": { "type": "boolean", "description": "Claude threads only: stop what the thread is doing and hand it the message now. Default false, which waits for its next step." },
+                    "interrupt": { "type": "boolean", "description": "Stop what the thread is doing and hand it the message now. Default false, which waits for its next step. Only Claude threads need it; the others take a message while they work." },
                 })
             },
             required: &["thread", "text"],
