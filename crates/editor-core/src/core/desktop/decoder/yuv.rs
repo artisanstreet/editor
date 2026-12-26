@@ -3,24 +3,27 @@ use artisan_api::desktop::shared::Extent;
 struct Plane<'a> {
     bytes: &'a [u8],
     stride: usize,
-    step: usize,
+}
+
+enum Chroma<'a> {
+    #[cfg(any(windows, test))]
+    Interleaved(Plane<'a>),
+    #[cfg(any(target_os = "linux", test))]
+    Separate { blue: Plane<'a>, red: Plane<'a> },
 }
 
 pub(super) struct Planes<'a> {
     luma: Plane<'a>,
-    blue: Plane<'a>,
-    red: Plane<'a>,
+    chroma: Chroma<'a>,
 }
 
 impl<'a> Plane<'a> {
-    fn row(&self, row: usize, samples: usize) -> Option<impl Iterator<Item = i32> + Clone + 'a> {
-        let start = self.stride.checked_mul(row)?;
-        let last = samples.checked_sub(1)?.checked_mul(self.step)?;
-        if last >= self.stride {
+    fn row(&self, row: usize, samples: usize) -> Option<&'a [u8]> {
+        if samples == 0 || samples > self.stride {
             return None;
         }
-        let row = self.bytes.get(start..=start.checked_add(last)?)?;
-        Some(row.iter().step_by(self.step).copied().map(i32::from))
+        let start = self.stride.checked_mul(row)?;
+        self.bytes.get(start..start.checked_add(samples)?)
     }
 }
 
@@ -28,19 +31,15 @@ impl<'a> Planes<'a> {
     #[cfg(any(windows, test))]
     pub(super) fn interleaved(bytes: &'a [u8], stride: usize, rows: usize) -> Option<Self> {
         let (luma, chroma) = bytes.split_at_checked(stride.checked_mul(rows)?)?;
-        let every_other = |bytes| Plane {
-            bytes,
-            stride,
-            step: 2,
-        };
         Some(Self {
             luma: Plane {
                 bytes: luma,
                 stride,
-                step: 1,
             },
-            blue: every_other(chroma),
-            red: every_other(chroma.get(1..)?),
+            chroma: Chroma::Interleaved(Plane {
+                bytes: chroma,
+                stride,
+            }),
         })
     }
 
@@ -49,17 +48,21 @@ impl<'a> Planes<'a> {
         (luma, blue, red): (&'a [u8], &'a [u8], &'a [u8]),
         (luma_stride, blue_stride, red_stride): (usize, usize, usize),
     ) -> Self {
-        const fn plane(bytes: &[u8], stride: usize) -> Plane<'_> {
-            Plane {
-                bytes,
-                stride,
-                step: 1,
-            }
-        }
         Self {
-            luma: plane(luma, luma_stride),
-            blue: plane(blue, blue_stride),
-            red: plane(red, red_stride),
+            luma: Plane {
+                bytes: luma,
+                stride: luma_stride,
+            },
+            chroma: Chroma::Separate {
+                blue: Plane {
+                    bytes: blue,
+                    stride: blue_stride,
+                },
+                red: Plane {
+                    bytes: red,
+                    stride: red_stride,
+                },
+            },
         }
     }
 }
@@ -68,26 +71,54 @@ fn channel(value: i32) -> u8 {
     u8::try_from((value >> 16).clamp(0, 255)).expect("invariant: the channel was clamped to a byte")
 }
 
+fn pixel(luma: u8, blue: u8, red: u8) -> [u8; 4] {
+    let (blue, red) = (i32::from(blue) - 128, i32::from(red) - 128);
+    let light = (i32::from(luma) - 16) * 76_309 + 32_768;
+    [
+        channel(light + 117_489 * red),
+        channel(light - 13_975 * blue - 34_925 * red),
+        channel(light + 138_438 * blue),
+        255,
+    ]
+}
+
+fn write_row(row: &mut [[u8; 4]], luma: &[u8], mut chroma: impl Iterator<Item = [u8; 2]>) {
+    let (pairs, last) = row.as_chunks_mut::<2>();
+    let (light, tail) = luma.as_chunks::<2>();
+    for ((pair, y), [blue, red]) in pairs.iter_mut().zip(light).zip(&mut chroma) {
+        pair[0] = pixel(y[0], blue, red);
+        pair[1] = pixel(y[1], blue, red);
+    }
+    if let ([out], [y]) = (last, tail) {
+        let [blue, red] = chroma
+            .next()
+            .expect("invariant: the final odd pixel has its own chroma sample");
+        *out = pixel(*y, blue, red);
+    }
+}
+
 pub(super) fn to_rgba(planes: &Planes<'_>, extent: Extent) -> Option<Vec<u8>> {
     let (width, height) = (extent.width as usize, extent.height as usize);
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    for y in 0..height {
+    planes.luma.row(height.checked_sub(1)?, width)?;
+    let mut rgba = vec![[0; 4]; width * height];
+    let samples = width.div_ceil(2);
+    for (y, row) in rgba.chunks_exact_mut(width).enumerate() {
         let luma = planes.luma.row(y, width)?;
-        let blue = planes.blue.row(y / 2, width.div_ceil(2))?;
-        let red = planes.red.row(y / 2, width.div_ceil(2))?;
-        let chroma = blue.zip(red).flat_map(|pair| [pair, pair]);
-        for (luma, (blue, red)) in luma.zip(chroma) {
-            let (blue, red) = (blue - 128, red - 128);
-            let light = (luma - 16) * 76_309 + 32_768;
-            rgba.extend([
-                channel(light + 117_489 * red),
-                channel(light - 13_975 * blue - 34_925 * red),
-                channel(light + 138_438 * blue),
-                255,
-            ]);
+        match &planes.chroma {
+            #[cfg(any(windows, test))]
+            Chroma::Interleaved(plane) => {
+                let chroma = plane.row(y / 2, samples * 2)?.as_chunks::<2>().0;
+                write_row(row, luma, chroma.iter().copied());
+            }
+            #[cfg(any(target_os = "linux", test))]
+            Chroma::Separate { blue, red } => {
+                let blue = blue.row(y / 2, samples)?;
+                let red = red.row(y / 2, samples)?;
+                write_row(row, luma, blue.iter().zip(red).map(|(&u, &v)| [u, v]));
+            }
         }
     }
-    Some(rgba)
+    Some(rgba.into_flattened())
 }
 
 #[cfg(test)]
