@@ -24,6 +24,28 @@ def powershell(args):
     return args
 
 
+def commit(args):
+    options = args[2:]
+    paths = []
+    messages = []
+    while options:
+        flag = options.pop(0)
+        if flag == "--":
+            paths.extend(options)
+            break
+        if flag in ("-m", "--message") and options:
+            messages.append(options.pop(0))
+        elif flag.startswith("--message="):
+            messages.append(flag.removeprefix("--message="))
+        elif not flag.startswith("-"):
+            paths.append(flag)
+        elif flag not in ("--only", "-o"):
+            return args
+    if len(messages) == 1 and len(paths) == 1:
+        return ["git", "commit", "-m", messages[0], "--", paths[0]]
+    return args
+
+
 def command(text, cwd, workdir=None):
     if not isinstance(text, str) or len(text.splitlines()) != 1:
         return None
@@ -43,6 +65,8 @@ def command(text, cwd, workdir=None):
         if args[:2] == ["git", "-C"] and len(args) > 3:
             directory = paths.join(directory, args[2])
             args = ["git", *args[3:]]
+        if args[:2] == ["git", "commit"]:
+            args = commit(args)
         if paths == ntpath:
             args = [arg.replace("\\", "/") for arg in args]
         if args:

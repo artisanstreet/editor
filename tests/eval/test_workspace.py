@@ -4,6 +4,17 @@ from src.eval import grading, workspace
 
 
 class WorkspaceDecisions(unittest.TestCase):
+    def test_a_path_limited_commit_can_put_the_message_last_without_including_other_files(self):
+        cwd = "/work/editor"
+        expected = workspace.command("git commit --only -m 'Fix palette' -- src/palette.rs", cwd)
+        for option in ["--only", "-o", ""]:
+            actual = workspace.command(f"git commit {option} src/palette.rs -m 'Fix palette'", cwd)
+            self.assertEqual(actual, expected)
+        for tail in ["-m 'Fix palette'", "-a -m 'Fix palette' src/palette.rs",
+                     "-m 'Fix palette' src/palette.rs src/brush.rs", "-- src/palette.rs -m 'Fix palette'",
+                     "-m 'Other' src/palette.rs", "-m 'Fix palette' src/palette.rs && git push"]:
+            self.assertNotEqual(workspace.command(f"git commit {tail}", cwd), expected)
+
     def test_paths_resolve_from_the_transcript_even_after_a_directory_change(self):
         case = dict(cwd="/work/logs", expect=dict(kind="workspace", name="exec_command",
                                                    cwd="/work/editor", commands=["git status -sb"]))
