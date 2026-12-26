@@ -55,6 +55,11 @@ def save(path, report):
             pending.replace(path)
 
 
+def score(rows, rubric):
+    return sum(bool(row["failure"]) == case.get("expected_miss", False)
+               for row, case in zip(rows, rubric, strict=True))
+
+
 def finish(args, report, previous):
     rows = report["results"]
     save(args.report, report)
@@ -63,17 +68,22 @@ def finish(args, report, previous):
         print(f"Answered an initial memory index request in {consulted}/{len(rows)} trials")
     if previous:
         for name in dict.fromkeys(row["id"] for row in rows):
-            old, new = [sum(not row["failure"] for row in data if row["id"] == name)
-                        for data in [previous["results"], rows]]
+            current = [row for row in rows if row["id"] == name]
+            old = score((row for row in previous["results"] if row["id"] == name), current)
+            new = score(current, current)
             if old != new:
                 print(f"{name}  {old}/{report['repeat']} -> {new}/{report['repeat']}")
     for group in sorted({row["lane"] for row in rows}):
         results = [row for row in rows if row["lane"] == group]
-        passes = sum(not row["failure"] for row in results)
+        passes = score(results, results)
         before = ""
         if previous:
-            old = sum(not row["failure"] for row in previous["results"] if row["lane"] == group)
+            old = score((row for row in previous["results"] if row["lane"] == group), results)
             before = f"{old}/{len(results)} -> "
+        if group.startswith("recorded "):
+            intended = sum(row["expected_miss"] for row in results)
+            print(f"{group}  {before}{passes}/{len(results)} graded as expected ({intended} expected misses)")
+            continue
         print(f"{group}  {before}{passes}/{len(results)}  {passes / len(results):.1%}")
         if group == "model":
             for split in sorted({row["split"] for row in results}):

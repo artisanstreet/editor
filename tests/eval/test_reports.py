@@ -6,6 +6,16 @@ from src.eval import environment, reports
 
 
 class Comparisons(unittest.TestCase):
+    def test_calibration_requires_both_catching_mistakes_and_accepting_controls(self):
+        examples = [dict(id="wrong", failure="missing tab", expected_miss=True),
+                    dict(id="right", failure=None, expected_miss=False)]
+        model = [dict(id="wrong", failure="missing tab"), dict(id="right", failure=None)]
+        self.assertEqual(reports.score(examples, examples), 2)
+        self.assertEqual(reports.score(model, model), 1)
+        self.assertEqual(reports.score(model, examples), 2)
+        reversed_grades = [dict(model[0], failure=None), dict(model[1], failure="wrong id")]
+        self.assertEqual(reports.score(reversed_grades, examples), 0)
+
     def test_incomplete_or_unmatched_sampling_cannot_be_compared(self):
         spec = dict(suite="sample", engine="claude", model="model-a", repeat=2)
         prior = dict(spec, results=[dict(id="sample", trial=1), dict(id="sample", trial=2)])
