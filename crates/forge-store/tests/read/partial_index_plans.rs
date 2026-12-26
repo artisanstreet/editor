@@ -231,6 +231,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "state/transcript_unchanged.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/max_seq.sql"),
             include_str!("../../src/sql/state/transcript_unchanged.sql")
         ),
         "runs_thread_seq",

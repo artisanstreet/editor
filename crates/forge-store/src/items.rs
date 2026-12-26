@@ -14,6 +14,11 @@ use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
 use std::collections::HashMap;
 
+pub(crate) const TRANSCRIPT_UNCHANGED: &str = concat!(
+    include_str!("sql/state/max_seq.sql"),
+    include_str!("sql/state/transcript_unchanged.sql")
+);
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Acceptance {
     pub title: Option<String>,
@@ -1075,15 +1080,19 @@ impl Store {
         thread_id: &ThreadId,
         since: Seq,
     ) -> Result<bool, TranscriptRowsError> {
+        if i64::try_from(since).is_err() {
+            return Ok(false);
+        }
         let thread = thread_id.clone();
         self.read(move |conn| {
-            if since > read::max_seq(conn)? || crate::rollbacks::current(conn)?.is_some() {
-                return Ok(false);
-            }
-            conn.prepare_cached(include_str!("sql/state/transcript_unchanged.sql"))
-                .at("state/transcript_unchanged.sql")?
-                .query_row(params![thread.0, since], |row| row.get(0))
-                .at("state/transcript_unchanged.sql")
+            let step = "state/transcript_unchanged.sql";
+            let head = conn
+                .prepare_cached(TRANSCRIPT_UNCHANGED)
+                .at(step)?
+                .query_row(params![thread.0, since], |row| row.get::<_, Seq>(0))
+                .optional()
+                .at(step)?;
+            Ok(head.is_some_and(|head| since <= head))
         })
         .await
         .map_err(|cause| TranscriptRowsError {

@@ -127,16 +127,25 @@ async fn forge_rolls_back_a_newer_database_and_reports_it_until_dismissed() {
     drop(store);
 
     let store = Store::open_restoring(&lock).expect("Forge starts again");
+    let state = store.state().await.expect("read the state");
     assert!(
-        store
-            .state()
-            .await
-            .expect("read the state")
-            .database_rollback
-            .is_some(),
+        state.database_rollback.is_some(),
         "the notice survives a restart"
     );
+    let thread = &state.threads[0].id;
+    assert!(
+        !store
+            .transcript_unchanged(thread, state.head)
+            .await
+            .unwrap()
+    );
     store.dismiss_rollback().await.expect("dismiss the notice");
+    assert!(
+        store
+            .transcript_unchanged(thread, state.head)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store
             .state()
