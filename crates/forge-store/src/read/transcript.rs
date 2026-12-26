@@ -4,7 +4,7 @@ use crate::entries::{Lane, NumberedThread, POSITION_MASK};
 use crate::error::AtStep as _;
 use crate::work_spans;
 use artisan_api::{Item, ItemsPage, ItemsQuery, Run, RunId, Seq, ThreadId, WorkSpan};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 pub(super) enum PageRun {
@@ -43,15 +43,14 @@ impl PageRun {
 }
 
 fn run_in_thread(conn: &Connection, thread: &ThreadId, id: &RunId) -> Result<Option<Run>> {
-    let step = "runs/in_thread.sql";
-    let body: Option<String> = conn
-        .prepare_cached(include_str!("../sql/runs/in_thread.sql"))
-        .at(step)?
-        .query_row([thread.as_str(), id.as_str()], |row| row.get(0))
-        .optional()
-        .at(step)?;
-    match body {
-        Some(body) => super::from_body(&body).map(Some),
+    let found = super::one(
+        conn,
+        "runs/in_thread.sql",
+        include_str!("../sql/runs/in_thread.sql"),
+        [thread.as_str(), id.as_str()],
+    )?;
+    match found {
+        Some(found) => Ok(Some(found)),
         None => run(conn, id),
     }
 }
