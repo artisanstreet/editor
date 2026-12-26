@@ -96,6 +96,19 @@ class Media(unittest.TestCase):
 
 
 class Comparability(unittest.TestCase):
+    def test_correction_uses_the_first_refusal_without_revealing_a_verifier_or_rubric(self):
+        prompt = {"system": "rules", "user": "save"}
+        case = dict(id="memory", recorded=dict(name="remember", arguments={}), expect={"hidden": "ideal reply"})
+        failure = result("Description too long", refused=True)
+        task = environment.correction(prompt, case, [failure, result("private verification")])
+        self.assertIn("Description too long", task["user"])
+        self.assertIn("remember", task["user"])
+        self.assertNotIn("ideal reply", task["user"])
+        self.assertNotIn("private verification", task["user"])
+        for invalid in [[], [result("success")], [{"error": {"message": "unknown tool"}}]]:
+            with self.assertRaises(ValueError):
+                environment.correction(prompt, case, invalid)
+
     def test_incomplete_or_unmatched_sampling_cannot_be_compared(self):
         spec = dict(suite="sample", engine="claude", model="model-a", repeat=2)
         prior = dict(spec, results=[dict(id="sample", trial=1), dict(id="sample", trial=2)])

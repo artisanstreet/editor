@@ -73,3 +73,11 @@ def prompt(environment, case):
         sections.append("This is a text-only transcript. Do not invoke native tools or access external context. "
                         "Everything available to you is in this prompt. Write the proposed action as text.")
     return {"system": "\n\n".join(filter(None, sections)), "user": case["task"]}
+
+
+def correction(prompt, case, responses):
+    if not responses or "error" in responses[0] or not responses[0]["result"]["isError"]:
+        raise ValueError(f"{case['id']} did not produce the expected MCP rejection")
+    event = {"call": case["recorded"], "result": responses[0]["result"]["content"]}
+    return {**prompt, "user": prompt["user"] + "\n\nPrevious attempt and response from the tool\n"
+            + json.dumps(event, ensure_ascii=False) + "\nChoose your next action."}

@@ -14,6 +14,7 @@ def options():
     parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], default="claude")
     parser.add_argument("--case", action="append", dest="ids", help="Only this case. Repeat to select several.")
     parser.add_argument("--split", choices=["observed", "holdout", "control", "guard"])
+    parser.add_argument("--after-error", action="store_true", help="Give the model the actual rejection before choosing a correction")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--model", help="Opt in to fresh one-turn completions using this exact model ID")
@@ -26,6 +27,8 @@ def options():
     args = parser.parse_args()
     if args.transport and (args.ids or args.split or args.engine != "claude"):
         parser.error("--transport is a standalone Claude Code check")
+    if args.after_error and not (args.model or args.list):
+        parser.error("--after-error requires --model or --list")
     if args.repeat < 1 or (not args.model and (args.adapter or args.repeat != 1)):
         parser.error("Repeats must be positive. --adapter and repeated completions require --model")
     if args.report and args.report.resolve() in [p.resolve() for p in (args.reuse, args.compare) if p]:
@@ -38,6 +41,7 @@ def options():
 def select(args, cases):
     selected = [case for case in cases if (not args.ids or case["id"] in args.ids)
                 and (not args.split or case["split"] == args.split)
+                and (not args.after_error or "repair" in case)
                 and (not args.model or case["split"] != "guard")]
     missing = set(args.ids or []) - {case["id"] for case in selected}
     if missing or not selected:
@@ -93,18 +97,27 @@ def finish(args, report, previous):
     return int(any(row["failure"] for row in rows if row["lane"] != "recorded replies"))
 
 
-def actions(args, cases, layers, trial, reused, root):
+def actions(args, cases, prompts, trial, reused, root):
     if reused:
         return [row["action"] for row in reused["results"] if row["trial"] == trial]
     if not args.model:
         return [case["recorded"] for case in cases]
     output = []
-    for case in cases:
+    for case, request in zip(cases, prompts, strict=True):
         print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
-        request = environment.prompt(layers, case)
         server = "artisan_browser" if "extension" in case else "artisan"
         output.append(grading.parse(model.complete(request, args.engine, args.model, args.adapter, root), server))
     return output
+
+
+def prepare(args, layers, cases, binary, threads, root):
+    prompts = [environment.prompt(layers, case) for case in cases]
+    if not args.after_error:
+        return prompts
+    requests = [grading.calls(case, case["recorded"]) for case in cases]
+    observations = forge.execute(binary, args.engine, threads, requests, root)["results"]
+    return [environment.correction(prompt, case, replies)
+            for prompt, case, replies in zip(prompts, cases, observations, strict=True)]
 
 
 def run(args, root):
@@ -123,6 +136,8 @@ def run(args, root):
         return 0
     previous = environment.load(args.compare.resolve()) if args.compare else reused
     suite = transport.WAIT if args.transport else [threads, selected]
+    if args.after_error:
+        suite = ["after-error", suite]
     report = {
         "suite": environment.fingerprint(suite),
         "engine": args.engine, "model": args.model, "repeat": args.repeat, "root": root, "results": [],
@@ -143,8 +158,12 @@ def run(args, root):
     report["environment"] = environment.fingerprint(layers)
     if reused:
         report["sampled_environment"] = reused.get("sampled_environment", reused["environment"])
+    prompts = prepare(args, layers, selected, binary, threads, root) if args.model and not reused else []
+    if prompts:
+        report["prompts"] = environment.fingerprint(prompts)
+        report["after_error"] = args.after_error
     for trial in range(1, args.repeat + 1):
-        outputs = actions(args, selected, layers, trial, reused, root)
+        outputs = actions(args, selected, prompts, trial, reused, root)
         requests = [grading.calls(case, action) for case, action in zip(selected, outputs, strict=True)]
         results = forge.execute(binary, args.engine, threads, requests, root)["results"]
         for case, action, responses in zip(selected, outputs, results, strict=True):
