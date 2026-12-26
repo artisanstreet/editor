@@ -1014,7 +1014,7 @@ fn folder_pattern(dir: &Path) -> String {
 fn permission(permissions: Permissions, readable: &[PathBuf]) -> Value {
     match permissions {
         Permissions::Auto => {
-            let mut external = serde_json::Map::from_iter([("*".to_owned(), json!("deny"))]);
+            let mut external = serde_json::Map::from_iter([("*".to_owned(), json!("ask"))]);
             for dir in readable {
                 external.insert(folder_pattern(dir), json!("allow"));
             }
