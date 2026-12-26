@@ -116,6 +116,57 @@ fn transaction_rollback_does_not_leave_chunks_and_gc_keeps_owned_sources() {
     );
 }
 #[test]
+fn replacing_many_links_keeps_shared_and_unchanged_sources_through_cleanup() {
+    use artisan_api::{ItemId, ItemKind, PlanStep, Status, StepStatus, ThreadId};
+    let conn = database();
+    let sources = (0..96)
+        .map(|i| stored(&conn, &format!("{i} {}", "x".repeat(16385))))
+        .collect::<Vec<_>>();
+    let plan = |sources: &[ContentRef]| ItemKind::Plan {
+        steps: sources
+            .iter()
+            .map(|s| PlanStep {
+                text: TextContent::Stored(s.clone()),
+                status: StepStatus::Done,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        proposal: None,
+        approval: None,
+    };
+    let mut item = Item {
+        id: ItemId::new(),
+        thread_id: ThreadId::new(),
+        position: 1,
+        seq: 1,
+        run_id: None,
+        parent_id: None,
+        status: Status::Done,
+        created_at: 1,
+        updated_at: 1,
+        kind: plan(&sources[..64]),
+    };
+    own(&conn, &item).unwrap();
+    let other = Item {
+        id: ItemId::new(),
+        kind: plan(&sources[..1]),
+        ..item.clone()
+    };
+    own(&conn, &other).unwrap();
+    item.kind = plan(&sources[32..]);
+    own(&conn, &item).unwrap();
+    own(&conn, &item).unwrap();
+    assert_eq!(collect(&conn, i64::MAX).unwrap(), 31);
+    for (i, source) in sources.iter().enumerate() {
+        assert_eq!(source_present(&conn, source).unwrap(), i == 0 || i >= 32);
+    }
+    item.kind = plan(&[]);
+    own(&conn, &item).unwrap();
+    assert_eq!(collect(&conn, i64::MAX).unwrap(), 64);
+    assert!(source_present(&conn, &sources[0]).unwrap());
+}
+
+#[test]
 fn stored_edit_counts_are_not_zeroed_when_status_changes() {
     let conn = database();
     let diff = format!(
