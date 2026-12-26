@@ -89,6 +89,38 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
     .expect_err("a limit over the range cap is refused");
 }
 #[test]
+fn a_full_page_of_unicode_records_excludes_separators_from_its_byte_budget() {
+    let conn = database();
+    let mut records = steps(6);
+    for (record, bytes) in records
+        .iter_mut()
+        .zip([190, 32767, 32768, 32768, 32769, 100])
+    {
+        let padding = bytes - encode(record).unwrap().len();
+        let TextContent::Inline(text) = &mut record.text else {
+            panic!("the fixture starts with inline steps")
+        };
+        text.push_str(&"x".repeat(padding));
+    }
+    let reference = store(&stamped(&conn), &records, &BTreeSet::new(), 0, 0).unwrap();
+    let page = |offset| {
+        range::<PlanStep>(
+            &conn,
+            &reference.source.id,
+            CollectionQuery {
+                offset,
+                limit: None,
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let first = page(1);
+    assert_eq!(first.records, records[1..5]);
+    assert_eq!(page(first.end).records, records[5..]);
+}
+
+#[test]
 fn byte_budget_bounds_a_page_even_when_count_limit_is_not_reached() {
     let conn = database();
     let original: Vec<_> = (0..4000)
