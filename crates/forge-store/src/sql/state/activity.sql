@@ -19,8 +19,10 @@ WITH changed(id) AS (
            (SELECT count(*) FILTER (WHERE status = 'awaiting_user')
             FROM items INDEXED BY items_live_by_thread
             WHERE thread_id = c.id AND status IN ('running', 'awaiting_user')),
-           EXISTS(SELECT 1 FROM runs INDEXED BY runs_thread_seq
-                  WHERE thread_id = c.id AND status = 'running')
+           EXISTS(SELECT 1 FROM runs INDEXED BY runs_thread
+                  WHERE thread_id = c.id AND status = 'running'
+                    AND rowid BETWEEN (SELECT min(rowid) FROM runs INDEXED BY runs_status WHERE status = 'running')
+                                  AND (SELECT max(rowid) FROM runs INDEXED BY runs_status WHERE status = 'running'))
     FROM (SELECT DISTINCT id FROM changed) c
     LEFT JOIN threads t ON t.id = c.id
     WHERE ?1 IS NOT NULL
