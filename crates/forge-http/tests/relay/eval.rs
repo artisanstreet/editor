@@ -323,6 +323,109 @@ async fn a_continuation_reads_and_resumes_on_the_linked_machine() {
 }
 
 #[tokio::test]
+async fn a_clipped_peer_output_gives_the_exact_first_omitted_byte_in_that_item() {
+    let desktop = tempfile::tempdir().unwrap();
+    let peer = tempfile::tempdir().unwrap();
+    let machines = linked_machines(
+        app_in(desktop.path().into()),
+        app_in(peer.path().into()),
+        EngineId::Claude,
+        ThreadId::from("caller"),
+    )
+    .await;
+    let thread = ThreadId::from("result");
+    seed(
+        &machines,
+        EngineId::Claude,
+        &[Conversation {
+            project: Project::Peer,
+            id: thread.clone(),
+            title: "Proof".into(),
+            items: vec![Entry::Message {
+                id: ItemId::from("before"),
+                text: "Read the proof".into(),
+                padding: 0,
+            }],
+        }],
+    )
+    .await;
+    let tail = "🚀 finished";
+    machines
+        .mini
+        .hub
+        .store()
+        .upsert_item(NewItem {
+            id: ItemId::from("printed"),
+            thread_id: thread,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::Tool {
+                tool: ToolKind::Shell {
+                    command: "print blått".into(),
+                    cwd: None,
+                    background: false,
+                    watch: false,
+                },
+                title: None,
+                output: Some(artisan_api::Output::from_text(&format!(
+                    "{}{tail}",
+                    "o".repeat(3999)
+                ))),
+                exit_code: Some(0),
+                approval: None,
+            },
+        })
+        .await
+        .unwrap();
+    let link = format!("artisan://thread/{MACHINE}/result");
+    let call = |name: &str, arguments| Call {
+        name: name.into(),
+        arguments,
+        browser: None,
+        phase: PhaseOfRun::Live,
+    };
+    let pages = replay(
+        &machines,
+        vec![
+            call("read_thread", json!({"thread":link})),
+            call("read_thread", json!({"thread":link,"include_output":true})),
+        ],
+    )
+    .await;
+    assert!(!pages[0].to_string().contains("oooo"));
+    let excerpt = pages[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!excerpt.contains(tail));
+    let offset: u64 = excerpt
+        .split_once("offset=")
+        .unwrap()
+        .1
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let next = replay(
+        &machines,
+        vec![call(
+            "read_thread_item",
+            json!({
+                "thread":link,"item":"printed","offset":offset,"include_output":true
+            }),
+        )],
+    )
+    .await;
+    assert_eq!(
+        next[0]["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .trim_end(),
+        tail
+    );
+}
+
+#[tokio::test]
 #[ignore = "python3 -m src.eval supplies the isolated scenarios"]
 async fn tooling() {
     let directory = PathBuf::from(std::env::var_os("ARTISAN_EVAL_DIR").unwrap());
