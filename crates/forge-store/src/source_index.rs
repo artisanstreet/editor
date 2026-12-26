@@ -3,7 +3,7 @@ use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
     ContentId, ContentRef, SourceIndexFormat, SourceIndexHeader, SourceIndexQuery,
-    SourceIndexRange, SourceLeafDescriptor, TextContent,
+    SourceIndexRange, SourceLeafDescriptor,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 mod spool;
@@ -119,6 +119,24 @@ pub(crate) enum Prepared {
     Built(PreparedIndex),
 }
 
+fn load_source(conn: &Connection, id: &ContentId) -> Result<Option<(ContentRef, String)>> {
+    let step = "content/size.sql";
+    let mut select = conn
+        .prepare_cached(include_str!("sql/content/size.sql"))
+        .at(step)?;
+    let mut rows = select.query([id.as_str()]).at(step)?;
+    let Some(row) = rows.next().at(step)? else {
+        return Ok(None);
+    };
+    let source = ContentRef {
+        id: id.clone(),
+        bytes: row.get(0).at(step)?,
+        lines: row.get(1).at(step)?,
+    };
+    let text = crate::content::source_text(conn, &source)?;
+    Ok(Some((source, text)))
+}
+
 pub(crate) fn prepare(
     conn: &Connection,
     id: &ContentId,
@@ -128,20 +146,9 @@ pub(crate) fn prepare(
         return Ok(Prepared::Indexed(page));
     }
     let format = query.format;
-    let Some(source) = conn
-        .query_row(include_str!("sql/content/size.sql"), [id.as_str()], |row| {
-            Ok(ContentRef {
-                id: id.clone(),
-                bytes: row.get(0)?,
-                lines: row.get(1)?,
-            })
-        })
-        .optional()
-        .at("content/size.sql")?
-    else {
+    let Some((source, text)) = load_source(conn, id)? else {
         return Ok(Prepared::Missing);
     };
-    let text = crate::content::resolve(conn, &TextContent::Stored(source.clone()))?;
     if ContentRef::from_text(&text) != source {
         return Err(SourceIndexError::IdentityMismatch {
             source_id: id.clone(),
