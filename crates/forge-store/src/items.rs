@@ -20,6 +20,19 @@ pub struct Acceptance {
     pub sender: Option<artisan_api::Sender>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Question,
+    Approval,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRequest {
+    pub id: ItemId,
+    pub thread_title: Option<String>,
+    pub kind: RequestKind,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnFailure {
     #[error("task {agent} was already accepted")]
@@ -189,6 +202,10 @@ operation_error!(WorkPageError(StorageError), "page the work of thread {thread}"
 operation_error!(
     AwaitingItemsError(StorageError),
     "read the items waiting on the user"
+);
+operation_error!(
+    PendingRequestsError(StorageError),
+    "read the requests waiting on the user and their thread titles"
 );
 operation_error!(
     TurnHoldersError(StorageError),
@@ -1078,6 +1095,32 @@ impl Store {
             .map_err(|cause| AwaitingItemsError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn pending_requests(&self) -> Result<Vec<PendingRequest>, PendingRequestsError> {
+        self.read(|conn| {
+            let step = "items/pending_requests.sql";
+            conn.prepare_cached(include_str!("sql/items/pending_requests.sql"))
+                .at(step)?
+                .query_map([read::WAITING_ITEMS], |row| {
+                    Ok(PendingRequest {
+                        id: ItemId(row.get(0)?),
+                        thread_title: row.get(1)?,
+                        kind: if row.get(2)? {
+                            RequestKind::Question
+                        } else {
+                            RequestKind::Approval
+                        },
+                    })
+                })
+                .at(step)?
+                .collect::<rusqlite::Result<_>>()
+                .at(step)
+        })
+        .await
+        .map_err(|cause| PendingRequestsError {
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn items_holding_the_turn(

@@ -497,6 +497,52 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
     (editor, forge)
 }
 
+#[test]
+fn uploads_crossing_the_plaintext_budget_send_ordered_chunks_until_the_queue_is_full() {
+    let channel = ChannelId::new(7).unwrap();
+    let (noise, mut forge) = confirmed_ends(&channel.to_string());
+    let (out, mut sent) = mpsc::channel(2);
+    let mut conn = Conn {
+        socket: Socket {
+            out: Writer::Dedicated(out),
+            frames: mpsc::channel(1).1,
+            token: CancellationToken::new(),
+        },
+        hop: Some(RelayHop::Hosted),
+        channel,
+        noise,
+        pending: VecDeque::new(),
+        reassembly: Reassembly::new(),
+        stream_decoder: None,
+    };
+    let mut receive = || {
+        let Outbound::Binary(bytes) = sent.try_recv().unwrap() else {
+            panic!("a tunneled request must be binary");
+        };
+        let frame = Frame::decode(&bytes).unwrap();
+        forge.receive_data(&frame.payload).unwrap()
+    };
+    let mut upload = request("PUT", "/blobs", Some(serde_json::json!("")));
+    let envelope = serde_json::to_vec(&upload).unwrap().len();
+    let budget = artisan_api::TUNNEL_PLAINTEXT_BUDGET;
+    upload.body = Some(serde_json::Value::String("a".repeat(budget - envelope)));
+    conn.send_request(&upload).unwrap();
+    assert_eq!(receive(), serde_json::to_vec(&upload).unwrap());
+
+    upload.body = Some(serde_json::Value::String("b".repeat(budget + 1 - envelope)));
+    conn.send_request(&upload).unwrap();
+    for chunk in artisan_api::chunk_bytes(&upload.id, &serde_json::to_vec(&upload).unwrap()) {
+        assert_eq!(receive(), serde_json::to_vec(&chunk).unwrap());
+    }
+
+    upload.body = Some(serde_json::Value::String("c".repeat(2 * budget)));
+    let error = conn.send_request(&upload).unwrap_err();
+    assert!(
+        matches!(error, ExchangeError::Socket(SocketError::Full)),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
     let (listener, url) = listen().await;

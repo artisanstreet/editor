@@ -76,12 +76,13 @@ pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AnswerFailure, AnswerQuestionError,
     AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError,
     ContinuationChainError, ContinuePendingError, InsertMessageError, ItemByNativeError,
-    ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingThreadsError,
-    ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
-    ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
-    SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
-    SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
-    TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
+    ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingRequest,
+    PendingRequestsError, PendingThreadsError, ReadContinueError, ReadItemError, ReopenAgentError,
+    RequestContinueError, RequestKind, ResolveCollectionsError, RestoreInputsError,
+    RunnableInputError, SendMessageError, SetItemStatusError, SettleAgentError, SettleCarriedError,
+    SettleRunError, SpawnAgentError, SpawnFailure, StreamSeedError, TakeContinueError,
+    TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError,
+    ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,
@@ -108,8 +109,8 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptVersionError,
-    ReadDraftError, ReadSecretError, ReadSettingError, SavePromptError, SecretUpdate,
-    SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
+    ReadDraftError, ReadSecretError, ReadSettingError, ReadSettingsError, SavePromptError,
+    SecretUpdate, SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
     SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError,
     SettingFailure,
 };

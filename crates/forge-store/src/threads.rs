@@ -822,7 +822,7 @@ impl Store {
 }
 
 fn encoded_len<T: serde::Serialize + ?Sized>(value: &T) -> Result<usize, StorageError> {
-    read::to_body(value).map(|body| body.len())
+    crate::encoded::try_len(value).map_err(StorageError::encode::<T>)
 }
 
 const FIRST_THREAD_RESERVE: usize = 256 * 1024;
@@ -992,6 +992,10 @@ fn snapshot(
 #[cfg(test)]
 #[path = "../tests/threads/activity_time.rs"]
 mod activity_time_tests;
+
+#[cfg(test)]
+#[path = "../tests/threads/budget.rs"]
+mod budget_tests;
 
 #[cfg(test)]
 #[path = "../tests/threads/token_history.rs"]

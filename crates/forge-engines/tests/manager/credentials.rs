@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use artisan_api::AccountId;
 
 #[test]

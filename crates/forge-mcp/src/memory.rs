@@ -226,15 +226,20 @@ async fn recall(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String
             "Recall at most {MAX_RECALLED} memories at once"
         )));
     }
+    let names = asked
+        .names
+        .iter()
+        .map(|name| MemoryName::parse(name))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(refuse)?;
+    let groups = hub
+        .store()
+        .read_memories(&project, &names)
+        .await
+        .map_err(forge("read the memory"))?;
     let mut found = Vec::new();
     let mut missing = Vec::new();
-    for asked_name in &asked.names {
-        let name = MemoryName::parse(asked_name).map_err(refuse)?;
-        let memories = hub
-            .store()
-            .read_memory(&project, &name)
-            .await
-            .map_err(forge("read the memory"))?;
+    for (name, memories) in names.into_iter().zip(groups) {
         if memories.is_empty() {
             missing.push(name);
         }

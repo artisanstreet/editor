@@ -34,8 +34,6 @@ pub enum AwarenessError {
         "worker {target} not found or ambiguous ({found} matches); use the exact thread ID from list_agents"
     )]
     Worker { target: String, found: usize },
-    #[error("worker {thread} disappeared while it was read")]
-    Vanished { thread: ThreadId },
     #[error("item {item} not found")]
     ItemMissing { item: ItemId },
     #[error("item {item} belongs to thread {owner}, not {thread}")]
@@ -72,7 +70,6 @@ impl AwarenessError {
             | Self::CallerMissing { .. }
             | Self::Scope { .. }
             | Self::Worker { .. }
-            | Self::Vanished { .. }
             | Self::ItemMissing { .. }
             | Self::ItemElsewhere { .. }
             | Self::Render { .. }
@@ -438,6 +435,14 @@ pub(crate) async fn resolve_agent(
     target: &str,
     project: Option<&ProjectId>,
 ) -> Result<ThreadId> {
+    Ok(resolve_worker(hub, target, project).await?.thread.id)
+}
+
+async fn resolve_worker(
+    hub: &Hub,
+    target: &str,
+    project: Option<&ProjectId>,
+) -> Result<discovery::Worker> {
     let page = hub
         .store()
         .discover_workers(discovery::Query {
@@ -449,9 +454,9 @@ pub(crate) async fn resolve_agent(
         })
         .await
         .map_err(forge("find the worker"))?;
-    match page.workers.as_slice() {
-        [worker] => Ok(worker.thread.id.clone()),
-        workers => Err(AwarenessError::Worker {
+    match <[_; 1]>::try_from(page.workers) {
+        Ok([worker]) => Ok(worker),
+        Err(workers) => Err(AwarenessError::Worker {
             target: target.to_owned(),
             found: workers.len(),
         }),
@@ -604,22 +609,7 @@ async fn get_worker(
         _ => "thread",
     };
     let target = required(&arguments, key)?;
-    let target = resolve_agent(hub, &target, project).await?;
-    let page = hub
-        .store()
-        .discover_workers(discovery::Query {
-            target: Some(target.to_string()),
-            include_agents: true,
-            limit: 1,
-            ..Default::default()
-        })
-        .await
-        .map_err(forge("load the worker"))?;
-    let found = page
-        .workers
-        .into_iter()
-        .next()
-        .ok_or(AwarenessError::Vanished { thread: target })?;
+    let found = resolve_worker(hub, &target, project).await?;
     Ok(Some(
         json!({"observed_at":hub.store().now(),"worker":worker(hub,&found)}),
     ))
