@@ -294,6 +294,10 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
 }
 
 pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
+    enum Change {
+        Add,
+        Remove,
+    }
     let mut next = BTreeSet::new();
     item.kind.try_visit_texts(|text| {
         if let TextContent::Stored(source) = text {
@@ -313,19 +317,40 @@ pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
         .at("content/owned.sql")?
         .collect::<rusqlite::Result<BTreeSet<_>>>()
         .at("content/owned.sql")?;
-    for id in old.iter().filter(|id| !next.contains(*id)) {
-        conn.execute(
-            include_str!("sql/content/disown.sql"),
-            params![item.id.as_str(), id],
-        )
-        .at("content/disown.sql")?;
-    }
-    for id in next.into_iter().filter(|id| !old.contains(id)) {
-        conn.execute(
-            include_str!("sql/content/own.sql"),
-            params![item.id.as_str(), id],
-        )
-        .at("content/own.sql")?;
+    for (change, ids) in [
+        (Change::Remove, old.difference(&next)),
+        (Change::Add, next.difference(&old)),
+    ] {
+        let ids: Vec<_> = ids.collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let batch = ids.len() >= 8;
+        let (step, sql) = match (change, batch) {
+            (Change::Remove, false) => {
+                ("content/disown.sql", include_str!("sql/content/disown.sql"))
+            }
+            (Change::Add, false) => ("content/own.sql", include_str!("sql/content/own.sql")),
+            (Change::Remove, true) => (
+                "content/disown_many.sql",
+                include_str!("sql/content/disown_many.sql"),
+            ),
+            (Change::Add, true) => (
+                "content/own_many.sql",
+                include_str!("sql/content/own_many.sql"),
+            ),
+        };
+        let mut update = conn.prepare_cached(sql).at(step)?;
+        if batch {
+            for chunk in ids.chunks(64) {
+                let keys = crate::read::to_body(&chunk)?;
+                update.execute(params![item.id.as_str(), keys]).at(step)?;
+            }
+        } else {
+            for id in ids {
+                update.execute(params![item.id.as_str(), id]).at(step)?;
+            }
+        }
     }
     Ok(())
 }
