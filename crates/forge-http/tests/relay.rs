@@ -4,6 +4,9 @@ use artisan_account::NoiseChannel;
 use artisan_account::relay_client::InitialTicket;
 use base64::Engine as _;
 
+#[path = "relay/eval.rs"]
+mod eval;
+
 type StubSink = WsSink;
 type StubSource = WsSource;
 
@@ -678,6 +681,16 @@ async fn linked_machines(
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
 ) -> TwoMachines {
+    linked_project(desktop, mini, engine, caller, "/home/sander/editor").await
+}
+
+async fn linked_project(
+    desktop: crate::routes::App,
+    mini: crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: artisan_api::ThreadId,
+    project: &str,
+) -> TwoMachines {
     use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
 
     let core = account_core().await;
@@ -713,7 +726,7 @@ async fn linked_machines(
         .store()
         .create_project(CreateProject {
             id: ProjectId::new(),
-            path: "/home/sander/editor".into(),
+            path: project.into(),
             name: Some("editor".into()),
         })
         .await
@@ -898,6 +911,12 @@ impl forge_engines::Harness for Parked {
 
 fn parked_desktop() -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
+    parked_in(dir)
+}
+
+fn parked_in(
+    dir: &std::path::Path,
+) -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let engine_dir = dir.join("engines").join("claude");
     let entry = engine_dir
         .join("versions/1.0.0")

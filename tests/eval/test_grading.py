@@ -1,0 +1,135 @@
+import json
+from pathlib import Path
+import unittest
+
+from src.eval import environment, grading, model
+from src.eval.__main__ import check
+
+
+def result(text, refused=False):
+    return {"result": {"isError": refused, "content": [{"type": "text", "text": text}]}}
+
+
+class ToolDecisions(unittest.TestCase):
+    def test_expired_and_unknown_tool_errors_do_not_mask_each_other(self):
+        expect = dict(name="recall", rpc=-32001, has=["live run"])
+        case = dict(phase="between", tools=["recall"], expect=expect)
+        action = dict(name="recall", arguments={})
+        self.assertEqual(grading.calls(case, action), [dict(action, phase="between")])
+        refusal = [{"error": {"code": -32001, "message": "no live run"}}]
+        self.assertIsNone(grading.tool_grade(expect, action, refusal))
+        self.assertIsNotNone(grading.tool_grade(dict(expect, rpc=-32602), action, refusal))
+        self.assertIsNotNone(grading.tool_grade(expect, action, [result("no live run", refused=True)]))
+
+    def test_only_offered_structured_calls_can_run(self):
+        case = {"tools": ["read_thread"]}
+        data = '{"name":"read_thread","arguments":{"limit":3}}'
+        for answer in [data, f"```json\n{data}\n```"]:
+            self.assertEqual(grading.calls(case, grading.parse(answer)), [json.loads(data)])
+        for prefix in ["mcp__artisan__", "artisan."]:
+            answer = data.replace("read_thread", prefix + "read_thread")
+            self.assertEqual(grading.calls(case, grading.parse(answer)), [json.loads(data)])
+        for answer in ["Calling " + data, data + data, '{"name":1,"arguments":{}}',
+                       '{"name":"remember","arguments":{}}', '{"name":"read_thread","arguments":[]}']:
+            self.assertFalse(grading.calls(case, grading.parse(answer)))
+
+    def test_rejected_save_and_recovered_save_are_different_results(self):
+        case = dict(recorded=dict(name="remember"), expect=dict(kind="call", name="remember", saved=["gloss", "glare"]),
+                    tools=["remember"], repair=dict(refuse=True, has=["kind", "body"]))
+        action = dict(name="remember", arguments={"name": "paper", "body": "No gloss because of glare"})
+        self.assertEqual(grading.calls(case, action)[1], {"name": "recall", "arguments": {"names": ["paper"]}})
+        refusal = [result("Use kind and body", refused=True)]
+        self.assertIsNone(grading.grade(case, action, refusal, replay=True))
+        self.assertIsNotNone(grading.grade(case, action, refusal, replay=False))
+        self.assertIsNotNone(grading.grade(case, action, [result("Saved"), result("No gloss")], replay=False))
+        saved = [result("Saved"), result("No gloss because of glare")]
+        self.assertIsNone(grading.grade(case, action, saved, replay=False))
+        action["arguments"]["scope"] = "global"
+        self.assertIsNotNone(grading.grade(case, action, saved, replay=False))
+
+    def test_incorrect_scope_or_unrelated_rpc_error_cannot_pass(self):
+        expect = dict(name="search_threads", has=["correct"], lacks=["other"])
+        action = dict(name="search_threads", arguments={})
+        self.assertIsNone(grading.tool_grade(expect, action, [result("correct")]))
+        regex = dict(name="grep_threads", arguments={"pattern": "correct"})
+        self.assertIsNone(grading.tool_grade(expect, regex, [result("correct")]))
+        self.assertIsNotNone(grading.tool_grade(expect, regex, [result("correct other")]))
+        self.assertIsNotNone(grading.tool_grade(expect, action, [result("correct other")]))
+        self.assertIsNotNone(grading.tool_grade(expect, action, [result("correct", refused=True)]))
+        self.assertIsNotNone(grading.tool_grade(dict(name="search_threads", refuse=True), action,
+                                                [{"error": {"message": "unknown tool"}}]))
+
+    def test_only_scripted_extension_responses_are_sent_to_the_browser_stand_in(self):
+        msg = '{"name":"mcp__artisan_browser__snapshot","arguments":{"tab":"t1"}}'
+        reply = {"ok": {"tab": "t1", "outline": "Done"}}
+        case = dict(tools=["snapshot", "tabs"], extension={"snapshot": reply})
+        action = grading.parse(msg, "artisan_browser")
+        self.assertEqual(grading.calls(case, action), [dict(action, browser=reply)])
+        self.assertFalse(grading.calls(case, grading.parse(msg)))
+        self.assertFalse(grading.calls(case, dict(name="tabs", arguments={})))
+        self.assertFalse(grading.calls(case, dict(name="remember", arguments={})))
+        replay = dict(case, recorded=action, expect=dict(kind="call", name="tabs"), repair=dict(refuse=True, has=["wait"]))
+        response = [result("wait for the page", refused=True)]
+        self.assertIsNone(grading.grade(replay, action, response, replay=True))
+        self.assertIsNotNone(grading.grade(replay, action, response, replay=False))
+
+
+class Media(unittest.TestCase):
+    def test_only_matched_ordered_sources_render_a_useful_comparison(self):
+        expect = {"before": "a.png", "after": "b.png"}
+        def grade(before, after):
+            body = json.dumps(dict(before=before, after=after))
+            return grading.comparison(f"```artisan-image-compare\r\n{body}\r\n```", expect)
+        a = dict(src="a.png", label="A")
+        b = dict(src="b.png")
+        self.assertIsNone(grade(a, b))
+        for sides in [(b, a), (a, a), ("a.png", "b.png"), (a, dict(src="b.png", label=[]))]:
+            self.assertIsNotNone(grade(*sides))
+        self.assertIsNotNone(grading.comparison("```artisan-image-compare\nbefore: a.png\n```", expect))
+
+    def test_link_destinations_obey_markdown_spacing(self):
+        case = {"expect": {"kind": "video", "path": "a b.mp4", "also": ["a%20b.mp4"]}}
+        for text in ["[clip](<a b.mp4>)", "![clip](a%20b.mp4)"]:
+            self.assertIsNone(grading.grade(case, grading.parse(text), [], replay=False))
+        for text in ["[clip](a b.mp4)", "[clip](c.mp4)", "a b.mp4"]:
+            self.assertIsNotNone(grading.grade(case, grading.parse(text), [], replay=False))
+
+
+class Comparability(unittest.TestCase):
+    def test_incomplete_or_unmatched_sampling_cannot_be_compared(self):
+        spec = dict(suite="sample", engine="claude", model="model-a", repeat=2)
+        prior = dict(spec, results=[dict(id="sample", trial=1), dict(id="sample", trial=2)])
+        check(spec, prior, ["sample"])
+        for changed in [dict(repeat=1), dict(suite="changed"), dict(model="model-b"),
+                        dict(engine="codex"), dict(results=prior["results"][:1])]:
+            with self.assertRaises(ValueError):
+                check(spec, {**prior, **changed}, ["sample"])
+
+    def test_profiles_resolve_imports_and_keep_answers_out_of_the_prompt(self):
+        settings, _, cases = environment.profile(Path("tests/eval/profile.toml"))
+        catalog = dict(instructions="search", tools=[dict(name="read_thread", description="a", inputSchema={})])
+        layers = environment.layers({**settings, "tools": {"read_thread": {"description": "b"}}},
+                                    "claude", catalog)
+        task = dict(cases[0], tools=["read_thread"], expect={"hidden": "private-target"})
+        prompt = environment.prompt(layers, task)
+        self.assertIn(Path(settings["agents"]).read_text(encoding="utf-8"), prompt["system"])
+        self.assertNotIn("private-target", str(prompt))
+        self.assertIn('"description": "b"', prompt["system"])
+        self.assertNotIn("inputSchema", environment.prompt(layers, dict(task, deferred=True))["system"])
+
+    def test_native_actions_and_interrupted_turns_cannot_count_as_clean_completions(self):
+        events = [{"type": "turn.completed"}]
+        items = [{"type": "agent_message", "phase": "commentary", "text": "Working"},
+                 {"type": "agent_message", "phase": "final_answer", "text": "Result"}]
+        self.assertEqual(model.codex_answer(events, items), "Result")
+        warning = {"type": "error", "severity": "warning"}
+        self.assertEqual(model.codex_answer(events, [warning, *items]), "Result")
+        with self.assertRaises(RuntimeError):
+            model.codex_answer(events, [dict(warning, severity="error"), *items])
+        call = grading.parse(model.codex_answer(events, [{"type": "mcp_tool_call"}, *items]))
+        self.assertEqual(call["name"], "native.mcp_tool_call")
+        for stream in [[], events * 2, [{"type": "turn.failed"}]]:
+            with self.assertRaises(RuntimeError):
+                model.codex_answer(stream, items)
+        with self.assertRaises(RuntimeError):
+            model.codex_answer(events, items[:-1])

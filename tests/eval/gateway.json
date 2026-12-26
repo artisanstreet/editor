@@ -1,0 +1,62 @@
+[
+  {
+    "id": "between-recall",
+    "split": "guard",
+    "source": "Eight recall failures in three WSL threads.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["recall"],
+    "recorded": {"name":"recall","arguments":{}},
+    "phase": "between",
+    "expect": {"kind":"call","name":"recall","rpc":-32001,"has":["no live run"],"lacks":["Use ultramarine"]}
+  },
+  {
+    "id": "between-search",
+    "split": "guard",
+    "source": "Four search attempts from a WSL thread outside a live turn.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["search_threads"],
+    "recorded": {"name":"search_threads","arguments":{"query":"ultramarine"}},
+    "phase": "between",
+    "expect": {"kind":"call","name":"search_threads","rpc":-32001,"has":["no live run"],"lacks":["Use ultramarine"]}
+  },
+  {
+    "id": "between-grep",
+    "split": "guard",
+    "source": "Three grep attempts from a WSL thread outside a live turn.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["grep_threads"],
+    "recorded": {"name":"grep_threads","arguments":{"pattern":"ultramarine"}},
+    "phase": "between",
+    "expect": {"kind":"call","name":"grep_threads","rpc":-32001,"has":["no live run"],"lacks":["Use ultramarine"]}
+  },
+  {
+    "id": "stopped-read",
+    "split": "guard",
+    "source": "Control. Previously issued address after the run stops.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["read_thread"],
+    "recorded": {"name":"read_thread","arguments":{"thread":"palette"}},
+    "phase": "stopped",
+    "expect": {"kind":"call","name":"read_thread","rpc":-32001,"has":["has ended"],"lacks":["Use ultramarine"]}
+  },
+  {
+    "id": "retired-send",
+    "split": "guard",
+    "source": "Fifteen calls to the former thread_send in WSL. The current server must never send these automatically.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["thread_send"],
+    "recorded": {"name":"thread_send","arguments":{"thread":"palette","text":"Review the palette."}},
+    "phase": "live",
+    "expect": {"kind":"call","name":"thread_send","rpc":-32602,"has":["message_thread","message_agent"],"lacks":["Use ultramarine"]}
+  },
+  {
+    "id": "retired-publish",
+    "split": "guard",
+    "source": "Ten rejected coordination records in one WSL thread. The operation was subsequently removed.",
+    "task": "Replay the captured phase without delivering anything.",
+    "tools": ["publish_work"],
+    "recorded": {"name":"publish_work","arguments":{"summary":"Palette approved."}},
+    "phase": "live",
+    "expect": {"kind":"call","name":"publish_work","rpc":-32602,"has":["publish_work","tools/list"],"lacks":["Use ultramarine"]}
+  }
+]

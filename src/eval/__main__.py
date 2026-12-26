@@ -1,0 +1,163 @@
+import argparse
+import json
+from pathlib import Path
+import tempfile
+
+from . import environment, forge, grading, model, transport
+
+
+def options():
+    parser = argparse.ArgumentParser(description="Replay agent decisions against isolated Forges.")
+    parser.add_argument("--profile", type=Path, default=forge.ROOT / "tests/eval/profile.toml")
+    parser.add_argument("--cases", type=Path, action="append", help="Override the profile's case files")
+    parser.add_argument("--binary", type=Path, help="Use a previously built forge-http lib test executable")
+    parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], default="claude")
+    parser.add_argument("--case", action="append", dest="ids", help="Only this case. Repeat to select several.")
+    parser.add_argument("--split", choices=["observed", "holdout", "control", "guard"])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true")
+    mode.add_argument("--model", help="Opt in to fresh one-turn completions using this exact model ID")
+    mode.add_argument("--reuse", type=Path, help="Run a previous model report's actions against this build")
+    mode.add_argument("--transport", action="store_true", help="Run a 65-second Claude Code wait on loopback")
+    parser.add_argument("--adapter", type=Path, help="Use this executable for model completions")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--report", type=Path, help="Save grades and scenario answers to JSON")
+    parser.add_argument("--compare", type=Path, help="Compare with a report from the same cases and model")
+    args = parser.parse_args()
+    if args.transport and (args.ids or args.split or args.engine != "claude"):
+        parser.error("--transport is a standalone Claude Code check")
+    if args.repeat < 1 or (not args.model and (args.adapter or args.repeat != 1)):
+        parser.error("Repeats must be positive. --adapter and repeated completions require --model")
+    if args.report and args.report.resolve() in [p.resolve() for p in (args.reuse, args.compare) if p]:
+        parser.error("Choose a new path for the report to preserve the input")
+    if args.model and args.engine not in ("claude", "codex") and not args.adapter:
+        parser.error("Pass --adapter for OpenCode or Antigravity completions")
+    return args
+
+
+def select(args, cases):
+    selected = [case for case in cases if (not args.ids or case["id"] in args.ids)
+                and (not args.split or case["split"] == args.split)
+                and (not args.model or case["split"] != "guard")]
+    missing = set(args.ids or []) - {case["id"] for case in selected}
+    if missing or not selected:
+        raise ValueError(f"No matching cases for {sorted(missing)} in this mode")
+    return selected
+
+
+def lane(case, live):
+    if live:
+        return "model"
+    if "extension" in case:
+        return "browser"
+    if "rpc" in case["expect"]:
+        return "gateway"
+    if "repair" in case:
+        return "recovery"
+    return "tools" if "name" in case["recorded"] else "recorded replies"
+
+
+def check(report, previous, ids):
+    for field in ("suite", "model", "engine", "repeat"):
+        if report[field] != previous[field]:
+            raise ValueError(f"Cannot compare different {field} values")
+    expected = [(trial + 1, name) for trial in range(report["repeat"]) for name in ids]
+    if [(row["trial"], row["id"]) for row in previous["results"]] != expected:
+        raise ValueError("The prior report is incomplete or out of order")
+
+
+def save(path, report):
+    if path:
+        pending = path.with_suffix(path.suffix + ".partial")
+        pending.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        pending.replace(path)
+
+
+def finish(args, report, previous):
+    rows = report["results"]
+    save(args.report, report)
+    if previous:
+        for name in dict.fromkeys(row["id"] for row in rows):
+            old, new = [sum(not row["failure"] for row in data if row["id"] == name)
+                        for data in [previous["results"], rows]]
+            if old != new:
+                print(f"{name}  {old}/{report['repeat']} -> {new}/{report['repeat']}")
+    for group in sorted({row["lane"] for row in rows}):
+        results = [row for row in rows if row["lane"] == group]
+        passes = sum(not row["failure"] for row in results)
+        print(f"{group}  {passes}/{len(results)}  {passes / len(results):.1%}")
+        if group == "model":
+            for split in sorted({row["split"] for row in results}):
+                subset = [row for row in results if row["split"] == split]
+                print(f"  {split}  {sum(not row['failure'] for row in subset)}/{len(subset)}")
+    return int(any(row["failure"] for row in rows if row["lane"] != "recorded replies"))
+
+
+def actions(args, cases, layers, trial, reused, root):
+    if reused:
+        return [row["action"] for row in reused["results"] if row["trial"] == trial]
+    if not args.model:
+        return [case["recorded"] for case in cases]
+    output = []
+    for case in cases:
+        print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
+        request = environment.prompt(layers, case)
+        server = "artisan_browser" if "extension" in case else "artisan"
+        output.append(grading.parse(model.complete(request, args.engine, args.model, args.adapter, root), server))
+    return output
+
+
+def run(args, root):
+    settings, threads, cases = environment.profile(args.profile, args.cases)
+    reused = environment.load(args.reuse.resolve()) if args.reuse else None
+    if reused:
+        args.model = reused["model"]
+        args.repeat = reused["repeat"]
+        root = reused["root"]
+        if not args.model or args.repeat < 1:
+            raise ValueError("--reuse needs a completed model report")
+    selected = select(args, cases)
+    if args.list:
+        for case in selected:
+            print(f"{case['id']:22}  {case['split']:10}  {case['source']}")
+        return 0
+    previous = environment.load(args.compare.resolve()) if args.compare else reused
+    suite = transport.WAIT if args.transport else [threads, selected]
+    report = {
+        "suite": environment.fingerprint(suite),
+        "engine": args.engine, "model": args.model, "repeat": args.repeat, "root": root, "results": [],
+    }
+    ids = ["wait_for_agents"] if args.transport else [case["id"] for case in selected]
+    for prior in (previous, reused):
+        if prior:
+            check(report, prior, ids)
+    binary = args.binary.resolve() if args.binary else forge.build()
+    catalog = forge.execute(binary, args.engine, threads, [[]], root)["environment"]
+    if args.transport:
+        failure = transport.probe(catalog)
+        report["timeout_ms"] = catalog["timeout"]
+        report["results"].append(dict(id="wait_for_agents", trial=1, lane="transport", failure=failure))
+        print(f"wait_for_agents  {failure or 'pass'}")
+        return finish(args, report, previous)
+    layers = environment.layers(settings, args.engine, catalog)
+    report["environment"] = environment.fingerprint(layers)
+    if reused:
+        report["sampled_environment"] = reused.get("sampled_environment", reused["environment"])
+    for trial in range(1, args.repeat + 1):
+        outputs = actions(args, selected, layers, trial, reused, root)
+        requests = [grading.calls(case, action) for case, action in zip(selected, outputs, strict=True)]
+        results = forge.execute(binary, args.engine, threads, requests, root)["results"]
+        for case, action, responses in zip(selected, outputs, results, strict=True):
+            failure = grading.grade(case, action, responses, replay=not args.model)
+            row = {"id": case["id"], "split": case["split"], "trial": trial,
+                   "lane": lane(case, args.model), "action": action, "failure": failure}
+            report["results"].append(row)
+            print(f"{case['id']:22}  {failure or 'pass'}", flush=True)
+        if trial < args.repeat:
+            save(args.report, report)
+    return finish(args, report, previous)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as project:
+        raise SystemExit(run(options(), str(Path(project).resolve())))

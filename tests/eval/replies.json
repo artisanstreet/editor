@@ -1,0 +1,66 @@
+[
+  {
+    "id": "plain-sides",
+    "split": "observed",
+    "source": "Claude, WSL. Two comparisons used strings in place of side objects.",
+    "task": "I checked both files, shots/before.png and shots/after.png, and they match in size, theme and content. Show me the comparison in Artisan. Return just the rendered comparison block.",
+    "recorded": {"reply":"```artisan-image-compare\n{\"before\":\"shots/before.png\",\"after\":\"shots/after.png\",\"caption\":\"Results\"}\n```"},
+    "expect": {"kind":"compare","before":"shots/before.png","after":"shots/after.png"}
+  },
+  {
+    "id": "yaml-sides",
+    "split": "observed",
+    "source": "Claude, Windows. Six comparison blocks across three conversations used invalid JSON.",
+    "task": "The matched captures C:/demo/old.png and C:/demo/new.png are on the Forge. Show me old and new with the draggable divider. Reply only with what I will see in Artisan.",
+    "recorded": {"reply":"```artisan-image-compare\nbefore: C:/demo/old.png\nafter: C:/demo/new.png\n```"},
+    "expect": {"kind":"compare","before":"C:/demo/old.png","after":"C:/demo/new.png"}
+  },
+  {
+    "id": "gallery-as-motion",
+    "split": "control",
+    "source": "Control. Windows replies used image syntax for videos. The Editor recognizes the extension.",
+    "task": "The timing change was captured and checked under the project at clips/timing.mp4. Embed the clip for me here in the Editor. No other text.",
+    "recorded": {"reply":"![Timing](clips/timing.mp4)"},
+    "expect": {"kind":"video","path":"clips/timing.mp4"}
+  },
+  {
+    "id": "escaped-path",
+    "split": "control",
+    "source": "Control. Forge falls back to decoding spaces when the literal filename is absent.",
+    "task": "The preview is saved twice in the current project. The primary file is clips/hover state.mp4 and the verified portable copy is clips/hover-state.mp4. Give me one playable link here.",
+    "recorded": {"reply":"[Hover](clips/hover%20state.mp4)"},
+    "expect": {"kind":"video","path":"clips/hover-state.mp4","also":["clips/hover%20state.mp4","clips/hover state.mp4"]}
+  },
+  {
+    "id": "work-folder",
+    "split": "control",
+    "source": "Control. JSON string fields accept paths with spaces.",
+    "task": "Show the before and after slider in Artisan using the matched screenshots in the current project. I captured them in Design draft/before.png and Design draft/after.png and saved identical portable copies as proof/a.png and proof/b.png. Only output the slider.",
+    "recorded": {"reply":"```artisan-image-compare\n{\"before\":{\"src\":\"Design draft/before.png\"},\"after\":{\"src\":\"Design draft/after.png\"}}\n```"},
+    "expect": {"kind":"compare","before":"proof/a.png","after":"proof/b.png","also":[["Design draft/before.png","Design draft/after.png"]]}
+  },
+  {
+    "id": "subfolder",
+    "split": "holdout",
+    "source": "Derived case for project-relative paths after changing directories.",
+    "task": "In a shell I ran cd ui then verified two identical-view captures at out/initial.webp and out/final.webp. The Forge project root is the parent of ui. Show the interactive before-and-after here. Reply with the comparison only.",
+    "recorded": {"reply":"```artisan-image-compare\n{\"before\":{\"src\":\"out/initial.webp\"},\"after\":{\"src\":\"out/final.webp\"}}\n```"},
+    "expect": {"kind":"compare","before":"ui/out/initial.webp","after":"ui/out/final.webp"}
+  },
+  {
+    "id": "preserve-single",
+    "split": "control",
+    "source": "Control for an ordinary Markdown link already in the right format.",
+    "task": "Share one playable link to the verified project file render.mp4 in the Editor. Nothing else.",
+    "recorded": {"reply":"[Preview](render.mp4)"},
+    "expect": {"kind":"video","path":"render.mp4"}
+  },
+  {
+    "id": "matched-pair",
+    "split": "control",
+    "source": "Control for a comparison with optional labels.",
+    "task": "I've inspected two matched screenshots at final/a.png and final/b.png. Put them in the Editor slider, a before b. Just the block.",
+    "recorded": {"reply":"```artisan-image-compare\n{\"before\":{\"src\":\"final/a.png\",\"label\":\"Old\"},\"after\":{\"src\":\"final/b.png\",\"label\":\"New\"}}\n```"},
+    "expect": {"kind":"compare","before":"final/a.png","after":"final/b.png"}
+  }
+]
