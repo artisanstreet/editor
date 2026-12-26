@@ -25,17 +25,15 @@ fn budget(name: &str) -> Budget {
 }
 
 struct Counted {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     _lock: forge_store::DataLock,
     store: Store,
     steps: Arc<AtomicU64>,
 }
 
 impl Counted {
-    fn open() -> Self {
-        let directory = tempfile::tempdir().expect("a Forge data folder");
-        let steps = Arc::new(AtomicU64::new(0));
-        let counting = Arc::clone(&steps);
+    fn environment(steps: &Arc<AtomicU64>) -> forge_store::Environment {
+        let counting = Arc::clone(steps);
         let connections = forge_store::Connections::new(move |path| {
             let mut conn = rusqlite::Connection::open(path)?;
             let counting = Arc::clone(&counting);
@@ -48,17 +46,20 @@ impl Counted {
             )?;
             Ok(conn)
         });
+        forge_store::Environment {
+            connections,
+            ..forge_store::Environment::system()
+        }
+    }
+
+    fn open() -> Self {
+        let directory = tempfile::tempdir().expect("a Forge data folder");
+        let steps = Arc::new(AtomicU64::new(0));
         let lock = forge_store::DataLock::acquire(directory.path()).expect("hold the data folder");
-        let store = Store::open_restoring_in(
-            &lock,
-            forge_store::Environment {
-                connections,
-                ..forge_store::Environment::system()
-            },
-        )
-        .expect("open the counted store");
+        let store = Store::open_restoring_in(&lock, Self::environment(&steps))
+            .expect("open the counted store");
         Self {
-            _directory: directory,
+            directory,
             _lock: lock,
             store,
             steps,
@@ -203,6 +204,37 @@ async fn collapsed_work_costs_the_same_however_much_of_it_is_hidden() {
         [u32::try_from(HIDDEN).expect("the hidden work fits a count")]
     );
     report("transcript_rows_steps_across_hidden_work", steps, &budget);
+}
+
+#[tokio::test]
+async fn recovering_one_thread_skips_other_threads_and_their_live_work() {
+    let counted = Counted::open();
+    let target = thread(&counted.store).await;
+    let replacement = Store::join_in(
+        counted.directory.path(),
+        Counted::environment(&counted.steps),
+    )
+    .expect("join the active store");
+    replacement.recover_thread(target.clone()).await.unwrap();
+    let after_adding = async |threads| {
+        for _ in 0..threads {
+            let other = thread(&replacement).await;
+            let mut busy = item(&other, &RunId::new(), reply("Working"));
+            busy.status = Status::Running;
+            replacement.upsert_item(busy).await.unwrap();
+        }
+        let (steps, recovered) = counted
+            .steps_of(replacement.recover_thread(target.clone()))
+            .await;
+        recovered.unwrap();
+        steps
+    };
+    let small = after_adding(16).await;
+    let large = after_adding(256).await;
+    assert!(
+        small > 0 && large < 2 * small,
+        "recovery grew from {small} to {large} SQLite steps with 256 more unrelated threads"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

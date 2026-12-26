@@ -1247,7 +1247,7 @@ impl Store {
 
     pub async fn recover_thread(&self, thread: ThreadId) -> Result<(), RecoverThreadError> {
         let recovered = thread.clone();
-        self.write(move |tx| tx.recover_threads(Some(vec![recovered])))
+        self.write(move |tx| tx.recover_threads(Some(&recovered)))
             .await
             .map_err(|cause| RecoverThreadError {
                 thread,
