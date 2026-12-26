@@ -138,7 +138,7 @@ pub fn content(error: &ContentError) -> Failure {
         ContentError::RangeLimit { limit } => Failure::Resource(ResourceFailure::RangeLimit {
             limit: u64::from(*limit),
             min: 4,
-            max: u64::from(artisan_api::CONTENT_RANGE_BYTES),
+            max: artisan_api::RESOURCE_RANGE_BYTES as u64,
         }),
         ContentError::OffsetPastEnd {
             content,

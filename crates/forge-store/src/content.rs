@@ -38,7 +38,10 @@ pub enum ContentError {
     UnknownReference { content: ContentId },
     #[error("content {content} is no longer stored")]
     Missing { content: ContentId },
-    #[error("a range of {limit} bytes is outside 4..65536")]
+    #[error(
+        "a range of {limit} bytes is outside 4..={}",
+        artisan_api::RESOURCE_RANGE_BYTES
+    )]
     RangeLimit { limit: u32 },
     #[error("offset {offset} is past the end of content {content}, which has {total}")]
     OffsetPastEnd {
@@ -351,7 +354,7 @@ pub(crate) fn range(
         });
     }
     let limit = query.limit.unwrap_or(artisan_api::CONTENT_RANGE_BYTES);
-    if !(4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit) {
+    if !(4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)) {
         return Err(ContentError::RangeLimit { limit });
     }
     let Some(total) = conn
@@ -398,7 +401,7 @@ pub(crate) fn range(
             query.offset.saturating_add(u64::from(limit))
         ])
         .at("content/chunks.sql")?;
-    let mut text = String::with_capacity(limit as usize);
+    let mut text = String::with_capacity(to_usize((total - query.offset).min(u64::from(limit))));
     let mut actual_start = query.offset;
     while let Some(row) = rows.next().at("content/chunks.sql")? {
         let chunk_start: u64 = row.get(0).at("content/chunks.sql")?;
