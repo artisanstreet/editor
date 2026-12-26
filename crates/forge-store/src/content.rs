@@ -263,6 +263,17 @@ pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<
     Ok(())
 }
 
+pub(crate) fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool, StorageError> {
+    let step = "content/exists_with_size.sql";
+    conn.prepare_cached(include_str!("sql/content/exists_with_size.sql"))
+        .at(step)?
+        .query_row(
+            params![source.id.as_str(), source.bytes, source.lines],
+            |row| row.get(0),
+        )
+        .at(step)
+}
+
 pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Result<()> {
     match text {
         TextContent::Inline(value) if value.len() > artisan_api::INLINE_TEXT_BYTES => {
@@ -275,14 +286,7 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
                     content: source.id.clone(),
                 });
             }
-            let known: bool = conn
-                .query_row(
-                    include_str!("sql/content/exists_with_size.sql"),
-                    params![source.id.as_str(), source.bytes, source.lines],
-                    |row| row.get(0),
-                )
-                .at("content/exists_with_size.sql")?;
-            if !known {
+            if !source_present(conn, source)? {
                 return Err(ContentError::UnknownReference {
                     content: source.id.clone(),
                 });

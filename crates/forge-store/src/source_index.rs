@@ -1,4 +1,4 @@
-use crate::content::ContentError;
+use crate::content::{ContentError, source_present};
 use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
@@ -178,16 +178,6 @@ pub(crate) enum Staging {
     Published,
     Gone,
     Staged(PreparedIndex),
-}
-
-fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            include_str!("sql/sources/present.sql"),
-            params![source.id.as_str(), source.bytes, source.lines],
-            |row| row.get(0),
-        )
-        .at("sources/present.sql")?)
 }
 
 pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) -> Result<Staging> {
