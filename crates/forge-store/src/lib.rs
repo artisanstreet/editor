@@ -1,5 +1,6 @@
 mod account_settings;
 pub mod admin;
+mod attention;
 mod blob_owners;
 mod blobs;
 mod changes;
@@ -56,6 +57,7 @@ pub use account_settings::{
     AccountSettings, AppliedSetting, HeldSetting, HoldAccountSettingsError,
     ReadAccountSettingsError, SetMapEntryError, Standing,
 };
+pub use attention::{CurrentAttention, ReadAttentionError};
 pub use blobs::{
     BlobCollection, BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError,
     ImageTarget, InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
