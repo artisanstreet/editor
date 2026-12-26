@@ -10,6 +10,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use forge_store::memories::{MemoryKind, MemoryName, MemoryRevision, MemoryScope, NewMemory};
+use futures::FutureExt as _;
 use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ struct Account {
     head: u32,
     entries: BTreeMap<String, (u32, Option<String>)>,
     pulls: Vec<u64>,
+    reject_pushes: bool,
 }
 
 type Core = Arc<Mutex<Account>>;
@@ -51,7 +53,7 @@ async fn push(State(core): State<Core>, Json(body): Json<Value>) -> Json<Value> 
         let revision = account.head;
         let key = edit["key"].as_str().unwrap().to_owned();
         let current = account.entries.get(&key).map_or(0, |(current, _)| *current);
-        let accepted = current == 0 || edit["previous"] == current;
+        let accepted = !account.reject_pushes && (current == 0 || edit["previous"] == current);
         if accepted {
             let value = edit["value"].as_str().map(str::to_owned);
             account.entries.insert(key.clone(), (revision, value));
@@ -462,6 +464,76 @@ async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
 }
 
 #[tokio::test]
+async fn a_burst_of_edits_pulls_once_and_a_change_during_sync_still_wakes_the_next_turn() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    desktop.sync().await;
+    core.lock().unwrap().pulls.clear();
+    let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let store = desktop.hub().store().clone();
+    let mut changes = store.subscribe_only(shared_setting);
+    for limit in 1..=10 {
+        desktop.set("subagent_limit", json!(limit)).await;
+    }
+    let mut covered = None;
+    for _ in 0..10 {
+        if changed(&mut changes, covered).now_or_never().is_none() {
+            break;
+        }
+        covered = synchronize(&mut desktop.sync, &client, &mut None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(core.lock().unwrap().pulls, [0]);
+    let mut mini = Computer::new(server.url(), 2);
+    mini.sync().await;
+    assert_eq!(mini.setting("subagent_limit").await, Some(json!(10)));
+
+    mini.set("subagent_limit", json!(11)).await;
+    mini.sync().await;
+    let covered = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap();
+    assert_eq!(desktop.setting("subagent_limit").await, Some(json!(11)));
+    assert!(changed(&mut changes, covered).now_or_never().is_some());
+    assert!(changes.is_empty());
+
+    store.publish_live(Event::Setting {
+        key: "suggestions".into(),
+        value: json!(false),
+    });
+    assert!(changed(&mut changes, covered).now_or_never().is_some());
+}
+
+#[tokio::test]
+async fn exhausted_conflicts_leave_a_queued_edit_ready_to_retry() {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    desktop.sync().await;
+    let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let mut changes = desktop.hub().store().subscribe_only(shared_setting);
+    desktop.set("subagent_limit", json!(2)).await;
+    desktop.set("subagent_limit", json!(4)).await;
+    assert!(changed(&mut changes, None).now_or_never().is_some());
+    core.lock().unwrap().reject_pushes = true;
+    let covered = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap();
+    assert!(changed(&mut changes, covered).now_or_never().is_some());
+    core.lock().unwrap().reject_pushes = false;
+    synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap();
+    let mut mini = Computer::new(server.url(), 2);
+    mini.sync().await;
+    assert_eq!(mini.setting("subagent_limit").await, Some(json!(4)));
+}
+
+#[tokio::test]
 async fn an_older_core_still_shares_the_fleet_settings() {
     let mut preferences = Preferences::default();
     preferences.record("suggestions", &json!(false));
@@ -478,8 +550,9 @@ async fn an_older_core_still_shares_the_fleet_settings() {
     let mut mini = Computer::new(server.url(), 2);
     let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
     let client = CoreMachineClient::new(server.url(), credential).unwrap();
-    synchronize(&mut mini.sync, &client, &mut None)
+    let covered = synchronize(&mut mini.sync, &client, &mut None)
         .await
         .unwrap();
+    assert_eq!(covered, None);
     assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
 }
