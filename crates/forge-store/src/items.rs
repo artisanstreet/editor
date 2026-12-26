@@ -10,6 +10,7 @@ use artisan_api::{
     CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, RowsPage, RowsView, Run,
     RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
+use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
 use std::collections::HashMap;
 
@@ -928,6 +929,14 @@ impl Store {
         &self,
         mut item: Item,
     ) -> Result<Item, ResolveCollectionsError> {
+        let mut stored = false;
+        let Ok(()) = item.kind.try_visit_collection_sources(|_| {
+            stored = true;
+            Ok::<_, std::convert::Infallible>(())
+        });
+        if !stored {
+            return Ok(item);
+        }
         let id = item.id.clone();
         self.read(move |conn| {
             collection::hydrate_item(conn, &mut item.kind)?;
