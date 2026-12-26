@@ -125,7 +125,11 @@ def finish(args, report, previous):
     checks = [row for row in rows if not row["lane"].startswith("recorded ")]
     if len({row["lane"] for row in checks}) > 1:
         passed = sum(not row["failure"] for row in checks)
-        print(f"Forge checks  {passed}/{len(checks)}  {passed / len(checks):.1%}")
+        before = ""
+        if previous:
+            old = sum(not row["failure"] for row in previous["results"] if not row["lane"].startswith("recorded "))
+            before = f"{old}/{len(checks)} -> "
+        print(f"Forge checks  {before}{passed}/{len(checks)}  {passed / len(checks):.1%}")
     unexpected = [row for row in rows if bool(row["failure"]) != row.get("expected_miss", False)]
     if unexpected:
         print("Unexpected results for " + ", ".join(dict.fromkeys(row["id"] for row in unexpected)))
@@ -197,7 +201,7 @@ def run(args, root):
         args.native = reused.get("native", False)
         args.after_error = reused.get("after_error", False)
         args.allow_index = reused.get("allow_index", False)
-        root = reused["root"]
+        root = reused.get("root", root)
         if not args.model or args.repeat < 1:
             raise ValueError("--reuse needs a completed model report")
     selected = select(args, cases)
