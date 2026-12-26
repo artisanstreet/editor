@@ -3820,6 +3820,54 @@ async fn asking(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_completed_session_only_requests_suggestions_on_engines_with_side_queries() {
+    for engine in EngineId::ALL {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let harness: Arc<dyn Harness> = Arc::new(Asking {
+            run: Arc::new(|_, _| Box::pin(async { Outcome::done() })),
+            side: Arc::new(|_| r#"{"suggestion":"Next"}"#.to_owned()),
+            asked: Arc::clone(&asked),
+        });
+        let fixture =
+            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&harness))).await;
+        fixture
+            .hub
+            .store()
+            .set_setting(SUMMARY_TITLES_KEY.to_owned(), serde_json::json!(false))
+            .await
+            .unwrap();
+        fixture
+            .hub
+            .send_message(&fixture.thread_id, message("one"))
+            .await
+            .unwrap();
+        let runs = fixture.settled().await;
+        fixture.quiescent().await;
+        assert_eq!(runs[0].status(), RunStatus::Done, "{engine}");
+        assert_eq!(
+            runs[0].session_id.as_deref(),
+            Some("session one"),
+            "{engine}"
+        );
+        let supported = engine != EngineId::Antigravity;
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            usize::from(supported),
+            "{engine}"
+        );
+        let (_, snapshot) = fixture.hub.live_snapshot();
+        assert_eq!(
+            snapshot.contains(&Event::Suggestion {
+                thread_id: fixture.thread_id.clone(),
+                text: Some("Next".to_owned()),
+            }),
+            supported,
+            "{engine}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     let (fixture, _) = asking(
         Arc::new(|_, _| Box::pin(async { Outcome::done() })),
