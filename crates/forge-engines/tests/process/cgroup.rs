@@ -1,5 +1,5 @@
 use crate::{Launch, Turn, UserInput};
-use artisan_api::{EngineConfig, EngineId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, EngineId, ThreadId};
 use std::path::Path;
 
 fn founding_forge() -> bool {
@@ -19,16 +19,14 @@ fn founding_forge() -> bool {
     false
 }
 
-fn turn(home: &Path, permissions: Permissions) -> Turn {
-    let mut config = EngineConfig::new(EngineId::Claude);
-    config.permissions = permissions;
+fn turn(home: &Path) -> Turn {
     Turn {
         thread_id: ThreadId::from("cgroup"),
         engine: EngineId::Claude,
         binary: "/bin/sh".into(),
         home: home.to_path_buf(),
         cwd: home.to_path_buf(),
-        config,
+        config: EngineConfig::new(EngineId::Claude),
         session_id: None,
         input: UserInput::default(),
         launch: Launch::default(),
@@ -61,37 +59,14 @@ fn alive(process: &str) -> bool {
 const DETACH: &str = "mkfifo ready; setsid sh -c 'echo up > ready; exec sleep 600' </dev/null >/dev/null 2>&1 & read _ < ready; echo $!; echo done";
 
 #[tokio::test]
-async fn a_process_an_auto_run_detached_ends_with_the_run() {
-    if !founding_forge() {
-        return;
-    }
-    let separation = forge_isolation::protect_forge();
-    assert!(
-        matches!(
-            separation.first(),
-            Some(forge_isolation::Outcome::Applied(_))
-        ),
-        "{separation:?}"
-    );
-    let home = tempfile::tempdir().unwrap();
-
-    let lines = run(&turn(home.path(), Permissions::Auto), DETACH).await;
-
-    assert!(
-        !alive(&lines[0]),
-        "a process the Auto run detached is still alive after its run ended"
-    );
-}
-
-#[tokio::test]
-async fn a_process_a_full_access_run_detached_outlives_the_run() {
+async fn a_process_a_run_detached_outlives_the_run() {
     if !founding_forge() {
         return;
     }
     forge_isolation::protect_forge();
     let home = tempfile::tempdir().unwrap();
 
-    let lines = run(&turn(home.path(), Permissions::Full), DETACH).await;
+    let lines = run(&turn(home.path()), DETACH).await;
 
     let outlived = alive(&lines[0]);
     let killed = std::process::Command::new("kill")
@@ -100,6 +75,6 @@ async fn a_process_a_full_access_run_detached_outlives_the_run() {
         .unwrap();
     assert!(
         outlived && killed.success(),
-        "a dev server a Full-access run started with setsid died when the run ended"
+        "a dev server a run started with setsid died when the run ended"
     );
 }

@@ -1135,7 +1135,6 @@ fn assert_tuning_controls_and_engine_lamp(
         "a setting with one choice shows it without offering a menu"
     );
     find("composer-tuning-Thinking");
-    find("composer-tuning-Permission");
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
@@ -1342,12 +1341,11 @@ fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
 }
 
 #[test]
-fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setup() {
+fn a_new_draft_uses_the_engines_recommended_model() {
     let mut projects = ProjectsHost::with_projects(0);
     let mut status = antigravity_with_two_models();
     status.default_model = Some("gemini-4-argon".into());
-    let mut config = artisan_api::EngineConfig::new(status.engine);
-    config.permissions = artisan_api::Permissions::Full;
+    let config = artisan_api::EngineConfig::new(status.engine);
     let host = projects.core.host_mut(&projects.id).unwrap();
     host.engines.insert(status.engine, status);
     host.settings.replace(
@@ -1362,7 +1360,6 @@ fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setu
     let host = projects.core.host(&projects.id).unwrap();
     let selected = owner.controller.borrow().effective_config(host).unwrap();
     assert_eq!(selected.model.as_deref(), Some("gemini-4-argon"));
-    assert_eq!(selected.permissions, artisan_api::Permissions::Full);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

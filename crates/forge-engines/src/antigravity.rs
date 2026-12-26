@@ -13,7 +13,7 @@ pub use protocol::FrameError;
 use crate::process::{self, EngineProcess, ReadError, SendError, SpawnError, StderrWritten};
 use crate::rpc::RpcError;
 use crate::{EngineEvent, Harness, Input, Outcome, Retry, RunIo, Turn, UserInput};
-use artisan_api::{ItemId, Permissions, SignInState};
+use artisan_api::{ItemId, SignInState};
 use base64::Engine as _;
 use decoder::{Answered, Decoder, Formed, Permitted};
 use futures::future::BoxFuture;
@@ -29,7 +29,6 @@ pub(crate) const LOGIN_ARGS: &[&str] = &["acp", "--login"];
 const SERVE: &str = "acp";
 const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
-const AUTO_MODE: &str = "auto";
 const ASKING_MODE: &str = "default";
 const QUOTA_MARKERS: [&str; 3] = ["QUOTA_EXHAUSTED", "RESOURCE_EXHAUSTED", "quota"];
 const SIGN_IN: &str = "Sign in to Antigravity in Settings, then send the message again.";
@@ -309,32 +308,19 @@ fn session(opened: Opened, resumed: Option<String>) -> Result<Session, RunError>
     })
 }
 
-fn mode_for(permissions: Permissions, modes: &[String]) -> Option<&'static str> {
-    let wanted = match permissions {
-        Permissions::Auto if modes.iter().any(|mode| mode == AUTO_MODE) => AUTO_MODE,
-        Permissions::Auto | Permissions::Full => ASKING_MODE,
-    };
-    modes.iter().any(|mode| mode == wanted).then_some(wanted)
-}
-
-async fn apply_mode(
-    connection: &mut Connection,
-    session: &mut Session,
-    permissions: Permissions,
-) -> Result<(), RunError> {
-    let Some(wanted) = mode_for(permissions, &session.modes) else {
-        return Ok(());
-    };
-    if session.mode.as_deref() == Some(wanted) {
+async fn apply_mode(connection: &mut Connection, session: &mut Session) -> Result<(), RunError> {
+    if !session.modes.iter().any(|mode| mode == ASKING_MODE)
+        || session.mode.as_deref() == Some(ASKING_MODE)
+    {
         return Ok(());
     }
     connection
         .call(
             "session/set_mode",
-            json!({ "sessionId": session.id, "modeId": wanted }),
+            json!({ "sessionId": session.id, "modeId": ASKING_MODE }),
         )
         .await?;
-    session.mode = Some(wanted.to_owned());
+    session.mode = Some(ASKING_MODE.to_owned());
     Ok(())
 }
 
@@ -403,7 +389,6 @@ async fn run(turn: &Turn, io: &mut RunIo, decoder: &mut Decoder) -> Result<Outco
 struct Turnstile {
     subagent_limit: artisan_api::SubagentLimit,
     prompts: HashMap<u64, ItemId>,
-    permissions: Permissions,
     outcome: Outcome,
 }
 
@@ -419,7 +404,7 @@ async fn drive(
     })
     .await;
     let levels = thought_levels(&session.options);
-    apply_mode(connection, &mut session, turn.config.permissions).await?;
+    apply_mode(connection, &mut session).await?;
     apply_option(
         connection,
         &mut session,
@@ -438,7 +423,6 @@ async fn drive(
     let mut state = Turnstile {
         subagent_limit: turn.launch.subagent_limit,
         prompts: HashMap::new(),
-        permissions: turn.config.permissions,
         outcome: Outcome::Done,
     };
     let gemini_dir = turn.home.join(GEMINI_DIR);
@@ -451,7 +435,7 @@ async fn drive(
         if settled && decoder.wake() == Wake::Quiet {
             match io.inbox.try_recv() {
                 Ok(input) => {
-                    input_arrived(connection, &mut session, &mut state, decoder, io, input).await?;
+                    input_arrived(connection, &session, &mut state, decoder, io, input).await?;
                     continue;
                 }
                 Err(_) => return Ok(state.outcome),
@@ -471,7 +455,7 @@ async fn drive(
             biased;
             () = cancel.cancelled() => return stop(connection, &session, &mut state, decoder, io).await,
             Some(input) = io.inbox.recv() => {
-                input_arrived(connection, &mut session, &mut state, decoder, io, input).await?;
+                input_arrived(connection, &session, &mut state, decoder, io, input).await?;
             }
             frame = connection.frame() => {
                 frame_arrived(connection, &mut state, decoder, io, frame?).await?;
@@ -616,7 +600,7 @@ async fn blocks(
 
 async fn input_arrived(
     connection: &mut Connection,
-    session: &mut Session,
+    session: &Session,
     state: &mut Turnstile,
     decoder: &mut Decoder,
     io: &RunIo,
@@ -644,19 +628,6 @@ async fn input_arrived(
                 );
             }
         },
-        Input::SetPermissions(permissions) => {
-            state.permissions = permissions;
-            let wanted = mode_for(permissions, &session.modes);
-            if let Some(wanted) = wanted.filter(|wanted| session.mode.as_deref() != Some(wanted)) {
-                connection
-                    .request(
-                        "session/set_mode",
-                        json!({ "sessionId": session.id, "modeId": wanted }),
-                    )
-                    .await?;
-                session.mode = Some(wanted.to_owned());
-            }
-        }
         Input::ClearGoal => {
             tracing::debug!(session = session.id, "Antigravity has no goals to clear");
         }
@@ -702,7 +673,7 @@ async fn frame_arrived(
         }
         Frame::Update { update, .. } => emit_all(io, decoder.update(*update, Instant::now())).await,
         Frame::Permission { id, request } => {
-            match decoder.permission(id, *request, state.permissions, Instant::now()) {
+            match decoder.permission(id, *request, Instant::now()) {
                 Permitted::Ask(events) => emit_all(io, events).await,
                 Permitted::Reply {
                     rpc,

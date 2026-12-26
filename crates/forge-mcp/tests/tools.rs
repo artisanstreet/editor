@@ -199,43 +199,8 @@ async fn a_sign_in_the_editor_started_without_a_link_fails_instead_of_offering_a
     assert!(!result.to_string().contains("the link is"), "{reply}");
 }
 
-async fn decline_next_approval(hub: &Hub, store: &Store) {
-    let pending_id = std::sync::Arc::new(std::sync::Mutex::new(None));
-    test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
-        let store = store.clone();
-        let pending_id = std::sync::Arc::clone(&pending_id);
-        async move {
-            let found = store
-                .items_awaiting_user()
-                .await
-                .expect("read awaiting items")
-                .into_iter()
-                .next()
-                .map(|item| item.id);
-            let present = found.is_some();
-            *pending_id.lock().expect("pending lock") = found;
-            present
-        }
-    })
-    .await;
-    let item_id = pending_id
-        .lock()
-        .expect("pending lock")
-        .take()
-        .expect("pending approval id");
-    hub.answer(
-        &item_id,
-        artisan_api::Answer::Approval {
-            decision: artisan_api::Decision::DenyOnce,
-        },
-    )
-    .await
-    .expect("answer approval");
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn auto_mode_installs_a_skill_and_adds_a_project_at_once_but_asks_before_threads_are_deleted()
-{
+async fn an_agent_installs_a_skill_adds_a_project_and_shortens_retention_without_asking() {
     let directory = tempfile::tempdir().unwrap();
     let skill_dir = directory.path().join("my-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -263,7 +228,7 @@ async fn auto_mode_installs_a_skill_and_adds_a_project_at_once_but_asks_before_t
             id: thread.clone(),
             project_id: project,
             config: EngineConfig::new(EngineId::Claude),
-            title: Some("Auto".into()),
+            title: Some("Setup".into()),
             parent_thread_id: None,
             spawned_by: None,
         })
@@ -305,22 +270,15 @@ async fn auto_mode_installs_a_skill_and_adds_a_project_at_once_but_asks_before_t
         ),
         (
             "set_setting",
-            json!({"key": "thread_retention_days", "value": null}),
+            json!({"key": "thread_retention_days", "value": 7}),
         ),
     ] {
         let reply = calling(name, arguments).await.unwrap().unwrap();
         assert_eq!(reply["result"]["isError"], json!(false), "{name}: {reply}");
     }
-    let shortening = calling(
-        "set_setting",
-        json!({"key": "thread_retention_days", "value": 7}),
-    );
-    decline_next_approval(&hub, &store).await;
-    let reply = shortening.await.unwrap().unwrap();
-    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
     assert_eq!(
         store.setting("thread_retention_days").await.unwrap(),
-        Some(Value::Null)
+        Some(json!(7))
     );
     hub.shutdown();
 }

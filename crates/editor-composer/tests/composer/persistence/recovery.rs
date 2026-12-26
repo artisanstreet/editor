@@ -302,7 +302,6 @@ fn removing_the_pairing_keeps_a_fresh_draft_its_unanswered_message_and_unfinishe
                 thread: ThreadId("thread".into()),
             },
             None,
-            None,
         )
         .unwrap();
     type_into(&lease, "typed after sending");
@@ -359,7 +358,6 @@ fn a_send_that_fails_before_the_pairing_is_removed_keeps_the_text_typed_after_it
                 create: None,
                 thread: ThreadId("thread".into()),
             },
-            None,
             None,
         )
         .unwrap();
@@ -1475,7 +1473,7 @@ fn opening_and_retiring_a_draft_do_not_wait_for_the_device() {
             let lease = sessions.open(host, instance, "new".into(), client);
             let recovering = lease.read(DraftSession::recovering);
             let refused = lease
-                .submit(sending("too early", "early", None), None, None)
+                .submit(sending("too early", "early", None), None)
                 .map(drop);
             let typed = lease.read(|state| state.body().text.clone());
             type_into(&lease, "typed too early");
@@ -1718,11 +1716,7 @@ fn a_send_whose_composer_is_gone_still_settles_its_bubble() {
         create: None,
     });
     let accepted = lease
-        .submit(
-            sending("refused at once", "refused", None),
-            None,
-            Some(receipt),
-        )
+        .submit(sending("refused at once", "refused", None), Some(receipt))
         .unwrap();
     assert_eq!(
         accepted.message.id, message,

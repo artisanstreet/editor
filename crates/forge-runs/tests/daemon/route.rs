@@ -217,7 +217,6 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
                 io.emit(reply("reported", "Fixed. Both checks passed."))
                     .await;
             } else {
-                assert_eq!(turn.config.permissions, Permissions::Auto);
                 io.emit(reply("result", "Both checks passed")).await;
             }
             Outcome::done()
@@ -240,7 +239,6 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
             SpawnAgent {
                 task: "Correct palette".into(),
                 prompt: "Run the checks".into(),
-                permissions: Some(Permissions::Full),
                 ..SpawnAgent::default()
             },
         )
@@ -451,7 +449,6 @@ async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
             assert_eq!(turn.engine, worker);
             assert_eq!(turn.launch.session_title.as_deref(), Some(task_name));
             assert!(!turn.input.text.contains("private preference"));
-            assert_eq!(turn.config.permissions, Permissions::Auto);
             assert!(turn.input.text.ends_with("Verify the build"));
             io.emit(reply("verified", "It passes.")).await;
             Outcome::done()

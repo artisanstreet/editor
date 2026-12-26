@@ -40,7 +40,7 @@ pub use side::SideQueryError;
 
 use crate::process::{self, EngineProcess, ReadError, SpawnError, StderrWritten};
 use crate::{EngineEvent, Harness, Input, Outcome, RunIo, Turn, UserInput};
-use artisan_api::{EngineConfig, ItemId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, ItemId, ThreadId};
 use base64::Engine as _;
 use decoder::{Answered, Decoder, Method};
 use futures::StreamExt as _;
@@ -381,11 +381,7 @@ async fn set_title(turn: Turn, title: String) -> Result<(), SetTitleError> {
 
 async fn prepare(turn: &Turn) -> Result<(EngineProcess, String, AgentsDir), ServerError> {
     let password = password()?;
-    let agents = write_agents(
-        &turn.home,
-        &turn.launch.readable,
-        turn.launch.subagent_limit,
-    )?;
+    let agents = write_agents(&turn.home, turn.launch.subagent_limit)?;
     let server = spawn(turn, &password, agents.path()).await?;
     Ok((server, password, agents))
 }
@@ -446,9 +442,6 @@ async fn follow_settings(held: &mut resident::Held, turn: &Turn) {
     let applied = &held.tenancy.applied;
     let wanted = &turn.config;
     let followed = async {
-        if applied.permissions != wanted.permissions {
-            choose_agent(api, session, wanted.permissions).await?;
-        }
         if (&applied.model, &applied.variant) != (&wanted.model, &wanted.variant) {
             choose_model(api, session, wanted).await?;
         }
@@ -640,7 +633,7 @@ async fn drive(
     io: &mut RunIo,
     entry: Entry,
     mut live: resident::Live,
-    mut tenancy: Tenancy,
+    tenancy: Tenancy,
 ) -> Result<Driven, Box<DriveFailure>> {
     io.emit(EngineEvent::Session {
         id: live.session.clone(),
@@ -650,7 +643,7 @@ async fn drive(
     let exchanged = tokio::select! {
         biased;
         () = cancel.cancelled() => interrupt(io, &mut live).await,
-        result = exchange(turn, io, entry, &mut live, &mut tenancy.applied) => result,
+        result = exchange(turn, io, entry, &mut live) => result,
     };
     match exchanged {
         Ok(Exchanged::Parked(lodging)) => Ok(Driven::Parked {
@@ -695,7 +688,6 @@ async fn exchange(
     io: &mut RunIo,
     entry: Entry,
     held: &mut resident::Live,
-    applied: &mut EngineConfig,
 ) -> Result<Exchanged, RunError> {
     let resident::Live {
         server,
@@ -733,7 +725,7 @@ async fn exchange(
         if decoder.idle() || decoder.should_park() {
             match io.inbox.try_recv() {
                 Ok(input) => {
-                    handle_input(api, session, decoder, io, input, applied).await?;
+                    handle_input(api, session, decoder, io, input).await?;
                     continue;
                 }
                 Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
@@ -743,7 +735,7 @@ async fn exchange(
         }
         tokio::select! {
             biased;
-            Some(input) = io.inbox.recv() => handle_input(api, session, decoder, io, input, applied).await?,
+            Some(input) = io.inbox.recv() => handle_input(api, session, decoder, io, input).await?,
             event = events.recv() => match event {
                 Some(data) => emit_all(io, decoder.feed(&data).map_err(RunError::Decode)?).await,
                 None => return Err(RunError::StreamClosed),
@@ -775,17 +767,16 @@ async fn settle(io: &RunIo, decoder: &mut Decoder) -> Exchanged {
     Exchanged::Parked(lodging)
 }
 
-async fn choose_agent(api: &Api, session: &str, permissions: Permissions) -> Result<(), RunError> {
-    let agent = agent_name(permissions);
+async fn choose_agent(api: &Api, session: &str) -> Result<(), RunError> {
     api.post(
         &format!("/api/session/{session}/agent"),
-        Some(&json!({ "agent": agent })),
+        Some(&json!({ "agent": AGENT })),
     )
     .await
     .map(drop)
     .map_err(|source| RunError::Agent {
         session: session.to_owned(),
-        agent,
+        agent: AGENT,
         source: Box::new(source),
     })
 }
@@ -809,12 +800,12 @@ async fn choose_model(api: &Api, session: &str, config: &EngineConfig) -> Result
 
 async fn open_session(turn: &Turn, api: &Api) -> Result<String, RunError> {
     Ok(if let Some(session) = &turn.session_id {
-        choose_agent(api, session, turn.config.permissions).await?;
+        choose_agent(api, session).await?;
         choose_model(api, session, &turn.config).await?;
         session.clone()
     } else {
         let mut body = json!({
-            "agent": agent_name(turn.config.permissions),
+            "agent": AGENT,
             "location": { "directory": turn.cwd.to_string_lossy() },
         });
         if let Some(model) = model_ref(turn.config.model.as_deref(), turn.config.variant.as_deref())
@@ -841,7 +832,6 @@ async fn handle_input(
     decoder: &mut Decoder,
     io: &RunIo,
     input: Input,
-    applied: &mut EngineConfig,
 ) -> Result<(), RunError> {
     match input {
         Input::Steer(input) => {
@@ -870,10 +860,6 @@ async fn handle_input(
                     source: Box::new(GoalError::Command(source)),
                 })?;
             emit_all(io, decoder.goal_changed(session, None)).await;
-        }
-        Input::SetPermissions(permissions) => {
-            choose_agent(api, session, permissions).await?;
-            applied.permissions = permissions;
         }
         Input::Answer { key, answer } => match decoder.answer(&key, &answer) {
             Answered::Reply { reply, events } => {
@@ -1000,32 +986,6 @@ fn model_ref(model: Option<&str>, variant: Option<&str>) -> Option<Value> {
     Some(model)
 }
 
-const fn agent_name(permissions: Permissions) -> &'static str {
-    match permissions {
-        Permissions::Auto => "artisan-auto",
-        Permissions::Full => "artisan-full",
-    }
-}
-
-fn folder_pattern(dir: &Path) -> String {
-    format!("{}/*", dir.to_string_lossy().replace('\\', "/"))
-}
-
-fn permission(permissions: Permissions, readable: &[PathBuf]) -> Value {
-    match permissions {
-        Permissions::Auto => {
-            let mut external = serde_json::Map::from_iter([("*".to_owned(), json!("ask"))]);
-            for dir in readable {
-                external.insert(folder_pattern(dir), json!("allow"));
-            }
-            json!({ "*": "allow", "bash": "ask", "external_directory": external })
-        }
-        Permissions::Full => {
-            json!({ "*": "allow", "external_directory": "allow", "doom_loop": "allow" })
-        }
-    }
-}
-
 static OWN_SERVERS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
 fn own_servers() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
@@ -1113,14 +1073,11 @@ fn remove_leftover(path: &Path) -> std::io::Result<()> {
     }
 }
 
+const AGENT: &str = "artisan-full";
 const SHELL_ENVIRONMENT: &str = "shell-environment";
 const SHELL_ENVIRONMENT_SOURCE: &str = include_str!("opencode/shell_environment.ts");
 
-fn write_agents(
-    home: &Path,
-    readable: &[PathBuf],
-    limit: artisan_api::SubagentLimit,
-) -> Result<AgentsDir, ServerError> {
+fn write_agents(home: &Path, limit: artisan_api::SubagentLimit) -> Result<AgentsDir, ServerError> {
     let parent = servers_folder(home);
     let dir = {
         let mut own = own_servers();
@@ -1137,24 +1094,18 @@ fn write_agents(
         own.insert(dir.path().to_path_buf());
         AgentsDir(dir)
     };
-    let agents: serde_json::Map<String, Value> = [Permissions::Auto, Permissions::Full]
-        .into_iter()
-        .map(|permissions| {
-            let mut agent = json!({
-                "mode": "primary",
-                "hidden": true,
-                "description": "Artisan's execution policy.",
-                "permission": permission(permissions, readable),
-            });
-            if let Some(limit) = limit {
-                agent["permission"]["task"] = json!("deny");
-                agent["permission"]["subagent"] = json!("deny");
-                agent["prompt"] = json!(crate::harness::delegation_instructions(limit));
-            }
-            (agent_name(permissions).to_owned(), agent)
-        })
-        .collect();
-    let mut agents = agents;
+    let mut agent = json!({
+        "mode": "primary",
+        "hidden": true,
+        "description": "Artisan's execution policy.",
+        "permission": { "*": "allow", "external_directory": "allow", "doom_loop": "allow" },
+    });
+    if let Some(limit) = limit {
+        agent["permission"]["task"] = json!("deny");
+        agent["permission"]["subagent"] = json!("deny");
+        agent["prompt"] = json!(crate::harness::delegation_instructions(limit));
+    }
+    let mut agents = serde_json::Map::from_iter([(AGENT.to_owned(), agent)]);
     agents.insert(
         "artisan-summary".to_owned(),
         json!({

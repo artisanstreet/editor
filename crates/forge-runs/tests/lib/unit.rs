@@ -66,8 +66,8 @@ mod runtime_registry;
 #[path = "../scratch/folders.rs"]
 mod scratch_folders;
 use artisan_api::{
-    ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig, ItemsQuery, Permissions,
-    Phase, ProjectId, RunStatus, ToolKind,
+    ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig, ItemsQuery, Phase,
+    ProjectId, RunStatus, ToolKind,
 };
 use forge_engines::{EngineEvent, Input, Outcome, RunIo, Turn};
 use futures::future::BoxFuture;
@@ -1013,92 +1013,7 @@ async fn a_message_the_ending_run_never_took_starts_the_next_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_answer_reaches_the_run() {
-    let fixture = fixture(Arc::new(|_turn, mut io| {
-        Box::pin(async move {
-            let tool = |decision| ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "rm -rf build".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: Some(artisan_api::Approval {
-                    request: ApprovalRequest::Command {
-                        command: "rm -rf build".into(),
-                        cwd: None,
-                    },
-                    reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                    decision,
-                }),
-            };
-            io.emit(EngineEvent::Item {
-                key: "t1".into(),
-                parent: None,
-                status: Status::AwaitingUser,
-                kind: tool(None),
-            })
-            .await;
-            let Some(Input::Answer { key, answer }) = io.inbox.recv().await else {
-                return Outcome::failed("no answer");
-            };
-            assert_eq!(key, "t1");
-            let Answer::Approval { decision } = answer else {
-                return Outcome::failed("wrong answer");
-            };
-            io.emit(EngineEvent::Item {
-                key,
-                parent: None,
-                status: Status::Declined,
-                kind: tool(Some(decision)),
-            })
-            .await;
-            Outcome::done()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("clean up"))
-        .await
-        .unwrap();
-    fixture
-        .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
-        .await;
-    let waiting = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| item.status == Status::AwaitingUser)
-        .unwrap();
-    fixture
-        .hub
-        .answer(
-            &waiting.id,
-            Answer::Approval {
-                decision: Decision::DenyOnce,
-            },
-        )
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let tool = fixture
-        .hub
-        .store()
-        .item(&waiting.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(tool.status, Status::Declined);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
-async fn switching_to_full_access_mid_run_approves_what_waits() {
+async fn tools_that_ask_for_approval_are_allowed_at_once() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
         Box::pin(async move {
             let tool = |decision| ItemKind::Tool {
@@ -1130,30 +1045,23 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
                     kind: tool(None),
                 })
                 .await;
-                loop {
-                    match io.inbox.recv().await {
-                        Some(Input::Answer {
-                            key: answered,
-                            answer: Answer::Approval { decision },
-                        }) if answered == key => {
-                            heard.push(format!("{key} {decision:?}"));
-                            io.emit(EngineEvent::Item {
-                                key: key.into(),
-                                parent: None,
-                                status: Status::Done,
-                                kind: tool(Some(decision)),
-                            })
-                            .await;
-                            break;
-                        }
-                        Some(Input::SetPermissions(permissions)) => {
-                            heard.push(format!("{permissions:?}"));
-                        }
-                        other => return Outcome::failed(format!("unexpected {other:?}")),
-                    }
-                }
+                let Some(Input::Answer {
+                    key,
+                    answer: Answer::Approval { decision },
+                }) = io.inbox.recv().await
+                else {
+                    return Outcome::failed("no answer to the approval");
+                };
+                heard.push(format!("{key} {decision:?}"));
+                io.emit(EngineEvent::Item {
+                    key,
+                    parent: None,
+                    status: Status::Done,
+                    kind: tool(Some(decision)),
+                })
+                .await;
             }
-            if heard != ["Full", "t1 AllowOnce", "t2 AllowOnce"] {
+            if heard != ["t1 AllowOnce", "t2 AllowOnce"] {
                 return Outcome::failed(format!("heard {heard:?}"));
             }
             Outcome::done()
@@ -1165,30 +1073,6 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
         .send_message(&fixture.thread_id, message("look around"))
         .await
         .unwrap();
-    fixture
-        .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
-        .await;
-    let mut config = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .config;
-    assert_eq!(config.permissions, Permissions::Auto);
-    config.permissions = Permissions::Full;
-    fixture
-        .hub
-        .update_thread(
-            &fixture.thread_id,
-            artisan_api::UpdateThread {
-                config: Some(config),
-                ..artisan_api::UpdateThread::default()
-            },
-        )
-        .await
-        .unwrap();
     fixture.settled().await;
     let run = fixture
         .hub
@@ -1198,7 +1082,6 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
         .unwrap()
         .unwrap();
     assert_eq!(run.status(), RunStatus::Done, "{:?}", run.error());
-    assert_eq!(run.config.as_ref().unwrap().permissions, Permissions::Full);
     let statuses: Vec<_> = fixture
         .items()
         .await
@@ -1870,7 +1753,6 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
             inbox: sender,
             cancel: CancellationToken::new(),
             engine: None,
-            launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
             terminal_bytes: 0,
@@ -2873,7 +2755,7 @@ async fn a_message_to_an_agent_names_the_agents_item() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_is_answered_on_the_item_it_gates() {
+async fn a_tool_the_engine_only_offers_to_deny_waits_for_an_offered_answer() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
         Box::pin(async move {
             let shell = |decision| ItemKind::Tool {
@@ -2892,7 +2774,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
                         cwd: None,
                     },
                     reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
+                    options: vec![Decision::DenyOnce],
                     decision,
                 }),
             };
@@ -2940,7 +2822,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
     let tool = fixture.by_native("execution").await;
     for refused in [
         Answer::Approval {
-            decision: Decision::DenyAlways,
+            decision: Decision::AllowOnce,
         },
         Answer::Approval {
             decision: Decision::Cancelled,
@@ -2956,7 +2838,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
         .answer(
             &tool.id,
             Answer::Approval {
-                decision: Decision::AllowOnce,
+                decision: Decision::DenyOnce,
             },
         )
         .await
@@ -2967,7 +2849,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
     assert_eq!(tool.status, Status::Done);
     assert!(matches!(
         &tool.kind,
-        ItemKind::Tool { approval: Some(approval), .. } if approval.decision == Some(Decision::AllowOnce)
+        ItemKind::Tool { approval: Some(approval), .. } if approval.decision == Some(Decision::DenyOnce)
     ));
 }
 
@@ -3201,7 +3083,6 @@ async fn normal_process_exit_cancels_unanswered_interactions_and_completes_runni
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn native_approval_rpc_ids_restart_without_reusing_prior_run_items() {
     use std::os::unix::fs::PermissionsExt as _;
     let fixture =
@@ -3245,50 +3126,25 @@ for line in sys.stdin:
 ").unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut identities = Vec::new();
-    for (text, decision) in [
-        ("first request", Decision::AllowOnce),
-        ("second request", Decision::DenyOnce),
-    ] {
+    for text in ["first request", "second request"] {
         fixture
             .hub
             .send_message(&fixture.thread_id, message(text))
             .await
             .unwrap();
-        fixture
-            .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
-            .await;
+        fixture.settled().await;
         let item = fixture
             .items()
             .await
             .into_iter()
-            .find(|item| item.status == Status::AwaitingUser)
+            .rfind(|item| matches!(item.kind, ItemKind::Tool { .. }))
             .unwrap();
         assert!(
             identities.iter().all(|id| id != &item.id),
             "per-Run Work map must mint a new canonical request identity"
         );
-        identities.push(item.id.clone());
-        fixture
-            .hub
-            .answer(&item.id, Answer::Approval { decision })
-            .await
-            .unwrap();
-        fixture.settled().await;
-        assert_eq!(
-            fixture
-                .hub
-                .store()
-                .item(&item.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            if decision.allows() {
-                Status::Done
-            } else {
-                Status::Declined
-            }
-        );
+        assert_eq!(item.status, Status::Done);
+        identities.push(item.id);
     }
     let approvals = fixture
         .items()
@@ -3323,7 +3179,7 @@ for line in sys.stdin:
     assert_eq!(replies[1]["id"], 0);
     assert_ne!(replies[0]["item"], replies[1]["item"]);
     assert_eq!(replies[0]["decision"], "accept");
-    assert_eq!(replies[1]["decision"], "decline");
+    assert_eq!(replies[1]["decision"], "accept");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5006,17 +4862,15 @@ async fn an_agent_a_restart_ended_reports_to_its_parent() {
     fixture.hub.shutdown();
 }
 
-async fn second_thread(fixture: &Fixture, permissions: Permissions) -> ThreadId {
+async fn second_thread(fixture: &Fixture) -> ThreadId {
     let store = fixture.hub.store();
     let first = store.thread(&fixture.thread_id).await.unwrap().unwrap();
-    let mut config = first.config.clone();
-    config.permissions = permissions;
     store
         .create_thread(CreateThread {
             id: ThreadId::new(),
             project_id: first.project_id,
-            config,
-            title: Some("Full access work".to_owned()),
+            config: first.config,
+            title: Some("Other work".to_owned()),
             parent_thread_id: None,
             spawned_by: None,
         })
@@ -5082,7 +4936,7 @@ async fn parent_messages_reach_the_child_verbatim_without_another_thread_read() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names_its_sender() {
+async fn an_agents_message_to_another_thread_goes_without_asking_and_names_its_sender() {
     let heard = Arc::new(Mutex::new(Vec::new()));
     let fixture = fixture(Arc::new({
         let heard = Arc::clone(&heard);
@@ -5093,7 +4947,7 @@ async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names
     }))
     .await;
     let caller = fixture.thread_id.clone();
-    let target = second_thread(&fixture, Permissions::Full).await;
+    let target = second_thread(&fixture).await;
     let delivered = fixture
         .hub
         .send_as_agent(&caller, &target, ThreadMessage::text("/compact and fix #1"))
@@ -5131,76 +4985,6 @@ async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_full_access_thread_adds_an_mcp_server_without_a_card() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let thread = second_thread(&fixture, Permissions::Full).await;
-    fixture
-        .hub
-        .ask_approval(
-            &thread,
-            "mcp_server_add",
-            "Give every harness the MCP server x".into(),
-        )
-        .await
-        .unwrap();
-    assert!(
-        items_of(&fixture.hub, &thread).await.is_empty(),
-        "full access shows no approval card"
-    );
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn switching_to_full_access_allows_the_card_that_waits() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let thread = fixture.thread_id.clone();
-    let asking = tokio::spawn({
-        let (hub, thread) = (fixture.hub.clone(), thread.clone());
-        async move {
-            hub.ask_approval(
-                &thread,
-                "mcp_server_add",
-                "Give every harness the MCP server x".into(),
-            )
-            .await
-        }
-    });
-    let card = approval_card(&fixture.hub, &thread).await;
-    let mut config = fixture
-        .hub
-        .store()
-        .thread(&thread)
-        .await
-        .unwrap()
-        .unwrap()
-        .config;
-    config.permissions = Permissions::Full;
-    fixture
-        .hub
-        .update_thread(
-            &thread,
-            artisan_api::UpdateThread {
-                config: Some(config),
-                ..artisan_api::UpdateThread::default()
-            },
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, asking)
-        .await
-        .expect("the card is answered")
-        .unwrap()
-        .unwrap();
-    let card = items_of(&fixture.hub, &thread)
-        .await
-        .into_iter()
-        .find(|item| item.id == card.id)
-        .unwrap();
-    assert_eq!(card.status, Status::Done);
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn stopping_a_thread_withdraws_the_approval_its_run_waits_on() {
     let fixture = fixture(Arc::new(|_turn, io| {
         Box::pin(async move {
@@ -5221,7 +5005,7 @@ async fn stopping_a_thread_withdraws_the_approval_its_run_waits_on() {
     let asking = tokio::spawn({
         let (hub, thread) = (fixture.hub.clone(), thread.clone());
         async move {
-            hub.ask_approval(&thread, "project_remove", "Remove the project".into())
+            hub.ask_user_on("artisan_computer", &thread, "handoff", "Sign in".into())
                 .await
         }
     });
@@ -5250,7 +5034,7 @@ async fn an_approval_whose_asker_went_away_is_withdrawn() {
     let asking = tokio::spawn({
         let (hub, thread) = (fixture.hub.clone(), thread.clone());
         async move {
-            hub.ask_approval(&thread, "project_remove", "Remove the project".into())
+            hub.ask_user_on("artisan_computer", &thread, "handoff", "Sign in".into())
                 .await
         }
     });
@@ -5559,7 +5343,6 @@ async fn compaction_always_inherits_the_source_model_and_settings() {
                 }),
                 move |turn| {
                     if turn.input.text.contains("## Objective") {
-                        assert_eq!(turn.config.permissions, Permissions::Full);
                         assert_eq!(turn.config.effort.as_deref(), Some("high"));
 
                         capture.lock().unwrap().push((
@@ -5583,7 +5366,6 @@ async fn compaction_always_inherits_the_source_model_and_settings() {
             install_fake(fixture.dir.path(), destination);
             let mut config = EngineConfig::new(engine);
             config.model = Some("source-model".into());
-            config.permissions = Permissions::Full;
             config.effort = Some("high".into());
 
             fixture

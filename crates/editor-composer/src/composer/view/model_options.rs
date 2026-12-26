@@ -39,11 +39,10 @@ const TEXT_LINE: f32 = 20.0;
 const NOTE: f32 = 11.5;
 const NOTE_LINE: f32 = 15.0;
 
-pub(super) const TUNING_AXES: [Axis; 7] = [
+pub(super) const TUNING_AXES: [Axis; 6] = [
     Axis::Thinking,
     Axis::Context,
     Axis::Speed,
-    Axis::Permission,
     Axis::Variant,
     Axis::Activation,
     Axis::Compaction,

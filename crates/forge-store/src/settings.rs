@@ -52,7 +52,7 @@ operation_error!(ReadSettingError(StorageError), "read setting {key}", key: Stri
 operation_error!(SetSettingError(SettingFailure), "save setting {key}", key: String);
 operation_error!(BumpRevisionError(SettingFailure), "bump revision {key}", key: String);
 operation_error!(MutateMcpError(SettingFailure), "change the MCP servers");
-operation_error!(SetDefaultAccessError(SettingFailure), "set the default access for {engine}", engine: EngineId);
+operation_error!(SetDefaultEngineError(SettingFailure), "make {engine} the default engine", engine: EngineId);
 operation_error!(SetDefaultModelError(SettingFailure), "make {model} the default {engine} model", engine: EngineId, model: String);
 operation_error!(SetModelConfigError(SettingFailure), "remember the config of {engine} model {model}", engine: EngineId, model: String);
 operation_error!(SetModelGroupError(WriteFailure), "remember {engine} model group {group}", engine: EngineId, group: String);
@@ -223,11 +223,10 @@ impl Store {
             })
     }
 
-    pub async fn set_default_access(
+    pub async fn set_default_engine(
         &self,
         engine: EngineId,
-        permissions: artisan_api::Permissions,
-    ) -> Result<artisan_api::EngineConfig, SetDefaultAccessError> {
+    ) -> Result<artisan_api::EngineConfig, SetDefaultEngineError> {
         self.write(move |tx| {
             let current = read::setting(tx, "default_engine_config")?
                 .map(read::from_value::<artisan_api::EngineConfig>)
@@ -247,13 +246,12 @@ impl Store {
             {
                 config.clone_from(saved);
             }
-            config.permissions = permissions;
             tx.save_setting("default_engine_config".into(), read::to_value(&config)?)?;
             tx.remember_model_config(&config)?;
             Ok(config)
         })
         .await
-        .map_err(|cause| SetDefaultAccessError {
+        .map_err(|cause| SetDefaultEngineError {
             engine,
             cause: Box::new(cause),
         })

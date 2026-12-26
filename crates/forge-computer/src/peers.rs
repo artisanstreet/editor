@@ -150,13 +150,6 @@ pub(crate) enum Place {
 }
 
 impl Place {
-    pub(crate) fn key(&self) -> &str {
-        match self {
-            Self::Here => "",
-            Self::There(machine) => &machine.id,
-        }
-    }
-
     pub(crate) fn words(&self) -> &str {
         match self {
             Self::Here => "this computer",

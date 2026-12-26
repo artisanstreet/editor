@@ -150,9 +150,7 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
         let mut changed = lease.subscribe();
         let draft = json!({"text": "preserve this prompt"});
         type_into(&lease, typed("preserve this prompt"));
-        lease
-            .submit(preserved("original-message"), None, None)
-            .unwrap();
+        lease.submit(preserved("original-message"), None).unwrap();
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::sending));
         let (mut socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "PUT /drafts/new HTTP/1.1");
@@ -173,9 +171,7 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
         );
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::pending));
 
-        lease
-            .submit(preserved("second-attempt"), None, None)
-            .unwrap();
+        lease.submit(preserved("second-attempt"), None).unwrap();
         let (mut socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "GET /drafts/new HTTP/1.1");
         respond(&mut socket, json!({"revision": 0, "body": null})).await;
@@ -357,7 +353,6 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
                     },
                 },
                 None,
-                None,
             )
             .unwrap();
         let handle = DraftHandle::clone(&lease);
@@ -427,7 +422,6 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
                         steer: artisan_api::Steer::Queue,
                     },
                 },
-                None,
                 None,
             )
             .unwrap();
@@ -1270,9 +1264,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         answer_empty_draft(&listener, &acceptor, 0).await;
         wait_for_session(&lease, DraftSession::is_loaded).await;
         type_into(&lease, typed("send me"));
-        lease
-            .submit(message(&thread, "send me"), None, None)
-            .unwrap();
+        lease.submit(message(&thread, "send me"), None).unwrap();
         let (mut socket, route, body) = composer_request(&listener, &acceptor).await;
         assert!(route.starts_with("PUT /drafts/"), "{route}");
         respond(

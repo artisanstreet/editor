@@ -180,7 +180,6 @@ struct LiveRun {
     inbox: mpsc::Sender<Inbound>,
     cancel: CancellationToken,
     engine: Option<EngineId>,
-    launched: Option<artisan_api::Permissions>,
     live: std::collections::BTreeMap<LiveTarget, LivePreview>,
     foreground_bytes: usize,
     terminal_bytes: usize,
@@ -975,11 +974,6 @@ impl Hub {
         thread_id: &ThreadId,
         update: artisan_api::UpdateThread,
     ) -> Result<Option<artisan_api::Thread>, UpdateError> {
-        let before = self
-            .store()
-            .thread(thread_id)
-            .await?
-            .map(|thread| thread.config.permissions);
         if update.title.is_some() {
             self.inner.side.titled(thread_id);
         }
@@ -987,22 +981,6 @@ impl Hub {
         let thread = self.store().update_thread(thread_id, update).await?;
         if archiving && thread.is_some() {
             self.end_parked_session(thread_id);
-        }
-        if let Some(thread) = &thread
-            && before.is_some_and(|before| before != thread.config.permissions)
-        {
-            if thread.config.permissions == artisan_api::Permissions::Full {
-                self.allow_own_approvals(thread_id);
-            }
-            let inbox = self.lock().get(thread_id).map(|run| run.inbox.clone());
-            if let Some(inbox) = inbox
-                && inbox
-                    .send(Inbound::SetPermissions(thread.config.permissions))
-                    .await
-                    .is_err()
-            {
-                tracing::debug!(thread = %thread_id, "the run ended before its access changed");
-            }
         }
         Ok(thread)
     }
@@ -1504,7 +1482,6 @@ impl Hub {
             inbox,
             cancel: cancel.clone(),
             engine: None,
-            launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
             terminal_bytes: 0,

@@ -15,7 +15,7 @@ async fn reconnecting_to_one_conversation_skips_terminal_output_and_other_thread
     let hub = &fixture.hub;
     let mut threads = vec![fixture.thread_id.clone()];
     for _ in 1..8 {
-        threads.push(second_thread(&fixture, Permissions::Full).await);
+        threads.push(second_thread(&fixture).await);
     }
     let output = "x".repeat(256 * 1024);
     for thread in &threads {

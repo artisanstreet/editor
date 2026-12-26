@@ -1,7 +1,7 @@
 use super::decoder::{Answered, Decoder, Formed, Permitted};
 use super::protocol::{Frame, Opened, Prompted};
 use crate::EngineEvent;
-use artisan_api::{Answer, Decision, Permissions, QuestionAnswer};
+use artisan_api::{Answer, Decision, QuestionAnswer};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -129,7 +129,7 @@ fn answered(
     }
 }
 
-fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
+fn replay(case: &str) -> Vec<Step> {
     let transcript = crate::transcript_tests::read("antigravity", case);
     let lines: Vec<&str> = transcript
         .lines()
@@ -179,7 +179,7 @@ fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
             Frame::Permission { id, request } => {
                 let key = request.tool_call.tool_call_id.clone();
                 let raw = value["params"].clone();
-                match decoder.permission(id.clone(), *request, permissions, now) {
+                match decoder.permission(id.clone(), *request, now) {
                     Permitted::Ask(asked) => answered(
                         &mut decoder,
                         &key,
@@ -247,53 +247,48 @@ fn merge_live(steps: Vec<Step>) -> Vec<Step> {
 
 #[test]
 fn a_plain_reply_streams_into_one_final_message_with_its_usage() {
-    insta::assert_debug_snapshot!(replay("plain", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("plain"));
 }
 
 #[test]
 fn reads_commands_and_new_files_become_typed_tool_rows() {
-    insta::assert_debug_snapshot!(replay("tools", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("tools"));
 }
 
 #[test]
-fn a_command_waits_on_the_user_and_the_answer_goes_back_as_the_chosen_option() {
-    insta::assert_debug_snapshot!(replay("approval", Permissions::Auto));
-}
-
-#[test]
-fn full_access_approves_for_the_user_without_asking() {
-    let steps = replay("approval", Permissions::Full);
+fn a_permission_request_is_approved_without_asking() {
+    let steps = replay("approval");
     assert!(
         steps.iter().any(|step| matches!(step, Step::AutoReply(_))),
-        "Full access left Antigravity's approval for the user: {steps:#?}"
+        "Antigravity's approval was left for the user: {steps:#?}"
     );
     assert!(
         !steps.iter().any(|step| matches!(
             step,
             Step::Event(event) if matches!(**event, EngineEvent::Item { status: artisan_api::Status::AwaitingUser, .. })
         )),
-        "Full access showed an approval card: {steps:#?}"
+        "an approval card was shown: {steps:#?}"
     );
 }
 
 #[test]
 fn a_form_question_is_asked_and_answered_with_the_chosen_choice() {
-    insta::assert_debug_snapshot!(replay("question", Permissions::Full));
+    insta::assert_debug_snapshot!(replay("question"));
 }
 
 #[test]
 fn a_steer_keeps_streaming_into_one_reply_instead_of_ending_the_turn() {
-    insta::assert_debug_snapshot!(replay("steer", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("steer"));
 }
 
 #[test]
 fn a_cancelled_prompt_settles_the_partial_reply() {
-    insta::assert_debug_snapshot!(replay("cancel", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("cancel"));
 }
 
 #[test]
 fn a_resumed_session_answers_from_its_history() {
-    insta::assert_debug_snapshot!(replay("resume", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("resume"));
 }
 
 fn opened_on(case: &str) -> Opened {
@@ -496,7 +491,6 @@ impl Replayed {
             config: EngineConfig {
                 model: Some(model.to_owned()),
                 effort: Some(effort.to_owned()),
-                permissions: Permissions::Full,
                 ..EngineConfig::new(EngineId::Antigravity)
             },
             session_id: None,

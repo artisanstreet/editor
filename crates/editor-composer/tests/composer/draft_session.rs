@@ -1153,8 +1153,7 @@ fn an_edited_retry_under_the_same_thread_carries_the_newly_chosen_config() {
     state.posted(Err(not_sent(&first)), first.thread.clone());
     type_in(&mut state, typed("second try"));
     let mut retry = creating("second", "another-thread", "second try");
-    let mut codex = artisan_api::EngineConfig::new(artisan_api::EngineId::Codex);
-    codex.permissions = artisan_api::Permissions::Auto;
+    let codex = artisan_api::EngineConfig::new(artisan_api::EngineId::Codex);
     retry
         .create
         .as_mut()

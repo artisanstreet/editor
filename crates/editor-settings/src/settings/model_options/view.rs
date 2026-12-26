@@ -205,10 +205,7 @@ impl View<'_> {
             });
         }
         cells.push(select(Field::Visibility));
-        if !matches!(
-            form.edit.axis,
-            ModelAxis::Context | ModelAxis::Compaction | ModelAxis::Permission
-        ) {
+        if !matches!(form.edit.axis, ModelAxis::Context | ModelAxis::Compaction) {
             cells.push(select(Field::Meaning));
         }
         cells.push(self.input(form, Input::Name, "Rule name", "Name this rule"));

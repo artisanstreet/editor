@@ -481,7 +481,6 @@ async fn repair_with(failure: &str, checks: &'static [(&'static str, bool)]) -> 
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(worker.config.permissions, Permissions::Auto);
     assert!(worker.launch.gateway_mcp.is_empty() && worker.launch.mcp_servers.is_empty());
     assert!(worker.input.text.contains(failure));
     let simultaneous = fixture

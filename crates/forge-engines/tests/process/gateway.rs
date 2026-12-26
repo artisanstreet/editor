@@ -2,11 +2,10 @@ use super::*;
 
 const GATEWAY: &str = "https://127.0.0.1:4100/mcp/artisan/gateway-token-0123456789";
 
-fn claude_turn(home: &std::path::Path, permissions: artisan_api::Permissions) -> Turn {
+fn claude_turn(home: &std::path::Path) -> Turn {
     let mut launch = crate::Launch::default();
     crate::with_gateway_mcp(EngineId::Claude, &mut launch, "artisan", GATEWAY);
-    let mut config = artisan_api::EngineConfig::new(EngineId::Claude);
-    config.permissions = permissions;
+    let config = artisan_api::EngineConfig::new(EngineId::Claude);
     Turn {
         thread_id: artisan_api::ThreadId::from("gateway"),
         engine: EngineId::Claude,
@@ -38,7 +37,7 @@ async fn lines(mut process: EngineProcess) -> Vec<String> {
 #[tokio::test]
 async fn claude_reaches_the_gateway_through_its_own_environment_not_a_shared_file() {
     let home = tempfile::tempdir().unwrap();
-    let turn = claude_turn(home.path(), artisan_api::Permissions::Full);
+    let turn = claude_turn(home.path());
     let script = r#"printf '%s\n' "$#" "$@" "$ARTISAN_GATEWAY_ARTISAN"; grep -rl gateway-token . || echo "no file holds it""#;
     let process = spawn(&turn, &["-c".into(), script.into(), "sh".into()])
         .await

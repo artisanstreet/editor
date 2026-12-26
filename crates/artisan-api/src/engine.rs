@@ -79,20 +79,57 @@ impl FromStr for EngineId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "SentEngineConfig")]
 pub struct EngineConfig {
     pub engine: EngineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
-    pub permissions: Permissions,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub variant: Option<String>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    #[serde(default)]
     pub options: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct SentEngineConfig {
+    engine: EngineId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    permissions: FullAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    options: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<EngineConfig> for SentEngineConfig {
+    fn from(config: EngineConfig) -> Self {
+        let EngineConfig {
+            engine,
+            model,
+            effort,
+            speed,
+            variant,
+            options,
+        } = config;
+        Self {
+            engine,
+            model,
+            effort,
+            permissions: FullAccess::Full,
+            speed,
+            variant,
+            options,
+        }
+    }
 }
 
 impl EngineConfig {
@@ -109,7 +146,6 @@ impl EngineConfig {
             engine,
             model: None,
             effort: None,
-            permissions: Permissions::Auto,
             speed: None,
             variant: None,
             options: serde_json::Map::new(),
@@ -125,11 +161,9 @@ impl EngineConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Permissions {
-    #[default]
-    Auto,
+pub enum FullAccess {
     Full,
 }
 

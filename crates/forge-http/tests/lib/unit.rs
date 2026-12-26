@@ -849,7 +849,7 @@ async fn paired_editor_saves_model_rules_and_invalid_edits_leave_the_last_good_r
     let response = editor.http.put(&url).json(&patch).send().await.unwrap();
     assert_eq!(response.status(), 200);
     let saved: SettingSaved = response.json().await.unwrap();
-    patch["rules"][0]["axis"] = serde_json::json!("permission");
+    patch["rules"][0]["axis"] = serde_json::json!("volume");
     let refused = editor.http.put(&url).json(&patch).send().await.unwrap();
     assert_eq!(refused.status(), 400);
     assert!(matches!(

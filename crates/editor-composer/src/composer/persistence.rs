@@ -11,8 +11,7 @@ use super::spool::{
 };
 use artisan_api::{BlobHash, ItemId, ThreadId, WriteDraft};
 use editor_core::{
-    Core, ForgeClient, HostId, HostInstance, PostGate, SendReceipt, SendSettlement,
-    runtime::runtime,
+    Core, ForgeClient, HostId, HostInstance, SendReceipt, SendSettlement, runtime::runtime,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -60,7 +59,6 @@ struct Shared {
 
 #[derive(Default)]
 struct Outgoing {
-    gate: Option<PostGate>,
     receipt: Option<SendReceipt>,
 }
 
@@ -1404,12 +1402,10 @@ impl DraftHandle {
     pub fn submit(
         &self,
         submission: Submission,
-        gate: Option<PostGate>,
         receipt: Option<SendReceipt>,
     ) -> Result<Submission, SendRefusal> {
         let submission = self.mutate(|shared| {
             shared.state.submit(submission).map(|()| {
-                shared.outgoing.gate = gate;
                 let accepted = shared
                     .state
                     .outgoing_submission()
@@ -1571,10 +1567,6 @@ impl DraftHandle {
                 }
             }
             Operation::Post(request) => {
-                let gate = session.0.shared().outgoing.gate.take();
-                if let Some(gate) = gate {
-                    gate.opened().await;
-                }
                 let span = tracing::info_span!(
                     "send_message",
                     thread = %request.thread,

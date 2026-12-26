@@ -25,13 +25,13 @@ On Windows the root is `%LOCALAPPDATA%\Artisan Street`. On macOS it is `~/Librar
 
 `ae services` shows what is installed. `ae forge status` shows whether Forge runs and answers its health check, its account, where its log is, and every problem it found. Add `--json` to either for scripts.
 
-## Permission modes
+## Access
 
-Forge doesn't confine engines itself; in Auto each engine's own harness does, except claude.ai, whose tools run inside Forge. In Auto, claude.ai asks before anything only a project's own settings would allow: allow rules and `acceptEdits` in a project's `.claude/settings.json` or `.claude/settings.local.json` never skip approval, while the engine's own Claude settings still can, and a project's ask and deny rules still apply. Claude runs in its auto permission mode, ChatGPT runs in its `workspace-write` sandbox with its reviewer deciding what else may run, and OpenCode asks before every shell command and before it reads or writes outside its worktree, except in the folders Forge hands it. Full access runs every engine without limits.
+Every engine runs with full access: no sandbox, no approvals and no permission modes. Claude runs with `--dangerously-skip-permissions`, ChatGPT with `danger-full-access` and approval policy `never`, and OpenCode with an agent that allows everything. Antigravity has no such mode, so Forge allows each request it makes, as it does for any request another engine still sends. A request the engine only offers to deny waits for the user.
 
-Artisan’s own tools leave asking to the engine. In Auto they ask themselves only before a call that would leave the engine’s sandbox (adding or turning on an MCP server, using the apps on a computer) or delete something for good (a skill found in a harness, threads through a retention limit). In Full access they never ask. Handoffs still wait for the user in both, because there the user does the work.
+Artisan's own tools never ask either, and files a thread links open wherever they are. Handoffs still wait for the user, because there the user does the work.
 
-Where Forge runs in a delegated cgroup, every Auto launch gets its own cgroup, and Forge kills everything in it, including processes detached with `setsid`, when that launch ends, which is normally the end of the run. A ChatGPT Auto app-server is shared by the runs that use it and outlives them: its cgroup is killed when the server exits, which is once it has no runs and every thread on it has been idle for 30 minutes. Processes a Full-access run detaches, such as a dev server, outlive the run. Agents, new threads and messages started through Artisan's tools never get more access than the stricter of the thread's mode and the mode its running engine was launched in.
+Processes a run detaches, such as a dev server, outlive the run.
 
 ## Forge is unhealthy
 

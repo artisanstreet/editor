@@ -390,10 +390,10 @@ fn serialized(transcript: &Transcript, budget: usize) -> String {
 
 fn target(thread: &Thread, run: &Run) -> Thread {
     let mut target = thread.clone();
-    target.config = run.config.clone().unwrap_or_else(|| EngineConfig {
-        permissions: thread.config.permissions,
-        ..EngineConfig::new(run.engine)
-    });
+    target.config = run
+        .config
+        .clone()
+        .unwrap_or_else(|| EngineConfig::new(run.engine));
     target.config.engine = run.engine;
     target.config.model.clone_from(&run.model);
     target
@@ -474,10 +474,7 @@ async fn summarize(
         .session
         .as_ref()
         .and_then(|run| run.config.clone())
-        .unwrap_or_else(|| EngineConfig {
-            permissions: source.thread.config.permissions,
-            ..EngineConfig::new(engine)
-        });
+        .unwrap_or_else(|| EngineConfig::new(engine));
     thread.config.engine = engine;
     thread.config.model = model;
     let launch = crate::launch::LaunchSession::current(engine, source.session.as_ref());

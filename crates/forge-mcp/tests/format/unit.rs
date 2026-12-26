@@ -8,7 +8,6 @@ fn opencode_agent_reports_variant_even_with_legacy_effort() {
         model: Some("opencode-go/muse".into()),
         effort: Some("medium".into()),
         variant: Some("xhigh".into()),
-        permissions: artisan_api::Permissions::Auto,
         state: forge_runs::AgentState::Working,
         result: None,
         error: None,

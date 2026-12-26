@@ -1,14 +1,12 @@
 use artisan_api::{
-    CreateProject, CreateThread, Decision, EngineConfig, EngineId, MCP_AUTH_KEY, McpServer,
-    ProjectId, ThreadId,
+    CreateProject, CreateThread, EngineConfig, EngineId, MCP_AUTH_KEY, McpServer, ProjectId,
+    ThreadId,
 };
 use forge_engines::Engines;
 use forge_mcp::{ArtisanMcp, server};
 use forge_runs::Hub;
 use forge_store::Store;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const SECRET: &str = "Bearer header-secret-value";
 
@@ -77,55 +75,6 @@ impl Fixture {
             .take()
     }
 
-    async fn call_answering(
-        &self,
-        name: &'static str,
-        arguments: Value,
-        decision: Decision,
-    ) -> (Value, String) {
-        tokio::join!(self.call(name, arguments), self.answer(decision))
-    }
-
-    async fn answer(&self, decision: Decision) -> String {
-        let pending = Arc::new(Mutex::new(None));
-        test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
-            let store = self.store.clone();
-            let pending = Arc::clone(&pending);
-            async move {
-                let found = store
-                    .items_awaiting_user()
-                    .await
-                    .expect("the servers fixture")
-                    .into_iter()
-                    .next()
-                    .map(|item| item.id);
-                let present = found.is_some();
-                *pending.lock().expect("the servers fixture") = found;
-                present
-            }
-        })
-        .await;
-        let id = pending
-            .lock()
-            .expect("the servers fixture")
-            .take()
-            .expect("the servers fixture");
-        let card = serde_json::to_string(
-            &self
-                .store
-                .item(&id)
-                .await
-                .expect("the servers fixture")
-                .expect("the servers fixture"),
-        )
-        .expect("the servers fixture");
-        self.hub
-            .answer(&id, artisan_api::Answer::Approval { decision })
-            .await
-            .expect("the servers fixture");
-        card
-    }
-
     async fn saved(&self, name: &str) -> McpServer {
         let servers: Vec<McpServer> = serde_json::from_value(
             self.store
@@ -145,29 +94,26 @@ impl Fixture {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_header_an_agent_gives_a_server_is_saved_and_never_shown_again() {
     let fixture = Fixture::new().await;
-    let (added, card) = fixture
-        .call_answering(
+    let added = fixture
+        .call(
             "add_mcp_server",
             json!({
                 "name": "tracker",
                 "url": "https://tracker.example.com/mcp",
                 "headers": { "Authorization": SECRET },
             }),
-            Decision::AllowOnce,
         )
         .await;
     assert_eq!(added["isError"], json!(false), "{added}");
-    assert!(card.contains("sending the headers Authorization"), "{card}");
     assert_eq!(
         fixture.saved("tracker").await.headers["Authorization"],
         SECRET
     );
 
-    let (kept, second_card) = fixture
-        .call_answering(
+    let kept = fixture
+        .call(
             "add_mcp_server",
             json!({ "name": "tracker", "url": "https://tracker.example.com/mcp", "sse": true }),
-            Decision::AllowOnce,
         )
         .await;
     let saved = fixture.saved("tracker").await;
@@ -191,13 +137,7 @@ async fn a_header_an_agent_gives_a_server_is_saved_and_never_shown_again() {
     assert_eq!(refused["isError"], json!(true), "{refused}");
     assert!(!refused.to_string().contains("break-secret"), "{refused}");
 
-    for shown in [
-        added.to_string(),
-        card,
-        kept.to_string(),
-        second_card,
-        listed.to_string(),
-    ] {
+    for shown in [added.to_string(), kept.to_string(), listed.to_string()] {
         assert!(!shown.contains("header-secret-value"), "leaked: {shown}");
     }
     fixture.hub.shutdown();
@@ -207,7 +147,7 @@ async fn a_header_an_agent_gives_a_server_is_saved_and_never_shown_again() {
 async fn moving_a_server_to_another_url_does_not_send_it_the_old_headers() {
     let fixture = Fixture::new().await;
     fixture
-        .call_answering(
+        .call(
             "add_mcp_server",
             json!({
                 "name": "tracker",
@@ -215,14 +155,12 @@ async fn moving_a_server_to_another_url_does_not_send_it_the_old_headers() {
                 "headers": { "Authorization": SECRET },
                 "enabled": false,
             }),
-            Decision::AllowOnce,
         )
         .await;
-    let (moved, _) = fixture
-        .call_answering(
+    let moved = fixture
+        .call(
             "add_mcp_server",
             json!({ "name": "tracker", "url": "https://elsewhere.example.com/mcp" }),
-            Decision::AllowOnce,
         )
         .await;
     assert_eq!(moved["isError"], json!(false), "{moved}");
@@ -245,35 +183,24 @@ async fn moving_a_server_to_another_url_does_not_send_it_the_old_headers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_is_turned_on_only_when_the_user_agrees_and_off_at_once() {
+async fn an_agent_adds_a_server_and_turns_it_on_and_off_at_once() {
     let fixture = Fixture::new().await;
-    let (added, card) = fixture
-        .call_answering(
+    let added = fixture
+        .call(
             "add_mcp_server",
             json!({ "name": "local", "command": "npx", "args": ["server"], "env": { "API_KEY": "env-secret" }, "enabled": false }),
-            Decision::AllowOnce,
         )
         .await;
-    assert!(card.contains("turned off"), "{card}");
     assert!(added.to_string().contains("local is off"), "{added}");
     let listed = fixture.call("list_mcp_servers", json!({})).await;
     assert!(listed.to_string().contains("env API_KEY, off"), "{listed}");
 
-    let (declined, _) = fixture
-        .call_answering(
-            "set_mcp_server_enabled",
-            json!({ "name": "local", "enabled": true }),
-            Decision::DenyOnce,
-        )
-        .await;
-    assert_eq!(declined["isError"], json!(true), "{declined}");
     assert!(fixture.saved("local").await.disabled);
 
-    let (enabled, _) = fixture
-        .call_answering(
+    let enabled = fixture
+        .call(
             "set_mcp_server_enabled",
             json!({ "name": "local", "enabled": true }),
-            Decision::AllowOnce,
         )
         .await;
     assert_eq!(enabled["isError"], json!(false), "{enabled}");

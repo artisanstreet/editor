@@ -1,9 +1,8 @@
 use super::{Action, ArtisanTheme, Body, Core, Element, Entry, Progress, Rc, Space, ui};
 use crate::settings::view::{self, ViewAction};
-use crate::shell::entry::setup::{Feature, Mode, Permissions};
+use crate::shell::entry::setup::{Feature, Mode};
 use crate::ui::{
     kit::{Spaced, Surface},
-    segmented_control::{Segment, SegmentedControl},
     switch::Switch,
     text::mount::EditorController,
 };
@@ -68,20 +67,6 @@ impl Entry {
     }
 
     pub(super) fn personalize(&self, core: &Core, theme: &ArtisanTheme) -> Body {
-        let target = Rc::clone(&self.setup.action);
-        let permissions = SegmentedControl::new(
-            "setup-access",
-            *theme,
-            "Default permissions",
-            self.setup.permissions,
-            Segment::new(Permissions::Auto, "Auto"),
-        )
-        .options([Segment::new(Permissions::Full, "Full access")])
-        .carved()
-        .on_change(move |choice| {
-            target.replace(Some(Action::Permissions(choice)));
-        })
-        .build();
         let send = self.emit();
         let field = EditorController::from_shared(Rc::clone(&self.setup.instructions), move |_| {
             send(ViewAction::AccountPresentationChanged);
@@ -99,9 +84,6 @@ impl Entry {
             vec![ui::stack(Space::S4).padded(Space::S12).child(field).build()],
         );
         let mut rows = view::setup_appearance(&self.controller, core, theme, self.emit());
-        if self.setup.preferred.is_some() {
-            rows.push(ui::row(theme, "Default permissions", "", Some(permissions)));
-        }
         rows.push(ui::block(
             ui::stack(Space::S8)
                 .child(ui::label(theme, "Global instructions"))

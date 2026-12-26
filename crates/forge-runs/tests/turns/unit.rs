@@ -14,7 +14,6 @@ fn live(id: &RunId, retries: u32) -> LiveRun {
         inbox,
         cancel: CancellationToken::new(),
         engine: None,
-        launched: None,
         live: std::collections::BTreeMap::new(),
         foreground_bytes: 0,
         terminal_bytes: 0,

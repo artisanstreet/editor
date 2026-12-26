@@ -1,6 +1,6 @@
 use super::{scenario, setting_requests};
 use crate::{ResidentNews, Turn};
-use artisan_api::{EngineConfig, EngineId, Permissions, RunStatus};
+use artisan_api::{EngineConfig, EngineId, RunStatus};
 use serde_json::json;
 use std::fs::File;
 use std::path::Path;
@@ -162,19 +162,15 @@ fn a_kept_session_is_told_only_the_settings_that_changed() {
     wanted.model = Some("claude-opus-5-6".to_owned());
     wanted.effort = Some("high".to_owned());
     wanted.speed = Some("fast".to_owned());
-    wanted.permissions = Permissions::Full;
     let sent = |from: &EngineConfig, to: &EngineConfig| -> Vec<serde_json::Value> {
         setting_requests(from, to)
             .into_iter()
             .map(|request| request["request"].clone())
             .collect()
     };
-    let mut asking = applied;
-    asking.permissions = Permissions::Auto;
     assert_eq!(
-        sent(&asking, &wanted),
+        sent(&applied, &wanted),
         [
-            json!({ "subtype": "set_permission_mode", "mode": "bypassPermissions" }),
             json!({ "subtype": "set_model", "model": "claude-opus-5-6" }),
             json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "high", "fastMode": true } }),
         ]

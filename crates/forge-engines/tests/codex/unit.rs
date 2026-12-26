@@ -269,8 +269,8 @@ fn thread_start_and_resume_apply_the_current_limits_and_speed_tier() {
 }
 
 #[test]
-fn permissions_pick_the_reviewed_sandbox_or_full_access() {
-    let mut turn = crate::Turn {
+fn a_turn_runs_without_a_sandbox_or_approvals() {
+    let turn = crate::Turn {
         thread_id: artisan_api::ThreadId::new(),
         engine: artisan_api::EngineId::Codex,
         binary: "codex".into(),
@@ -283,39 +283,8 @@ fn permissions_pick_the_reviewed_sandbox_or_full_access() {
         trace_dir: None,
     };
     let (_, params) = super::thread_params(&turn);
-    assert_eq!(
-        (
-            &params["sandbox"],
-            &params["approvalPolicy"],
-            &params["approvalsReviewer"]
-        ),
-        (
-            &json!("workspace-write"),
-            &json!("on-request"),
-            &json!("auto_review")
-        )
-    );
-
-    let mut overrides = json!({});
-    super::turn_overrides(&turn, &mut overrides);
-    assert_eq!(
-        (
-            &overrides["sandboxPolicy"],
-            &overrides["approvalPolicy"],
-            &overrides["approvalsReviewer"]
-        ),
-        (
-            &json!({ "type": "workspaceWrite" }),
-            &json!("on-request"),
-            &json!("auto_review")
-        )
-    );
-
-    turn.config.permissions = artisan_api::Permissions::Full;
-    let (_, params) = super::thread_params(&turn);
     assert_eq!(params["sandbox"], "danger-full-access");
     assert_eq!(params["approvalPolicy"], "never");
-    assert!(params.get("approvalsReviewer").is_none(), "{params}");
     let mut overrides = json!({});
     super::turn_overrides(&turn, &mut overrides);
     assert_eq!(

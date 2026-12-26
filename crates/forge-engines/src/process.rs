@@ -280,17 +280,10 @@ fn spawn_now(
     spawn_command(
         command,
         trace,
-        containment(turn),
+        forge_isolation::Containment::Shared,
         WindowsPrograms::Reachable,
         StderrUse::Traced,
     )
-}
-
-pub(crate) const fn containment(turn: &Turn) -> forge_isolation::Containment {
-    match turn.config.permissions {
-        artisan_api::Permissions::Auto => forge_isolation::Containment::OwnCgroup,
-        artisan_api::Permissions::Full => forge_isolation::Containment::Shared,
-    }
 }
 
 pub(crate) fn spawn_probe(command: Command) -> Result<EngineProcess, SpawnError> {

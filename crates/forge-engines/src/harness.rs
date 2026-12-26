@@ -61,7 +61,6 @@ pub enum Input {
     InterruptSteer(UserInput),
     Answer { key: String, answer: Answer },
     ClearGoal,
-    SetPermissions(artisan_api::Permissions),
 }
 
 #[expect(

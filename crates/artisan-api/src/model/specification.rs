@@ -1,6 +1,6 @@
 use super::{
     Capability, ChoiceSemantic, ConfigBinding, EngineConfig, EngineId, Model, ModelAxis,
-    ModelChoice, ModelCustomization, ModelIdentity, ModelSpecification, OptionOrigin, Permissions,
+    ModelChoice, ModelCustomization, ModelIdentity, ModelSpecification, OptionOrigin,
     ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel, native_label, reasoning_axis,
     reasoning_semantic, semantic_label, token_label,
 };
@@ -137,7 +137,6 @@ impl Model {
         self.add_reasoning(&mut spec);
         self.add_speeds(&mut spec);
         self.add_windows(&mut spec);
-        Self::add_permissions(&mut spec, harness);
         self.add_customizations(&mut spec, harness, customizations);
         Self::add_regroup(&mut spec);
         self.add_defaults(&mut spec);
@@ -244,40 +243,6 @@ impl Model {
         }
     }
 
-    fn add_permissions(spec: &mut ModelSpecification, harness: EngineId) {
-        for (value, label) in [(Permissions::Auto, "Auto"), (Permissions::Full, "Full")] {
-            let description = match (harness, value) {
-                (EngineId::Codex, Permissions::Auto) => {
-                    "Sandboxed to the project; ChatGPT's reviewer decides what else may run."
-                }
-                (EngineId::Claude, Permissions::Auto) => {
-                    "Claude's auto mode: safe actions run, risky ones are checked first."
-                }
-                (EngineId::OpenCode, Permissions::Auto) => {
-                    "Edits run; it asks before terminal commands."
-                }
-                (EngineId::Antigravity, Permissions::Auto) => {
-                    "Antigravity's auto mode: safe actions run, risky ones ask first."
-                }
-                (_, Permissions::Full) => "Everything runs, nothing asks. No sandbox.",
-            };
-            spec.push(
-                ModelAxis::Permission,
-                ModelChoice {
-                    id: label.into(),
-                    label: label.into(),
-                    semantic: ChoiceSemantic::Native,
-                    binding: ConfigBinding::Permission(value),
-                    description: Some(description.into()),
-                    advisory: None,
-                    origin: OptionOrigin::HarnessPolicy,
-                    hidden: false,
-                    visibility_override: None,
-                },
-            );
-        }
-    }
-
     fn add_defaults(&self, spec: &mut ModelSpecification) {
         for control in &mut spec.controls {
             control.choices.sort_by_key(|choice| {
@@ -308,12 +273,7 @@ impl Model {
                 Some(ConfigBinding::Effort(_)) => Some(ConfigBinding::Effort(None)),
                 Some(ConfigBinding::Variant(_)) => Some(ConfigBinding::Variant(None)),
                 Some(ConfigBinding::Speed(_)) => Some(ConfigBinding::Speed(None)),
-                None
-                | Some(
-                    ConfigBinding::Context(_)
-                    | ConfigBinding::Compaction(_)
-                    | ConfigBinding::Permission(_),
-                ) => None,
+                None | Some(ConfigBinding::Context(_) | ConfigBinding::Compaction(_)) => None,
             };
             if let Some(binding) = default_binding {
                 let reported = match &binding {
@@ -324,9 +284,7 @@ impl Model {
                         .iter()
                         .find(|speed| speed.default)
                         .map(|speed| &speed.id),
-                    ConfigBinding::Context(_)
-                    | ConfigBinding::Compaction(_)
-                    | ConfigBinding::Permission(_) => None,
+                    ConfigBinding::Context(_) | ConfigBinding::Compaction(_) => None,
                 };
                 let label = reported
                     .and_then(|id| control.choices.iter().find(|choice| &choice.id == id))

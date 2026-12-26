@@ -759,7 +759,6 @@ pub(super) fn choose_axis_config(
     let host = core
         .host_mut(host_id)
         .expect("invariant: the composer's host stays in the store while it dispatches");
-    composer.apply_permissions(host, config.permissions);
     composer.config = Some(config.clone());
     composer.edited();
     host.remember_model_config(config);

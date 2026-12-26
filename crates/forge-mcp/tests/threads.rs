@@ -1,7 +1,6 @@
 use artisan_api::{
     Approval, ApprovalRequest, CreateProject, CreateThread, Decision, EngineConfig, EngineId, Item,
-    ItemKind, ItemsQuery, Permissions, ProjectId, Question, Status, TextContent, ThreadId,
-    ToolKind,
+    ItemKind, ItemsQuery, ProjectId, Question, Status, TextContent, ThreadId, ToolKind,
 };
 use forge_engines::Engines;
 use forge_mcp::machines::Machines;
@@ -37,7 +36,7 @@ fn install(data: &Path, engine: EngineId) {
     std::fs::write(engine_dir.join("current"), "1.0.0").expect("current version");
 }
 
-async fn forge(caller_permissions: Permissions) -> Forge {
+async fn forge() -> Forge {
     let directory = tempfile::tempdir().expect("temp directory");
     install(directory.path(), EngineId::Claude);
     let store = Store::open(&directory.path().join("store")).expect("open the store");
@@ -63,13 +62,7 @@ async fn forge(caller_permissions: Permissions) -> Forge {
         caller: ThreadId::new(),
     };
     forge.caller = forge
-        .thread(
-            "Caller",
-            EngineConfig {
-                permissions: caller_permissions,
-                ..EngineConfig::new(EngineId::Claude)
-            },
-        )
+        .thread("Caller", EngineConfig::new(EngineId::Claude))
         .await;
     forge
 }
@@ -156,7 +149,7 @@ impl Forge {
 
 #[tokio::test]
 async fn list_requests_keeps_questions_and_approvals_in_waiting_order_across_threads() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let untitled = forge
         .store
         .create_thread(CreateThread {
@@ -245,7 +238,7 @@ async fn list_requests_keeps_questions_and_approvals_in_waiting_order_across_thr
 
 #[tokio::test]
 async fn a_thread_can_list_projects_when_an_unrelated_setting_cannot_be_decoded() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let nested = (0..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
     forge
         .store
@@ -263,7 +256,7 @@ async fn a_thread_can_list_projects_when_an_unrelated_setting_cannot_be_decoded(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_starts_with_the_images_its_prompt_came_with() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let image = forge.file("diagram.png", &PNG);
 
     let result = forge
@@ -294,7 +287,7 @@ async fn an_agent_starts_with_the_images_its_prompt_came_with() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_is_not_started_when_an_attachment_cannot_be_sent() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let notes = forge.file("notes.png", b"these are not pixels");
 
     let not_an_image = forge
@@ -326,8 +319,8 @@ async fn an_agent_is_not_started_when_an_attachment_cannot_be_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn changing_a_threads_settings_keeps_the_rest_and_never_raises_access_past_the_callers() {
-    let forge = forge(Permissions::Auto).await;
+async fn changing_a_threads_settings_keeps_the_rest() {
+    let forge = forge().await;
     let target = forge
         .thread(
             "Other work",
@@ -342,7 +335,7 @@ async fn changing_a_threads_settings_keeps_the_rest_and_never_raises_access_past
     let changed = forge
         .call(
             "update_thread",
-            json!({"thread": target, "model": "sonnet", "permissions": "full"}),
+            json!({"thread": target, "model": "sonnet"}),
         )
         .await;
     let after_change = forge.config(&target).await;
@@ -364,17 +357,13 @@ async fn changing_a_threads_settings_keeps_the_rest_and_never_raises_access_past
             ..EngineConfig::new(EngineId::Claude)
         }
     );
-    assert!(
-        changed.to_string().contains("Permissions stay auto"),
-        "{changed}"
-    );
     assert_eq!(missing_harness["isError"], json!(true), "{missing_harness}");
     assert_eq!(after_refusal, after_change);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_reaches_a_thread_the_caller_did_not_start_without_asking_the_user() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let target = forge
         .thread("Other work", EngineConfig::new(EngineId::Claude))
         .await;
@@ -422,7 +411,7 @@ async fn a_message_reaches_a_thread_the_caller_did_not_start_without_asking_the_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupt_reaches_an_engine_that_needs_none_as_a_plain_message() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let codex = forge
         .thread("Codex work", EngineConfig::new(EngineId::Codex))
         .await;
@@ -442,7 +431,7 @@ async fn an_interrupt_reaches_an_engine_that_needs_none_as_a_plain_message() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_that_cannot_be_sent_is_refused() {
-    let forge = forge(Permissions::Auto).await;
+    let forge = forge().await;
     let codex = forge
         .thread("Codex work", EngineConfig::new(EngineId::Codex))
         .await;
