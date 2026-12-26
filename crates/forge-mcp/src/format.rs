@@ -41,7 +41,7 @@ fn title(title: Option<&str>) -> &str {
 
 fn group(out: &mut String, last: &mut Option<ThreadId>, thread: &ThreadId, name: Option<&str>) {
     if last.as_ref() != Some(thread) {
-        writeln!(out, "\n### {} `{thread}`\n", title(name))
+        writeln!(out, "\n### {} (thread {thread})\n", title(name))
             .expect("invariant: writing to a String cannot fail");
         *last = Some(thread.clone());
     }
