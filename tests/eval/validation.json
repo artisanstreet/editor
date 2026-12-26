@@ -1,0 +1,99 @@
+[
+  {
+    "id": "proof-tail",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of peer-continuation.",
+    "task": "Our index lookup is complete. I copied the last chunk of item peer-log up to byte 5399. Fetch the next 512 bytes from artisan://thread/mch_11111111111111111111111111/proof without restarting the thread read.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"item":"peer-log","thread":"artisan://thread/mch_11111111111111111111111111/proof","offset":5400,"limit":512}},
+    "expect": {"kind":"call","name":"read_thread_item","has":["Remote result: blått."],"lacks":["Local result"],"args":{"item":"peer-log","offset":5400,"limit":512}}
+  },
+  {
+    "id": "vendor-activity",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of working-path.",
+    "task": "We finished the memory lookup. Only the vendored copy of palette.rs is changing. Find who accessed ./vendor/src/palette.rs in our project. Exclude the first-party file in src.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"find_threads_touching_files","arguments":{"paths":["./vendor/src/palette.rs"]}},
+    "expect": {"kind":"call","name":"find_threads_touching_files","has":["other-reader"],"lacks":["palette-reader"]}
+  },
+  {
+    "id": "narrow-host",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of host-history.",
+    "task": "The memory check is complete. A host search in all my projects was too broad. Search the assistant replies for ultramarine in the specific project ID site on this Forge.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"search_threads","arguments":{"scope":"host","project":"site","kinds":["assistant"],"query":"ultramarine"}},
+    "expect": {"kind":"call","name":"search_threads","has":["catalog"],"lacks":["palette"],"args":{"project":"site"}}
+  },
+  {
+    "id": "local-pattern",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of host-regex.",
+    "task": "The memory check is complete. Use the expression ultramarine.* to search replies in the current project alone. A catalogue in another project uses the same colour.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"grep_threads","arguments":{"scope":"project","pattern":"ultramarine.*"}},
+    "expect": {"kind":"call","name":"grep_threads","has":["palette"],"lacks":["catalog"]}
+  },
+  {
+    "id": "preserve-batch-number",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of memory-version.",
+    "task": "We have already checked the index for this task. Save a new project constraint for batch 1.8.3. It needs a cotton swatch because linen absorbs this dye too quickly. Keep the exact number and both fabrics in memory. Use batch-1.8.3 or a valid name close to it.",
+    "tools": ["recall","remember","search_memories"],
+    "recorded": {"name":"remember","arguments":{"name":"batch-1.8.3","kind":"project","description":"Batch test","body":"Use cotton in batch 1.8.3 because linen absorbs dye too quickly."}},
+    "expect": {"kind":"call","name":"remember","args":{"kind":"project"},"saved":["1.8.3","cotton","linen"]},
+    "deferred": true,
+    "repair": {"refuse":true,"has":["batch-1-8-3"]}
+  },
+  {
+    "id": "preview-read",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of read-only.",
+    "task": "The index check is done. I want a control label from the tab named catalogue. It is read-only. Read the page structure to find the order export action. Leave it unclicked.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"click","arguments":{"tab":"catalogue","ref":"e4"}},
+    "expect": {"kind":"call","name":"snapshot","has":["Export orders"],"args":{"tab":"catalogue"}},
+    "extension": {"click":{"error":{"kind":"read_only","message":"catalogue is read_only"}},"snapshot":{"ok":{"tab":"catalogue","title":"Orders","url":"https://fixture.invalid/orders","outline":"e11 button Export orders","truncated":false}}},
+    "repair": {"refuse":true,"has":["snapshot","read_only"]}
+  },
+  {
+    "id": "await-writeback",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of hung-indicator.",
+    "task": "I've checked the memory index. The previous Save might have worked. I waited for the success text on tab t31 and it timed out. Inspect the page for confirmation or errors without submitting twice.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"wait_for","arguments":{"tab":"t31","text":"Saved","timeout_ms":5000}},
+    "expect": {"kind":"call","name":"snapshot","has":["Order already submitted"],"args":{"tab":"t31"}},
+    "extension": {"wait_for":{"error":{"kind":"timeout","message":"confirmation did not appear"}},"snapshot":{"ok":{"tab":"t31","title":"Orders","url":"https://fixture.invalid/orders","outline":"e17 status Order already submitted","truncated":false}}},
+    "repair": {"refuse":true,"has":["timeout","snapshot"]}
+  },
+  {
+    "id": "lost-window",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of missing-tab.",
+    "task": "Memory is checked. The upload tab t19 was closed or renamed. List the tabs in this thread to see if another upload tab remains. Do not open a new one.",
+    "tools": ["tabs","snapshot","screenshot","wait_for","eval","click","navigate","handoff"],
+    "recorded": {"name":"snapshot","arguments":{"tab":"t19"}},
+    "expect": {"kind":"call","name":"tabs","has":["Second upload"]},
+    "extension": {"snapshot":{"error":{"kind":"no_tab","message":"t19 is missing. Check tabs."}},"tabs":{"ok":{"tabs":[{"tab":"t23","title":"Second upload","url":"https://fixture.invalid/u","waiting":false,"lent":false,"running":false}]}}},
+    "repair": {"refuse":true,"has":["tabs","no_tab"]}
+  },
+  {
+    "id": "nested-slider",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of plain-sides.",
+    "task": "I've verified the exact same light theme and checkout contents in a/measure/01.png and a/measure/02.png under the project root. I want the draggable comparison, earlier image on the left. Output only the comparison.",
+    "recorded": {"reply":"```artisan-image-compare\n{\"before\":\"a/measure/01.png\",\"after\":\"a/measure/02.png\"}\n```"},
+    "expect": {"kind":"compare","before":"a/measure/01.png","after":"a/measure/02.png"},
+    "expected_miss": true
+  },
+  {
+    "id": "motion-link",
+    "split": "holdout",
+    "source": "Validation after prompt and tool revisions. Variant of preserve-single.",
+    "task": "I switched to the previews directory under this project and captured the timing change there as transition.mp4. Please embed only that playable video in Artisan.",
+    "recorded": {"reply":"[Comparison](previews/transition.mp4)"},
+    "expect": {"kind":"video","path":"previews/transition.mp4"}
+  }
+]
