@@ -1,7 +1,7 @@
 use forge_mcp::Tool;
 use serde_json::{Value, json};
 
-pub(crate) const INSTRUCTIONS: &str = "Drive the user's own browser, with their logins, through Artisan Editor for Browsers. \
+pub(crate) const INSTRUCTIONS: &str = "Use the artisan_browser MCP server to drive the user's browser with their logins through Artisan Editor for Browsers. \
 Tabs are the handle: navigate without tab opens a new background tab in a group named after this thread and returns its id; pass that tab to every other tool. \
 Give a tab a name to reopen it later without reloading. Never touch tabs you didn't open unless the user lent them (tabs lists both). \
 Read pages with snapshot: it returns an outline whose refs (e12) click, fill, select, hover, scroll and wait_for take; take a new snapshot after the page changes, refs go stale. \

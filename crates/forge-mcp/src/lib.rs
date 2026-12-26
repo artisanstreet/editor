@@ -32,8 +32,8 @@ Use scope=project for this project. Lists and file activity default to this proj
 Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
-can only be answered by the user. Memory is shared by every harness: call recall at the start \
-of a task, remember facts that matter in future conversations, forget wrong ones. \
+can only be answered by the user. All harnesses share memory. Call recall once at the start \
+of a new task. Reuse the index for the rest of that task. Use remember for durable facts and forget for errors. \
 Use the tools listed for this session.";
 
 #[derive(Debug, thiserror::Error)]

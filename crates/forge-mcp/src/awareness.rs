@@ -345,7 +345,7 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         tool(
             "read_thread_item",
-            "Read one long transcript item in bounded UTF-8 byte ranges. For a truncated read_thread, keep its thread link and item ID. Use next_offset until null. Set include_output to include tool output.",
+            "Read one long transcript item in bounded UTF-8 byte ranges. A local item ID is enough. For another machine keep the full thread link alongside the item ID. Use next_offset until null. Set include_output to include tool output.",
             || json!({"item":{"type":"string"},"thread":{"type":"string","description":"Local thread ID or the full artisan://thread/<machine>/<thread> link from read_thread. Required for another machine."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
             &["item"],
             read_item_output,

@@ -81,7 +81,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "recall",
-            description: "Without names: the index of memories this thread sees (global ones, then this project's), one line each. With names: their full text. Call it without names at the start of a task.",
+            description: "Call once without names when a new task starts to get the index, global memories first and then this project's. Reuse that index until it changes. Pass names to read the full entries.",
             properties: || {
                 json!({
                     "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_RECALLED },
