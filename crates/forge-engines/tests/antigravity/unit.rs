@@ -1769,6 +1769,39 @@ fn tool_row(update: Value) -> (Option<String>, artisan_api::ToolKind) {
 }
 
 #[test]
+fn edit_updates_preserve_unified_diffs_for_new_removed_and_rewritten_files() {
+    let (_, tool) = tool_row(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "change",
+        "status": "completed",
+        "kind": "edit",
+        "content": [
+            {"type":"diff", "path":"new", "newText":"α\r\nβ"},
+            {"type":"diff", "path":"gone", "oldText":"removed"},
+            {"type":"diff", "path":"doc", "oldText":"a\nb", "newText":"c\nd\n"},
+            {"type":"diff", "path":"moved", "oldText":"a\nb\nc\n", "newText":"c\nb\na\n"}
+        ]
+    }));
+    let artisan_api::ToolKind::Edit { changes } = tool else {
+        panic!("expected a file edit, got {tool:?}");
+    };
+    let changes = changes.inline().unwrap();
+    let files = [
+        ("", "α\r\nβ"),
+        ("removed", ""),
+        ("a\nb", "c\nd\n"),
+        ("a\nb\nc\n", "c\nb\na\n"),
+    ];
+    assert_eq!(changes.len(), files.len());
+    for (change, (old, new)) in changes.iter().zip(files) {
+        let expected = similar::TextDiff::from_lines(old, new)
+            .unified_diff()
+            .to_string();
+        assert_eq!(change.diff, Some(expected.into()), "{}", change.path);
+    }
+}
+
+#[test]
 fn a_long_script_is_titled_by_its_summary_and_keeps_the_whole_command() {
     let script = long_script();
     let (title, tool) = tool_row(serde_json::json!({
