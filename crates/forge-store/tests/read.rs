@@ -101,7 +101,7 @@ async fn reconnect_finds_legacy_turn_holders_without_decoding_unrelated_running_
     .unwrap();
 
     assert_eq!(
-        store.stream_seed().await.unwrap().turn_holders,
+        store.stream_seed(0).await.unwrap().turn_holders,
         [artisan_api::PendingItem {
             id: ItemId::from("read"),
             thread_id: ThreadId::from("t"),

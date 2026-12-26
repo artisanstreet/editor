@@ -695,7 +695,7 @@ pub(crate) async fn forward(
         return activity(store, &changes, sender).await;
     }
     let mut filter = if scope.deltas {
-        StreamFilter::seed(store.stream_seed().await?, since)
+        StreamFilter::seed(store.stream_seed(since).await?, since)
     } else {
         StreamFilter::empty()
     };
