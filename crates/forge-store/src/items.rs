@@ -597,12 +597,14 @@ impl Store {
     ) -> Result<bool, UnparkError> {
         let unparked = thread.clone();
         self.write(move |tx| {
-            if read::thread(tx, &thread)?.and_then(|saved| saved.parked_until) != Some(due_at)
-                || read::latest_run(tx, &thread)?.is_none_or(|latest| latest.id != run)
+            if let Some(saved) = read::thread(tx, &thread)?
+                && saved.parked_until == Some(due_at)
+                && read::latest_run(tx, &thread)?.is_some_and(|latest| latest.id == run)
             {
-                return Ok(false);
+                tx.unpark_saved(&thread, Some(saved))
+            } else {
+                Ok(false)
             }
-            tx.unpark(&thread)
         })
         .await
         .map_err(|cause| UnparkError {
