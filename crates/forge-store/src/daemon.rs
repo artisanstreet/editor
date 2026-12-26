@@ -58,17 +58,30 @@ fn observations(
 pub(crate) fn delegated(
     conn: &rusqlite::Connection,
     chat: &ThreadId,
-) -> Result<Vec<Thread>, StorageError> {
+) -> Result<Vec<(Thread, Item)>, StorageError> {
     if !chat.is_daemon() || *chat == ProjectId::scratch().conversation() {
         return Ok(Vec::new());
     }
-    let mut workers: Vec<Thread> = read::many(
-        conn,
-        "daemon/delegated.sql",
-        include_str!("sql/daemon/delegated.sql"),
-        [ProjectId::scratch().conversation().as_str(), chat.as_str()],
-    )?;
-    workers.retain(|thread| thread.delegated_to(chat));
+    let step = "daemon/delegated.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/daemon/delegated.sql"))
+        .at(step)?;
+    let mut rows = statement
+        .query([ProjectId::scratch().conversation().as_str(), chat.as_str()])
+        .at(step)?;
+    let mut workers = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let body = row
+            .get_ref(4)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        let thread: Thread = read::from_body(body)?;
+        if thread.delegated_to(chat) {
+            workers.push((thread, read::item_row(row).at(step)?));
+        }
+    }
     Ok(workers)
 }
 
@@ -235,13 +248,7 @@ impl Store {
                 include_str!("sql/daemon/working.sql"),
                 [id.as_str()],
             )?;
-            for worker in delegated(&tx, &id)? {
-                if let Some(task) = worker.spawned_by
-                    && let Some(item) = read::item(&tx, &task)?
-                {
-                    workers.push(item);
-                }
-            }
+            workers.extend(delegated(&tx, &id)?.into_iter().map(|(_, item)| item));
             workers.sort_by_key(|item| {
                 (
                     item.status != Status::AwaitingUser,
