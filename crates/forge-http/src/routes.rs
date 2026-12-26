@@ -708,9 +708,7 @@ route_errors! {
     BlobVariant(forge_store::BlobVariantError) => internal,
     ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
-    AwaitingItems(forge_store::AwaitingItemsError) => internal,
     Unpark(forge_store::UnparkError) => internal,
-    TurnHolders(forge_store::TurnHoldersError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
     CreateThread(forge_store::CreateThreadError) => wire::create_thread,
@@ -958,8 +956,18 @@ async fn state(
     AppState(app): AppState<App>,
     Query(wire): Query<WireMode>,
 ) -> Result<Json<WorkspaceState>> {
+    let query = match (wire.view, wire.compact, wire.resume) {
+        (events::View::Sidebar, ..) | (_, true, None) => forge_store::WorkspaceQuery::Compact,
+        (_, true, Some(since)) => forge_store::WorkspaceQuery::Resume(since),
+        (_, false, _) => forge_store::WorkspaceQuery::Full,
+    };
+    let forge_store::WorkspaceSnapshot {
+        mut snapshot,
+        resumed_from,
+        waiting,
+        turn_holders,
+    } = app.hub.store().workspace(query).await?;
     if wire.view == events::View::Sidebar {
-        let mut snapshot = app.hub.store().state_compact().await?;
         strip_wire_runs(&mut snapshot.runs);
         return Ok(Json(WorkspaceState {
             resumed_from: None,
@@ -974,8 +982,8 @@ async fn state(
                 threads: snapshot.threads,
                 threads_next: snapshot.threads_next,
                 runs: snapshot.runs,
-                waiting: app.hub.store().items_awaiting_user().await?,
-                turn_holders: app.hub.store().items_holding_the_turn().await?,
+                waiting,
+                turn_holders,
                 settings: serde_json::Map::new(),
                 engines: Vec::new(),
                 engines_revision: None,
@@ -986,11 +994,6 @@ async fn state(
             },
         }));
     }
-    let (mut snapshot, resumed_from) = match (wire.compact, wire.resume) {
-        (true, Some(since)) => app.hub.store().resume_state(since).await?,
-        (true, None) => (app.hub.store().state_compact().await?, None),
-        (false, _) => (app.hub.store().state().await?, None),
-    };
     let engines_revision = app.hub.engines().revision();
     let preferred = wire
         .compact
@@ -1016,8 +1019,6 @@ async fn state(
     }
     let browsers_revision = app.browsers.revision();
     let browsers = app.browsers.browsers();
-    let waiting = app.hub.store().items_awaiting_user().await?;
-    let turn_holders = app.hub.store().items_holding_the_turn().await?;
     Ok(Json(WorkspaceState {
         resumed_from,
         state: State {

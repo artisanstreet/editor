@@ -463,6 +463,59 @@ async fn put_running(
 }
 
 #[tokio::test]
+async fn resuming_and_reloading_a_workspace_include_waits_and_foreground_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let since = store.head();
+    put_running(&store, &thread, "foreground", None, running_shell(false)).await;
+    put_running(&store, &thread, "background", None, running_shell(true)).await;
+    let waiting = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: thread.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::AssistantMessage {
+                text: "Allow?".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let head = store.head();
+    for (query, expected) in [
+        (forge_store::WorkspaceQuery::Resume(since), Some(since)),
+        (forge_store::WorkspaceQuery::Resume(head + 1), None),
+        (forge_store::WorkspaceQuery::Full, None),
+        (forge_store::WorkspaceQuery::Compact, None),
+    ] {
+        let before = store.read_count();
+        let workspace = store.workspace(query).await.unwrap();
+        assert_eq!(store.read_count() - before, 1);
+        assert_eq!(workspace.resumed_from, expected);
+        assert_eq!(workspace.snapshot.head, head);
+        assert_eq!(workspace.snapshot.threads.is_empty(), expected.is_some());
+        assert_eq!(
+            workspace.waiting,
+            [artisan_api::PendingItem {
+                id: waiting.id.clone(),
+                thread_id: thread.clone()
+            }]
+        );
+        assert_eq!(
+            workspace.turn_holders,
+            [artisan_api::PendingItem {
+                id: ItemId::from("foreground"),
+                thread_id: thread.clone()
+            }]
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_foreground_command_holds_the_turn_behind_any_number_of_running_children() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

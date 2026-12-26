@@ -117,6 +117,21 @@ impl AgentReply {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WorkspaceQuery {
+    Full,
+    Compact,
+    Resume(Seq),
+}
+
+#[derive(Debug)]
+pub struct WorkspaceSnapshot {
+    pub snapshot: Snapshot,
+    pub resumed_from: Option<Seq>,
+    pub waiting: Vec<artisan_api::PendingItem>,
+    pub turn_holders: Vec<artisan_api::PendingItem>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ChildStateSnapshot {
     pub awaits_user: bool,
@@ -427,53 +442,68 @@ impl Store {
     }
 
     pub async fn state(&self) -> Result<Snapshot, StateError> {
-        self.state_with(read::RunInclusion::All).await
+        self.state_with(WorkspaceQuery::Full, |_, snapshot, _| Ok(snapshot))
+            .await
     }
 
     pub async fn state_compact(&self) -> Result<Snapshot, StateError> {
-        self.state_with(read::RunInclusion::ActiveOnly).await
+        self.state_with(WorkspaceQuery::Compact, |_, snapshot, _| Ok(snapshot))
+            .await
     }
 
     pub async fn resume_state(&self, since: Seq) -> Result<(Snapshot, Option<Seq>), StateError> {
-        self.read(move |conn| {
-            let tx = conn
-                .unchecked_transaction()
-                .at("begin a workspace resume")?;
-            let checkpoint = crate::rollbacks::checkpoint(&tx)?;
-            let result = if since <= checkpoint.head && checkpoint.rollback.is_none() {
-                let settings = settings(&tx)?;
-                let snapshot = Snapshot {
-                    head: checkpoint.head,
-                    projects: Vec::new(),
-                    threads: Vec::new(),
-                    threads_next: None,
-                    runs: Vec::new(),
-                    settings,
-                    database_rollback: None,
-                };
-                (snapshot, Some(since))
-            } else {
-                (
-                    snapshot(&tx, checkpoint, read::RunInclusion::ActiveOnly)?,
-                    None,
-                )
-            };
-            tx.commit().at("end the workspace resume")?;
-            Ok(result)
+        self.state_with(WorkspaceQuery::Resume(since), |_, snapshot, cursor| {
+            Ok((snapshot, cursor))
         })
         .await
-        .map_err(|cause| StateError {
-            cause: Box::new(cause),
-        })
     }
 
-    async fn state_with(&self, runs: read::RunInclusion) -> Result<Snapshot, StateError> {
+    pub async fn workspace(&self, query: WorkspaceQuery) -> Result<WorkspaceSnapshot, StateError> {
+        self.state_with(query, |conn, snapshot, resumed_from| {
+            Ok(WorkspaceSnapshot {
+                snapshot,
+                resumed_from,
+                waiting: read::items_awaiting_user(conn)?,
+                turn_holders: read::items_holding_the_turn(conn)?,
+            })
+        })
+        .await
+    }
+
+    async fn state_with<T: Send + 'static>(
+        &self,
+        query: WorkspaceQuery,
+        finish: fn(&rusqlite::Connection, Snapshot, Option<Seq>) -> Result<T, StorageError>,
+    ) -> Result<T, StateError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let checkpoint = crate::rollbacks::checkpoint(&tx)?;
-            let snapshot = snapshot(&tx, checkpoint, runs)?;
+            let (snapshot, resumed_from) = match query {
+                WorkspaceQuery::Resume(since)
+                    if since <= checkpoint.head && checkpoint.rollback.is_none() =>
+                {
+                    (
+                        Snapshot {
+                            head: checkpoint.head,
+                            projects: Vec::new(),
+                            threads: Vec::new(),
+                            threads_next: None,
+                            runs: Vec::new(),
+                            settings: settings(&tx)?,
+                            database_rollback: None,
+                        },
+                        Some(since),
+                    )
+                }
+                WorkspaceQuery::Compact | WorkspaceQuery::Resume(_) => (
+                    snapshot(&tx, checkpoint, read::RunInclusion::ActiveOnly)?,
+                    None,
+                ),
+                WorkspaceQuery::Full => (snapshot(&tx, checkpoint, read::RunInclusion::All)?, None),
+            };
+            let result = finish(&tx, snapshot, resumed_from)?;
             tx.commit().at("end the read snapshot")?;
-            Ok(snapshot)
+            Ok(result)
         })
         .await
         .map_err(|cause| StateError {
