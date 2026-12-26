@@ -89,6 +89,37 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
     .expect_err("a limit over the range cap is refused");
 }
 #[test]
+fn a_reader_finishes_a_saved_plan_if_cleanup_runs_between_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("collection.sqlite3");
+    let mut reader = Connection::open(&path).unwrap();
+    reader.pragma_update(None, "journal_mode", "WAL").unwrap();
+    crate::schema::migrate(
+        &mut reader,
+        &crate::schema::Upgrade::of(&crate::Environment::system()),
+    )
+    .unwrap();
+    let writer = Connection::open(&path).unwrap();
+    let original = steps(150);
+    let reference = store(&stamped(&reader), &original, &BTreeSet::new(), 0, 0).unwrap();
+    let saved = artisan_api::Collection::Stored(reference);
+    let mut seen = Vec::new();
+    visit_until(&reader, &saved, |record: &PlanStep| {
+        if seen.is_empty() {
+            assert_eq!(crate::content::collect(&writer, i64::MAX).unwrap(), 1);
+        }
+        seen.push(record.clone());
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(seen, original);
+    assert!(matches!(
+        resolve(&reader, &saved),
+        Err(ContentError::Missing { .. })
+    ));
+}
+
+#[test]
 fn collection_metrics_check_the_source_and_any_supplied_record_count() {
     let conn = database();
     let mut reference = store(&stamped(&conn), &steps(2), &BTreeSet::new(), 17, 23).unwrap();

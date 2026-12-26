@@ -271,13 +271,37 @@ pub(crate) fn range<T: DeserializeOwned>(
     let Some(row) = headers.next().at(step)? else {
         return Ok(None);
     };
-    let bytes = row.get(0).at(step)?;
-    let lines = row.get(1).at(step)?;
-    let total = row.get(2).at(step)?;
-    if query.offset > total {
+    let reference = CollectionRef {
+        source: ContentRef {
+            id: id.clone(),
+            bytes: row.get(0).at(step)?,
+            lines: row.get(1).at(step)?,
+        },
+        count: row.get(2).at(step)?,
+    };
+    let records = page(conn, &reference, query.offset, limit)?;
+    Ok(Some(CollectionRange {
+        source: reference.source,
+        start: query.offset,
+        end: query.offset + records.len() as u64,
+        total: reference.count,
+        records,
+    }))
+}
+
+fn page<T: DeserializeOwned>(
+    conn: &Connection,
+    reference: &CollectionRef,
+    offset: u64,
+    limit: u32,
+) -> Result<Vec<T>> {
+    let id = &reference.source.id;
+    let bytes = reference.source.bytes;
+    let total = reference.count;
+    if offset > total {
         return Err(ContentError::RecordOffsetPastEnd {
             content: id.clone(),
-            offset: query.offset,
+            offset,
             total,
         });
     }
@@ -285,7 +309,7 @@ pub(crate) fn range<T: DeserializeOwned>(
         .prepare_cached(include_str!("sql/collection/records.sql"))
         .at("collection/records.sql")?;
     let mut rows = select
-        .query(params![id.as_str(), query.offset, limit])
+        .query(params![id.as_str(), offset, limit])
         .at("collection/records.sql")?;
     let mut spans = Vec::with_capacity(limit as usize);
     let mut loaded_bytes = 0usize;
@@ -294,7 +318,7 @@ pub(crate) fn range<T: DeserializeOwned>(
         let ordinal: u64 = row.get(0).at("collection/records.sql")?;
         let start: u64 = row.get(1).at("collection/records.sql")?;
         let end: u64 = row.get(2).at("collection/records.sql")?;
-        if !(ordinal == query.offset + spans.len() as u64 && end >= start && end <= bytes) {
+        if !(ordinal == offset + spans.len() as u64 && end >= start && end <= bytes) {
             return Err(damaged(id, Damage::RecordIndex));
         }
         let size = to_usize(end - start);
@@ -310,24 +334,14 @@ pub(crate) fn range<T: DeserializeOwned>(
         spans.push(start..end);
         loaded_bytes += size;
     }
-    if query.offset != total && spans.is_empty() {
+    if offset != total && spans.is_empty() {
         return Err(damaged(id, Damage::RecordIndex));
     }
-    let page_end = query.offset + spans.len() as u64;
-    if !byte_limited && page_end != query.offset.saturating_add(u64::from(limit)).min(total) {
+    let page_end = offset + spans.len() as u64;
+    if !byte_limited && page_end != offset.saturating_add(u64::from(limit)).min(total) {
         return Err(damaged(id, Damage::MissingTrailingRecord));
     }
-    Ok(Some(CollectionRange {
-        source: ContentRef {
-            id: id.clone(),
-            bytes,
-            lines,
-        },
-        start: query.offset,
-        end: page_end,
-        total,
-        records: read_records(conn, id, bytes, &spans)?,
-    }))
+    read_records(conn, id, bytes, &spans)
 }
 
 fn read_records<T: DeserializeOwned>(
@@ -556,18 +570,19 @@ pub(crate) struct Metrics {
 }
 
 fn metrics(conn: &Connection, reference: &CollectionRef) -> Result<Metrics> {
-    read_metrics(conn, &reference.source, Some(reference.count))
+    with_metrics(conn, &reference.source, Some(reference.count), Ok)
 }
 
 pub(crate) fn source_metrics(conn: &Connection, source: &ContentRef) -> Result<Metrics> {
-    read_metrics(conn, source, None)
+    with_metrics(conn, source, None, Ok)
 }
 
-fn read_metrics(
+fn with_metrics<T>(
     conn: &Connection,
     source: &ContentRef,
     expected_count: Option<u64>,
-) -> Result<Metrics> {
+    read: impl FnOnce(Metrics) -> Result<T>,
+) -> Result<T> {
     if !source.id.is_valid() {
         if expected_count.is_none() {
             conn.query_row(RECORD_COUNT, [source.id.as_str()], |row| {
@@ -581,23 +596,19 @@ fn read_metrics(
             content: source.id.clone(),
         });
     }
-    let (count, bytes, lines, totals): (u64, u64, u64, Metrics) = conn
+    let step = "collection/metrics.sql";
+    let mut query = conn
         .prepare_cached(include_str!("sql/collection/metrics.sql"))
-        .at("collection/metrics.sql")?
-        .query_row([source.id.as_str()], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                Metrics {
-                    authored: row.get(3)?,
-                    structural: row.get(4)?,
-                },
-            ))
-        })
-        .optional()
-        .at("collection/metrics.sql")?
-        .ok_or_else(|| missing(&source.id))?;
+        .at(step)?;
+    let mut rows = query.query([source.id.as_str()]).at(step)?;
+    let row = rows.next().at(step)?.ok_or_else(|| missing(&source.id))?;
+    let count: u64 = row.get(0).at(step)?;
+    let bytes: u64 = row.get(1).at(step)?;
+    let lines: u64 = row.get(2).at(step)?;
+    let totals = Metrics {
+        authored: row.get(3).at(step)?,
+        structural: row.get(4).at(step)?,
+    };
     if expected_count.is_some_and(|expected| expected != count)
         || source.bytes != bytes
         || source.lines != lines
@@ -606,7 +617,7 @@ fn read_metrics(
             content: source.id.clone(),
         });
     }
-    Ok(totals)
+    read(totals)
 }
 
 fn dependency(text: &artisan_api::TextContent, ids: &mut BTreeSet<ContentId>) -> u64 {
@@ -749,6 +760,29 @@ pub(crate) fn normalize_item(
     Ok(())
 }
 
+fn visit_pages<T: DeserializeOwned>(
+    conn: &Connection,
+    reference: &CollectionRef,
+    mut visit: impl FnMut(Vec<T>) -> Result<ControlFlow<()>>,
+) -> Result<()> {
+    with_metrics(conn, &reference.source, Some(reference.count), |_| {
+        let mut offset = 0;
+        while offset < reference.count {
+            let records = page(
+                conn,
+                reference,
+                offset,
+                artisan_api::COLLECTION_RANGE_ENTRIES,
+            )?;
+            offset += records.len() as u64;
+            if visit(records)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn resolve<T: DeserializeOwned>(
     conn: &Connection,
     collection: &artisan_api::Collection<T>,
@@ -756,25 +790,11 @@ pub(crate) fn resolve<T: DeserializeOwned>(
     let reference = collection
         .stored()
         .expect("invariant: only stored collections are resolved");
-    metrics(conn, reference)?;
     let mut records = Vec::new();
-    let mut offset = 0;
-    while offset < reference.count {
-        let page = range(
-            conn,
-            &reference.source.id,
-            CollectionQuery {
-                offset,
-                limit: None,
-            },
-        )?
-        .ok_or_else(|| missing(&reference.source.id))?;
-        if !(page.total == reference.count && page.end > offset) {
-            return Err(damaged(&reference.source.id, Damage::DescriptorMismatch));
-        }
-        offset = page.end;
-        records.extend(page.records);
-    }
+    visit_pages(conn, reference, |page: Vec<T>| {
+        records.extend(page);
+        Ok(ControlFlow::Continue(()))
+    })?;
     Ok(records)
 }
 
@@ -792,28 +812,14 @@ pub(crate) fn visit_until<T: DeserializeOwned>(
             }
         }
         artisan_api::Collection::Stored(reference) => {
-            metrics(conn, reference)?;
-            let mut offset = 0;
-            while offset < reference.count {
-                let page = range::<T>(
-                    conn,
-                    &reference.source.id,
-                    CollectionQuery {
-                        offset,
-                        limit: None,
-                    },
-                )?
-                .ok_or_else(|| missing(&reference.source.id))?;
-                if !(page.end > offset && page.total == reference.count) {
-                    return Err(damaged(&reference.source.id, Damage::DescriptorMismatch));
-                }
-                for record in &page.records {
+            visit_pages(conn, reference, |records: Vec<T>| {
+                for record in &records {
                     if visit(record)?.is_break() {
-                        return Ok(());
+                        return Ok(ControlFlow::Break(()));
                     }
                 }
-                offset = page.end;
-            }
+                Ok(ControlFlow::Continue(()))
+            })?;
         }
     }
     Ok(())
