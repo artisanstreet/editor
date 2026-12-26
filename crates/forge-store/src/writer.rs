@@ -1265,13 +1265,21 @@ impl Tx<'_> {
     }
 
     pub(crate) fn unpark(&mut self, thread: &ThreadId) -> Result<bool> {
+        self.unpark_saved(thread, read::thread(self, thread)?)
+    }
+
+    pub(crate) fn unpark_saved(
+        &mut self,
+        thread: &ThreadId,
+        saved: Option<Thread>,
+    ) -> Result<bool> {
         let dropped = self
             .sql
             .prepare_cached(include_str!("sql/continues/unpark.sql"))
             .at("continues/unpark.sql")?
             .execute([thread.as_str()])
             .at("continues/unpark.sql")?;
-        self.set_parked(read::thread(self, thread)?, None)?;
+        self.set_parked(saved, None)?;
         Ok(dropped > 0)
     }
 
