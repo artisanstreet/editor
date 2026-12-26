@@ -36,4 +36,6 @@ It acts for the thread you run in.
 
 ## The `artisan_browser` MCP server
 
-Use `tabs` on `artisan_browser` to check which tabs are available or waiting for the user. Wait for a handoff to return before touching the page. For a changed page or a failed selector, call `snapshot` with the tab ID and use its current references. Check the outcome of an earlier action before repeating it.
+With a known tab ID or name for this thread, pass it directly to the page tool. Use `snapshot` for current text, controls and references, including on read-only tabs. Use `wait_for` for a specific change. After a failed selector or timeout, inspect the page before repeating an action.
+
+Use `tabs` for discovery, a missing tab or an uncertain handoff. Leave a handed-off tab alone until the user returns it. Only use tabs opened by this thread or lent by the user.
