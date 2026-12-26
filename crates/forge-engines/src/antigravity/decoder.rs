@@ -1476,12 +1476,10 @@ fn changes(call: &Call) -> Vec<FileChange> {
                     (Some(_), Some(_)) => op.clone(),
                 },
                 diff: Some(
-                    similar::TextDiff::from_lines(
-                        old_text.as_deref().unwrap_or_default(),
-                        new_text.as_deref().unwrap_or_default(),
+                    crate::native::diff(
+                        old_text.as_deref().unwrap_or(""),
+                        new_text.as_deref().unwrap_or(""),
                     )
-                    .unified_diff()
-                    .to_string()
                     .into(),
                 ),
             }),
