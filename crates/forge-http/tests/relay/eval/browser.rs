@@ -1,10 +1,14 @@
-use super::super::linked_machines;
-use super::{TwoMachines, app_in, gateway};
+use super::super::{WAIT, listening, parked_in, project_thread};
+use super::gateway;
+use crate::routes::App;
 use artisan_api::{Answer, Decision, EngineId, ItemId, SendMessage, Steer, ThreadId};
 use forge_browser::{BrowserMcp, Peers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Duration;
 use test_support::browser::ExtensionStandIn;
+
+const NO_ANSWER: Duration = Duration::from_secs(61);
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,15 +18,17 @@ pub(super) enum Reply {
     NoAnswer,
 }
 
-pub(super) fn tools(machines: &TwoMachines) -> BrowserMcp {
+pub(super) fn tools(desktop: &App) -> BrowserMcp {
     BrowserMcp::new(
-        machines.desktop.hub.clone(),
-        Peers::new(machines.reach.clone(), machines.desktop.browsers.clone()),
+        desktop.hub.clone(),
+        Peers::new(
+            forge_mcp::machines::Machines::Unenrolled,
+            desktop.browsers.clone(),
+        ),
     )
 }
 
-async fn approve_in_fixture(machines: &TwoMachines) {
-    let hub = &machines.desktop.hub;
+async fn approve_in_fixture(hub: &forge_runs::Hub) {
     let mut events = hub.store().subscribe();
     loop {
         if let Some(card) = hub.store().items_awaiting_user().await.unwrap().first() {
@@ -40,12 +46,12 @@ async fn approve_in_fixture(machines: &TwoMachines) {
     }
 }
 
-async fn respond(extension: &mut ExtensionStandIn, machines: &TwoMachines, reply: Reply) {
+async fn respond(extension: &mut ExtensionStandIn, hub: &forge_runs::Hub, reply: Reply) {
     let mut frame = extension.hear().await;
     if matches!(reply, Reply::NoAnswer) {
         assert_eq!(frame["command"]["op"], "screenshot");
         tokio::time::pause();
-        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        tokio::time::advance(NO_ANSWER).await;
         tokio::time::resume();
         return;
     }
@@ -56,7 +62,7 @@ async fn respond(extension: &mut ExtensionStandIn, machines: &TwoMachines, reply
                 "ok":{"url":"https://fixture.invalid/","document":"page"}
             }))
             .await;
-        approve_in_fixture(machines).await;
+        approve_in_fixture(hub).await;
         frame = extension.hear().await;
         assert_eq!(frame["command"]["op"], "eval");
     }
@@ -67,21 +73,41 @@ async fn respond(extension: &mut ExtensionStandIn, machines: &TwoMachines, reply
 }
 
 pub(super) async fn call(name: String, arguments: Value, reply: Reply) -> Value {
+    if matches!(reply, Reply::NoAnswer) {
+        return tokio::task::spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(WAIT + NO_ANSWER, exchange(name, arguments, reply))
+                        .await
+                        .expect("the screenshot must time out within the simulated minute")
+                })
+        })
+        .await
+        .unwrap();
+    }
+    exchange(name, arguments, reply).await
+}
+
+async fn exchange(name: String, arguments: Value, reply: Reply) -> Value {
     let local = tempfile::tempdir().unwrap();
-    let remote = tempfile::tempdir().unwrap();
-    let (desktop, mut running) = super::super::parked_in(local.path());
-    let machines = linked_machines(
-        desktop,
-        app_in(remote.path().into()),
+    let (desktop, mut running) = parked_in(local.path());
+    let _shutdown = desktop.hub.shutdown_on_drop();
+    let _listener = desktop.shutdown.clone().drop_guard();
+    let thread = ThreadId::from("caller");
+    project_thread(
+        &desktop,
         EngineId::Claude,
-        ThreadId::from("caller"),
+        &thread,
+        &local.path().display().to_string(),
     )
     .await;
-    machines
-        .desktop
+    desktop
         .hub
         .send_message(
-            &machines.caller,
+            &thread,
             SendMessage {
                 draft: None,
                 id: ItemId::new(),
@@ -94,11 +120,11 @@ pub(super) async fn call(name: String, arguments: Value, reply: Reply) -> Value 
         .await
         .unwrap();
     running.recv().await.unwrap();
-    let address = super::super::listening(&machines.desktop).await;
-    let code = machines.desktop.browsers.pair_code().await.unwrap().code;
+    let address = listening(&desktop).await;
+    let code = desktop.browsers.pair_code().await.unwrap().code;
     let mut extension = ExtensionStandIn::pair(&address, &code, "Test browser").await;
-    let set = tools(&machines);
-    let caller = gateway(&machines);
+    let set = tools(&desktop);
+    let caller = gateway(&thread);
     let request = forge_mcp::server::handle(
         &set,
         &caller,
@@ -107,6 +133,6 @@ pub(super) async fn call(name: String, arguments: Value, reply: Reply) -> Value 
     tokio::pin!(request);
     tokio::select! {
         result = &mut request => result.unwrap(),
-        () = respond(&mut extension, &machines, reply) => request.await.unwrap(),
+        () = respond(&mut extension, &desktop.hub, reply) => request.await.unwrap(),
     }
 }

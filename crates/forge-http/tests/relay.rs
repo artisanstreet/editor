@@ -691,7 +691,7 @@ async fn linked_project(
     caller: artisan_api::ThreadId,
     project: &str,
 ) -> TwoMachines {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+    use artisan_api::{CreateProject, ProjectId};
 
     let core = account_core().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -721,6 +721,37 @@ async fn linked_project(
     }));
     let relay = tokio::spawn(bridge(listener));
 
+    project_thread(&desktop, engine, &caller, project).await;
+    let machines = forge_mcp::machines::Machines::enrolled(
+        artisan_account::CoreMachineClient::new(
+            core.url(),
+            artisan_account::MachineCredential::new(ACCOUNT.into(), DESKTOP.into(), DESKTOP_SECRET),
+        )
+        .unwrap(),
+        format!("ws://{address}"),
+    );
+    let mcp = forge_mcp::ArtisanMcp::new(desktop.hub.clone(), machines.clone());
+    TwoMachines {
+        desktop,
+        mini,
+        mini_project: mini_project.id,
+        caller,
+        mcp,
+        reach: machines,
+        _core: core,
+        relay,
+        serving,
+    }
+}
+
+async fn project_thread(
+    desktop: &crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: &artisan_api::ThreadId,
+    project: &str,
+) {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+
     let desktop_project = desktop
         .hub
         .store()
@@ -744,26 +775,6 @@ async fn linked_project(
         })
         .await
         .unwrap();
-    let machines = forge_mcp::machines::Machines::enrolled(
-        artisan_account::CoreMachineClient::new(
-            core.url(),
-            artisan_account::MachineCredential::new(ACCOUNT.into(), DESKTOP.into(), DESKTOP_SECRET),
-        )
-        .unwrap(),
-        format!("ws://{address}"),
-    );
-    let mcp = forge_mcp::ArtisanMcp::new(desktop.hub.clone(), machines.clone());
-    TwoMachines {
-        desktop,
-        mini,
-        mini_project: mini_project.id,
-        caller,
-        mcp,
-        reach: machines,
-        _core: core,
-        relay,
-        serving,
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -143,9 +143,9 @@ async fn seed(machines: &TwoMachines, engine: EngineId, threads: &[Conversation]
     }
 }
 
-fn gateway(machines: &TwoMachines) -> forge_runs::GatewayCaller {
+fn gateway(thread: &ThreadId) -> forge_runs::GatewayCaller {
     forge_runs::GatewayCaller {
-        thread: machines.caller.clone(),
+        thread: thread.clone(),
         ended: CancellationToken::new(),
         acting: forge_runs::Acting::Run {
             stopped: CancellationToken::new(),
@@ -156,7 +156,7 @@ fn gateway(machines: &TwoMachines) -> forge_runs::GatewayCaller {
 async fn schemas(machines: &TwoMachines, set: &impl forge_mcp::ToolSet) -> Value {
     let response = forge_mcp::server::handle(
         set,
-        &gateway(machines),
+        &gateway(&machines.caller),
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     )
     .await
@@ -167,7 +167,7 @@ async fn schemas(machines: &TwoMachines, set: &impl forge_mcp::ToolSet) -> Value
 async fn catalog(machines: &TwoMachines, engine: EngineId) -> Value {
     let mut launch = Launch::default();
     forge_engines::with_gateway_mcp(engine, &mut launch, "artisan", "http://127.0.0.1/");
-    let browser = browser::tools(machines);
+    let browser = browser::tools(&machines.desktop);
     json!({
         "tools": schemas(machines, &machines.mcp).await,
         "instructions": machines.mcp.instructions(),
@@ -183,12 +183,9 @@ async fn replay(machines: &TwoMachines, calls: Vec<Call>) -> Vec<Value> {
     for call in calls {
         if let Some(reply) = call.browser {
             results.push(
-                tokio::time::timeout(
-                    WAIT + std::time::Duration::from_secs(61),
-                    browser::call(call.name, call.arguments, reply),
-                )
-                .await
-                .expect("the extension fixture must answer within the relay test timeout"),
+                tokio::time::timeout(WAIT, browser::call(call.name, call.arguments, reply))
+                    .await
+                    .expect("the extension fixture must answer within the relay test timeout"),
             );
             continue;
         }
@@ -215,7 +212,7 @@ async fn replay(machines: &TwoMachines, calls: Vec<Call>) -> Vec<Value> {
                 .iter()
                 .any(|tool| tool.name == machines.mcp.canonical_name(&call.name));
         if available || retired {
-            let mut caller = gateway(machines);
+            let mut caller = gateway(&machines.caller);
             match call.phase {
                 PhaseOfRun::Live => {}
                 PhaseOfRun::Between => caller.acting = forge_runs::Acting::Between,
@@ -237,6 +234,58 @@ async fn replay(machines: &TwoMachines, calls: Vec<Call>) -> Vec<Value> {
         }
     }
     results
+}
+
+#[tokio::test]
+async fn a_simulated_browser_timeout_preserves_the_deadline_for_the_next_peer_read() {
+    let desktop = tempfile::tempdir().unwrap();
+    let peer = tempfile::tempdir().unwrap();
+    let machines = linked_machines(
+        app_in(desktop.path().into()),
+        app_in(peer.path().into()),
+        EngineId::Claude,
+        ThreadId::from("caller"),
+    )
+    .await;
+    seed(
+        &machines,
+        EngineId::Claude,
+        &[Conversation {
+            project: Project::Peer,
+            id: ThreadId::from("proof"),
+            title: "Review".into(),
+            items: vec![Entry::Message {
+                id: ItemId::from("code"),
+                text: "Order 814".into(),
+                padding: 0,
+            }],
+        }],
+    )
+    .await;
+    let calls = vec![
+        Call {
+            name: "screenshot".into(),
+            arguments: json!({"tab":"t52"}),
+            browser: Some(browser::Reply::NoAnswer),
+            phase: PhaseOfRun::Live,
+        },
+        Call {
+            name: "read_thread_item".into(),
+            arguments: json!({"item":"code", "thread":format!("artisan://thread/{MACHINE}/proof")}),
+            browser: None,
+            phase: PhaseOfRun::Live,
+        },
+    ];
+    let results = tokio::time::timeout(WAIT, replay(&machines, calls))
+        .await
+        .expect("the screenshot uses a separate clock");
+    assert_eq!(results[0]["result"]["isError"], true);
+    assert!(
+        results[1]["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Order 814")
+    );
 }
 
 #[tokio::test]
