@@ -50,7 +50,7 @@ const TRANSCRIPT_STATEMENTS: [(&str, &str); 19] = [
     ),
     (
         "state/transcript_unchanged.sql",
-        include_str!("sql/state/transcript_unchanged.sql"),
+        crate::items::TRANSCRIPT_UNCHANGED,
     ),
     ("state/thread.sql", include_str!("sql/state/thread.sql")),
     ("runs/latest.sql", include_str!("sql/runs/latest.sql")),

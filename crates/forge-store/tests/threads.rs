@@ -795,6 +795,12 @@ async fn resuming_a_workspace_skips_unchanged_threads_and_rejects_a_future_check
     let future = store.head() + 1;
     assert!(!store.transcript_unchanged(&shown.id, future).await.unwrap());
     assert!(
+        !store
+            .transcript_unchanged(&shown.id, u64::MAX)
+            .await
+            .unwrap()
+    );
+    assert!(
         store
             .changes_since_scoped(future, 10, true, None)
             .await
