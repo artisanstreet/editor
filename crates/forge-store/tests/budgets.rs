@@ -72,6 +72,90 @@ impl Counted {
     }
 }
 
+#[tokio::test]
+async fn a_worker_page_skips_newer_threads_instead_of_rescanning_them() {
+    use forge_store::discovery::Query;
+    let counted = Counted::open();
+    let store = &counted.store;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/agents".into(),
+            name: None,
+        })
+        .await
+        .expect("create a project");
+    let create = |title| {
+        store.create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id.clone(),
+            config: EngineConfig::new(EngineId::Codex),
+            title,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+    };
+    let first = create(Some("Only deployment".into()))
+        .await
+        .expect("create the oldest thread");
+    let second = create(None).await.expect("create the second thread");
+    let third = create(None).await.expect("create the third thread");
+    create(None).await.expect("create the fourth thread");
+    let query = Query {
+        project: Some(project.id.clone()),
+        archived: Some(false),
+        limit: 2,
+        ..Query::default()
+    };
+    let page = store
+        .discover_workers(query.clone())
+        .await
+        .expect("list workers");
+    assert_eq!(page.workers[1].thread.id, third.id);
+    let older = Query {
+        cursor: Some(
+            serde_json::from_str(&page.next_cursor.expect("more threads"))
+                .expect("read the cursor"),
+        ),
+        ..query
+    };
+    let (before, page) = counted
+        .steps_of(store.discover_workers(older.clone()))
+        .await;
+    let page = page.expect("list older workers");
+    assert_eq!(page.workers[0].thread.id, second.id);
+    assert_eq!(page.workers[1].thread.id, first.id);
+    for _ in 0..128 {
+        create(None).await.expect("start more threads");
+    }
+    let (after, page) = counted
+        .steps_of(store.discover_workers(older.clone()))
+        .await;
+    let page = page.expect("return to the same page");
+    assert_eq!(page.workers[0].thread.id, second.id);
+    assert_eq!(page.workers[1].thread.id, first.id);
+    assert!(page.next_cursor.is_none());
+    assert!(
+        after < 2 * before,
+        "new conversations raised the cost of the same page from {before} to {after} steps"
+    );
+    let newest = create(Some("New deployment".into()))
+        .await
+        .expect("create a recent match");
+    let filtered = store
+        .discover_workers(Query {
+            cursor: None,
+            title: "DEPLOYMENT".into(),
+            ..older
+        })
+        .await
+        .expect("find an older match outside the newest page");
+    assert_eq!(filtered.workers.len(), 2);
+    assert_eq!(filtered.workers[0].thread.id, newest.id);
+    assert_eq!(filtered.workers[1].thread.id, first.id);
+    assert!(filtered.next_cursor.is_none());
+}
+
 fn report(name: &str, measured: u64, budget: &Budget) {
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;

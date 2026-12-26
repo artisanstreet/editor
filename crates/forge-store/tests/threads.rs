@@ -447,6 +447,84 @@ async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &Projec
 }
 
 #[tokio::test]
+async fn worker_discovery_keeps_live_and_waiting_threads_distinct_across_archives() {
+    use forge_store::discovery::Query;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&project.id)).await.unwrap();
+    let child = spawn_bench_agent(&store, &parent.id, &project.id).await;
+    let agent = store
+        .thread(&child)
+        .await
+        .unwrap()
+        .unwrap()
+        .spawned_by
+        .unwrap();
+    store
+        .update_thread(
+            &child,
+            UpdateThread {
+                archived: Some(true),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    for target in [agent.to_string(), child.to_string()] {
+        let result = store
+            .discover_workers(Query {
+                include_agents: true,
+                target: Some(target),
+                limit: 2,
+                ..Query::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.workers.len(), 1);
+        assert_eq!(result.workers[0].thread.id, child);
+        assert!(result.workers[0].thread.archived);
+    }
+    store
+        .upsert_item(forge_store::NewItem {
+            id: artisan_api::ItemId::new(),
+            thread_id: parent.id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: artisan_api::Status::AwaitingUser,
+            kind: artisan_api::ItemKind::AssistantMessage {
+                text: "Allow?".into(),
+                phase: artisan_api::Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let active = Query {
+        include_agents: true,
+        active: true,
+        live_threads: vec![parent.id.clone(), child.clone()],
+        limit: 2,
+        ..Query::default()
+    };
+    let page = store.discover_workers(active.clone()).await.unwrap();
+    assert_eq!(page.workers.len(), 2);
+    assert!(page.next_cursor.is_none());
+    let waiting = page.workers.iter().find(|w| w.awaiting_user).unwrap();
+    assert_eq!(waiting.thread.id, parent.id);
+    let visible = store
+        .discover_workers(Query {
+            archived: Some(false),
+            live_threads: vec![child],
+            ..active
+        })
+        .await
+        .unwrap();
+    assert_eq!(visible.workers.len(), 1);
+    assert_eq!(visible.workers[0].thread.id, parent.id);
+}
+
+#[tokio::test]
 async fn agent_threads_and_agent_tree_use_parent_agent_index() {
     let dir = tempfile::tempdir().unwrap();
     let _store = Store::open(dir.path()).unwrap();
