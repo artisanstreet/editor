@@ -1,6 +1,49 @@
 use forge_store::{SETTINGS_BYTES, SettingFailure, Store, WriteFailure};
 
 #[tokio::test]
+async fn sync_reads_the_prompt_and_explicit_nulls_without_inventing_missing_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store
+        .save_prompt_version(0, "Keep replies short.".into())
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .set_setting(
+            artisan_api::SUBAGENT_LIMIT_KEY.into(),
+            serde_json::Value::Null,
+        )
+        .await
+        .unwrap();
+
+    let before = store.read_count();
+    let settings = store
+        .settings(&[
+            artisan_api::SUBAGENT_LIMIT_KEY,
+            artisan_api::THREAD_RETENTION_DAYS_KEY,
+            "global_prompt",
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        settings,
+        std::collections::BTreeMap::from([
+            (
+                artisan_api::SUBAGENT_LIMIT_KEY.into(),
+                serde_json::Value::Null
+            ),
+            (
+                "global_prompt".into(),
+                serde_json::json!("Keep replies short.")
+            ),
+        ]),
+        "only the requested values that were saved should sync, excluding the prompt version"
+    );
+    assert_eq!(store.read_count() - before, 1, "one read for all keys");
+}
+
+#[tokio::test]
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
