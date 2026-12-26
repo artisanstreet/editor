@@ -380,7 +380,11 @@ pub(crate) async fn drive(
         Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
-    hub.agent_attention(thread_id).await;
+    if thread.spawned_by.is_some() {
+        hub.agent_attention(thread_id).await;
+    } else {
+        hub.agent_thread_moved(thread_id);
+    }
 
     let mut items = Work::new(hub, &thread, first_run, &pending);
     items.carry(carried);
