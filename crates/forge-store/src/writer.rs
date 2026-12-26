@@ -839,7 +839,7 @@ impl Tx<'_> {
 
     pub(crate) fn settle_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
         let saved = self.save_run(run)?;
-        if saved.run.status() == RunStatus::Interrupted {
+        if saved.run.status() == RunStatus::Interrupted && self.restart_enabled()? {
             self.continue_after_restart(&saved)?;
         }
         self.mark_run_activity(saved)
@@ -1076,12 +1076,13 @@ impl Tx<'_> {
             self.set_background_work(&ThreadId(thread), false)?;
         }
         let interrupted = runs.len();
+        let restart = !runs.is_empty() && self.restart_enabled()?;
         let mut continued = 0;
         for mut run in runs {
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
             let saved = self.save_run(run)?;
-            if self.continue_after_restart(&saved)? {
+            if restart && self.continue_after_restart(&saved)? {
                 continued += 1;
             }
         }
@@ -1128,7 +1129,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn continue_after_restart(&self, saved: &SavedRun) -> Result<bool> {
+    fn restart_enabled(&self) -> Result<bool> {
         let stored = read::setting(self, CONTINUE_AFTER_RESTART_KEY)?;
         let enabled =
             match artisan_api::switch_decl(CONTINUE_AFTER_RESTART_KEY).switch(stored.as_ref()) {
@@ -1142,7 +1143,11 @@ impl Tx<'_> {
                 }
                 artisan_api::Switch::Stored(on) | artisan_api::Switch::Unset(on) => on,
             };
-        if !enabled || !self.may_carry_on(&saved.run, saved.stopped_thread.as_ref())? {
+        Ok(enabled)
+    }
+
+    fn continue_after_restart(&self, saved: &SavedRun) -> Result<bool> {
+        if !self.may_carry_on(&saved.run, saved.stopped_thread.as_ref())? {
             return Ok(false);
         }
         self.request_continue(&saved.run.thread_id, Continuation::Restart)?;
