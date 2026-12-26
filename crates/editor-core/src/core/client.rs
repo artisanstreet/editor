@@ -1402,35 +1402,35 @@ fn relay_parts(
         path.push('?');
         path.push_str(query);
     }
-    let content_type = match built.headers().get("content-type") {
-        None => String::new(),
+    let content_type = match built
+        .headers()
+        .get("content-type")
+        .filter(|value| !value.is_empty())
+    {
+        None => "application/octet-stream",
         Some(value) => value
             .to_str()
-            .expect("invariant: the Editor's requests carry ASCII content types")
-            .to_owned(),
+            .expect("invariant: the Editor's requests carry ASCII content types"),
     };
     let raw = built
         .body()
         .map(|body| body.as_bytes().ok_or(CallFailure::StreamingBody))
-        .transpose()?
-        .map(<[u8]>::to_vec);
+        .transpose()?;
     let body = match raw {
-        None => None,
-        Some(bytes) if bytes.is_empty() => None,
+        None | Some([]) => None,
+        Some(bytes) if content_type.starts_with("application/json") => {
+            Some(serde_json::from_slice(bytes).map_err(CallFailure::EncodeBody)?)
+        }
         Some(bytes) => {
-            if content_type.starts_with("application/json") {
-                Some(serde_json::from_slice(&bytes).map_err(CallFailure::EncodeBody)?)
-            } else {
-                use base64::Engine as _;
-                Some(serde_json::json!({"$bytes": {
-                    "content_type": if content_type.is_empty() {
-                        "application/octet-stream".to_owned()
-                    } else {
-                        content_type
-                    },
-                    "b64u": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes),
-                }}))
-            }
+            use artisan_api::BYTES_ENVELOPE_KEY;
+            use base64::Engine as _;
+            use serde_json::Value;
+            let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+            let envelope = Value::from_iter([
+                ("content_type", Value::from(content_type)),
+                ("b64u", Value::String(b64u)),
+            ]);
+            Some(Value::from_iter([(BYTES_ENVELOPE_KEY, envelope)]))
         }
     };
     Ok((method, path, body))

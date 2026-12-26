@@ -107,6 +107,34 @@ async fn a_search_finds_the_message_the_line_and_the_exact_match() {
 }
 
 #[tokio::test]
+async fn indexed_and_short_queries_highlight_the_first_match_after_crlf() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, "Repeated matches", None).await;
+    let reply = "abc\r\nthe NeEdLe and NEEDLE";
+    store
+        .upsert_item(said(&home, reply, Phase::Final))
+        .await
+        .unwrap();
+
+    for (query, offset, matched) in [("nEeDLe", (9, 15), (4, 10)), ("NE", (9, 11), (4, 6))] {
+        let hits = store
+            .text_search(TextSearchQuery {
+                query: query.into(),
+                limit: None,
+            })
+            .await
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit.offset, offset);
+        assert_eq!(hit.snippet, "the NeEdLe and NEEDLE");
+        assert_eq!(hit.matched, matched);
+    }
+}
+
+#[tokio::test]
 async fn a_long_line_is_cut_around_the_match() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
@@ -240,7 +268,7 @@ async fn non_ascii_letters_match_in_any_case() {
 
 #[tokio::test]
 async fn sharp_s_matches_double_s_both_ways() {
-    let messages = ["Die Straße ist lang", "DIE STRASSE IST LANG", "Maß"];
+    let messages = ["Die Straße ist lang", "DIE STRASSE IST LANG", "Maß", "ßS"];
     assert_eq!(
         matches(&messages, "strasse").await,
         hits([(0, "Straße"), (1, "STRASSE")])
@@ -251,11 +279,11 @@ async fn sharp_s_matches_double_s_both_ways() {
     );
     assert_eq!(
         matches(&messages, "ss").await,
-        hits([(0, "ß"), (1, "SS"), (2, "ß")])
+        hits([(0, "ß"), (1, "SS"), (2, "ß"), (3, "ß")])
     );
     assert_eq!(
         matches(&messages, "s").await,
-        hits([(0, "S"), (1, "S")]),
+        hits([(0, "S"), (1, "S"), (3, "S")]),
         "half of ß is not a hit"
     );
 }

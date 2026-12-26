@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(unix)]
 use artisan_api::Plan;
+#[cfg(unix)]
 use std::sync::Arc;
 
 const NOW: Timestamp = 1_791_709_200_000;

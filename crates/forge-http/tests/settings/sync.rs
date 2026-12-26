@@ -446,7 +446,17 @@ async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
     .unwrap();
     assert_eq!(built, forge_store::RecallIndex::Built);
     let commits = store.commits();
+    let before = store.read_count();
     desktop.sync().await;
+    let round_reads = store.read_count() - before;
+
+    let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let before = store.read_count();
+    synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap();
+    assert_eq!(store.read_count() - before, round_reads);
     assert_eq!(store.commits(), commits);
     assert_eq!(store.account_settings("alice").await.unwrap(), settled);
 }

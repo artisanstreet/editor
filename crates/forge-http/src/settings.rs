@@ -92,13 +92,12 @@ impl Sync {
         })
     }
 
-    async fn joined(&self) -> Result<bool, SyncError> {
-        let held = self
-            .hub
+    async fn snapshot(&self) -> Result<AccountSettings, SyncError> {
+        self.hub
             .store()
             .account_settings(self.client.account())
-            .await?;
-        Ok(held.cursor.is_some())
+            .await
+            .map_err(SyncError::Held)
     }
 
     async fn hold(
@@ -114,21 +113,24 @@ impl Sync {
     }
 
     pub(crate) async fn reconcile(&mut self) -> Result<(), SyncError> {
-        for _ in 0..MAX_ROUNDS {
-            if self.round().await? == Round::Agreed {
-                return Ok(());
+        let snapshot = self.snapshot().await?;
+        self.reconcile_from(snapshot).await
+    }
+
+    async fn reconcile_from(&mut self, mut snapshot: AccountSettings) -> Result<(), SyncError> {
+        for attempt in 1..=MAX_ROUNDS {
+            match self.round(snapshot).await? {
+                Round::Agreed => return Ok(()),
+                Round::Conflicted if attempt == MAX_ROUNDS => break,
+                Round::Conflicted => snapshot = self.snapshot().await?,
             }
         }
         tracing::debug!("other computers kept changing the same settings; trying again later");
         Ok(())
     }
 
-    async fn round(&mut self) -> Result<Round, SyncError> {
-        let AccountSettings { cursor, held } = self
-            .hub
-            .store()
-            .account_settings(self.client.account())
-            .await?;
+    async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
+        let AccountSettings { cursor, held } = snapshot;
         let mut pulled = self.client.pull(cursor.unwrap_or(0)).await?;
         let mut local = Local::read(&self.hub, &mut self.remotes).await?;
         let cipher = self.client.cipher().await?;
@@ -313,10 +315,14 @@ async fn synchronize(
     fleet: &CoreMachineClient,
     applied_fleet: &mut Option<u64>,
 ) -> Result<(), TurnError> {
-    if !sync.joined().await? {
+    let snapshot = sync.snapshot().await?;
+    let result = if snapshot.cursor.is_some() {
+        sync.reconcile_from(snapshot).await
+    } else {
         crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
-    }
-    match sync.reconcile().await {
+        sync.reconcile().await
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
             Ok(crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?)

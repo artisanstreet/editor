@@ -115,6 +115,64 @@ fn text(item: &Item) -> &str {
 }
 
 #[tokio::test]
+async fn peer_pages_resume_at_the_stored_item_sequence_and_cross_gaps_after_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let start = store.head();
+    let peer = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    peer.execute(include_str!("handoff/many_settings.sql"), (start, 255))
+        .unwrap();
+    let item = store
+        .upsert_item(message(&thread, "prompt", "hello"))
+        .await
+        .unwrap();
+    let idle = add_thread(&store).await;
+    store
+        .upsert_run(run(&thread, RunStatus::Running))
+        .await
+        .unwrap();
+    store
+        .remove_inactive_threads(now() + 60_000, std::collections::HashSet::new(), 8)
+        .await
+        .unwrap();
+    store
+        .set_setting("theme".into(), "day".into())
+        .await
+        .unwrap();
+    let through = store.head();
+    store
+        .set_setting("theme".into(), "night".into())
+        .await
+        .unwrap();
+    let stale = Item {
+        id: ItemId::from("old"),
+        thread_id: idle.clone(),
+        position: 0,
+        seq: start,
+        ..item.clone()
+    };
+    peer.execute(
+        include_str!("content/replace_item_body.sql"),
+        (item.id.as_str(), serde_json::to_string(&stale).unwrap()),
+    )
+    .unwrap();
+
+    let first = store.changes_between(start, through).await.unwrap();
+    assert_eq!(first.reached, item.seq);
+    let next = store.changes_between(first.reached, through).await.unwrap();
+    assert_eq!(next.reached, through);
+    assert_eq!(
+        next.changes.last().map(|change| &change.event),
+        Some(&Event::ThreadRemoved { thread_id: idle })
+    );
+    let mut expected = store.changes_since(start, 512).await.unwrap().unwrap();
+    expected.retain(|change| change.seq <= Some(through));
+    let mut observed = first.changes;
+    observed.extend(next.changes);
+    assert_eq!(observed, expected);
+}
+
+#[tokio::test]
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "any other event fails the test"

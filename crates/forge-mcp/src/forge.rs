@@ -54,7 +54,7 @@ pub enum ForgeError {
     #[error(transparent)]
     StartThread(#[from] forge_runs::StartThreadError),
     #[error(transparent)]
-    AwaitingItems(#[from] forge_store::AwaitingItemsError),
+    PendingRequests(#[from] forge_store::PendingRequestsError),
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
@@ -149,7 +149,7 @@ impl ForgeError {
             | Self::ReadItem(_)
             | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
-            | Self::AwaitingItems(_)
+            | Self::PendingRequests(_)
             | Self::ReadSetting(_)
             | Self::ReadProjects(_)
             | Self::ReadProject(_)

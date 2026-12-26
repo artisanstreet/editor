@@ -118,7 +118,9 @@ struct Active {
 
 impl Hub {
     pub(crate) fn start_daemon(&self) {
-        let feed = self.store().subscribe();
+        let feed = self
+            .store()
+            .subscribe_only(|event| wake(event, true) != Wake::Skip);
         let hub = self.clone();
         self.inner.tasks.spawn(async move { run(hub, feed).await });
     }
