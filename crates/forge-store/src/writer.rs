@@ -505,9 +505,11 @@ impl Tx<'_> {
     }
 
     pub(crate) fn upsert_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
-        let changed_status =
-            read::run(self, &run.id)?.is_none_or(|old| old.status() != run.status());
-        let run = self.save_run(run)?;
+        let previous = read::run(self, &run.id)?;
+        let changed_status = previous
+            .as_ref()
+            .is_none_or(|old| old.status() != run.status());
+        let run = self.save_run_over(run, previous)?;
         if changed_status {
             self.mark_activity(&run.thread_id, run.seq)?;
         }
@@ -816,8 +818,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn save_run(&mut self, mut run: Run) -> Result<Run, WriteFailure> {
+    pub(crate) fn save_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
         let previous = read::run(self, &run.id)?;
+        self.save_run_over(run, previous)
+    }
+
+    fn save_run_over(&mut self, mut run: Run, previous: Option<Run>) -> Result<Run, WriteFailure> {
         let stopped = previous.as_ref().is_some_and(Run::is_live) && !run.is_live();
         if let Some(old) = previous {
             if old.thread_id != run.thread_id {
