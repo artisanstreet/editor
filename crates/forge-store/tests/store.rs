@@ -1634,6 +1634,61 @@ async fn large_sources_do_not_spend_item_page_budget_and_keep_both_cursor_orders
 }
 
 #[tokio::test]
+async fn accepted_long_answers_can_be_saved_and_replayed_at_the_text_limit() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut ask = message(&thread, "long", "");
+    ask.status = Status::AwaitingUser;
+    ask.kind = ItemKind::Question {
+        blocking: false,
+        questions: vec![Question {
+            id: "explain".into(),
+            header: None,
+            text: "Explain".into(),
+            multi_select: false,
+            options: Vec::new().into(),
+        }]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let id = ask.id.clone();
+    store.upsert_item(ask).await.unwrap();
+    let text = "é".repeat(artisan_api::INLINE_TEXT_BYTES / 2);
+    let answers = |text| vec![Some(artisan_api::QuestionAnswer::Text { text })];
+    assert!(
+        store
+            .validate_question_answers(&id, &answers(format!("{text}x")))
+            .await
+            .is_err()
+    );
+    let accepted = answers(text.clone());
+    store
+        .validate_question_answers(&id, &accepted)
+        .await
+        .unwrap();
+    let input = store
+        .answer_question(id.clone(), accepted.clone())
+        .await
+        .unwrap();
+    let replay = store.answer_question(id.clone(), accepted).await.unwrap();
+    assert_eq!(replay.id, input.id);
+    let saved = store
+        .item(&id)
+        .await
+        .unwrap()
+        .expect("the answered question");
+    let ItemKind::Question {
+        answer_text: Some(display),
+        ..
+    } = saved.kind
+    else {
+        panic!("expected saved text")
+    };
+    assert_eq!(store.resolve_text(&display).await.unwrap(), text);
+}
+
+#[tokio::test]
 async fn thread_controls_survive_window_eviction_and_goal_completion() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
