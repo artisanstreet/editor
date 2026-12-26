@@ -430,21 +430,14 @@ impl Store {
     }
 
     pub async fn activity(&self) -> Result<artisan_api::Activity, ActivityError> {
-        self.read(|conn| {
-            conn.query_row(include_str!("sql/state/activity.sql"), [], |row| {
-                Ok(artisan_api::Activity {
-                    unread: row.get(0)?,
-                    running: row.get(1)?,
-                    questions: row.get(2)?,
-                    stopped: row.get(3)?,
-                })
+        let mut tally = std::sync::Arc::clone(&self.inner.activity)
+            .lock_owned()
+            .await;
+        self.read(move |conn| crate::activity::recount(conn, &mut tally))
+            .await
+            .map_err(|cause| ActivityError {
+                cause: Box::new(cause),
             })
-            .at("state/activity.sql")
-        })
-        .await
-        .map_err(|cause| ActivityError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {
