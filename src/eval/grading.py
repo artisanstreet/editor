@@ -2,6 +2,8 @@ from contextlib import suppress
 import json
 import re
 
+from . import workspace
+
 
 def object_from(text):
     with suppress(json.JSONDecodeError):
@@ -27,7 +29,7 @@ def parse(text, server="artisan"):
 
 
 def calls(case, action):
-    if "reply" in action or action["name"] not in case.get("tools", []):
+    if "cwd" in case or "reply" in action or action["name"] not in case.get("tools", []):
         return []
     if "extension" in case:
         reply = case["extension"].get(action["name"])
@@ -107,6 +109,8 @@ def grade(case, action, results, replay):
     if replay and "repair" in case:
         expect = {"kind": "call", "name": case["recorded"]["name"], **case["repair"]}
     match expect["kind"]:
+        case "workspace":
+            return workspace.grade(expect, action, case["cwd"])
         case "call":
             return tool_grade(expect, action, results)
         case "compare":

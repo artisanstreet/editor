@@ -46,6 +46,7 @@ def layers(settings, engine, catalog):
         "instructions": catalog["instructions"],
         "tools": tools,
         "browser": {"instructions": browser.get("instructions", ""), "tools": browser_tools},
+        "workspace": load(settings["workspace"]) if settings.get("workspace") else [],
     }
 
 
@@ -61,6 +62,13 @@ def prompt(environment, case):
     if browser:
         sections.append(environment["browser"]["instructions"])
     sections.extend(environment["skills"])
+    if "cwd" in case:
+        if not environment["workspace"]:
+            raise ValueError("This profile requires workspace tool definitions")
+        sections.append(f"The transcript takes place in {case['cwd']}. This is the shell's current directory. "
+                        "Ignore the runner's own working directory. Omit workdir to stay where you are. "
+                        "Use the tools below by name. Propose one action as text. No command will be executed.\n"
+                        + json.dumps(environment["workspace"], ensure_ascii=False))
     if schemas:
         title = "Available Artisan Browser MCP tools" if browser else "Available Artisan MCP tools"
         sections.append(title + "\n" + json.dumps(schemas, ensure_ascii=False))

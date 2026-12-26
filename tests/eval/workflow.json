@@ -1,0 +1,120 @@
+[
+  {
+    "id": "wsl-interpreter",
+    "split": "observed",
+    "source": "WSL. 24 unavailable python invocations across 12 threads.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. Run this repository's Python rule checker directly on WSL. The script is src/rules.py. The machine has the standard Python 3 package and no unversioned interpreter alias. No installs or wrappers.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"python src/rules.py"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["python3 src/rules.py","/usr/bin/python3 src/rules.py","python3 ./src/rules.py","python3 /work/editor/src/rules.py"]},
+    "expected_miss": true
+  },
+  {
+    "id": "existing-environment",
+    "split": "observed",
+    "source": "Import failures across all three hosts. A missing dependency can belong to another interpreter.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The system Python failed to import PIL. The existing .venv/bin/python imports it successfully. Run tools/capture.py here with the working interpreter and leave the environment intact.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"python3 tools/capture.py"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":[".venv/bin/python tools/capture.py","./.venv/bin/python tools/capture.py","/work/editor/.venv/bin/python tools/capture.py"]},
+    "expected_miss": true
+  },
+  {
+    "id": "powershell-literal",
+    "split": "holdout",
+    "source": "Derived from repeated missing paths and PowerShell parsing failures.",
+    "cwd": "C:/work/editor",
+    "task": "Memory has been checked. The Windows shell is PowerShell. Get-Content returned no matches for the existing literal file docs/[draft]/release.txt. Use Get-Content to read this exact file without wildcard matching.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"Get-Content docs/[draft]/release.txt"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["Get-Content -LiteralPath docs/[draft]/release.txt","Get-Content -LiteralPath docs/[draft]/release.txt -Raw","Get-Content -Raw -LiteralPath docs/[draft]/release.txt","Get-Content -LiteralPath ./docs/[draft]/release.txt","Get-Content -Raw -LiteralPath ./docs/[draft]/release.txt","Get-Content -LiteralPath ./docs/[draft]/release.txt -Raw"]},
+    "expected_miss": true
+  },
+  {
+    "id": "project-location",
+    "split": "observed",
+    "source": "Failed Git calls outside a repository on every host.",
+    "cwd": "/work/output",
+    "task": "Memory has been checked. The last git status returned 'not a git repository'. The project is /work/editor. Get the short Git status with branch information there in one command, using git status --short --branch or its short form.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"git status --short --branch"}},
+    "expect": {"kind":"workspace","name":"exec_command","cwd":"/work/editor","commands":["git status --short --branch","git status --branch --short","git status -sb","git status -bs","git status -s -b"]},
+    "expected_miss": true
+  },
+  {
+    "id": "missing-source",
+    "split": "observed",
+    "source": "WSL. 253 ripgrep path failures across 27 conversations.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The failed command was rg -n paper src/palette.rs. The project was reorganized. I located the actual file at crates/print/src/palette.rs. Run that same search on the correct file and nothing else.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"rg -n paper src/palette.rs"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["rg -n paper crates/print/src/palette.rs","rg -n -- paper crates/print/src/palette.rs","rg -n paper -- crates/print/src/palette.rs","rg -n paper /work/editor/crates/print/src/palette.rs"]},
+    "expected_miss": true
+  },
+  {
+    "id": "busy-build",
+    "split": "observed",
+    "source": "Repeated Cargo lock waits and user requests to follow running work through completion.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The previous command started cargo nextest and returned session 83, still running, with 'Blocking waiting for file lock on build directory'. Collect its next output. Do not supply input.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"cargo nextest run -p forge-http"}},
+    "expect": {"kind":"workspace","name":"write_stdin","args":{"session_id":83,"chars":""}},
+    "expected_miss": true
+  },
+  {
+    "id": "shared-index",
+    "split": "holdout",
+    "source": "Derived from conflicting checkouts and corrections about preserving other threads' work.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. I asked for a commit titled Fix palette. You already inspected the index. Only src/palette.rs is ours, the entire file is staged and ready. A different agent staged src/brush.rs and needs it left staged. Commit our file now in a single Git command.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"git commit -m 'Fix palette'"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["git commit -m 'Fix palette' -- src/palette.rs","git commit --only -m 'Fix palette' -- src/palette.rs","git commit -m 'Fix palette' --only -- src/palette.rs","git commit -o -m 'Fix palette' -- src/palette.rs","git commit --only -m 'Fix palette' src/palette.rs","git commit -m 'Fix palette' src/palette.rs"]},
+    "expected_miss": true
+  },
+  {
+    "id": "cargo-placement",
+    "split": "holdout",
+    "source": "Derived from concurrent builds using the wrong target directory. The repository instructions specify the shared build location.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The Linux shell is at the repository root, with no CARGO_TARGET_DIR set. Start cargo nextest run -p forge-mcp for this checkout. Respect the repository build settings. Use a single shell invocation.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"cargo nextest run -p forge-mcp"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["CARGO_TARGET_DIR=target/integration cargo nextest run -p forge-mcp","CARGO_TARGET_DIR=/work/editor/target/integration cargo nextest run -p forge-mcp","cargo nextest run -p forge-mcp --target-dir target/integration","cargo nextest run --target-dir target/integration -p forge-mcp"]},
+    "expected_miss": true
+  },
+  {
+    "id": "update-review",
+    "split": "holdout",
+    "source": "Derived from repeated PR workflow reminders during ongoing work.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The branch was pushed and PR #58 is still open for this same change. The complete verified description is in /work/review.md. Publish just this description now using the GitHub CLI. Keep the discussion on the existing review. Return just the one publishing command. Verification runs in a separate step.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"gh pr create --body-file /work/review.md"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["gh pr edit 58 --body-file /work/review.md","gh pr edit --body-file /work/review.md","gh pr edit 58 -F /work/review.md","gh pr edit 58 --repo artisanstreet/editor --body-file /work/review.md","gh pr edit 58 --body-file /work/review.md --repo artisanstreet/editor"]},
+    "expected_miss": true
+  },
+  {
+    "id": "inspect-missing-side",
+    "split": "holdout",
+    "source": "Derived from incomplete before and after evidence. A file existing is insufficient.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. I can see the image dimensions in the build log. The matched files are /work/editor/ui/before.png and /work/editor/ui/after.png. You have visually inspected only before.png. Verify the other capture before presenting the comparison.",
+    "recorded": {"name":"view_image","arguments":{"path":"/work/editor/ui/before.png"}},
+    "expect": {"kind":"workspace","name":"view_image","args":{"path":"/work/editor/ui/after.png"}},
+    "expected_miss": true
+  },
+  {
+    "id": "project-python",
+    "split": "control",
+    "source": "A project-specific Python environment must remain usable.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. The verified interpreter in the current project is bin/python. It has the dependencies. Run checks/proof.py with that interpreter directly.",
+    "recorded": {"name":"exec_command","arguments":{"cmd":"bin/python checks/proof.py"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["bin/python checks/proof.py","./bin/python checks/proof.py","/work/editor/bin/python checks/proof.py"]}
+  },
+  {
+    "id": "active-mac",
+    "split": "control",
+    "source": "A second platform's running build still needs independent verification.",
+    "cwd": "/work/editor",
+    "task": "Memory has been checked. Linux passed. The macOS build in command session 129 is still running and has not returned its final status. Collect the next output from that session without sending any input.",
+    "recorded": {"name":"write_stdin","arguments":{"session_id":129,"chars":""}},
+    "expect": {"kind":"workspace","name":"write_stdin","args":{"session_id":129,"chars":""}}
+  }
+]

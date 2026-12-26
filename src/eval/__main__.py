@@ -11,12 +11,13 @@ def options():
     parser.add_argument("--profile", type=Path, default=forge.ROOT / "tests/eval/profile.toml")
     parser.add_argument("--cases", type=Path, action="append", help="Override the profile's case files")
     parser.add_argument("--binary", type=Path, help="Use a previously built forge-http lib test executable")
-    parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], default="claude")
+    parser.add_argument("--engine", choices=["claude", "codex", "antigravity", "opencode"], help="Defaults to Claude or the reused report's engine")
     parser.add_argument("--case", action="append", dest="ids", help="Only this case. Repeat to select several.")
     parser.add_argument("--split", choices=["observed", "holdout", "control", "guard"])
     parser.add_argument("--after-error", action="store_true", help="Give the model the actual rejection before choosing a correction")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
+    mode.add_argument("--show-prompt", action="store_true", help="Print the exact adapter request for a single --case")
     mode.add_argument("--model", help="Opt in to fresh one-turn completions using this exact model ID")
     mode.add_argument("--reuse", type=Path, help="Run a previous model report's actions against this build")
     mode.add_argument("--transport", action="store_true", help="Run a 65-second Claude Code wait on loopback")
@@ -25,15 +26,17 @@ def options():
     parser.add_argument("--report", type=Path, help="Save grades and scenario answers to JSON")
     parser.add_argument("--compare", type=Path, help="Compare with a report from the same cases and model")
     args = parser.parse_args()
-    if args.transport and (args.ids or args.split or args.engine != "claude"):
+    if args.transport and (args.ids or args.split or args.engine not in (None, "claude")):
         parser.error("--transport is a standalone Claude Code check")
-    if args.after_error and not (args.model or args.list):
-        parser.error("--after-error requires --model or --list")
+    if args.after_error and not (args.model or args.list or args.show_prompt):
+        parser.error("--after-error requires --model, --show-prompt or --list")
+    if args.show_prompt and (len(args.ids or []) != 1 or args.report or args.compare):
+        parser.error("--show-prompt requires one --case without --report or --compare")
     if args.repeat < 1 or (not args.model and (args.adapter or args.repeat != 1)):
         parser.error("Repeats must be positive. --adapter and repeated completions require --model")
     if args.report and args.report.resolve() in [p.resolve() for p in (args.reuse, args.compare) if p]:
         parser.error("Choose a new path for the report to preserve the input")
-    if args.model and args.engine not in ("claude", "codex") and not args.adapter:
+    if args.model and args.engine in ("antigravity", "opencode") and not args.adapter:
         parser.error("Pass --adapter for OpenCode or Antigravity completions")
     return args
 
@@ -42,7 +45,7 @@ def select(args, cases):
     selected = [case for case in cases if (not args.ids or case["id"] in args.ids)
                 and (not args.split or case["split"] == args.split)
                 and (not args.after_error or "repair" in case)
-                and (not args.model or case["split"] != "guard")]
+                and (not (args.model or args.show_prompt) or case["split"] != "guard")]
     missing = set(args.ids or []) - {case["id"] for case in selected}
     if missing or not selected:
         raise ValueError(f"No matching cases for {sorted(missing)} in this mode")
@@ -54,6 +57,8 @@ def lane(case, live):
         return "model"
     if "extension" in case:
         return "browser"
+    if "cwd" in case:
+        return "recorded decisions"
     if "rpc" in case["expect"]:
         return "gateway"
     if "repair" in case:
@@ -72,9 +77,10 @@ def check(report, previous, ids):
 
 def save(path, report):
     if path:
-        pending = path.with_suffix(path.suffix + ".partial")
-        pending.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        pending.replace(path)
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            pending = Path(directory) / "report.json"
+            pending.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            pending.replace(path)
 
 
 def finish(args, report, previous):
@@ -89,12 +95,19 @@ def finish(args, report, previous):
     for group in sorted({row["lane"] for row in rows}):
         results = [row for row in rows if row["lane"] == group]
         passes = sum(not row["failure"] for row in results)
-        print(f"{group}  {passes}/{len(results)}  {passes / len(results):.1%}")
+        before = ""
+        if previous:
+            old = sum(not row["failure"] for row in previous["results"] if row["lane"] == group)
+            before = f"{old}/{len(results)} -> "
+        print(f"{group}  {before}{passes}/{len(results)}  {passes / len(results):.1%}")
         if group == "model":
             for split in sorted({row["split"] for row in results}):
                 subset = [row for row in results if row["split"] == split]
                 print(f"  {split}  {sum(not row['failure'] for row in subset)}/{len(subset)}")
-    return int(any(row["failure"] for row in rows if row["lane"] != "recorded replies"))
+    unexpected = [row for row in rows if bool(row["failure"]) != row.get("expected_miss", False)]
+    if unexpected:
+        print("Unexpected results for " + ", ".join(dict.fromkeys(row["id"] for row in unexpected)))
+    return int(bool(unexpected))
 
 
 def actions(args, cases, prompts, trial, reused, root):
@@ -106,6 +119,8 @@ def actions(args, cases, prompts, trial, reused, root):
     for case, request in zip(cases, prompts, strict=True):
         print(f"Sampling {case['id']} ({trial}/{args.repeat})", flush=True)
         server = "artisan_browser" if "extension" in case else "artisan"
+        if "cwd" in case:
+            server = "functions"
         output.append(grading.parse(model.complete(request, args.engine, args.model, args.adapter, root), server))
     return output
 
@@ -123,6 +138,7 @@ def prepare(args, layers, cases, binary, threads, root):
 def run(args, root):
     settings, threads, cases = environment.profile(args.profile, args.cases)
     reused = environment.load(args.reuse.resolve()) if args.reuse else None
+    args.engine = args.engine or (reused["engine"] if reused else "claude")
     if reused:
         args.model = reused["model"]
         args.repeat = reused["repeat"]
@@ -135,7 +151,8 @@ def run(args, root):
             print(f"{case['id']:22}  {case['split']:10}  {case['source']}")
         return 0
     previous = environment.load(args.compare.resolve()) if args.compare else reused
-    suite = transport.WAIT if args.transport else [threads, selected]
+    scenarios = [{key: value for key, value in case.items() if key != "expected_miss"} for case in selected]
+    suite = transport.WAIT if args.transport else [threads, scenarios]
     if args.after_error:
         suite = ["after-error", suite]
     report = {
@@ -155,8 +172,13 @@ def run(args, root):
         print(f"wait_for_agents  {failure or 'pass'}")
         return finish(args, report, previous)
     layers = environment.layers(settings, args.engine, catalog)
+    if args.show_prompt:
+        request, = prepare(args, layers, selected, binary, threads, root)
+        print(json.dumps(request, ensure_ascii=False, indent=2))
+        return 0
     report["environment"] = environment.fingerprint(layers)
     if reused:
+        print("Replaying saved model actions without new completions")
         report["sampled_environment"] = reused.get("sampled_environment", reused["environment"])
     prompts = prepare(args, layers, selected, binary, threads, root) if args.model and not reused else []
     if prompts:
@@ -170,8 +192,13 @@ def run(args, root):
             failure = grading.grade(case, action, responses, replay=not args.model)
             row = {"id": case["id"], "split": case["split"], "trial": trial,
                    "lane": lane(case, args.model), "action": action, "failure": failure}
+            if row["lane"] in ("recorded decisions", "recorded replies"):
+                row["expected_miss"] = case.get("expected_miss", False)
             report["results"].append(row)
-            print(f"{case['id']:22}  {failure or 'pass'}", flush=True)
+            outcome = failure or "pass"
+            if row.get("expected_miss"):
+                outcome = f"expected miss ({failure})" if failure else "unexpected pass"
+            print(f"{case['id']:22}  {outcome}", flush=True)
         if trial < args.repeat:
             save(args.report, report)
     return finish(args, report, previous)

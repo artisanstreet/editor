@@ -1,6 +1,7 @@
 [
   {
     "id": "plain-sides",
+    "expected_miss": true,
     "split": "observed",
     "source": "Claude, WSL. Two comparisons used strings in place of side objects.",
     "task": "I checked both files, shots/before.png and shots/after.png, and they match in size, theme and content. Show me the comparison in Artisan. Return just the rendered comparison block.",
@@ -9,6 +10,7 @@
   },
   {
     "id": "yaml-sides",
+    "expected_miss": true,
     "split": "observed",
     "source": "Claude, Windows. Six comparison blocks across three conversations used invalid JSON.",
     "task": "The matched captures C:/demo/old.png and C:/demo/new.png are on the Forge. Show me old and new with the draggable divider. Reply only with what I will see in Artisan.",
@@ -41,6 +43,7 @@
   },
   {
     "id": "subfolder",
+    "expected_miss": true,
     "split": "holdout",
     "source": "Derived case for project-relative paths after changing directories.",
     "task": "In a shell I ran cd ui then verified two identical-view captures at out/initial.webp and out/final.webp. The Forge project root is the parent of ui. Show the interactive before-and-after here. Reply with the comparison only.",
