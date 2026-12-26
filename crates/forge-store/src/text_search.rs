@@ -9,6 +9,7 @@ use artisan_api::{
 use folded::Folded;
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::ops::Range;
 
 pub(crate) mod folded;
 
@@ -58,6 +59,18 @@ fn indexed_phrase(wanted: &str) -> Option<String> {
         .then(|| format!("folded : \"{}\"", wanted.replace('"', "\"\"")))
 }
 
+fn original_match(text: &str, wanted: &str, at: usize) -> Option<Range<usize>> {
+    let end = at + wanted.len();
+    if text.is_ascii()
+        && text
+            .get(at..end)
+            .is_some_and(|hit| hit.eq_ignore_ascii_case(wanted))
+    {
+        return Some(at..end);
+    }
+    Folded::new(text).find(wanted)
+}
+
 pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Vec<TextHit>> {
     let wanted = folded::needle(query.query.trim());
     if wanted.is_empty() {
@@ -92,16 +105,16 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
             .as_bytes()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        if candidate.find(folded).is_none() {
+        let Some(at) = candidate.find(folded) else {
             continue;
-        }
+        };
         let text = row
             .get_ref(6)
             .at(step)?
             .as_str()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        let Some(std::ops::Range { start, end }) = Folded::new(text).find(&wanted) else {
+        let Some(Range { start, end }) = original_match(text, &wanted, at) else {
             continue;
         };
         let (snippet, matched) = snippet(text, start, end);
