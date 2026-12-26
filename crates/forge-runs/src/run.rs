@@ -1569,11 +1569,14 @@ impl Work {
         first: bool,
         messages: &[artisan_api::Item],
     ) -> Self {
-        let early_title =
-            (first && !thread.is_daemon() && thread.spawned_by.is_none()).then(|| {
-                hub.inner.side.untitled(&thread.id);
-                Box::new((thread.clone(), messages.to_vec()))
-            });
+        let early_title = if first && !thread.is_daemon() && thread.spawned_by.is_none() {
+            hub.inner.side.untitled(&thread.id);
+            forge_engines::capabilities(thread.config.engine)
+                .early_title_on_session
+                .then(|| Box::new((thread.clone(), messages.to_vec())))
+        } else {
+            None
+        };
         Self {
             early_title,
             ..Self::default()
@@ -1833,9 +1836,7 @@ async fn apply(
                 run.session_id = Some(id);
                 *run = store.upsert_run(run.clone()).await?;
             }
-            if let Some(title) = items.early_title.take()
-                && forge_engines::capabilities(run.engine).early_title_on_session
-            {
+            if let Some(title) = items.early_title.take() {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
             }
