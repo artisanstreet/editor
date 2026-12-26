@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn relay_uploads_preserve_binary_data_content_type_and_encoded_file_name() {
+    let http = reqwest::Client::new();
+    let bytes = [0xfb_u8, 0xff];
+    let upload = || {
+        http.put(format!("{RELAY_ORIGIN}/uploads"))
+            .query(&[("name", "a+b&c")])
+            .body(bytes.to_vec())
+    };
+    for (request, expected) in [
+        (upload(), "application/octet-stream"),
+        (
+            upload().header("content-type", ""),
+            "application/octet-stream",
+        ),
+        (upload().header("content-type", "image/webp"), "image/webp"),
+    ] {
+        let (method, path, body) = relay_parts(request).unwrap();
+        assert_eq!(method, "PUT");
+        assert_eq!(path, "/uploads?name=a%2Bb%26c");
+        let (content_type, decoded) = artisan_api::request_body_bytes(body.as_ref()).unwrap();
+        assert_eq!(content_type, expected);
+        assert_eq!(decoded, bytes);
+    }
+}
+
+#[test]
+fn relay_json_distinguishes_empty_bodies_from_null_and_malformed_data() {
+    let http = reqwest::Client::new();
+    let request = || {
+        http.post(RELAY_ORIGIN)
+            .header("content-type", "application/json; charset=utf-8")
+    };
+    assert_eq!(relay_parts(request()).unwrap().2, None);
+    assert_eq!(relay_parts(request().body("")).unwrap().2, None);
+    assert_eq!(
+        relay_parts(request().body("null")).unwrap().2,
+        Some(serde_json::Value::Null)
+    );
+    assert!(matches!(
+        relay_parts(request().body("{")),
+        Err(CallFailure::EncodeBody(_))
+    ));
+}
+
+#[test]
 fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
     let seeded = State {
         head: 77,
