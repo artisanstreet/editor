@@ -131,6 +131,19 @@ fn record_dependencies(
     Ok(())
 }
 
+fn check_record_count(conn: &Connection, id: &ContentId, expected: u64) -> Result<()> {
+    let step = "collection/count.sql";
+    let known: u64 = conn
+        .prepare_cached(RECORD_COUNT)
+        .at(step)?
+        .query_row([id.as_str()], |row| row.get(0))
+        .at(step)?;
+    if known != expected {
+        return Err(damaged(id, Damage::DescriptorMismatch));
+    }
+    Ok(())
+}
+
 fn store<T: Serialize>(
     conn: &crate::content::Stamped<'_>,
     records: &[T],
@@ -226,11 +239,8 @@ fn store<T: Serialize>(
                 .at("content/insert_chunk.sql")?;
         }
     }
-    let known: u64 = conn
-        .query_row(RECORD_COUNT, [source.id.as_str()], |row| row.get(0))
-        .at("collection/count.sql")?;
-    if known != records.len() as u64 {
-        return Err(damaged(&source.id, Damage::DescriptorMismatch));
+    if !indexed {
+        check_record_count(conn, &source.id, records.len() as u64)?;
     }
     record_dependencies(conn, &source.id, dependencies)?;
     Ok(CollectionRef {
