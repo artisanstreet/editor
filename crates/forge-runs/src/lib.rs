@@ -1545,7 +1545,6 @@ impl Hub {
             if status == Some(artisan_api::RunStatus::Done)
                 && !thread_id.is_daemon()
                 && !hub.inner.shutdown.is_cancelled()
-                && !hub.is_agent_thread(&thread_id).await
             {
                 hub.after_turn(thread_id, run_id).await;
             }
