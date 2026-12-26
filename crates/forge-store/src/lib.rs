@@ -121,8 +121,8 @@ pub use sources::{
 };
 pub use text_search::TextSearchError;
 pub use threads::{
-    ActivityError, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget, AgentThreadsError,
-    AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
+    ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
+    AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildStateSnapshot, CreateProjectError,
     CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot,
     LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
     MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,

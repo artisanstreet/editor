@@ -470,7 +470,7 @@ pub(crate) fn remote_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<
 pub(crate) fn last_reply(
     conn: &Connection,
     thread: &ThreadId,
-) -> Result<Option<String>, ContentError> {
+) -> Result<Option<crate::AgentReply>, ContentError> {
     let item = items(
         conn,
         "state/last_reply.sql",
@@ -478,12 +478,24 @@ pub(crate) fn last_reply(
         [thread.as_str()],
     )?
     .pop();
-    match item.map(|item| item.kind) {
-        Some(artisan_api::ItemKind::AssistantMessage { text, .. }) => {
-            Ok(Some(crate::content::resolve(conn, &text)?))
+    let Some(artisan_api::ItemKind::AssistantMessage { text, .. }) = item.map(|item| item.kind)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match text {
+        artisan_api::TextContent::Inline(value) => crate::AgentReply::Inline(value),
+        artisan_api::TextContent::Stored(ref source) => {
+            let value = crate::content::resolve(conn, &text)?;
+            if value.len() <= artisan_api::INLINE_TEXT_BYTES {
+                crate::AgentReply::Inline(value)
+            } else {
+                crate::AgentReply::Stored {
+                    source: source.clone(),
+                    text: value,
+                }
+            }
         }
-        _ => Ok(None),
-    }
+    }))
 }
 
 pub(crate) fn child_state_snapshot(
