@@ -108,8 +108,8 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptVersionError,
-    ReadDraftError, ReadSecretError, ReadSettingError, SavePromptError, SecretUpdate,
-    SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
+    ReadDraftError, ReadSecretError, ReadSettingError, ReadSettingsError, SavePromptError,
+    SecretUpdate, SetDefaultAccessError, SetDefaultModelError, SetDraftError, SetMcpSecretError,
     SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError, SetSkillEnabledError,
     SettingFailure,
 };
