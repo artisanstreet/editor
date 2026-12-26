@@ -132,6 +132,10 @@ async fn forge_rolls_back_a_newer_database_and_reports_it_until_dismissed() {
         state.database_rollback.is_some(),
         "the notice survives a restart"
     );
+    let (reloaded, cursor) = store.resume_state(state.head).await.unwrap();
+    assert_eq!(cursor, None);
+    assert_eq!(reloaded.database_rollback, state.database_rollback);
+    assert_eq!(reloaded.threads, state.threads);
     let thread = &state.threads[0].id;
     assert!(
         !store
