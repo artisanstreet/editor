@@ -815,6 +815,9 @@ fn page_runs(conn: &Connection, items: &[Item]) -> Result<Vec<Run>> {
         .iter()
         .filter_map(|item| item.run_id.as_ref())
         .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     many(
         conn,
         "runs/by_ids.sql",
@@ -1361,6 +1364,14 @@ pub(crate) fn threads_page(
         sql,
         params![query.archived, cursor, id, search, limit + 1],
     )?;
+    if threads.is_empty() {
+        return Ok(artisan_api::ThreadsPage {
+            threads,
+            runs: Vec::new(),
+            next: None,
+            newer: false,
+        });
+    }
     let more = threads.len() > limit;
     threads.truncate(limit);
     if newer {
