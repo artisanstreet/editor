@@ -10,5 +10,9 @@
   "transcript_steps_across_live_work": {
     "limit": 1200,
     "reason": "forty commands from either end of a live run with 22 compactions should cost one indexed page without walking the other 1,368 commands"
+  },
+  "latest_file_read_steps_across_earlier_reads": {
+    "limit": 1000,
+    "reason": "finding the most recent file read in a directory should stop at the first matching path without collecting all 2,000 earlier reads"
   }
 }
