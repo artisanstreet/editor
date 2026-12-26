@@ -697,6 +697,9 @@ impl Hub {
                 thread: thread_id.clone(),
             })?;
         let engine = thread.config.engine;
+        if !forge_engines::capabilities(engine).side_queries {
+            return Ok(None);
+        }
         let prepare_failed = |source| AskError::Prepare {
             thread: thread_id.clone(),
             engine,
