@@ -958,7 +958,12 @@ impl Tx<'_> {
             return Ok(self.seq);
         }
         let body = to_body(&value)?;
-        let old_bytes = old.map(to_body).transpose()?.map_or(0, |old| old.len());
+        let old_bytes = match old {
+            Some(value) => {
+                crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)?
+            }
+            None => 0,
+        };
         if body.len() > old_bytes {
             let stored: u64 = self
                 .prepare_cached(include_str!("sql/settings/bytes.sql"))
