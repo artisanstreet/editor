@@ -5,7 +5,7 @@ mod protocol;
 mod work;
 
 use artisan_account::{CoreMachineClient, MachineCredential};
-use artisan_api::{EngineId, Event, InstallState};
+use artisan_api::{EngineId, Event, InstallState, Seq};
 use forge_runs::Hub;
 use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
 use item::{Entry, Item, fingerprint};
@@ -37,6 +37,7 @@ pub(crate) enum SyncError {
 #[derive(Debug, PartialEq, Eq)]
 enum Round {
     Agreed,
+    Waiting,
     Conflicted,
 }
 
@@ -112,21 +113,21 @@ impl Sync {
         Ok(())
     }
 
-    pub(crate) async fn reconcile(&mut self) -> Result<(), SyncError> {
+    async fn reconcile(&mut self) -> Result<Round, SyncError> {
         let snapshot = self.snapshot().await?;
         self.reconcile_from(snapshot).await
     }
 
-    async fn reconcile_from(&mut self, mut snapshot: AccountSettings) -> Result<(), SyncError> {
+    async fn reconcile_from(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
         for attempt in 1..=MAX_ROUNDS {
             match self.round(snapshot).await? {
-                Round::Agreed => return Ok(()),
+                round @ (Round::Agreed | Round::Waiting) => return Ok(round),
                 Round::Conflicted if attempt == MAX_ROUNDS => break,
                 Round::Conflicted => snapshot = self.snapshot().await?,
             }
         }
         tracing::debug!("other computers kept changing the same settings; trying again later");
-        Ok(())
+        Ok(Round::Conflicted)
     }
 
     async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
@@ -161,6 +162,7 @@ impl Sync {
             wanted,
             pushes,
         } = work;
+        let mut round = Round::Agreed;
         if !wanted.is_empty() {
             let applied = self.apply(&local, wanted).await;
             local = Local::read(&self.hub, &mut self.remotes).await?;
@@ -185,13 +187,16 @@ impl Sync {
                         applied: None,
                     },
                 };
+                if matches!(standing, Standing::Waiting { .. }) {
+                    round = Round::Waiting;
+                }
                 settled.insert(key, HeldSetting { revision, standing });
             }
         }
         if !settled.is_empty() || cursor != Some(pulled.reached) {
             self.hold(settled, Some(pulled.reached)).await?;
         }
-        self.push(&local, pushes).await
+        self.push(&local, pushes, round).await
     }
 
     async fn apply(&mut self, local: &Local, mut wanted: Vec<Wanted>) -> Vec<Applied> {
@@ -250,7 +255,12 @@ impl Sync {
         outcomes
     }
 
-    async fn push(&mut self, local: &Local, outgoing: Vec<Outgoing>) -> Result<Round, SyncError> {
+    async fn push(
+        &mut self,
+        local: &Local,
+        outgoing: Vec<Outgoing>,
+        mut round: Round,
+    ) -> Result<Round, SyncError> {
         let cipher = self.client.cipher().await?;
         let mut edits = Vec::with_capacity(outgoing.len());
         let mut standings = BTreeMap::new();
@@ -290,7 +300,6 @@ impl Sync {
                 self.oversized.insert(large);
             }
         }
-        let mut round = Round::Agreed;
         let mut held = BTreeMap::new();
         for Outcome { key, revision } in self.client.push(&edits).await? {
             let Some(standing) = standings.remove(&key) else {
@@ -314,7 +323,8 @@ async fn synchronize(
     sync: &mut Sync,
     fleet: &CoreMachineClient,
     applied_fleet: &mut Option<u64>,
-) -> Result<(), TurnError> {
+) -> Result<Option<Seq>, TurnError> {
+    let through = sync.hub.store().head();
     let snapshot = sync.snapshot().await?;
     let result = if snapshot.cursor.is_some() {
         sync.reconcile_from(snapshot).await
@@ -323,9 +333,11 @@ async fn synchronize(
         sync.reconcile().await
     };
     match result {
-        Ok(()) => Ok(()),
+        Ok(Round::Agreed) => Ok(Some(through)),
+        Ok(Round::Waiting | Round::Conflicted) => Ok(None),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
-            Ok(crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?)
+            crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
+            Ok(None)
         }
         Err(error) => Err(error.into()),
     }
@@ -362,9 +374,14 @@ fn shared_setting(event: &Event) -> bool {
     matches!(event, Event::Setting { key, .. } if local::shares(key))
 }
 
-async fn changed(changes: &mut Subscription) {
+async fn changed(changes: &mut Subscription, covered: Option<Seq>) {
     loop {
         match changes.recv().await {
+            Ok(event)
+                if event
+                    .seq
+                    .zip(covered)
+                    .is_some_and(|(seq, head)| seq <= head) => {}
             Ok(_) | Err(RecvError::Lagged(_)) => return,
             Err(RecvError::Closed) => std::future::pending().await,
         }
@@ -376,10 +393,11 @@ async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Se
     let mut applied_fleet = None;
     let mut failure = None;
     loop {
-        match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
-            Ok(()) => {
+        let covered = match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
+            Ok(covered) => {
                 failure = None;
                 synced.send_modify(|turns| *turns += 1);
+                covered
             }
             Err(error) => {
                 let error = diagnostics::chain(&error);
@@ -387,11 +405,12 @@ async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Se
                     tracing::warn!(machine = fleet.machine_id(), %error, "could not share settings between computers");
                 }
                 failure = Some(error);
+                None
             }
-        }
+        };
         tokio::select! {
             () = tokio::time::sleep(INTERVAL) => {}
-            () = changed(&mut changes) => tokio::time::sleep(SETTLE).await,
+            () = changed(&mut changes, covered) => tokio::time::sleep(SETTLE).await,
         }
     }
 }

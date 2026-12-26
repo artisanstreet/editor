@@ -26,7 +26,7 @@ enum ServiceError {
     #[error(transparent)]
     Conversations(#[from] forge_store::daemon::ConversationsError),
     #[error(transparent)]
-    Thread(#[from] forge_store::ReadThreadError),
+    ObservationThreads(#[from] forge_store::daemon::ObservationThreadsError),
     #[error(transparent)]
     Create(#[from] forge_store::CreateThreadError),
     #[error(transparent)]
@@ -333,17 +333,11 @@ async fn observe(
 ) -> Result<(), ServiceError> {
     let mut entries = Vec::new();
     let mut events = Vec::new();
-    let mut threads = std::collections::BTreeMap::new();
+    let threads = hub.store().observation_threads(&items).await?;
     let mut batch = stimuli::Batch::default();
     for Observation { item, input_cutoff } in items {
-        let thread = match threads.entry(item.thread_id.clone()) {
-            std::collections::btree_map::Entry::Occupied(old) => old.into_mut(),
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                let Some(thread) = hub.store().thread(&item.thread_id).await? else {
-                    continue;
-                };
-                slot.insert(thread)
-            }
+        let Some(thread) = threads.get(&item.thread_id) else {
+            continue;
         };
         if thread.archived {
             continue;

@@ -1,4 +1,4 @@
-SELECT child.body
+SELECT task.body, task.id, task.thread_id, task.position, child.body
 FROM items AS task
 JOIN threads AS child ON child.id = json_extract(task.body,'$.kind.thread')
 JOIN threads AS project ON project.id = ?2

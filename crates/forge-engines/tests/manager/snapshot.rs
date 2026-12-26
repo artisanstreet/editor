@@ -1,4 +1,45 @@
 use super::*;
+
+#[test]
+fn command_snapshots_follow_overrides_and_discovery_without_rebuilding_on_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let engines = Engines::new(folder.path());
+    let engine = EngineId::Codex;
+    let original = engines.commands(engine);
+    let command = |name: &str| SlashCommand {
+        name: name.into(),
+        description: "From the engine".into(),
+        hint: None,
+    };
+    engines.set_commands(engine, vec![command("/review"), command("/compact")]);
+    let overridden = engines.commands(engine);
+    assert_eq!(
+        overridden.as_ref(),
+        &[command("review"), command("compact")]
+    );
+    let revision = engines.revision();
+    engines.set_commands(engine, vec![command("review"), command("compact")]);
+    assert_eq!(engines.revision(), revision);
+    assert!(Arc::ptr_eq(&overridden, &engines.status(engine).commands));
+
+    let slot = engines.slot(engine);
+    let generation = lock(&slot.models).generation;
+    let listing = Listing {
+        commands: Some(vec![command("/explain")]),
+        ..Listing::default()
+    };
+    commit_model_refresh(slot, engine, true, generation, Ok(listing)).unwrap();
+    let discovered = engines.commands(engine);
+    assert_eq!(
+        discovered.as_ref(),
+        &[command("explain"), original[0].clone()]
+    );
+    assert!(Arc::ptr_eq(&discovered, &engines.status(engine).commands));
+    assert_eq!(overridden[1], command("compact"));
+    engines.set_commands(engine, Vec::new());
+    assert_eq!(engines.commands(engine), original);
+}
+
 #[tokio::test]
 async fn download_progress_shares_catalog_allocations_and_preserves_prior_snapshots() {
     let folder = tempfile::tempdir().unwrap();

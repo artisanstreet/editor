@@ -630,22 +630,26 @@ impl Store {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut local = Vec::new();
-            for thread in read::agent_threads(&tx, &parent)?
-                .into_iter()
-                .chain(crate::daemon::delegated(&tx, &parent)?)
-            {
+            let mut add_local = |thread: Thread, item: Item| -> Result<(), crate::ContentError> {
+                let state = read::child_state_snapshot(&tx, &thread.id)?;
+                let task = read::resolve_agent_task(&tx, &item)?;
+                local.push(LocalAgentSnapshot {
+                    thread,
+                    item,
+                    state,
+                    task,
+                });
+                Ok(())
+            };
+            for thread in read::agent_threads(&tx, &parent)? {
                 if let Some(agent) = &thread.spawned_by
                     && let Some(item) = read::item(&tx, agent)?
                 {
-                    let state = read::child_state_snapshot(&tx, &thread.id)?;
-                    let task = read::resolve_agent_task(&tx, &item)?;
-                    local.push(LocalAgentSnapshot {
-                        thread,
-                        item,
-                        state,
-                        task,
-                    });
+                    add_local(thread, item)?;
                 }
+            }
+            for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
+                add_local(thread, item)?;
             }
             let mut remote = Vec::new();
             for item in read::remote_agents(&tx, &parent)? {

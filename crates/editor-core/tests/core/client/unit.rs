@@ -1,5 +1,47 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn persistent_engine_read_failures_cannot_drive_continuous_retries() {
+    use axum::{Router, http::StatusCode, routing::get};
+    use std::time::Duration;
+    use test_support::editor::forge::TlsServer;
+    use tokio::time::Instant;
+
+    let unavailable = || async { StatusCode::SERVICE_UNAVAILABLE };
+    let router = Router::new()
+        .route("/engines", get(unavailable))
+        .route("/engines/claude/commands", get(unavailable))
+        .route("/engines/codex/commands", get(|| async { "[]" }));
+    let server = runtime().spawn(TlsServer::serve(router)).await.unwrap();
+    let identity = Identity::generate("test-editor").unwrap();
+    let client = ForgeClient::new(server.address(), server.fingerprint(), &identity).unwrap();
+
+    let start = Instant::now();
+    for _ in 0..5 {
+        let models = client.engines_compact().await;
+        let commands = client.engine_commands(EngineId::Claude).await;
+        assert!(matches!(
+            *models.unwrap_err().failure,
+            CallFailure::Answer(_)
+        ));
+        assert!(matches!(
+            *commands.unwrap_err().failure,
+            CallFailure::Answer(_)
+        ));
+    }
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+
+    let recovered = Instant::now();
+    assert!(
+        client
+            .engine_commands(EngineId::Codex)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovered.elapsed(), Duration::ZERO);
+}
+
 #[test]
 fn relay_uploads_preserve_binary_data_content_type_and_encoded_file_name() {
     let http = reqwest::Client::new();
@@ -42,6 +84,67 @@ fn relay_json_distinguishes_empty_bodies_from_null_and_malformed_data() {
     assert!(matches!(
         relay_parts(request().body("{")),
         Err(CallFailure::EncodeBody(_))
+    ));
+}
+
+#[test]
+fn incompatible_forges_are_identified_even_when_the_state_shape_changes() {
+    let state = State {
+        protocol: artisan_api::PROTOCOL_VERSION + 1,
+        ..test_support::editor::forge::empty_state()
+    };
+    let mut changed = serde_json::to_value(&state).unwrap();
+    changed["head"] = serde_json::Value::Null;
+    for bytes in [
+        serde_json::to_vec(&state).unwrap(),
+        serde_json::to_vec(&changed).unwrap(),
+    ] {
+        assert!(matches!(
+            decode_state(&bytes),
+            Err(CallFailure::Incompatible { forge_version, protocol })
+                if forge_version == state.forge_version && protocol == state.protocol
+        ));
+    }
+}
+
+#[test]
+fn a_positional_array_is_rejected_even_when_it_decodes_as_a_state() {
+    let state = test_support::editor::forge::empty_state();
+    let bytes = serde_json::to_vec(&(
+        state.head,
+        state.forge_version,
+        state.desktop,
+        state.desktop_place,
+        state.platform,
+        state.protocol,
+        state.projects,
+        state.threads,
+        state.threads_next,
+        state.runs,
+        state.settings,
+        state.engines,
+    ))
+    .unwrap();
+    serde_json::from_slice::<State>(&bytes).unwrap();
+    assert!(matches!(decode_state(&bytes), Err(CallFailure::Decode(_))));
+}
+
+#[test]
+fn malformed_state_reports_the_bad_field_unless_the_response_was_truncated() {
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "head": null,
+        "forge_version": "test",
+        "protocol": artisan_api::PROTOCOL_VERSION,
+    }))
+    .unwrap();
+    let expected = serde_json::from_slice::<State>(&bytes).unwrap_err();
+    assert!(matches!(
+        decode_state(&bytes),
+        Err(CallFailure::Decode(error)) if error.to_string() == expected.to_string()
+    ));
+    assert!(matches!(
+        decode_state(br#"{"head":null,"protocol":"#),
+        Err(CallFailure::Decode(error)) if error.is_eof()
     ));
 }
 

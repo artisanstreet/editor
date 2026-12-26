@@ -2664,6 +2664,46 @@ async fn a_notification_saved_in_a_reply_is_hidden_on_every_page_and_kept_in_the
     assert_eq!(whole.kind, saved.kind);
 }
 
+#[test]
+fn compact_model_lists_keep_the_selection_and_leave_the_full_catalog_intact() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut status = Engines::new(folder.path()).status(EngineId::Codex);
+    let models = ["a", "b", "c"].map(|id| artisan_api::Model {
+        id: id.into(),
+        name: format!("Model {id}"),
+        efforts: vec!["high".into()],
+        supports_images: true,
+        context_window: Some(100_000),
+        section: Some("Local".into()),
+        ..artisan_api::Model::default()
+    });
+    status.models = Arc::from(models.clone());
+    let clean = routes::compact_engine_status(status.clone(), None, false);
+    assert!(Arc::ptr_eq(&status.models, &clean.models));
+
+    for model in Arc::make_mut(&mut status.models) {
+        model.evidence.sources.push(artisan_api::FieldSource {
+            field: "id".into(),
+            source: "codex.model/list".into(),
+            observed_at: 20,
+        });
+    }
+    status.default_model = Some("c".into());
+    let compact = routes::compact_engine_status(status.clone(), Some("a"), true);
+    assert!(compact.partial_models);
+    assert_eq!(
+        compact.models.as_ref(),
+        &[models[0].clone(), models[2].clone()]
+    );
+    let all = routes::compact_engine_status(status.clone(), None, false);
+    assert!(!all.partial_models);
+    assert_eq!(all.models.as_ref(), &models);
+    assert!(status.models.iter().all(|model| !model.evidence.is_empty()));
+    status.default_model = None;
+    let fallback = routes::compact_engine_status(status, Some("unknown"), true);
+    assert_eq!(fallback.models.as_ref(), &models[..1]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn compact_state_omits_commands_and_commands_route_supplies_them_on_demand() {
     let (_dir, address, store) = forge().await;

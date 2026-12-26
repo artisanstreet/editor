@@ -12,9 +12,9 @@ pub struct TunnelRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TunnelBytes {
-    pub content_type: String,
-    pub b64u: String,
+pub struct TunnelBytes<T = String> {
+    pub content_type: T,
+    pub b64u: T,
 }
 
 pub const BYTES_ENVELOPE_KEY: &str = "$bytes";
@@ -26,16 +26,13 @@ pub fn request_body_bytes(
         Some(serde_json::Value::Object(map))
             if map.len() == 1 && map.contains_key(BYTES_ENVELOPE_KEY) =>
         {
-            match serde_json::from_value::<TunnelBytes>(map[BYTES_ENVELOPE_KEY].clone()) {
-                Ok(envelope) => {
-                    use base64::Engine as _;
-                    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .decode(envelope.b64u.as_bytes())
-                        .map_err(BodyDecodeError::InvalidBase64)?;
-                    Ok((envelope.content_type, raw))
-                }
-                Err(source) => Err(BodyDecodeError::MalformedEnvelope(source)),
-            }
+            use base64::Engine as _;
+            let envelope = TunnelBytes::<&str>::deserialize(&map[BYTES_ENVELOPE_KEY])
+                .map_err(BodyDecodeError::MalformedEnvelope)?;
+            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(envelope.b64u)
+                .map_err(BodyDecodeError::InvalidBase64)?;
+            Ok((envelope.content_type.to_owned(), raw))
         }
         _ => Ok(("application/json".into(), body_json_bytes(body))),
     }

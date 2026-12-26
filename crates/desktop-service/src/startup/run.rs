@@ -13,13 +13,13 @@ use super::{
 #[cfg(any(windows, target_os = "macos"))]
 use diagnostics::{Limit, OpenLogError, SubscribeError};
 #[cfg(any(windows, target_os = "macos"))]
-use std::{convert::Infallible, ffi::OsString, sync::Mutex, time::Instant};
+use std::{convert::Infallible, ffi::OsString, sync::Mutex};
 use std::{
     io,
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::Child,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -186,11 +186,13 @@ pub(super) fn keep<S: Surroundings>(
     surroundings: &mut S,
 ) -> Result<S::End, KeepForgeError> {
     let mut keeper = Keeper::Fresh;
+    let mut record_errors = diagnostics::RecurringError::new();
     let mut child = None;
     loop {
         let owner = surroundings.owner()?;
         match process(forge, &mut child, surroundings) {
             Ok(process) => {
+                record_errors.clear();
                 let (next, step) = keeper.next(surroundings.now(), owner, process);
                 keeper = next;
                 match step {
@@ -216,7 +218,11 @@ pub(super) fn keep<S: Surroundings>(
                 }
             }
             Err(error @ (KeepForgeError::Process { .. } | KeepForgeError::Record { .. })) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "look at Forge again shortly");
+                if tracing::enabled!(tracing::Level::WARN)
+                    && let Some((error, skipped)) = record_errors.report(Instant::now(), &error)
+                {
+                    tracing::warn!(%error, skipped, "look at Forge again shortly");
+                }
             }
             #[cfg(any(windows, target_os = "macos"))]
             Err(error @ KeepForgeError::SignedIn(_)) => return Err(error),
