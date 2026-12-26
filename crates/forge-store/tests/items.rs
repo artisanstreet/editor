@@ -3,7 +3,7 @@ use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
     Status, ThreadId,
 };
-use forge_store::{NewItem, Store, WAITING_ITEMS};
+use forge_store::{NewItem, PendingRequest, RequestKind, Store, WAITING_ITEMS};
 use std::collections::HashSet;
 
 #[tokio::test]
@@ -53,6 +53,47 @@ async fn the_items_waiting_on_the_user_stop_at_the_limit() {
         waiting[0].id.as_str(),
         "waiting-0",
         "the oldest wait comes first"
+    );
+    let before = store.read_count();
+    let requests = store.pending_requests().await.unwrap();
+    assert_eq!(
+        store.read_count() - before,
+        1,
+        "one read for the whole queue"
+    );
+    assert!(
+        requests
+            .iter()
+            .map(|request| &request.id)
+            .eq(waiting.iter().map(|item| &item.id)),
+        "the requests must cover the same page in the same order as the pending items"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_question_without_a_thread_still_appears_in_pending_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let question = serde_json::json!({
+        "id": "legacy", "thread_id": "t", "position": 1, "seq": 1,
+        "status": "awaiting_user", "created_at": 1, "updated_at": 1,
+        "kind": {"type": "question", "blocking": true, "questions": []}
+    });
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(
+            include_str!("schema/insert_legacy_item.sql"),
+            rusqlite::params!["legacy", 1, "awaiting_user", question.to_string()],
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.pending_requests().await.unwrap(),
+        [PendingRequest {
+            id: ItemId::from("legacy"),
+            thread_title: None,
+            kind: RequestKind::Question,
+        }]
     );
 }
 
