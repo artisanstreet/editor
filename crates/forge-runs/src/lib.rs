@@ -729,7 +729,13 @@ impl Hub {
             .await?;
         if created
             && let Err(error) = self
-                .dispatch_accepted(thread_id, &item, saved_engine, steer)
+                .dispatch_accepted(
+                    thread_id,
+                    &item,
+                    saved_engine,
+                    steer,
+                    thread.parent_thread_id.as_ref(),
+                )
                 .await
         {
             tracing::warn!(thread = %thread_id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
@@ -744,6 +750,7 @@ impl Hub {
         item: &Item,
         saved_engine: EngineId,
         steer: artisan_api::Steer,
+        parent: Option<&ThreadId>,
     ) -> Result<(), InputError> {
         let live = self
             .lock()
@@ -753,7 +760,7 @@ impl Hub {
             self.lock().undefer(thread_id);
             self.resume_pending();
         } else if let Some((inbox, engine)) = live {
-            let input = self.user_input(item, engine).await?;
+            let input = self.user_input(item, engine, parent).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
             }
@@ -1575,6 +1582,7 @@ impl Hub {
         &self,
         item: &Item,
         engine: EngineId,
+        parent: Option<&ThreadId>,
     ) -> Result<images::Message, InputError> {
         let ItemKind::UserMessage {
             text,
@@ -1589,16 +1597,8 @@ impl Hub {
             );
         };
         let text = self.store().resolve_text(text).await?;
-        let parent = match sender {
-            Some(_) => self
-                .store()
-                .thread(&item.thread_id)
-                .await?
-                .and_then(|thread| thread.parent_thread_id),
-            None => None,
-        };
         let text = match sender {
-            Some(sender) if parent.as_ref() == Some(&sender.thread) => text,
+            Some(sender) if parent == Some(&sender.thread) => text,
             Some(sender) => format!("{}\n\n{text}", sender_line(sender)),
             None => forge_engines::normalize_command(engine, &text)
                 .map_err(|source| InputError::Command {
