@@ -903,18 +903,31 @@ pub(crate) fn answers_equal(
     if saved.len() != answers.len() as u64 {
         return Ok(false);
     }
-    let mut decoded = match saved {
-        artisan_api::Collection::Inline(records) => records.clone(),
-        artisan_api::Collection::Stored(_) => resolve(conn, saved)?,
-    };
-    for answer in decoded.iter_mut().flatten() {
-        if let artisan_api::QuestionAnswer::Choices { ids } = answer
+    let mut submitted = answers.iter();
+    let mut equal = true;
+    visit_until(conn, saved, |answer| {
+        let current = submitted
+            .next()
+            .expect("invariant: saved and submitted answer counts match");
+        if let Some(artisan_api::QuestionAnswer::Choices { ids }) = answer
             && ids.stored().is_some()
         {
-            *ids = resolve(conn, ids)?.into();
+            let choices = match current {
+                Some(artisan_api::QuestionAnswer::Choices { ids }) => ids.inline(),
+                Some(artisan_api::QuestionAnswer::Text { .. }) | None => None,
+            };
+            equal &= choices.is_some_and(|choices| choices.len() as u64 == ids.len());
+            let mut selected = choices.into_iter().flatten();
+            visit_until(conn, ids, |id| {
+                equal &= selected.next() == Some(id);
+                Ok(ControlFlow::Continue(()))
+            })?;
+        } else {
+            equal &= current == answer;
         }
-    }
-    Ok(decoded == answers)
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(equal)
 }
 
 pub(crate) fn hydrate_item(conn: &Connection, kind: &mut artisan_api::ItemKind) -> Result<()> {
