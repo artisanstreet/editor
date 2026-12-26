@@ -70,13 +70,26 @@ const fn cache_version(format: SourceIndexFormat) -> u32 {
     }
 }
 
-enum IndexState {
+pub(crate) enum IndexState<T> {
     Missing,
     Unindexed(ContentRef),
-    Published(SourceIndexHeader),
+    Published(T),
 }
 
-fn index_state(conn: &Connection, id: &ContentId, format: SourceIndexFormat) -> Result<IndexState> {
+impl<T> IndexState<T> {
+    pub(crate) fn published(self) -> Option<T> {
+        match self {
+            Self::Published(value) => Some(value),
+            Self::Missing | Self::Unindexed(_) => None,
+        }
+    }
+}
+
+fn index_state(
+    conn: &Connection,
+    id: &ContentId,
+    format: SourceIndexFormat,
+) -> Result<IndexState<SourceIndexHeader>> {
     if !id.is_valid() {
         return Err(SourceIndexError::InvalidIdentity {
             source_id: id.clone(),
@@ -115,17 +128,6 @@ fn index_state(conn: &Connection, id: &ContentId, format: SourceIndexFormat) -> 
     Ok(state.unwrap_or(IndexState::Missing))
 }
 
-fn header(
-    conn: &Connection,
-    id: &ContentId,
-    format: SourceIndexFormat,
-) -> Result<Option<SourceIndexHeader>> {
-    match index_state(conn, id, format)? {
-        IndexState::Published(header) => Ok(Some(header)),
-        IndexState::Missing | IndexState::Unindexed(_) => Ok(None),
-    }
-}
-
 pub(crate) struct PreparedIndex {
     source: ContentRef,
     format: SourceIndexFormat,
@@ -161,8 +163,10 @@ pub(crate) fn prepare(
     id: &ContentId,
     query: &SourceIndexQuery,
 ) -> Result<Prepared> {
-    if let Some(page) = range(conn, id, query)? {
-        return Ok(Prepared::Indexed(page));
+    match range(conn, id, query)? {
+        IndexState::Published(page) => return Ok(Prepared::Indexed(page)),
+        IndexState::Missing => return Ok(Prepared::Missing),
+        IndexState::Unindexed(_) => {}
     }
     let format = query.format;
     let Some((source, text)) = load_source(conn, id)? else {
@@ -238,7 +242,7 @@ pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) 
 }
 
 impl PreparedIndex {
-    fn state(&self, conn: &Connection) -> Result<IndexState> {
+    fn state(&self, conn: &Connection) -> Result<IndexState<SourceIndexHeader>> {
         let state = index_state(conn, &self.source.id, self.format)?;
         if let IndexState::Unindexed(source) = &state
             && source != &self.source
@@ -286,15 +290,17 @@ pub(crate) fn publish(
         ],
     )
     .at("sources/insert_index.sql")?;
-    header(conn, &prepared.source.id, prepared.format)
+    Ok(index_state(conn, &prepared.source.id, prepared.format)?.published())
 }
 pub(crate) fn range(
     conn: &Connection,
     id: &ContentId,
     query: &SourceIndexQuery,
-) -> Result<Option<SourceIndexRange>> {
-    let Some(index) = header(conn, id, query.format)? else {
-        return Ok(None);
+) -> Result<IndexState<SourceIndexRange>> {
+    let index = match index_state(conn, id, query.format)? {
+        IndexState::Missing => return Ok(IndexState::Missing),
+        IndexState::Unindexed(source) => return Ok(IndexState::Unindexed(source)),
+        IndexState::Published(index) => index,
     };
     let limit = query.limit.unwrap_or(artisan_api::SOURCE_INDEX_PAGE_LEAVES);
     if !(1..=artisan_api::SOURCE_INDEX_PAGE_LEAVES).contains(&limit) {
@@ -350,7 +356,7 @@ pub(crate) fn range(
             source_id: id.clone(),
         });
     }
-    Ok(Some(SourceIndexRange {
+    Ok(IndexState::Published(SourceIndexRange {
         index,
         start,
         end,

@@ -1,6 +1,6 @@
 use crate::content::ContentError;
 use crate::error::{StorageError, operation_error};
-use crate::source_index::SourceIndexError;
+use crate::source_index::{IndexState, SourceIndexError};
 use crate::{Store, collection, content, source_index};
 use artisan_api::ContentId;
 use std::sync::Arc;
@@ -60,11 +60,13 @@ impl Store {
             return Err(SourceIndexError::PageLimit { limit });
         }
         let (read_id, read_query) = (id.clone(), query.clone());
-        if let Some(range) = self
+        match self
             .read(move |conn| source_index::range(conn, &read_id, &read_query))
             .await?
         {
-            return Ok(Some(range));
+            IndexState::Missing => return Ok(None),
+            IndexState::Published(range) => return Ok(Some(range)),
+            IndexState::Unindexed(_) => {}
         }
         let permit = Arc::new(
             Arc::clone(&self.inner.index_build)
@@ -92,6 +94,7 @@ impl Store {
         let id = id.clone();
         self.read(move |conn| source_index::range(conn, &id, &query))
             .await
+            .map(IndexState::published)
     }
 
     async fn persist_index(

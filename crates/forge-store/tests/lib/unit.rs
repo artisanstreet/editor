@@ -6,6 +6,31 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[tokio::test]
+async fn missing_content_is_reported_while_the_index_builder_is_occupied() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let permit = store.inner.index_build.try_acquire().unwrap();
+    let before = store.read_count();
+    let page = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store.source_index(
+            &artisan_api::ContentId("f".repeat(64)),
+            artisan_api::SourceIndexQuery {
+                format: artisan_api::SourceIndexFormat::Markdown,
+                offset: None,
+                limit: Some(1),
+            },
+        ),
+    )
+    .await
+    .expect("a missing source must not wait for the builder")
+    .unwrap();
+    assert!(page.is_none());
+    assert_eq!(store.read_count() - before, 1);
+    drop(permit);
+}
+
 fn retrying_at_once() -> Pacing {
     Pacing {
         retry: RetryPace {
