@@ -1,10 +1,10 @@
 #![cfg(test)]
 
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, Run, RunId, RunState,
-    RunStatus, ThreadId, Usage, now,
+    Continuation, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase,
+    ProjectId, Run, RunId, RunOutcome, RunState, RunStatus, Status, ThreadId, Usage, now,
 };
-use forge_store::{PeerCommits, Store};
+use forge_store::{NewItem, PeerCommits, Settlement, Store};
 
 async fn running(store: &Store) -> Run {
     let project = store
@@ -235,6 +235,20 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
     let first = Store::open(directory.path()).unwrap();
     let abandoned = running(&first).await;
     let healthy = running(&first).await;
+    let reply = |run: &Run| NewItem {
+        id: ItemId::new(),
+        thread_id: run.thread_id.clone(),
+        run_id: Some(run.id.clone()),
+        parent_id: None,
+        native_id: None,
+        status: Status::Running,
+        kind: ItemKind::AssistantMessage {
+            text: "Working".into(),
+            phase: Phase::Final,
+        },
+    };
+    let unfinished = first.upsert_item(reply(&abandoned)).await.unwrap();
+    let live = first.upsert_item(reply(&healthy)).await.unwrap();
     let replacement = Store::join(directory.path()).unwrap();
     replacement
         .recover_thread(abandoned.thread_id.clone())
@@ -253,6 +267,53 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
         first.latest_run(&healthy.thread_id).await.unwrap().unwrap(),
         healthy
     );
+    assert_eq!(
+        first.item(&unfinished.id).await.unwrap().unwrap().status,
+        Status::Cancelled
+    );
+    assert_eq!(first.item(&live.id).await.unwrap().unwrap(), live);
+    assert_eq!(
+        first.take_continue(abandoned.thread_id).await.unwrap(),
+        Some(Continuation::Restart)
+    );
+    assert_eq!(first.take_continue(healthy.thread_id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_handoff_clears_only_abandoned_background_work_and_a_restart_clears_the_rest() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = Store::open(directory.path()).unwrap();
+    let abandoned = running(&first).await;
+    let healthy = running(&first).await;
+    let target = abandoned.thread_id.clone();
+    let peer = healthy.thread_id.clone();
+    for mut run in [abandoned, healthy] {
+        run.finish(RunOutcome::Done, None, now()).unwrap();
+        first
+            .settle_run(Settlement {
+                run,
+                open: vec![],
+                attempted: vec![],
+                park: None,
+                note: None,
+                background_work: true,
+            })
+            .await
+            .unwrap();
+    }
+    let background = async |store: &Store, thread: &ThreadId| {
+        store.thread(thread).await.unwrap().unwrap().background_work
+    };
+    let replacement = Store::join(directory.path()).unwrap();
+    assert!(background(&replacement, &target).await);
+    replacement.recover_thread(target.clone()).await.unwrap();
+    assert!(!background(&first, &target).await);
+    assert!(background(&first, &peer).await);
+    drop(replacement);
+    drop(first);
+
+    let restarted = Store::open(directory.path()).unwrap();
+    assert!(!background(&restarted, &peer).await);
 }
 
 #[tokio::test]
