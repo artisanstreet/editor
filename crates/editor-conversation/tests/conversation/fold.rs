@@ -613,7 +613,7 @@ fn a_summarized_activity_keeps_its_counts_after_its_middle_is_dropped() {
             .iter()
             .find_map(|(row, _)| {
                 if let Row::Chain { ids, .. } = row {
-                    Some((row.key(), chain_clause(ids.categories.iter().copied())))
+                    Some((row.key(), chain_clause(&ids.steps)))
                 } else {
                     None
                 }

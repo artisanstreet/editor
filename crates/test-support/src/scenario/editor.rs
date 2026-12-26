@@ -151,7 +151,16 @@ impl Scenario {
     }
 
     #[must_use]
-    pub fn item(mut self, thread: &str, kind: ItemKind) -> Self {
+    pub fn item(self, thread: &str, kind: ItemKind) -> Self {
+        self.item_in(thread, Status::Done, kind)
+    }
+
+    #[must_use]
+    pub fn running_item(self, thread: &str, kind: ItemKind) -> Self {
+        self.item_in(thread, Status::Running, kind)
+    }
+
+    fn item_in(mut self, thread: &str, status: Status, kind: ItemKind) -> Self {
         let seed = self.seed();
         seed.items.push(FixtureItem {
             id: ItemId::from(format!("item-{}", seed.items.len() + 1)),
@@ -159,7 +168,7 @@ impl Scenario {
             run_id: None,
             parent_id: None,
             native_id: None,
-            status: Status::Done,
+            status,
             kind,
         });
         self
