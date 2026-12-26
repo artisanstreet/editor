@@ -44,6 +44,34 @@ async fn sync_reads_the_prompt_and_explicit_nulls_without_inventing_missing_sett
 }
 
 #[tokio::test]
+async fn a_damaged_value_only_breaks_reads_that_need_it_and_names_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store
+        .set_setting("suggestions".into(), serde_json::Value::Bool(true))
+        .await
+        .unwrap();
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(include_str!("store/legacy_default_config.sql"), ["{"])
+        .unwrap();
+
+    let intact = store.settings(&["suggestions"]).await.unwrap();
+    assert_eq!(intact["suggestions"], true);
+    let error = store
+        .settings(&["suggestions", "default_engine_config"])
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error, forge_store::ReadSettingsError::Decode { key, .. } if key == "default_engine_config"
+    ));
+    store
+        .state()
+        .await
+        .expect_err("a workspace snapshot cannot skip a damaged value");
+}
+
+#[tokio::test]
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

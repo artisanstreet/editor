@@ -934,17 +934,18 @@ fn settings(
     conn: &rusqlite::Connection,
 ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
     let mut settings = serde_json::Map::new();
+    let step = "state/settings.sql";
     let mut statement = conn
-        .prepare(include_str!("sql/state/settings.sql"))
-        .at("state/settings.sql")?;
-    let mut rows = statement.query([]).at("state/settings.sql")?;
-    while let Some(row) = rows.next().at("state/settings.sql")? {
-        let key: String = row.get(0).at("state/settings.sql")?;
-        let value: String = row.get(1).at("state/settings.sql")?;
-        settings.insert(key, read::from_body(&value)?);
+        .prepare_cached(include_str!("sql/state/settings.sql"))
+        .at(step)?;
+    let rows = statement.query_map([], read::setting_row).at(step)?;
+    for row in rows {
+        let (key, value) = row.at(step)?;
+        settings.insert(
+            key,
+            value.map_err(StorageError::decode::<serde_json::Value>)?,
+        );
     }
-    drop(rows);
-    drop(statement);
     Ok(settings)
 }
 
