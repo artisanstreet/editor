@@ -124,6 +124,40 @@ async fn thread_in(store: &Store) -> ThreadId {
         .id
 }
 
+#[tokio::test]
+async fn a_new_engine_key_replaces_the_previous_lookup_without_replaying_the_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let mut message = NewItem {
+        id: ItemId::new(),
+        thread_id: thread.clone(),
+        run_id: None,
+        parent_id: None,
+        native_id: Some("first".into()),
+        status: Status::Running,
+        kind: ItemKind::AssistantMessage {
+            text: "Working".into(),
+            phase: Phase::Commentary,
+        },
+    };
+    let initial = store.upsert_item(message.clone()).await.unwrap();
+    let head = store.head();
+    for key in [Some("first"), Some("second"), None] {
+        message.native_id = key.map(str::to_owned);
+        assert_eq!(store.upsert_item(message.clone()).await.unwrap(), initial);
+    }
+    assert_eq!(store.head(), head);
+    assert_eq!(
+        store.item_by_native(&thread, None, "first").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.item_by_native(&thread, None, "second").await.unwrap(),
+        Some(initial)
+    );
+}
+
 fn agent(thread: &ThreadId, id: &str, status: Status, label: Option<String>) -> NewItem {
     NewItem {
         id: ItemId::from(id),

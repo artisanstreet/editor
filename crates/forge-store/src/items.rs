@@ -1282,8 +1282,8 @@ impl Tx<'_> {
     }
 
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
-        let native_id = new.native_id.clone();
-        let old = read::item(self, &new.id)?;
+        let requested = new.native_id.take();
+        let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1342,11 +1342,11 @@ impl Tx<'_> {
                 kind,
             };
             let item = self.save_item(item, Some(old))?;
-            self.set_native_id(&item.id, native_id.as_deref())?;
+            self.set_native_id(&item.id, native_id)?;
             item
         } else {
             let created_at = self.created_at();
-            self.save_native_item(fresh_item(new, created_at), None, native_id.as_deref())?
+            self.save_native_item(fresh_item(new, created_at), None, native_id)?
         };
         Ok(item)
     }

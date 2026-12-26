@@ -213,6 +213,30 @@ pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
         .optional()
         .at("items/by_id.sql")
 }
+
+pub(crate) fn item_for_update<'a>(
+    conn: &Connection,
+    id: &ItemId,
+    native_id: Option<&'a str>,
+) -> Result<(Option<Item>, Option<&'a str>)> {
+    let Some(native_id) = native_id else {
+        return Ok((item(conn, id)?, None));
+    };
+    let step = "items/by_id_for_update.sql";
+    let existing = conn
+        .prepare_cached(include_str!("sql/items/by_id_for_update.sql"))
+        .at(step)?
+        .query_row(params![id.as_str(), native_id], |row| {
+            Ok((item_row(row)?, row.get::<_, bool>(4)?))
+        })
+        .optional()
+        .at(step)?;
+    Ok(match existing {
+        Some((item, changed)) => (Some(item), changed.then_some(native_id)),
+        None => (None, Some(native_id)),
+    })
+}
+
 pub(crate) fn item_by_native(
     conn: &Connection,
     thread_id: &ThreadId,
