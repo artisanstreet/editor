@@ -455,6 +455,62 @@ async fn a_commit_reaches_a_stream_without_another_read_of_the_store() {
 }
 
 #[tokio::test]
+async fn a_stalled_activity_reader_does_not_hold_back_other_readers_or_its_reconnection() {
+    use test_support::wait::{LIVENESS, eventually, within};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = new_thread(&store, project.id.clone()).await;
+    let path = "/events?since=0&view=activity";
+    let (sender, mut stalled) = mpsc::channel(1);
+    let slow = app.clone();
+    let sending = tokio::spawn(async move {
+        let scope = Since::from_events_path(path).unwrap();
+        forward(&slow, &scope, &sender).await
+    });
+    next_within(&mut stalled, "the stalled reader's hello").await;
+    eventually("a full activity queue", LIVENESS, || async {
+        stalled.capacity() == 0
+    })
+    .await;
+
+    let (mut active, reading) = spawn_stream(&app, path.into());
+    next_within(&mut active, "the other reader's hello").await;
+    let first = next_within(&mut active, "the initial activity").await;
+    assert!(matches!(first.event, Event::Activity { activity } if activity.unread == 0));
+    store.mark_unread(&thread.id).await.unwrap();
+    let updated = next_within(&mut active, "the other reader's count").await;
+    assert!(matches!(updated.event, Event::Activity { activity } if activity.unread == 1));
+    drop(stalled);
+    let disconnected = within("the stalled reader's disconnect", LIVENESS, sending)
+        .await
+        .unwrap();
+    assert!(matches!(
+        disconnected,
+        Err(ForwardError::Send {
+            source: SinkError::Gone,
+            ..
+        })
+    ));
+    reading.abort();
+
+    store.remove_project(&project.id).await.unwrap();
+    let (mut resumed, reconnecting) = spawn_stream(&app, path.into());
+    next_within(&mut resumed, "the reconnected reader's hello").await;
+    let latest = next_within(&mut resumed, "the remaining activity").await;
+    assert!(matches!(latest.event, Event::Activity { activity } if activity.unread == 0));
+    reconnecting.abort();
+}
+
+#[tokio::test]
 async fn a_reader_that_stalls_continues_from_the_store_without_a_reset() {
     const SETTINGS: u64 = 700;
     let dir = tempfile::tempdir().unwrap();

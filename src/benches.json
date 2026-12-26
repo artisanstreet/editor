@@ -34,6 +34,7 @@
   "forge-store/recall/grep_pages_through_one_long_output": 8055000,
   "forge-store/recall/reindex_stored_plan": 29140000,
   "forge-store/recall/search_output_second_page": 738700,
+  "forge-store/retention/activity_after_one_thread_changes": 136900,
   "forge-store/retention/remove_every_inactive_thread": 392300000,
   "forge-store/text_search/common_phrase": 2553000,
   "forge-store/text_search/match_at_the_end_of_a_long_line": 3420000,

@@ -344,6 +344,46 @@ async fn a_family_that_fails_to_go_is_kept_whole_and_the_other_idle_families_sti
 }
 
 #[tokio::test]
+async fn fleet_badges_follow_a_peers_answers_and_removals_between_reads() {
+    let (dir, store, project) = open().await;
+    let kept = add_thread(&store, &project, None).await;
+    let idle = add_thread(&store, &project, None).await;
+    store.mark_unread(&kept).await.unwrap();
+    store.mark_unread(&idle).await.unwrap();
+    let before = store.activity().await.unwrap();
+    assert_eq!((before.unread, before.stopped), (2, 2));
+
+    let peer = Store::join(dir.path()).unwrap();
+    let first = peer
+        .upsert_item(message(&idle, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    let second = peer
+        .upsert_item(message(&idle, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    let asking = store.activity().await.unwrap();
+    assert_eq!((asking.questions, asking.stopped), (2, 1));
+
+    peer.set_item_status(first.id, Status::Done).await.unwrap();
+    let answered = store.activity().await.unwrap();
+    assert_eq!((answered.questions, answered.stopped), (1, 1));
+    peer.set_item_status(second.id, Status::Done).await.unwrap();
+    peer.remove_inactive_threads(now() + 60_000, HashSet::from([kept]), 8)
+        .await
+        .unwrap();
+
+    let (left, right, fresh) = tokio::join!(store.activity(), store.activity(), peer.activity());
+    let remaining = left.unwrap();
+    assert_eq!(
+        (remaining.unread, remaining.stopped, remaining.questions),
+        (1, 1, 0)
+    );
+    assert_eq!(remaining, right.unwrap());
+    assert_eq!(remaining, fresh.unwrap());
+}
+
+#[tokio::test]
 async fn fleet_badges_count_only_top_level_threads_still_visible_to_the_user() {
     let (_dir, store, project) = open().await;
     let thread = add_thread(&store, &project, None).await;
