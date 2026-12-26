@@ -400,7 +400,7 @@ impl Tx<'_> {
         self.check_lineage(&request)?;
         let created_at = self.created_at();
         let thread = request.id.clone();
-        self.save_thread(Thread {
+        let created = Thread {
             id: request.id,
             project_id: request.project_id,
             title: request.title,
@@ -418,8 +418,9 @@ impl Tx<'_> {
             spawned_by: request.spawned_by,
             parked_until: None,
             background_work: false,
-        })
-        .map_err(|source| CreateThreadError::Storage { thread, source })
+        };
+        self.write_thread(created, None)
+            .map_err(|source| CreateThreadError::Storage { thread, source })
     }
 
     fn check_lineage(&self, request: &CreateThread) -> Result<(), CreateThreadError> {
@@ -479,9 +480,10 @@ impl Tx<'_> {
         if let Some(bytes) = title_too_long(update.title.as_ref()) {
             return Err(UpdateThreadFailure::TitleTooLong { bytes });
         }
-        let Some(mut thread) = read::thread(self, id)? else {
+        let Some(original) = read::thread(self, id)? else {
             return Ok(None);
         };
+        let mut thread = original.clone();
         if let Some(title) = update.title {
             thread.title = Some(title);
         }
@@ -501,7 +503,7 @@ impl Tx<'_> {
                 thread.marked_unread = false;
             }
         }
-        Ok(Some(self.save_thread(thread)?))
+        Ok(Some(self.save_thread_edit(&original, thread)?))
     }
 
     pub(crate) fn upsert_run(&mut self, run: Run) -> Result<Run, WriteFailure> {
@@ -602,18 +604,16 @@ impl Tx<'_> {
         Ok(project)
     }
 
-    pub(crate) fn save_thread(&mut self, mut thread: Thread) -> Result<Thread> {
-        let old = read::thread(self, &thread.id)?;
-        let previous_activity = old.as_ref().map(|old| old.activity_seq);
-        if let Some(old) = old {
-            thread.activity_at = old.activity_at;
-            thread.seq = old.seq;
-            thread.updated_at = old.updated_at;
-            if thread == old {
-                return Ok(old);
-            }
+    pub(crate) fn save_thread_edit(&mut self, original: &Thread, thread: Thread) -> Result<Thread> {
+        if thread == *original {
+            return Ok(thread);
         }
-        self.write_thread(thread, previous_activity)
+        self.write_thread(thread, Some(original.activity_seq))
+    }
+
+    pub(crate) fn write_thread_metadata(&mut self, thread: Thread) -> Result<Thread> {
+        let activity = thread.activity_seq;
+        self.write_thread(thread, Some(activity))
     }
 
     fn write_thread(
@@ -791,12 +791,13 @@ impl Tx<'_> {
         remember_config: bool,
         draft: Option<artisan_api::DraftRevision>,
     ) -> Result<(), WriteFailure> {
+        let previous = thread.activity_seq;
         thread.activity_seq = seq;
         if remember_config {
             self.save_setting("default_engine_config".into(), to_value(&thread.config)?)?;
             self.remember_model_config(&thread.config)?;
         }
-        self.save_thread(thread)?;
+        self.write_thread(thread, Some(previous))?;
         if let Some(draft) = draft {
             self.sql
                 .prepare_cached(include_str!("sql/settings/clear_draft.sql"))
@@ -1208,7 +1209,7 @@ impl Tx<'_> {
             && saved.background_work != running
         {
             saved.background_work = running;
-            self.save_thread(saved)?;
+            self.write_thread_metadata(saved)?;
             if !running && let Some(run) = read::latest_run(self, thread)? {
                 self.notify_stopped(&run);
             }
@@ -1221,7 +1222,7 @@ impl Tx<'_> {
             && saved.parked_until != until
         {
             saved.parked_until = until;
-            self.save_thread(saved)?;
+            self.write_thread_metadata(saved)?;
         }
         Ok(())
     }
