@@ -2,6 +2,8 @@
 
 See [AGENTS.md](../AGENTS.md) for the PR and release workflow.
 
+Use the [agent tooling evaluation](agent-evaluation.md) to replay a failure or compare a prompt, skill or MCP change on isolated Forges.
+
 ## Prerequisites
 
 - Windows 11 with WSL 2. Forge and `ae` build and run inside WSL; the Aqua Editor is a native Windows executable cross-compiled from WSL.
