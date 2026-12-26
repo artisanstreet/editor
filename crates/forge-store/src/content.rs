@@ -385,26 +385,36 @@ pub(crate) fn range(
     let Some(total) = stored_bytes(conn, id)? else {
         return Ok(None);
     };
-    if query.offset > total {
+    read_range(conn, id, total, query.offset, limit).map(Some)
+}
+
+pub(crate) fn read_range(
+    conn: &Connection,
+    id: &ContentId,
+    total: u64,
+    offset: u64,
+    limit: u32,
+) -> Result<ContentRange> {
+    if offset > total {
         return Err(ContentError::OffsetPastEnd {
             content: id.clone(),
-            offset: query.offset,
+            offset,
             total,
         });
     }
-    if query.offset == total {
-        return Ok(Some(ContentRange {
+    if offset == total {
+        return Ok(ContentRange {
             id: id.clone(),
             start: total,
             end: total,
             total,
             text: String::new(),
-        }));
+        });
     }
     let start_chunk: u64 = conn
         .prepare_cached(include_str!("sql/content/chunk_start.sql"))
         .at("content/chunk_start.sql")?
-        .query_row(params![id.as_str(), query.offset], |row| row.get(0))
+        .query_row(params![id.as_str(), offset], |row| row.get(0))
         .at("content/chunk_start.sql")?;
     let mut read = conn
         .prepare_cached(include_str!("sql/content/chunks.sql"))
@@ -413,14 +423,14 @@ pub(crate) fn range(
         .query(params![
             id.as_str(),
             start_chunk,
-            query.offset.saturating_add(u64::from(limit))
+            offset.saturating_add(u64::from(limit))
         ])
         .at("content/chunks.sql")?;
     let mut text = String::with_capacity(limit as usize);
-    let mut actual_start = query.offset;
+    let mut actual_start = offset;
     while let Some(row) = rows.next().at("content/chunks.sql")? {
         let (chunk_start, chunk) = read_chunk(row, id, "content/chunks.sql")?;
-        let from = chunk.floor_char_boundary(to_usize(query.offset.saturating_sub(chunk_start)));
+        let from = chunk.floor_char_boundary(to_usize(offset.saturating_sub(chunk_start)));
         if text.is_empty() {
             actual_start = chunk_start + from as u64;
         }
@@ -445,13 +455,13 @@ pub(crate) fn range(
     if !reaches_expected_end(actual_start, end, limit, total) {
         return Err(damaged(id, Damage::IncompleteRange));
     }
-    Ok(Some(ContentRange {
+    Ok(ContentRange {
         id: id.clone(),
         start: actual_start,
         end,
         total,
         text,
-    }))
+    })
 }
 
 fn validate_reference(source: &ContentRef) -> Result<()> {
