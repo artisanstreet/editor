@@ -99,10 +99,10 @@ impl Doc<'_> {
             }
             (Mode::Sourced(_), TextContent::Inline(text)) => self.push_str(text),
             (Mode::Clipped { limit, .. }, TextContent::Inline(text)) => {
-                let end = text.floor_char_boundary(*limit);
-                self.push_str(&text[..end]);
-                if end < text.len() {
-                    self.omitted((text.len() - end) as u64, "bytes");
+                let (shown, remaining) = text.split_at(text.floor_char_boundary(*limit));
+                self.push_str(shown);
+                if !remaining.is_empty() {
+                    self.omitted(remaining.len() as u64, "bytes");
                 }
             }
             (Mode::Clipped { limit, .. }, TextContent::Stored(source)) => {
