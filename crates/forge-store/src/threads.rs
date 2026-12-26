@@ -214,6 +214,26 @@ fn title_candidates(
     Ok(found)
 }
 
+fn requested_items(
+    conn: &rusqlite::Connection,
+    ids: &[ItemId],
+) -> Result<Vec<Option<Item>>, StorageError> {
+    if ids.len() < 3 {
+        return ids.iter().map(|id| read::item(conn, id)).collect();
+    }
+    let step = "items/requested.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/items/requested.sql"))
+        .at(step)?;
+    let mut rows = statement.query([read::to_body(ids)?]).at(step)?;
+    let mut found = vec![None; ids.len()];
+    while let Some(row) = rows.next().at(step)? {
+        let index: usize = row.get(4).at(step)?;
+        found[index] = Some(read::item_row(row).at(step)?);
+    }
+    Ok(found)
+}
+
 impl Store {
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, TokenHistoryError> {
         let now = self.now();
@@ -717,12 +737,8 @@ impl Store {
                 });
                 Ok(())
             };
-            for thread in read::agent_threads(&tx, &parent)? {
-                if let Some(agent) = &thread.spawned_by
-                    && let Some(item) = read::item(&tx, agent)?
-                {
-                    add_local(thread, item)?;
-                }
+            for (thread, item) in read::local_agents(&tx, &parent)? {
+                add_local(thread, item)?;
             }
             for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
                 add_local(thread, item)?;
@@ -746,22 +762,17 @@ impl Store {
         &self,
         ids: &[String],
     ) -> Result<Vec<Option<Item>>, LookupAgentItemsError> {
-        let ids = ids.to_vec();
+        let ids: Vec<_> = ids.iter().cloned().map(ItemId).collect();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let mut found = Vec::with_capacity(ids.len());
-            for id in &ids {
-                let item = match read::item(&tx, &ItemId::from(id.as_str()))? {
-                    Some(item) => Some(item),
-                    None => match read::thread(&tx, &ThreadId::from(id.as_str()))? {
-                        Some(thread) => match &thread.spawned_by {
-                            Some(agent) => read::item(&tx, agent)?,
-                            None => None,
-                        },
-                        None => None,
-                    },
-                };
-                found.push(item);
+            let mut found = requested_items(&tx, &ids)?;
+            for (item, id) in found.iter_mut().zip(ids) {
+                if item.is_none()
+                    && let Some(thread) = read::thread(&tx, &ThreadId(id.0))?
+                    && let Some(agent) = thread.spawned_by
+                {
+                    *item = read::item(&tx, &agent)?;
+                }
             }
             tx.commit().at("end the read snapshot")?;
             Ok::<_, StorageError>(found)

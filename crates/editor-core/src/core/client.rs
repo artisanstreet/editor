@@ -1172,8 +1172,19 @@ impl ForgeClient {
         .await
     }
 
+    async fn engine_details<T: DeserializeOwned + Send + 'static>(
+        &self,
+        request: Request,
+    ) -> Result<T, CallError> {
+        let result = self.call(request).await;
+        if result.is_err() {
+            crate::core::runtime::defer(std::time::Duration::from_secs(1)).await;
+        }
+        result
+    }
+
     pub(crate) async fn engines_compact(&self) -> Result<Vec<EngineStatus>, CallError> {
-        self.call(
+        self.engine_details(
             self.request(reqwest::Method::GET, "/engines")
                 .query(&[("compact", "true")]),
         )
@@ -1184,8 +1195,10 @@ impl ForgeClient {
         &self,
         engine: EngineId,
     ) -> Result<Vec<artisan_api::SlashCommand>, CallError> {
-        self.call(self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")))
-            .await
+        self.engine_details(
+            self.request(reqwest::Method::GET, &format!("/engines/{engine}/commands")),
+        )
+        .await
     }
 
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, CallError> {

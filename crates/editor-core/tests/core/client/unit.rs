@@ -1,5 +1,47 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn persistent_engine_read_failures_cannot_drive_continuous_retries() {
+    use axum::{Router, http::StatusCode, routing::get};
+    use std::time::Duration;
+    use test_support::editor::forge::TlsServer;
+    use tokio::time::Instant;
+
+    let unavailable = || async { StatusCode::SERVICE_UNAVAILABLE };
+    let router = Router::new()
+        .route("/engines", get(unavailable))
+        .route("/engines/claude/commands", get(unavailable))
+        .route("/engines/codex/commands", get(|| async { "[]" }));
+    let server = runtime().spawn(TlsServer::serve(router)).await.unwrap();
+    let identity = Identity::generate("test-editor").unwrap();
+    let client = ForgeClient::new(server.address(), server.fingerprint(), &identity).unwrap();
+
+    let start = Instant::now();
+    for _ in 0..5 {
+        let models = client.engines_compact().await;
+        let commands = client.engine_commands(EngineId::Claude).await;
+        assert!(matches!(
+            *models.unwrap_err().failure,
+            CallFailure::Answer(_)
+        ));
+        assert!(matches!(
+            *commands.unwrap_err().failure,
+            CallFailure::Answer(_)
+        ));
+    }
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+
+    let recovered = Instant::now();
+    assert!(
+        client
+            .engine_commands(EngineId::Codex)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(recovered.elapsed(), Duration::ZERO);
+}
+
 #[test]
 fn relay_uploads_preserve_binary_data_content_type_and_encoded_file_name() {
     let http = reqwest::Client::new();

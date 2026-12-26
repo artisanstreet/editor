@@ -469,6 +469,80 @@ async fn spawn_bench_agent(store: &Store, parent: &ThreadId, project_id: &Projec
 }
 
 #[tokio::test]
+async fn parent_snapshots_pair_each_child_with_its_task_and_skip_missing_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let first = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let missing = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let last = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let mut orphan = store.thread(&missing).await.unwrap().unwrap();
+    orphan.spawned_by = Some(artisan_api::ItemId::new());
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(
+            include_str!("../src/sql/state/save_thread.sql"),
+            rusqlite::params![
+                missing.as_str(),
+                orphan.seq,
+                serde_json::to_string(&orphan).unwrap()
+            ],
+        )
+        .unwrap();
+    let snapshot = store.parent_agents_snapshot(&parent.id).await.unwrap();
+    assert_eq!(snapshot.local.len(), 2);
+    for (agent, expected) in snapshot.local.iter().zip([first, last]) {
+        assert_eq!(agent.thread.id, expected);
+        assert_eq!(agent.thread.spawned_by.as_ref(), Some(&agent.item.id));
+        assert_eq!(agent.item.thread_id, parent.id);
+    }
+}
+
+#[tokio::test]
+async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let child = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let second = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let children = store
+        .parent_agents_snapshot(&parent.id)
+        .await
+        .unwrap()
+        .local;
+    let first_task = &children[0].item;
+    let second_task = &children[1].item;
+    let ids = [
+        second_task.id.to_string(),
+        child.to_string(),
+        "missing".to_owned(),
+        first_task.id.to_string(),
+        parent.id.to_string(),
+        second.to_string(),
+        second_task.id.to_string(),
+    ];
+    let found = store.lookup_agent_items(&ids).await.unwrap();
+    assert_eq!(
+        found.iter().map(Option::as_ref).collect::<Vec<_>>(),
+        [
+            Some(second_task),
+            Some(first_task),
+            None,
+            Some(first_task),
+            None,
+            Some(second_task),
+            Some(second_task)
+        ]
+    );
+    assert_eq!(
+        store.lookup_agent_items(&ids[..2]).await.unwrap(),
+        &found[..2]
+    );
+}
+
+#[tokio::test]
 async fn a_project_lists_its_own_delegated_tasks_alongside_local_agents() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

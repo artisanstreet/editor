@@ -1,7 +1,7 @@
 use crate::Hub;
 use artisan_api::{EngineId, Project};
 use forge_store::memories::{InvalidMemory, MemoryKind, MemoryScope, NewMemory, RememberError};
-use forge_store::{ReadSettingError, SetSettingError, StateError};
+use forge_store::{ReadProjectsError, ReadSettingError, SetSettingError};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ pub enum ImportClaudeMemoriesError {
     #[error("read whether Claude's memories were imported")]
     Marker(#[source] ReadSettingError),
     #[error("read the projects")]
-    Projects(#[source] StateError),
+    Projects(#[source] ReadProjectsError),
     #[error("read Claude's memory files under {}", path.display())]
     Files {
         path: PathBuf,
@@ -176,10 +176,9 @@ impl Hub {
             return Ok(Imported::AlreadyDone);
         }
         let projects = store
-            .state()
+            .projects()
             .await
-            .map_err(ImportClaudeMemoriesError::Projects)?
-            .projects;
+            .map_err(ImportClaudeMemoriesError::Projects)?;
         let root = self
             .engines()
             .home(EngineId::Claude)

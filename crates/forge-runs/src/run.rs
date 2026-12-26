@@ -71,6 +71,12 @@ pub enum PrepareError {
     },
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
+    #[error("read the launch settings for {engine}")]
+    LaunchSettings {
+        engine: EngineId,
+        #[source]
+        source: forge_store::ReadSettingsError,
+    },
     #[error("read the model customizations for {engine}")]
     Customizations {
         engine: EngineId,
@@ -506,22 +512,7 @@ async fn start(
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
-    let status = hub.engines().status(run.engine);
-    let identity = match &run.seat {
-        artisan_api::Seat::Primary => Some(&status.sign_in),
-        artisan_api::Seat::Pooled { account } => status
-            .accounts
-            .iter()
-            .find(|seat| &seat.id == account)
-            .map(|seat| &seat.sign_in),
-    };
-    let account = identity.and_then(|state| {
-        if let artisan_api::SignInState::SignedIn { account, .. } = state {
-            account.clone()
-        } else {
-            None
-        }
-    });
+    let account = hub.engines().seat_account(run.engine, &run.seat);
     let Some(run) = store.claim_run(run, account).await? else {
         return Ok(None);
     };
@@ -1400,6 +1391,48 @@ async fn materialize(
     Ok((launch, hub.mcp().issues(&configured, &answering).await))
 }
 
+async fn apply_launch_settings(
+    hub: &Hub,
+    engine: EngineId,
+    launch: &mut forge_engines::Launch,
+) -> Result<(), PrepareError> {
+    let behaviours = engine.behaviours();
+    if behaviours.is_empty() {
+        launch.subagent_limit = hub.store().subagent_limit().await?;
+        return Ok(());
+    }
+    let limit = artisan_api::SUBAGENT_LIMIT_KEY;
+    let keys: Vec<_> = behaviours
+        .iter()
+        .map(|behaviour| behaviour.declaration().key)
+        .chain([limit])
+        .collect();
+    let mut settings = hub
+        .store()
+        .settings(&keys)
+        .await
+        .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+    launch.subagent_limit = settings
+        .remove(limit)
+        .map(serde_json::from_value::<artisan_api::SubagentLimit>)
+        .transpose()
+        .map_err(|source| PrepareError::LaunchSettings {
+            engine,
+            source: forge_store::ReadSettingsError::Decode {
+                key: limit.to_owned(),
+                source,
+            },
+        })?
+        .flatten();
+    let directories = forge_engines::user_directories();
+    for &behaviour in behaviours {
+        let setting = behaviour.declaration();
+        let enabled = setting.switch(settings.get(setting.key)).on();
+        launch.apply_behaviour(behaviour, enabled, &directories);
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
@@ -1446,17 +1479,7 @@ pub(crate) async fn prepare(
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
         }
-        let directories = forge_engines::user_directories();
-        for &behaviour in engine.behaviours() {
-            let setting = behaviour.declaration();
-            let stored = hub.store().setting(setting.key).await?;
-            launch.apply_behaviour(
-                behaviour,
-                setting.switch(stored.as_ref()).on(),
-                &directories,
-            );
-        }
-        launch.subagent_limit = hub.store().subagent_limit().await?;
+        apply_launch_settings(hub, engine, &mut launch).await?;
         launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
@@ -1469,8 +1492,8 @@ pub(crate) async fn prepare(
     let mut config = thread.config.clone();
     config.options.remove("transport");
     if let Some(id) = config.model.as_deref() {
-        let status = engines.status(engine);
-        if let Some(model) = status.models.iter().find(|model| model.id == id) {
+        let listing = engines.cached_listing(engine);
+        if let Some(model) = listing.models.iter().find(|model| model.id == id) {
             let customizations = hub
                 .store()
                 .setting(artisan_api::MODEL_CUSTOMIZATIONS_KEY)
@@ -1689,11 +1712,11 @@ pub(crate) struct Compaction<'a> {
 }
 
 fn named_model(hub: &Hub, engine: EngineId, model: Option<&str>) -> NamedModel {
-    let status = hub.engines().status(engine);
-    let name = model.or(status.default_model.as_deref()).map_or_else(
+    let listing = hub.engines().cached_listing(engine);
+    let name = model.or(listing.default.as_deref()).map_or_else(
         || engine.display_name().to_owned(),
         |id| {
-            status
+            listing
                 .models
                 .iter()
                 .find(|model| model.id == id)
