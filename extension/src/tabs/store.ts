@@ -69,13 +69,19 @@ const persist_current = pipe(
 
 export const read_registry = Ref.get(registry);
 
-const save_change = (before: Registry, after: Registry) =>
-  Effect.as(
+const save_change = (before: Registry, after: Registry) => {
+  const same_entries = Equal.equals(before.entries, after.entries);
+  const unchanged = same_entries && Equal.equals(before.activity, after.activity);
+  return Effect.as(
     saving.withPermits(1)(
-      Effect.zipRight(sync_badges(before, after), Equal.equals(before.entries, after.entries) ? Effect.void : persist_current),
+      Effect.zipRight(
+        unchanged ? Effect.void : sync_badges(before, after),
+        same_entries ? Effect.void : persist_current,
+      ),
     ),
     after,
   );
+};
 
 export const change_registry = (change: (current: Registry) => Registry) =>
   Effect.map(
