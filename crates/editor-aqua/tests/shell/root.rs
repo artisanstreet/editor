@@ -222,8 +222,7 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let key = |index| BodyKey {
         item: ItemId(format!("reply-{index}")),
         slot: Slot::Prose,
@@ -273,9 +272,7 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
         .context
         .remove(&removed);
     workspace.conversation_mut().rows.make_mut().remove(0);
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(markdown.borrow().projected_range(&key(0), 0).is_none());
     assert!(markdown.borrow().projected_range(&key(1), 0).is_some());
     shell.core.navigate(Screen::Home);
@@ -392,8 +389,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("jump-latest"));
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
     assert_eq!(
@@ -412,9 +408,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
         root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
         Outcome::Structural(Section::Page)
     );
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(resources.ui.tree().sole_node_with_key(key).is_some());
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
@@ -437,9 +431,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
         root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
         Outcome::Structural(Section::Page)
     );
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
 }
 
@@ -1029,8 +1021,7 @@ fn ctrl_b_collapses_the_rendered_sidebar() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let sidebar = editor_aqua::frame::view::SIDEBAR;
     let open = keyed(&resources.ui, sidebar).unwrap().w;
     press(
@@ -1070,8 +1061,7 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     assert!(keyed(&resources.ui, "artisan-thread-overview").is_some());
     assert!(keyed(&resources.ui, "artisan-thread-inspector").is_none());
     let both = aqua_core::Modifiers::CONTROL.union(aqua_core::Modifiers::ALT);
@@ -1215,8 +1205,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let full_composer = keyed(&resources.ui, "composer").unwrap().w;
     let transcript_inset = keyed(&resources.ui, "thread-workspace").unwrap().w
         - keyed(
@@ -1307,8 +1296,7 @@ fn a_reveal_whose_row_disappeared_does_not_hold_back_jumping_to_the_latest_messa
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     leave_tail(&mut resources.ui);
     assert!(!following_tail(&resources.ui));
 
@@ -1499,8 +1487,6 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     use aqua::Application;
     use aqua::prelude::InputEvent;
     use aqua_core::{Point, ScrollDelta};
-    use editor_aqua::core::EditorFiles;
-    use editor_aqua::shell::application::ShellApplication;
     use editor_aqua::shell::wheel::kept_offset;
     use std::time::Duration;
 
@@ -1508,19 +1494,13 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     opened.workspace().conversation_mut().landing = None;
     replies(&mut opened, 80);
     let window = opened.window("wheel");
-    let mut app = ShellApplication::new(
-        EditorFiles {
-            dir: opened.directory.path().join("editor"),
-        },
+    let mut app = test_support::editor::shell::mount_open(
+        &opened.directory,
         opened.resources,
-        RootViews::default(),
+        opened.shell,
+        &window,
     );
-    app.shell = opened.shell;
     let ui = app.ui.ui_mut();
-    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
-    ui.mount(|_| element).unwrap();
-    ui.build_frame().unwrap();
-    app.mounted = true;
     let transcript = keyed(ui, "conversation-transcript").unwrap();
     let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
     let start = offset(ui);
@@ -1801,8 +1781,7 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         resources.ui.set_viewport(1400.0 / zoom, 700.0 / zoom, zoom);
         let mut root = RootViews::default();
         let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-        resources.ui.mount(|_| element).unwrap();
-        resources.ui.layout().unwrap();
+        test_support::editor::ui::mount(&mut resources.ui, element);
         let close = keyed(&resources.ui, "artisan-desktop-titlebar-close").unwrap();
         let center = aqua_core::Point::new(close.x + close.w / 2.0, close.y + close.h / 2.0);
         let close_node = resources

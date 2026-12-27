@@ -1,8 +1,8 @@
+use aqua::Aqua;
 use aqua::prelude::{AquaWindowId, ObservedWindowState, WindowEvent, WindowOptions};
-use aqua::{Aqua, AquaConfig};
 use aqua_protocol::{DialogOutcome, RequestId};
 use editor_aqua::core::EditorFiles;
-use editor_aqua::shell::{application::ShellApplication, host::ShellResources, root::RootViews};
+use editor_aqua::shell::{application::ShellApplication, root::RootViews};
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) fn started() -> (
@@ -12,25 +12,14 @@ pub(super) fn started() -> (
     tempfile::TempDir,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
-    };
-    let resources = ShellResources::new(1.0).unwrap();
-    let mut app = ShellApplication::new(files.clone(), resources, RootViews::default());
-    let mut core = test_support::editor::core::test_core(&files.dir);
-    core.set_image_assets(app.shell.images().clone());
-    app.shell.core = core;
-    app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
+    let mut app =
+        test_support::editor::shell::signed_in_app(directory.path(), RootViews::default());
     let id = AquaWindowId::new(1).unwrap();
     let mut size = WindowOptions::default().inner_size;
     size.width = 800.0;
     size.height = 600.0;
-    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    let mut aqua =
+        test_support::editor::shell::headless(ObservedWindowState::new(id, "test".into(), size));
     aqua.dispatch_start(&mut app, id);
     (aqua, app, id, directory)
 }

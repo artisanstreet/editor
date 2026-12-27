@@ -60,11 +60,9 @@ fn assistive_tech_reads_the_editor_window_name_and_language() {
 
 #[test]
 fn closing_the_sidebar_keeps_a_frame_due_until_the_rail_is_in_place() {
-    use editor_aqua::core::EditorFiles;
     use editor_aqua::frame::sidebar::{COLLAPSED_WIDTH, OPEN_WIDTH, RESIZE};
     use editor_aqua::frame::view::SIDEBAR;
-    use editor_aqua::shell::application::{SectionViews, ShellApplication};
-    use editor_aqua::shell::root::RootViews;
+    use editor_aqua::shell::application::SectionViews;
     use std::time::Duration;
     use test_support::clock::ManualClock;
     use test_support::editor::shell::{Motion, ThreadShell, headless};
@@ -76,19 +74,12 @@ fn closing_the_sidebar_keeps_a_frame_due_until_the_rail_is_in_place() {
     window.inner_size.width = 1400.0;
     opened.resources.ui.set_viewport(1400.0, 700.0, 1.0);
     let mut runtime = headless(window.clone());
-    let mut app = ShellApplication::new(
-        EditorFiles {
-            dir: opened.directory.path().join("editor"),
-        },
+    let mut app = test_support::editor::shell::mount_open(
+        &opened.directory,
         opened.resources,
-        RootViews::default(),
+        opened.shell,
+        &window,
     );
-    app.shell = opened.shell;
-    let ui = app.ui.ui_mut();
-    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
-    ui.mount(|_| element).unwrap();
-    ui.build_frame().unwrap();
-    app.mounted = true;
     let width = |ui: &aqua::UiApp| {
         let node = editor_aqua::shell::wheel::keyed_node(ui, SIDEBAR).unwrap();
         ui.tree().visual_rect(node).unwrap().w
@@ -136,9 +127,6 @@ fn closing_the_sidebar_keeps_a_frame_due_until_the_rail_is_in_place() {
 fn folding_and_closing_the_duo_keep_the_open_thread_and_its_reply_box_in_place() {
     use aqua::prelude::WindowEvent;
     use aqua_protocol::{Band, BarEdge, Bend, ControlBar, Fold, Posture, ViewInsets};
-    use editor_aqua::core::EditorFiles;
-    use editor_aqua::shell::application::{SectionViews, ShellApplication};
-    use editor_aqua::shell::root::RootViews;
     use std::time::Duration;
     use test_support::clock::ManualClock;
     use test_support::editor::shell::{Motion, ThreadShell, headless};
@@ -172,19 +160,12 @@ fn folding_and_closing_the_duo_keep_the_open_thread_and_its_reply_box_in_place()
     window.inner_size.height = 669.0;
     opened.resources.ui.set_viewport(951.0, 669.0, 1.0);
     let mut runtime = headless(window.clone());
-    let mut app = ShellApplication::new(
-        EditorFiles {
-            dir: opened.directory.path().join("editor"),
-        },
+    let mut app = test_support::editor::shell::mount_open(
+        &opened.directory,
         opened.resources,
-        RootViews::default(),
+        opened.shell,
+        &window,
     );
-    app.shell = opened.shell;
-    let ui = app.ui.ui_mut();
-    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
-    ui.mount(|_| element).unwrap();
-    ui.build_frame().unwrap();
-    app.mounted = true;
     runtime.dispatch_window_event(
         &mut app,
         window.id,
