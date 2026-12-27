@@ -1744,3 +1744,29 @@ fn a_server_warning_sits_above_its_turn_instead_of_splitting_the_work() {
         );
     }
 }
+
+#[test]
+fn background_work_keeps_only_the_current_turn_open() {
+    let latest = run_with("last", RunStatus::Done, 41_000, 51_000, None);
+    let mut view = thread_with(vec![
+        run_with("first", RunStatus::Done, 1_000, 11_000, None),
+        run_with("second", RunStatus::Cancelled, 21_000, 31_000, None),
+        latest.clone(),
+    ]);
+    view.set_background_work(true);
+    let titles = |latest: Option<&Run>| {
+        let folded = fold(&view, latest, None);
+        ["first", "second", "last"].map(|name| {
+            let summary = &folded.runs[&RunId::from(name)];
+            crate::conversation::phase::section_title(summary.phase, true, 10_000)
+        })
+    };
+    assert_eq!(
+        titles(Some(&latest)),
+        ["Worked for 10s", "Stopped after 10s", "Working for 10s"]
+    );
+    assert_eq!(
+        titles(None),
+        ["Worked for 10s", "Stopped after 10s", "Worked for 10s"]
+    );
+}
