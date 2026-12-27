@@ -210,14 +210,24 @@ impl RootViews {
                 &workspace.settings.scroll_edges,
                 theme.colors.background,
             );
-            let well = crate::ui::carved::Carve::of(&theme).well;
+            let carve = crate::ui::carved::Carve::of(&theme);
+            moving |= EdgeSurface {
+                edges: &workspace.settings.navigation_edges,
+                scroller: "settings-dialog-nav",
+                top: "settings-nav-top",
+                bottom: "settings-nav-bottom",
+                top_color: carve.frame,
+                bottom_color: carve.frame,
+                paint: crate::ui::scroll_edge::EdgePaint::Gradient,
+            }
+            .advance(ui, reduced, now);
             moving |= EdgeSurface {
                 edges: &workspace.settings.prompt_edges,
                 scroller: "global-prompt-scroll",
                 top: crate::settings::ui::PROMPT_EDGE_TOP,
                 bottom: crate::settings::ui::PROMPT_EDGE_BOTTOM,
-                top_color: well,
-                bottom_color: well,
+                top_color: carve.well,
+                bottom_color: carve.well,
                 paint: crate::ui::scroll_edge::EdgePaint::Gradient,
             }
             .advance(ui, reduced, now);

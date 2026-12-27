@@ -1827,6 +1827,7 @@ impl Workspace {
             chosen();
             pages.borrow_mut().push_back(page);
         });
+        let edges = results.is_none().then_some(&self.settings.navigation_edges);
         let navigation = results.unwrap_or_else(|| {
             crate::sidebar::settings_nav::build(
                 core.active_host(),
@@ -1839,6 +1840,7 @@ impl Workspace {
             theme,
             crate::settings::view::search_editor(&self.settings, theme, self.settings_emit()),
             navigation,
+            edges,
         )
     }
 

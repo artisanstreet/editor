@@ -351,19 +351,24 @@ fn leaving_a_thread_releases_thousands_of_code_lines_in_one_pass() {
 
 #[test]
 fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+    use aqua_core::{Point, Rect, Size};
     use editor_aqua::core::{EditorFiles, SettingsPage};
     use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
     let mut opened = ThreadShell::open("settings-host", "settings-thread", Motion::Reduced);
     opened
         .shell
         .core
         .navigate(Screen::Settings(SettingsPage::General));
-    let mut runtime = headless(opened.window("settings"));
+    let mut window = opened.window("settings");
+    window.inner_size.height = 390.0;
+    let mut runtime = headless(window);
     let mut app = ShellApplication::new(
         EditorFiles {
             dir: opened.directory.path().join("editor"),
         },
-        opened.resources,
+        editor_aqua::shell::host::ShellResources::for_runtime(&runtime, 1.0).unwrap(),
         RootViews::default(),
     );
     app.notifications_start = NotificationStart::Disabled;
@@ -374,6 +379,35 @@ fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
     runtime.dispatch_frame_completed(&mut app, window_id(), 1);
     app.ui.ui_mut().build_frame().unwrap();
     assert!(keyed(app.ui.ui(), "settings-dialog").is_some());
+    let rail = node_with_key(app.ui.ui(), "settings-dialog-nav");
+    let bounds = app.ui.ui().tree().visual_rect(rail).unwrap();
+    let light = |runtime: &aqua::Aqua, ui: &aqua::UiApp, top| {
+        let pixels = render_frame(runtime, ui, Size::new(1000.0, 390.0));
+        let band = Rect::from_edges(bounds.x, top, bounds.right(), top + 4.0);
+        crop(&pixels, band)
+            .pixels()
+            .map(|pixel| pixel[1])
+            .max()
+            .unwrap()
+    };
+    let row = bounds.y + 16.0;
+    let normal = light(&runtime, app.ui.ui(), row);
+    let ui = app.ui.ui_mut();
+    ui.host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    assert!(
+        ui.tree_mut()
+            .scroll_to(rail, Point::new(0.0, row - bounds.y))
+    );
+    ui.build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 2);
+    app.ui.ui_mut().build_frame().unwrap();
+    let clipped = light(&runtime, app.ui.ui(), bounds.y);
+    assert!(
+        clipped < normal / 2,
+        "navigation text stayed bright at the cut edge ({clipped} of {normal})"
+    );
 }
 
 #[test]
