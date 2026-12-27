@@ -559,19 +559,21 @@ fn uploads_crossing_the_plaintext_budget_send_ordered_chunks_until_the_queue_is_
     );
 }
 
-#[tokio::test]
-async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+async fn silent_channel() -> (
+    Conn,
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) {
     let (listener, url) = listen().await;
-    let relay = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        while let Some(Ok(_)) = ws.next().await {}
-    });
+    let (socket, peer) = tokio::join!(
+        connect_socket(&url, CancellationToken::new(), RedialGate::default()),
+        async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        }
+    );
     let channel = ChannelId::new(7).unwrap();
     let conn = Conn {
-        socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
-            .await
-            .unwrap(),
+        socket: socket.unwrap(),
         hop: Some(RelayHop::Hosted),
         channel,
         noise: confirmed_pair(&channel.to_string()),
@@ -579,6 +581,32 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         reassembly: Reassembly::new(),
         stream_decoder: None,
     };
+    (conn, peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_unsubscribe_finishes_when_the_forge_keeps_the_socket_open() {
+    let (conn, _peer) = silent_channel().await;
+    let mut stream = RelayEventStream {
+        views: true,
+        push: false,
+        origin: std::sync::Weak::new(),
+        conn,
+        stream_id: "events".to_owned(),
+        liveness: Liveness::Heartbeating,
+        cancel: CancellationToken::new(),
+    };
+    let error = tokio::time::timeout(EXCHANGE_DEADLINE + WAIT, stream.unsubscribe())
+        .await
+        .expect("unsubscribe must time out even outside a subscription switch")
+        .unwrap_err();
+    assert!(matches!(*error.failure, CallFailure::TimedOut), "{error:?}");
+    assert!(stream.next_event(WAIT).await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+    let (conn, _peer) = silent_channel().await;
     let client = RelayClient {
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
         exchange_deadline: Duration::from_millis(100),
@@ -593,7 +621,6 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         .await
         .expect("the next call waits behind the silent one");
     assert!(unary.is_none(), "the half-used channel is kept for reuse");
-    relay.abort();
 }
 
 #[tokio::test(start_paused = true)]

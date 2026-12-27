@@ -1043,9 +1043,10 @@ impl RelayEventStream {
         let request = request(method, &path, None);
         let response = self
             .cancel
-            .run_until_cancelled(self.conn.call(&request))
+            .run_until_cancelled(with_deadline(EXCHANGE_DEADLINE, self.conn.call(&request)))
             .await
             .ok_or(CallFailure::Closed)
+            .and_then(|response| response.map_err(|_elapsed| CallFailure::TimedOut))
             .and_then(|response| response.map_err(CallFailure::Exchange));
         self.liveness = Liveness::Ended;
         response
