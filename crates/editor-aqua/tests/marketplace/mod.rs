@@ -1,4 +1,5 @@
 use std::time::{Duration, Instant};
+use test_support::editor::core::{connect_live, stub_forge};
 
 use artisan_api::Listing;
 use editor_aqua::core::HostId;
@@ -26,6 +27,15 @@ fn listing(id: &str, name: &str, installs: u64) -> Listing {
         source: "skills.sh".into(),
         installs,
     }
+}
+
+fn show_on(core: &mut editor_aqua::core::Core, host: &HostId) {
+    use editor_aqua::core::Screen;
+    core.navigate(Screen::NewThread {
+        host: host.clone(),
+        project: None,
+    });
+    core.navigate(Screen::Marketplace);
 }
 
 #[test]
@@ -563,7 +573,6 @@ fn an_mcp_server_does_not_hide_a_skills_sh_skill_with_the_same_name() {
 
 #[test]
 fn a_search_started_on_one_host_is_not_shown_after_switching_to_another() {
-    use editor_aqua::core::{Core, Screen};
     use editor_aqua::marketplace::controller::MarketplaceController;
     use test_support::editor::core::{Delivered, stub_host};
 
@@ -575,13 +584,6 @@ fn a_search_started_on_one_host_is_not_shown_after_switching_to_another() {
     let second = stub_host("second", "second", &second_forge);
     connect_live(&mut core, &first);
     connect_live(&mut core, &second);
-    let show_on = |core: &mut Core, host: &HostId| {
-        core.navigate(Screen::NewThread {
-            host: host.clone(),
-            project: None,
-        });
-        core.navigate(Screen::Marketplace);
-    };
     show_on(&mut core, &first.id);
     let mut controller = MarketplaceController::default();
     controller.sync(&mut core);
@@ -607,22 +609,6 @@ fn a_search_started_on_one_host_is_not_shown_after_switching_to_another() {
         Remote::Searching,
         "the first host's results must not appear on the second host"
     );
-}
-
-fn stub_forge() -> test_support::editor::forge::StubForge {
-    editor_aqua::core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
-        test_support::editor::forge::empty_state(),
-        axum::Router::new(),
-    ))
-}
-
-fn connect_live(core: &mut editor_aqua::core::Core, config: &editor_aqua::core::HostConfig) {
-    test_support::editor::core::connect(core, config);
-    test_support::wait::wait_until("the stub Forge to go live", Duration::from_secs(10), || {
-        core.drain_with(|_, _| {});
-        core.host(&config.id)
-            .is_some_and(editor_aqua::core::HostData::is_live)
-    });
 }
 
 fn marketplace_host(
@@ -1254,11 +1240,16 @@ fn a_refused_second_toggle_shows_the_first_one_forge_accepted() {
     assert_eq!(shown_enabled(&controller), switches(&["alpha"], &[]));
 }
 
-#[test]
-fn an_install_reply_read_before_a_newer_catalog_is_not_adopted() {
+fn pending_changes() -> (
+    tempfile::TempDir,
+    editor_aqua::core::Core,
+    Controller,
+    test_support::editor::forge::StubForge,
+    test_support::editor::forge::HeldRequest,
+    test_support::editor::forge::HeldRequest,
+) {
     use editor_aqua::marketplace::Operation;
-    use editor_aqua::marketplace::view::{self, ViewAction};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().expect("create marketplace data");
     let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
     let (mut controller, forge) = loaded_catalog(&mut core, vec![user_skill("alpha", true)]);
     operate(&mut controller, &mut core, disable("alpha"));
@@ -1281,6 +1272,21 @@ fn an_install_reply_read_before_a_newer_catalog_is_not_adopted() {
         "POST",
         "/marketplace/install",
     );
+    (directory, core, controller, forge, alpha, install)
+}
+
+fn wait_for_reload(controller: &mut Controller, core: &mut editor_aqua::core::Core) {
+    test_support::wait::wait_until("the reload to land", Duration::from_secs(10), || {
+        pump(controller, core);
+        core.active_host()
+            .is_some_and(|host| host.fresh_catalog_read().is_some())
+    });
+}
+
+#[test]
+fn an_install_reply_read_before_a_newer_catalog_is_not_adopted() {
+    use editor_aqua::marketplace::view::{self, ViewAction};
+    let (_directory, mut core, mut controller, forge, alpha, install) = pending_changes();
     alpha.respond(vec![user_skill("alpha", false)]);
     settled(&mut controller, &mut core, 1);
     let before = fresh_read(&core);
@@ -1309,31 +1315,8 @@ fn an_install_reply_read_before_a_newer_catalog_is_not_adopted() {
 
 #[test]
 fn an_install_answered_first_with_an_older_catalog_leaves_the_saving_toggle_shown() {
-    use editor_aqua::marketplace::Operation;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let (mut controller, forge) = loaded_catalog(&mut core, vec![user_skill("alpha", true)]);
-    operate(&mut controller, &mut core, disable("alpha"));
-    operate(
-        &mut controller,
-        &mut core,
-        Operation::Listing("pdf-tools".into()),
-    );
-    let alpha = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/skills/alpha/disable",
-    );
-    next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/marketplace/install",
-    )
-    .respond(vec![user_skill("alpha", true)]);
+    let (_directory, mut core, mut controller, _forge, alpha, install) = pending_changes();
+    install.respond(vec![user_skill("alpha", true)]);
     settled(&mut controller, &mut core, 1);
     assert_eq!(
         shown_enabled(&controller),
@@ -1383,31 +1366,7 @@ fn a_removed_host_drops_its_unsaved_changes_instead_of_keeping_notices() {
 
 #[test]
 fn an_overlapping_reply_read_before_a_save_does_not_undo_it() {
-    use editor_aqua::marketplace::Operation;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let (mut controller, forge) = loaded_catalog(&mut core, vec![user_skill("alpha", true)]);
-
-    operate(&mut controller, &mut core, disable("alpha"));
-    operate(
-        &mut controller,
-        &mut core,
-        Operation::Listing("pdf-tools".into()),
-    );
-    let alpha = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/skills/alpha/disable",
-    );
-    let install = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/marketplace/install",
-    );
+    let (_directory, mut core, mut controller, forge, alpha, install) = pending_changes();
     alpha.respond(vec![user_skill("alpha", false)]);
     settled(&mut controller, &mut core, 1);
     no_catalog_read(&mut controller, &mut core);
@@ -1420,11 +1379,7 @@ fn an_overlapping_reply_read_before_a_save_does_not_undo_it() {
     );
     let reload = next_request(&mut controller, &mut core, &forge, "GET", "/skills/catalog");
     reload.respond(vec![user_skill("alpha", false)]);
-    test_support::wait::wait_until("the reload to land", Duration::from_secs(10), || {
-        pump(&mut controller, &mut core);
-        core.active_host()
-            .is_some_and(|host| host.fresh_catalog_read().is_some())
-    });
+    wait_for_reload(&mut controller, &mut core);
     no_catalog_read(&mut controller, &mut core);
     assert_eq!(shown_enabled(&controller), switches(&["alpha"], &[]));
 }
@@ -1432,31 +1387,8 @@ fn an_overlapping_reply_read_before_a_save_does_not_undo_it() {
 #[test]
 fn overlapping_saves_reload_the_catalog_once_even_when_the_last_one_fails() {
     use axum::http::StatusCode;
-    use editor_aqua::marketplace::Operation;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let (mut controller, forge) = loaded_catalog(&mut core, vec![user_skill("alpha", true)]);
 
-    operate(&mut controller, &mut core, disable("alpha"));
-    operate(
-        &mut controller,
-        &mut core,
-        Operation::Listing("pdf-tools".into()),
-    );
-    let alpha = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/skills/alpha/disable",
-    );
-    let install = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/marketplace/install",
-    );
+    let (_directory, mut core, mut controller, forge, alpha, install) = pending_changes();
     alpha.respond(vec![user_skill("alpha", false)]);
     settled(&mut controller, &mut core, 1);
     no_catalog_read(&mut controller, &mut core);
@@ -1468,11 +1400,7 @@ fn overlapping_saves_reload_the_catalog_once_even_when_the_last_one_fails() {
         "the failed install says so"
     );
     reload.respond(vec![user_skill("alpha", false)]);
-    test_support::wait::wait_until("the reload to land", Duration::from_secs(10), || {
-        pump(&mut controller, &mut core);
-        core.active_host()
-            .is_some_and(|host| host.fresh_catalog_read().is_some())
-    });
+    wait_for_reload(&mut controller, &mut core);
     no_catalog_read(&mut controller, &mut core);
     assert_eq!(shown_enabled(&controller), switches(&["alpha"], &[]));
 }
@@ -1480,31 +1408,8 @@ fn overlapping_saves_reload_the_catalog_once_even_when_the_last_one_fails() {
 #[test]
 fn two_failures_answered_together_both_say_so() {
     use axum::http::StatusCode;
-    use editor_aqua::marketplace::Operation;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let (mut controller, forge) = loaded_catalog(&mut core, vec![user_skill("alpha", true)]);
 
-    operate(&mut controller, &mut core, disable("alpha"));
-    operate(
-        &mut controller,
-        &mut core,
-        Operation::Listing("pdf-tools".into()),
-    );
-    let alpha = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/skills/alpha/disable",
-    );
-    let install = next_request(
-        &mut controller,
-        &mut core,
-        &forge,
-        "POST",
-        "/marketplace/install",
-    );
+    let (_directory, mut core, mut controller, _forge, alpha, install) = pending_changes();
     alpha.fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "disk full");
     install.fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "disk full");
     settled(&mut controller, &mut core, 0);
@@ -1528,7 +1433,6 @@ fn two_failures_answered_together_both_say_so() {
 
 #[test]
 fn a_toggle_waiting_on_one_host_is_still_sent_after_switching_to_another() {
-    use editor_aqua::core::{Core, Screen};
     use test_support::editor::core::stub_host;
 
     let directory = tempfile::tempdir().unwrap();
@@ -1539,13 +1443,6 @@ fn a_toggle_waiting_on_one_host_is_still_sent_after_switching_to_another() {
     let second = stub_host("second", "second", &second_forge);
     connect_live(&mut core, &first);
     connect_live(&mut core, &second);
-    let show_on = |core: &mut Core, host: &HostId| {
-        core.navigate(Screen::NewThread {
-            host: host.clone(),
-            project: None,
-        });
-        core.navigate(Screen::Marketplace);
-    };
     show_on(&mut core, &first.id);
     let mut controller = Controller::default();
     controller.sync(&mut core);

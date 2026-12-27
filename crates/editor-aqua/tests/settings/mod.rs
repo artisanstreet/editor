@@ -1,3 +1,4 @@
+use test_support::editor::core::{connect_live, stub_forge};
 mod browser_view;
 mod display;
 mod licences;
@@ -260,26 +261,6 @@ fn delayed_setting_failure_does_not_rollback_replaced_host() {
     assert_eq!(
         core.host(&config.id).unwrap().setting("suggestions"),
         Some(&json!("replacement"))
-    );
-}
-
-fn stub_forge() -> test_support::editor::forge::StubForge {
-    editor_aqua::core::runtime::runtime().block_on(test_support::editor::forge::StubForge::serve(
-        test_support::editor::forge::empty_state(),
-        axum::Router::new(),
-    ))
-}
-
-fn connect_live(core: &mut editor_aqua::core::Core, config: &editor_aqua::core::HostConfig) {
-    test_support::editor::core::connect(core, config);
-    test_support::wait::wait_until(
-        "the stub Forge to go live",
-        std::time::Duration::from_secs(10),
-        || {
-            core.drain_with(|_, _| {});
-            core.host(&config.id)
-                .is_some_and(editor_aqua::core::HostData::is_live)
-        },
     );
 }
 

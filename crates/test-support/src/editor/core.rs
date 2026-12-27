@@ -192,6 +192,22 @@ pub fn change_machine_key(core: &Core, id: &HostId, key: &str) {
     present_machine_key(account, &id.0, key);
 }
 
+pub fn stub_forge() -> StubForge {
+    editor_core::runtime::runtime().block_on(StubForge::serve(
+        super::forge::empty_state(),
+        axum::Router::new(),
+    ))
+}
+
+pub fn connect_live(core: &mut Core, config: &HostConfig) {
+    connect(core, config);
+    crate::wait::wait_until("the stub Forge to go live", Duration::from_secs(10), || {
+        core.drain_with(|_, _| {});
+        core.host(&config.id)
+            .is_some_and(editor_core::HostData::is_live)
+    });
+}
+
 pub fn connect(core: &mut Core, config: &HostConfig) {
     let client = client(core, config);
     connect_client(core, config, client);
