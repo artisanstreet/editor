@@ -1,5 +1,5 @@
 use super::{
-    controller::SettingsController, engine_view, management, mcp_view, model_options, ui,
+    controller::SettingsController, engine_view, management, mcp_view, model_options,
     view::ViewAction,
 };
 use aqua_ui::element::{Element, Key};
@@ -8,14 +8,13 @@ use editor_core::{Core, Screen, SettingsPage, SettingsSection};
 use editor_ui::{
     dialog::{Dialog, DialogDismissReason, DialogHost},
     form::Form,
-    kit::{Space, Spaced},
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
 
 pub const OWNER: &str = "settings-dialog";
 const NARROW: f32 = 440.0;
-const WIDE: f32 = 640.0;
+const WIDE: f32 = 680.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Subject {
@@ -147,10 +146,7 @@ impl FormDialog {
             self.dispose(app);
             return Mounting::Settled;
         };
-        let content = ui::stack_gap(16.0)
-            .padded(Space::S4)
-            .child(form.content)
-            .build();
+        let content = form.content;
         if let Some((subject, dialog)) = &self.mounted
             && *subject == form.subject
             && dialog.is_open(app)
@@ -172,6 +168,7 @@ impl FormDialog {
         let send = Rc::clone(emit);
         let subject = form.subject;
         let panel = Dialog::new("settings-form-dialog", *theme, subject.title(), content)
+            .stacked()
             .max_width(subject.width())
             .on_dismiss(move |reason| send(subject.dismiss(reason)));
         match DialogHost::open(app, owner, panel) {

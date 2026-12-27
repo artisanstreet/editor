@@ -4,7 +4,7 @@ use artisan_api::BrowserPairCode;
 use editor_core::{BrowserPairing, Core, HostData, HostInstance};
 use editor_ui::{
     dialog::{Dialog, DialogHost},
-    kit::{ButtonTone, Space, Spaced},
+    kit::ButtonTone,
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
@@ -73,6 +73,7 @@ impl PairingDialog {
         };
         let send = Rc::clone(emit);
         let panel = Dialog::new("settings-browser-dialog", *theme, "Add a browser", content)
+            .stacked()
             .max_width(424.0)
             .on_dismiss(move |_| send(ViewAction::DismissBrowserPairing(instance)));
         match DialogHost::open(app, owner, panel) {
@@ -132,7 +133,6 @@ fn content(
     }
     Some(
         ui::stack_gap(16.0)
-            .padded(Space::S8)
             .child(body)
             .child(actions.build())
             .build(),
