@@ -237,8 +237,8 @@ impl Engines {
     pub fn materialize(
         &self,
         engine: EngineId,
-        customisation: &Customisation,
-        offered: impl FnOnce(&[McpServer]) -> Vec<McpServer>,
+        customisation: Customisation,
+        offered: impl FnOnce(Vec<McpServer>) -> Vec<McpServer>,
     ) -> Result<Launch, crate::MaterializeError> {
         crate::materialize(engine, &self.home(engine), customisation, offered)
     }

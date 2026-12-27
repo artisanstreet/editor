@@ -1379,22 +1379,24 @@ async fn materialize(
                 source: Box::new(crate::extensions::CustomisationError::Skills(source)),
             })?;
         let reachability = owner.mcp().reachability();
-        let mut answering = Vec::new();
+        let configured = customisation
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
         let launch = owner
             .engines()
-            .materialize(engine, &customisation, |servers| {
-                let offered = reachability.answering(servers, &checks, &checked_for);
-                answering = offered.iter().map(|server| server.name.clone()).collect();
-                offered
+            .materialize(engine, customisation, |servers| {
+                reachability.answering(servers, &checks, &checked_for)
             })
             .map_err(|source| PrepareError::Materialize {
                 engine,
                 source: Box::new(source),
             })?;
-        let configured = customisation
+        let answering = launch
             .mcp_servers
-            .into_iter()
-            .map(|server| server.name)
+            .iter()
+            .map(|server| server.name.clone())
             .collect();
         Ok::<_, PrepareError>((launch, configured, answering))
     })
