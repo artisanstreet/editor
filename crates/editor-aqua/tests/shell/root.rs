@@ -1117,6 +1117,36 @@ fn every_workspace_route_mounts_its_screen() {
 }
 
 #[test]
+fn the_sidebar_toggle_keeps_its_focus_outline_clear_of_the_letters() {
+    use aqua_core::Size;
+    use editor_aqua::shell::host::ShellResources;
+    use test_support::editor::shell::{crop, mount_open, render_frame};
+    let mut opened = ThreadShell::open("host", "thread", Motion::Reduced);
+    let window = opened.window("sidebar");
+    let runtime = headless(window.clone());
+    let mut resources = ShellResources::for_runtime(&runtime, 1.0).unwrap();
+    resources.ui.set_viewport(1000.0, 700.0, 1.0);
+    let app = mount_open(&opened.directory, resources, opened.shell, &window);
+    let ui = app.ui.ui();
+    let mark = ui.find_debug_selector("artisan-sidebar-wordmark").unwrap();
+    let rect = ui.tree().visual_rect(mark).unwrap();
+    let frame = render_frame(&runtime, ui, Size::new(1000.0, 700.0));
+    let area = crop(&frame, rect);
+    let (w, h) = area.dimensions();
+    let mut letters = area
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[0] > 120 && p[1] > 120 && p[2] > 120)
+        .peekable();
+    assert!(letters.peek().is_some(), "the wordmark has visible text");
+    for (x, y, _) in letters {
+        assert!(
+            x > 0 && x + 1 < w && y > 0 && y + 1 < h,
+            "the focus outline crosses the wordmark at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
 fn leaving_the_sidebar_wordmark_restores_it_without_a_later_input() {
     use aqua::prelude::{InputEvent, Point, PointerEvent};
     use editor_aqua::frame::wordmark::LEAVE_DELAY;

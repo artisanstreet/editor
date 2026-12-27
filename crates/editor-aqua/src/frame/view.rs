@@ -419,6 +419,8 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     let focus = Rc::clone(&sidebar.emit);
     let toggle = Rc::clone(&sidebar.emit);
     let rows = wordmark_ink(theme, &sidebar.wordmark, theme.colors.text);
+    let inset = Space::S6;
+    let pad = inset.px();
     let label = if sidebar.open {
         "Hide sidebar"
     } else {
@@ -429,9 +431,15 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
         .height(WORDMARK_HEIGHT)
         .child(
             HitArea::new(WORDMARK, theme, Role::Button, label)
-                .child(rows)
+                .child(Container::new().padded(inset).child(rows).build())
                 .on_activate(move || toggle(Event::Toggle))
                 .build()
+                .style(
+                    Style::new()
+                        .absolute_at(Some(-pad), Some(-pad), None, None)
+                        .width(Length::Px(pad.mul_add(2.0, WORDMARK_WIDTH)))
+                        .height(Length::Px(pad.mul_add(2.0, WORDMARK_HEIGHT))),
+                )
                 .debug_selector(WORDMARK)
                 .tab_index(0)
                 .on_hover_change(move |inside| hover(Event::Hover(inside)))
