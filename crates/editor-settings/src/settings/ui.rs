@@ -484,24 +484,25 @@ pub(crate) fn row_of(
     if !auto {
         row = row.style(Style::new().min_height(Length::Px(ROW_HEIGHT)));
     }
-    row.child(
-        Container::new()
-            .style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0)))
-            .child(text)
-            .build(),
-    )
-    .children(control.map(|control| {
-        Container::new()
-            .style(
-                Style::new()
-                    .gap(8.0)
-                    .align(AlignItems::CENTER)
-                    .flex_shrink(0.0),
-            )
-            .child(control)
-            .build()
-    }))
-    .build()
+    let mut label = Style::new().flex_shrink(1.0).min_width(Length::Px(0.0));
+    if narrow && !auto && control.is_some() {
+        label = label.max_width(Length::Pct(66.0));
+    }
+    row.child(Container::new().style(label).child(text).build())
+        .children(control.map(|control| {
+            Container::new()
+                .style(
+                    Style::new()
+                        .gap(8.0)
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::END)
+                        .flex_grow(if narrow { 1.0 } else { 0.0 })
+                        .flex_shrink(0.0),
+                )
+                .child(control)
+                .build()
+        }))
+        .build()
 }
 
 pub fn block(content: Element) -> Element {

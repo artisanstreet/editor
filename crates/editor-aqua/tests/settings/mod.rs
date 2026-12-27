@@ -640,6 +640,21 @@ fn the_phone_settings_fit_the_build_badge_and_keep_labels_clear_of_controls() {
                 Rc::new(|_| {}),
             );
             let app = test_support::editor::ui::mounted(width, 600.0, view);
+            if page == SettingsPage::Threads {
+                use test_support::editor::ui::layout_bounds;
+                let [retry, limit, restart] = [
+                    "settings-switch-retry-overloaded",
+                    "settings-switch-continue-usage-limit",
+                    "settings-switch-continue-restart",
+                ]
+                .map(|id| layout_bounds(&app, id));
+                assert!(
+                    retry.right() <= width,
+                    "switch clipped at {width}px: {retry:?}"
+                );
+                test_support::assert_near!(retry.right(), limit.right());
+                test_support::assert_near!(retry.right(), restart.right());
+            }
             let tree = app.tree();
             tree.traverse()
                 .into_iter()
