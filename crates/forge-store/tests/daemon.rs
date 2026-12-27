@@ -197,6 +197,40 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn summaries_join_split_words_and_clip_only_after_skipping_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    for (message, expected) in [
+        (
+            format!("{}updates\u{2003}from\n\n  東京", " ".repeat(32_765)),
+            "updates from 東京".to_owned(),
+        ),
+        (
+            format!("{}{}📬 finish", "\t".repeat(33_000), "y".repeat(698)),
+            format!("{}…", "y".repeat(698)),
+        ),
+        (
+            format!("{} a{}b", "x".repeat(698), " ".repeat(40_000)),
+            format!("{} a…", "x".repeat(698)),
+        ),
+    ] {
+        let reply = store
+            .daemon_post(project.conversation(), ItemId::new(), message)
+            .await
+            .unwrap();
+        let ItemKind::AssistantMessage {
+            text: text @ artisan_api::TextContent::Stored(_),
+            ..
+        } = reply.kind
+        else {
+            panic!("expected a stored update");
+        };
+        assert_eq!(store.daemon_summary(&text).await.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
 async fn history_keeps_the_newest_excerpts_and_only_the_checkpoint_overlap() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

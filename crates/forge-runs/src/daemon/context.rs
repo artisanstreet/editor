@@ -181,14 +181,9 @@ pub(crate) async fn context(
                             update.id
                         );
                     };
-                    let content = hub.store().borrow_text(&message).await?;
-                    write!(
-                        text,
-                        "\n[{}] {}",
-                        update.id,
-                        super::briefing::compact(&content, 700)
-                    )
-                    .expect("invariant: a String accepts text");
+                    let content = hub.store().daemon_summary(&message).await?;
+                    write!(text, "\n[{}] {content}", update.id)
+                        .expect("invariant: a String accepts text");
                 }
             }
         }
