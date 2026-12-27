@@ -499,6 +499,7 @@ async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
         first_task.id.to_string(),
         parent.id.to_string(),
         second.to_string(),
+        child.to_string(),
         second_task.id.to_string(),
     ];
     let found = store.lookup_agent_items(&ids).await.unwrap();
@@ -511,6 +512,7 @@ async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
             Some(first_task),
             None,
             Some(second_task),
+            Some(first_task),
             Some(second_task)
         ]
     );
