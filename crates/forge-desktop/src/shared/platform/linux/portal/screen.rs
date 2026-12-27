@@ -79,7 +79,6 @@ unsafe extern "C" {
     fn desktop_screen_close(screen: *mut c_void);
     fn desktop_screen_step(screen: *mut c_void, milliseconds: i32) -> i32;
     fn desktop_screen_wake(screen: *mut c_void);
-    fn desktop_screen_run(screen: *mut c_void, active: bool) -> i32;
     fn desktop_screen_cursor(screen: *const c_void, cursor: *mut RawCursor);
     fn desktop_screen_picture(screen: *mut c_void, picture: *mut RawPicture) -> i32;
     fn desktop_screen_damaged(screen: *const c_void) -> bool;
@@ -122,7 +121,6 @@ struct Shared {
     handle: Mutex<Option<Handle>>,
     wanted: AtomicBool,
     newer: AtomicBool,
-    active: AtomicBool,
     finished: AtomicBool,
 }
 
@@ -139,7 +137,6 @@ struct Stream {
     raw: NonNull<c_void>,
     node: u32,
     shared: Arc<Shared>,
-    active: bool,
     serial: u32,
     shape: Option<Arc<Shape>>,
 }
@@ -171,7 +168,6 @@ impl Stream {
             raw,
             node,
             shared,
-            active: true,
             serial: 0,
             shape: None,
         })
@@ -283,12 +279,6 @@ impl Stream {
     ) -> Result<(), ScreenError> {
         let mut holding = false;
         while !self.shared.finished.load(Ordering::Acquire) {
-            let active = self.shared.active.load(Ordering::Acquire);
-            if active != self.active {
-                let status = unsafe { desktop_screen_run(self.raw.as_ptr(), active) };
-                self.check(status)?;
-                self.active = active;
-            }
             let status = unsafe { desktop_screen_step(self.raw.as_ptr(), IDLE_STEP) };
             let arrived = self.check(status)?;
             if arrived & CURSOR_CHANGED != 0 {
@@ -333,10 +323,7 @@ impl Drop for Screen {
 impl Screen {
     pub fn open(fd: OwnedFd, node: u32, pointer: watch::Sender<Seen>) -> Self {
         let (sender, shots) = watch::channel(Shot::Awaited);
-        let shared = Arc::new(Shared {
-            active: AtomicBool::new(true),
-            ..Shared::default()
-        });
+        let shared = Arc::new(Shared::default());
         let own = Arc::clone(&shared);
         tokio::task::spawn_blocking(move || {
             let result =
@@ -366,15 +353,6 @@ impl Screen {
         let result = shots.wait_for(|shot| matches!(shot, Shot::Ended)).await;
         if let Err(error) = result {
             tracing::debug!(node = self.node, %error, "a shared screen closed");
-        }
-    }
-
-    pub fn run(&self, active: bool) {
-        if self.shared.active.swap(active, Ordering::AcqRel) != active {
-            if active {
-                self.shared.newer.store(true, Ordering::Release);
-            }
-            self.shared.wake();
         }
     }
 

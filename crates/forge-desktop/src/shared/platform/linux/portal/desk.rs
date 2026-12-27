@@ -112,12 +112,6 @@ impl Live {
             .map(|(display, _)| *display)
     }
 
-    fn run(&self, active: bool) {
-        for screen in self.screens.values() {
-            screen.run(active);
-        }
-    }
-
     pub async fn act(
         &self,
         action: Action,
@@ -612,9 +606,6 @@ impl Desk {
             }
             Need::Stop => self.course.stopped(now),
         };
-        if let Some(live) = &self.live {
-            live.run(true);
-        }
         self.carry_out(step);
     }
 
