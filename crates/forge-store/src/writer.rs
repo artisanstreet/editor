@@ -1047,19 +1047,14 @@ impl Tx<'_> {
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
     ) -> Result<(), WriteFailure> {
         let old = read::setting(self, key)?;
-        self.edit_object_setting_over(key, old.as_ref(), edit)
-    }
-
-    fn edit_object_setting_over(
-        &mut self,
-        key: &str,
-        old: Option<&serde_json::Value>,
-        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
-    ) -> Result<(), WriteFailure> {
-        let mut object = Self::object_setting(key, old.cloned());
+        let mut object = Self::object_setting(key, old.clone());
         edit(&mut object)?;
-        self.save_setting_over(key.to_owned(), serde_json::Value::Object(object), old)
-            .map(drop)
+        self.save_setting_over(
+            key.to_owned(),
+            serde_json::Value::Object(object),
+            old.as_ref(),
+        )
+        .map(drop)
     }
 
     pub(crate) fn remember_model_config(
@@ -1076,19 +1071,22 @@ impl Tx<'_> {
         config: &artisan_api::EngineConfig,
         settings: ModelSettings,
     ) -> Result<(), WriteFailure> {
-        self.edit_object_setting_over(
-            artisan_api::HARNESS_CONFIGS_KEY,
-            settings.harnesses.as_ref(),
-            |harnesses| {
-                harnesses.insert(config.engine.to_string(), to_value(config)?);
-                Ok(())
-            },
-        )?;
+        let replacement = to_value(config)?;
+        if settings.harness(config.engine) != Some(&replacement) {
+            let key = artisan_api::HARNESS_CONFIGS_KEY;
+            let old_bytes = setting_bytes(settings.harnesses.as_ref())?;
+            let mut harnesses = Self::object_setting(key, settings.harnesses);
+            harnesses.insert(config.engine.to_string(), replacement.clone());
+            self.save_changed_setting(
+                key.to_owned(),
+                serde_json::Value::Object(harnesses),
+                old_bytes,
+            )?;
+        }
         let Some(model) = &config.model else {
             return Ok(());
         };
         let key = artisan_api::model_config_key(config.engine, model);
-        let replacement = to_value(config)?;
         let keep = |value: &serde_json::Value| {
             if !model_candidate(value, model) {
                 return true;
