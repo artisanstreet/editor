@@ -6,6 +6,45 @@ use serde_json::json;
 use test_support::http::StubServer;
 
 #[tokio::test]
+async fn empty_extension_maps_preserve_local_choices_without_loading_either_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let store = hub.store();
+    store
+        .set_skill_enabled("local.deploy".into(), false)
+        .await
+        .unwrap();
+    let local = json!([{"name":"tools","command":"local-tools"}]);
+    store
+        .set_setting("mcp_servers".into(), local.clone())
+        .await
+        .unwrap();
+    let mut preferences = Preferences::default();
+    preferences.remember_skills(&[]);
+    preferences.remember_servers(&[]);
+    let before = store.read_count();
+    super::apply(
+        &hub,
+        &Fleet {
+            revision: 1,
+            preferences,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.read_count() - before, 0);
+    assert_eq!(
+        store.setting("disabled_skills").await.unwrap(),
+        Some(json!(["local.deploy"]))
+    );
+    assert_eq!(store.setting("mcp_servers").await.unwrap(), Some(local));
+}
+
+#[tokio::test]
 async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt_revision() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(

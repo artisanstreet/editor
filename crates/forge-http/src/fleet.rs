@@ -105,6 +105,11 @@ async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), 
 async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
     let store = hub.store();
     for (key, value) in fleet.preferences.values(SettingOwner::Forge) {
+        if matches!(key, SKILLS | ENDPOINTS)
+            && value.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            continue;
+        }
         if key == SKILLS {
             apply_skills(
                 hub,
