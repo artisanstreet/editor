@@ -90,6 +90,16 @@ pub enum McpAuthError {
     Decode(#[source] serde_json::Error),
 }
 
+fn decode_auth(
+    setting: Option<serde_json::Value>,
+) -> Result<BTreeMap<String, McpAuthStatus>, McpAuthError> {
+    setting
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(McpAuthError::Decode)
+        .map(Option::unwrap_or_default)
+}
+
 impl McpAuthError {
     #[must_use]
     pub const fn class(&self) -> ErrorClass {
@@ -111,6 +121,8 @@ pub enum SetAuthError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpStoreError {
+    #[error("read the MCP servers and sign-in states after checking availability")]
+    Snapshot(#[source] forge_store::ReadSettingsError),
     #[error("read the MCP servers")]
     Servers(#[source] ReadMcpServersError),
     #[error("read the MCP sign-in states")]
@@ -595,8 +607,16 @@ impl Mcp {
             }
         }
         let _writes = self.writes.lock().await;
-        let servers = self.servers().await?;
-        let recorded = self.auth().await.map_err(McpStoreError::ReadStatuses)?;
+        let mut settings = self
+            .store
+            .settings(&[SERVERS_KEY, MCP_AUTH_KEY])
+            .await
+            .map_err(McpStoreError::Snapshot)?;
+        let servers =
+            decode_mcp_servers(settings.remove(SERVERS_KEY)).map_err(McpStoreError::Servers)?;
+        let recorded =
+            decode_auth(settings.remove(MCP_AUTH_KEY)).map_err(McpStoreError::ReadStatuses)?;
+        drop(settings);
         let mut statuses = recorded.clone();
         statuses.retain(|name, _| servers.iter().any(|server| &server.name == name));
         for server in &servers {
@@ -655,21 +675,22 @@ impl Mcp {
     }
 
     pub async fn auth(&self) -> Result<BTreeMap<String, McpAuthStatus>, McpAuthError> {
-        self.store
+        let setting = self
+            .store
             .setting(MCP_AUTH_KEY)
             .await
-            .map_err(McpAuthError::Read)?
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(McpAuthError::Decode)
-            .map(Option::unwrap_or_default)
+            .map_err(McpAuthError::Read)?;
+        decode_auth(setting)
     }
 
     pub(crate) async fn issues(
         &self,
-        configured: &[McpServer],
-        answering: &[McpServer],
+        configured: Vec<String>,
+        answering: Vec<String>,
     ) -> Vec<artisan_api::McpServerIssue> {
+        if configured.is_empty() {
+            return Vec::new();
+        }
         let statuses = match self.auth().await {
             Ok(statuses) => statuses,
             Err(error) => {

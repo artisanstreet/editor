@@ -6,6 +6,134 @@ use serde_json::json;
 use test_support::http::StubServer;
 
 #[tokio::test]
+async fn empty_extension_maps_preserve_local_choices_without_loading_either_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let store = hub.store();
+    store
+        .set_skill_enabled("local.deploy".into(), false)
+        .await
+        .unwrap();
+    let local = json!([{"name":"tools","command":"local-tools"}]);
+    store
+        .set_setting("mcp_servers".into(), local.clone())
+        .await
+        .unwrap();
+    let mut preferences = Preferences::default();
+    preferences.remember_skills(&[]);
+    preferences.remember_servers(&[]);
+    let before = store.read_count();
+    super::apply(
+        &hub,
+        &Fleet {
+            revision: 1,
+            preferences,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.read_count() - before, 0);
+    assert_eq!(
+        store.setting("disabled_skills").await.unwrap(),
+        Some(json!(["local.deploy"]))
+    );
+    assert_eq!(store.setting("mcp_servers").await.unwrap(), Some(local));
+}
+
+#[tokio::test]
+async fn restoring_unsorted_servers_keeps_private_and_unmentioned_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let public = |name: &str| McpServer {
+        name: name.into(),
+        url: Some("https://example.org/mcp".into()),
+        ..McpServer::default()
+    };
+    let private = McpServer {
+        name: "docs".into(),
+        command: "local-docs".into(),
+        ..McpServer::default()
+    };
+    let local = json!([
+        public("wiki"),
+        private,
+        public("calendar"),
+        public("docs"),
+        public("mail")
+    ]);
+    hub.store()
+        .set_setting("mcp_servers".into(), local)
+        .await
+        .unwrap();
+    let changed = McpServer {
+        disabled: true,
+        ..public("wiki")
+    };
+    super::apply_servers(
+        &hub,
+        std::collections::BTreeMap::from([
+            ("boards".into(), Some(public("boards"))),
+            ("docs".into(), None),
+            ("mail".into(), None),
+            ("wiki".into(), Some(changed.clone())),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hub.store().setting("mcp_servers").await.unwrap(),
+        Some(json!([
+            public("boards"),
+            public("calendar"),
+            private,
+            public("docs"),
+            changed
+        ]))
+    );
+}
+
+#[tokio::test]
+async fn restoring_a_skill_switch_does_not_rescan_the_catalog_after_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let skill = dir.path().join("review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review this change\n---\n",
+    )
+    .unwrap();
+    hub.extensions().install_skill(skill, false).await.unwrap();
+    let before = hub.store().read_count();
+    super::apply_skills(
+        &hub,
+        &std::collections::BTreeMap::from([("local.review".into(), false)]),
+    )
+    .await
+    .unwrap();
+    let reads = hub.store().read_count() - before;
+    let catalog = hub.extensions().skill_catalog().await.unwrap();
+    assert!(
+        catalog
+            .iter()
+            .any(|entry| entry.id == "local.review" && !entry.enabled)
+    );
+    assert!(reads <= 3, "switching one skill used {reads} reads");
+}
+
+#[tokio::test]
 async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt_revision() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(

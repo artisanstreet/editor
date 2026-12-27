@@ -1353,9 +1353,8 @@ async fn materialize(
         .await;
     let owner = hub.clone();
     let checked_for = thread.clone();
-    let configured = customisation.mcp_servers.clone();
     let runtime = tokio::runtime::Handle::current();
-    let (launch, answering) = tokio::task::spawn_blocking(move || {
+    let (launch, configured, answering) = tokio::task::spawn_blocking(move || {
         let _homes = owner.extensions().homes_lock()?;
         customisation.disabled_skills = runtime
             .block_on(owner.extensions().disabled_skills())
@@ -1368,18 +1367,24 @@ async fn materialize(
         let launch = owner
             .engines()
             .materialize(engine, &customisation, |servers| {
-                answering = reachability.answering(servers, &checks, &checked_for);
-                answering.clone()
+                let offered = reachability.answering(servers, &checks, &checked_for);
+                answering = offered.iter().map(|server| server.name.clone()).collect();
+                offered
             })
             .map_err(|source| PrepareError::Materialize {
                 engine,
                 source: Box::new(source),
             })?;
-        Ok::<_, PrepareError>((launch, answering))
+        let configured = customisation
+            .mcp_servers
+            .into_iter()
+            .map(|server| server.name)
+            .collect();
+        Ok::<_, PrepareError>((launch, configured, answering))
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
-    Ok((launch, hub.mcp().issues(&configured, &answering).await))
+    Ok((launch, hub.mcp().issues(configured, answering).await))
 }
 
 async fn apply_launch_settings(

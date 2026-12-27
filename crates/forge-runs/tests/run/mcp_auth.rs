@@ -279,16 +279,37 @@ fn waiters_on_lifetime(fixture: &Fixture) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_that_changes_no_status_writes_nothing() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let store = fixture.hub.store();
+    store
+        .set_setting(
+            "mcp_servers".into(),
+            serde_json::json!([{"name":"docs","command":"local","disabled":true}]),
+        )
+        .await
+        .unwrap();
+    store
+        .set_setting(
+            artisan_api::MCP_AUTH_KEY.into(),
+            serde_json::json!({"docs":"needs_sign_in"}),
+        )
+        .await
+        .unwrap();
     let head = store.head();
+    let before = store.read_count();
     fixture.hub.mcp().check_auth().await;
     assert_eq!(store.head(), head);
+    assert_eq!(store.read_count() - before, 2);
+    assert_eq!(
+        fixture.hub.mcp().auth().await.unwrap().get("docs"),
+        Some(&McpAuthStatus::NeedsSignIn)
+    );
+    fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_records_a_changed_status_once() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let store = fixture.hub.store();
     store
         .set_setting(
@@ -298,6 +319,20 @@ async fn a_check_records_a_changed_status_once() {
         .await
         .unwrap();
     let head = store.head();
+    let before = store.read_count();
+    assert!(
+        fixture
+            .hub
+            .mcp()
+            .issues(Vec::new(), Vec::new())
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        store.read_count(),
+        before,
+        "no configured servers on launch"
+    );
     fixture.hub.mcp().check_auth().await;
     assert_eq!(store.head(), head + 1);
     assert!(fixture.hub.mcp().auth().await.unwrap().is_empty());

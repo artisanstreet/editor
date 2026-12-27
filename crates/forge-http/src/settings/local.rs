@@ -1,5 +1,7 @@
 use super::item::Item;
-use artisan_api::{EngineConfig, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner};
+use artisan_api::{
+    EngineConfig, EngineId, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner,
+};
 use forge_engines::PortableSkill;
 use forge_runs::Hub;
 use forge_store::SyncMemories;
@@ -85,6 +87,8 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     TurnSkill(#[from] forge_store::SetSkillEnabledError),
     #[error(transparent)]
+    TurnSkills(#[from] forge_store::SetSkillsEnabledError),
+    #[error(transparent)]
     InvalidMemory(#[from] forge_store::memories::InvalidMemory),
     #[error(transparent)]
     Remember(#[from] forge_store::memories::RememberError),
@@ -131,6 +135,7 @@ impl Remotes {
 }
 
 pub(super) struct Local {
+    pub enabled: super::EnabledEngines,
     pub values: BTreeMap<Item, Value>,
     projects: BTreeMap<String, Vec<ProjectId>>,
     unreadable: BTreeSet<Item>,
@@ -167,6 +172,7 @@ impl Local {
         scope: forge_store::SyncProjects,
     ) -> Result<Self, ReadLocalError> {
         let mut local = Self {
+            enabled: [None; EngineId::ALL.len()],
             values: BTreeMap::new(),
             projects: BTreeMap::new(),
             unreadable: BTreeSet::new(),
@@ -186,6 +192,9 @@ impl Local {
         &mut self,
         mut settings: BTreeMap<String, Value>,
     ) -> Result<(), ReadLocalError> {
+        self.enabled = EngineId::ALL.map(|engine| {
+            (settings.get(engine.enabled_setting()) == Some(&Value::Bool(true))).then_some(engine)
+        });
         for decl in shared_settings() {
             let Some(value) = settings.remove(decl.key) else {
                 continue;
@@ -387,7 +396,9 @@ impl Local {
                     .await
                     .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
             }
-            Item::Server { name } => self.apply_server(hub, name, value).await?,
+            Item::Server { name } => {
+                Self::apply_server(hub, name, self.values.get(item), value).await?;
+            }
             Item::Skill { name } => apply_skill(hub, name, value).await?,
             Item::DisabledSkill { id } => {
                 store.set_skill_enabled(id.clone(), value.is_none()).await?;
@@ -401,19 +412,12 @@ impl Local {
     }
 
     async fn apply_server(
-        &self,
         hub: &Hub,
         name: &str,
+        previous: Option<&Value>,
         value: Option<Value>,
     ) -> Result<(), ApplyError> {
-        let previous = self
-            .values
-            .get(&Item::Server {
-                name: name.to_owned(),
-            })
-            .cloned()
-            .map(serde_json::from_value::<McpServer>)
-            .transpose()?;
+        let previous = previous.map(McpServer::deserialize).transpose()?;
         let mutation = match (value, previous) {
             (Some(value), previous) => McpMutation::Upsert {
                 previous,

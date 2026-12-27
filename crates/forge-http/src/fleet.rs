@@ -47,7 +47,7 @@ async fn apply_servers(
     hub: &Hub,
     endpoints: BTreeMap<String, Option<McpServer>>,
 ) -> Result<(), ApplyError> {
-    let local: Vec<McpServer> =
+    let mut local: Vec<McpServer> =
         match hub
             .store()
             .setting("mcp_servers")
@@ -59,8 +59,13 @@ async fn apply_servers(
             Some(value) => serde_json::from_value(value).map_err(ApplyError::Servers)?,
             None => Vec::new(),
         };
+    if !local.is_sorted_by(|left, right| left.name <= right.name) {
+        local.sort_by(|left, right| left.name.cmp(&right.name));
+    }
+    let mut local = local.into_iter().peekable();
     for (name, desired) in endpoints {
-        let previous = local.iter().find(|s| s.name == name).cloned();
+        while local.next_if(|server| server.name < name).is_some() {}
+        let previous = local.next_if(|server| server.name == name);
         if previous == desired || previous.as_ref().is_some_and(|s| !portable(s)) {
             continue;
         }
@@ -91,7 +96,7 @@ async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), 
             && enabled != skill.enabled
         {
             hub.extensions()
-                .set_skill_enabled(&skill.id, enabled)
+                .switch_skill(&skill.id, enabled)
                 .await
                 .map_err(|source| ApplyError::Skill {
                     id: skill.id,
@@ -105,6 +110,11 @@ async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), 
 async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
     let store = hub.store();
     for (key, value) in fleet.preferences.values(SettingOwner::Forge) {
+        if matches!(key, SKILLS | ENDPOINTS)
+            && value.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            continue;
+        }
         if key == SKILLS {
             apply_skills(
                 hub,

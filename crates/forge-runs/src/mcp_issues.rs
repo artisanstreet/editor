@@ -1,28 +1,29 @@
 use artisan_api::{
-    ItemId, McpAuthStatus, McpServer, McpServerIssue, McpServerOrigin, McpServerProblem, ThreadId,
+    ItemId, McpAuthStatus, McpServerIssue, McpServerOrigin, McpServerProblem, ThreadId,
 };
 use std::collections::BTreeMap;
 
 pub(crate) fn configured(
-    servers: &[McpServer],
-    answering: &[McpServer],
+    servers: Vec<String>,
+    mut answering: Vec<String>,
     statuses: &BTreeMap<String, McpAuthStatus>,
 ) -> Vec<McpServerIssue> {
+    answering.sort_unstable();
     servers
-        .iter()
-        .filter_map(|server| {
-            let problem = match statuses.get(&server.name) {
+        .into_iter()
+        .filter_map(|name| {
+            let problem = match statuses.get(&name) {
                 Some(McpAuthStatus::NeedsSignIn) => McpServerProblem::NeedsSignIn,
                 Some(McpAuthStatus::NeedsToken) => McpServerProblem::NeedsToken,
                 Some(McpAuthStatus::SignedIn) | None => {
-                    if answering.iter().any(|known| known.name == server.name) {
+                    if answering.binary_search(&name).is_ok() {
                         return None;
                     }
                     McpServerProblem::NoAnswer
                 }
             };
             Some(McpServerIssue {
-                name: server.name.clone(),
+                name,
                 origin: McpServerOrigin::Artisan,
                 problem,
             })

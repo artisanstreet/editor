@@ -455,6 +455,36 @@ async fn a_computer_that_saved_the_cursor_before_its_failed_push_recovers_on_ret
 }
 
 #[tokio::test]
+async fn a_skill_sync_publishes_complete_lists_and_preserves_local_choices() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = "disabled_skills";
+    mini.set(key, json!(["local.mine"])).await;
+    desktop
+        .set(key, json!(["local.a", "local.b", "local.c"]))
+        .await;
+    desktop.sync().await;
+    let store = mini.hub().store().clone();
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(key).await,
+        Some(json!(["local.a", "local.b", "local.c", "local.mine"]))
+    );
+    assert_eq!(store.head() - before, 1);
+    desktop.sync().await;
+    desktop
+        .set(key, json!(["local.c", "local.d", "local.e", "local.mine"]))
+        .await;
+    desktop.sync().await;
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+    assert_eq!(store.head() - before, 2);
+}
+
+#[tokio::test]
 async fn model_sync_publishes_one_map_per_phase_and_keeps_other_models() {
     let server = serve(Core::default()).await;
     let mut desktop = Computer::new(server.url(), 1);
@@ -664,15 +694,50 @@ async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
     let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
     let client = CoreMachineClient::new(server.url(), credential).unwrap();
     let before = store.read_count();
-    synchronize(&mut desktop.sync, &client, &mut None)
+    let covered = synchronize(&mut desktop.sync, &client, &mut None)
         .await
         .unwrap();
+    assert!(covered.is_some());
     assert_eq!(store.read_count() - before, round_reads);
     let before = store.read_count();
-    install_engines(desktop.hub()).await;
-    assert_eq!(store.read_count() - before, 1, "one idle provisioning read");
+    install_engines(desktop.hub(), covered).await;
+    assert_eq!(store.read_count() - before, 0, "no idle provisioning read");
     assert_eq!(store.commits(), commits);
     assert_eq!(store.account_settings("alice").await.unwrap(), settled);
+}
+
+#[tokio::test]
+async fn provisioning_rechecks_enabled_absent_engines_and_switches_edited_since_sync() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let key = EngineId::Claude.enabled_setting();
+    desktop.set(key, json!(true)).await;
+    desktop.sync().await;
+    let enabled = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(enabled.needs_check(desktop.hub()));
+    desktop.set(key, json!(false)).await;
+    desktop.sync().await;
+    let disabled = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!disabled.needs_check(desktop.hub()));
+    let store = desktop.hub().store();
+    let before = store.read_count();
+    install_engines(desktop.hub(), Some(enabled)).await;
+    install_engines(desktop.hub(), None).await;
+    assert_eq!(
+        store.read_count() - before,
+        2,
+        "a stale or missing round needs fresh switches"
+    );
+    desktop.set(key, json!(true)).await;
+    assert!(disabled.needs_check(desktop.hub()));
 }
 
 #[tokio::test]

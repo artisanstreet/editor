@@ -390,6 +390,9 @@ impl PlacedSkills {
 
     pub async fn undo(self) -> Result<(), UndoSkillsError> {
         let Self { extensions, placed } = self;
+        if placed.is_empty() {
+            return Ok(());
+        }
         extensions
             .on_homes(move || undo_placed(placed))
             .await
@@ -779,14 +782,23 @@ impl Extensions {
         id: &str,
         enabled: bool,
     ) -> Result<Vec<CatalogSkill>, SetSkillEnabledError> {
-        let catalog = |source| SetSkillEnabledError::Catalog {
-            skill: id.to_owned(),
-            source,
-        };
+        self.switch_skill(id, enabled).await?;
+        self.skill_catalog()
+            .await
+            .map_err(|source| SetSkillEnabledError::Catalog {
+                skill: id.to_owned(),
+                source,
+            })
+    }
+
+    pub async fn switch_skill(&self, id: &str, enabled: bool) -> Result<(), SetSkillEnabledError> {
         let known = self
             .skill_catalog()
             .await
-            .map_err(catalog)?
+            .map_err(|source| SetSkillEnabledError::Catalog {
+                skill: id.to_owned(),
+                source,
+            })?
             .into_iter()
             .any(|skill| skill.id == id && skill.origin != SkillOrigin::Discovered);
         if !known {
@@ -807,8 +819,7 @@ impl Extensions {
             .map_err(|source| SetSkillEnabledError::Reconcile {
                 skill: id.to_owned(),
                 source,
-            })?;
-        self.skill_catalog().await.map_err(catalog)
+            })
     }
 
     pub async fn adopt_skill(&self, id: &str) -> Result<Vec<CatalogSkill>, AdoptSkillError> {
@@ -1032,6 +1043,12 @@ impl Extensions {
         &self,
         folders: Vec<PathBuf>,
     ) -> Result<PlacedSkills, PlaceSkillsError> {
+        if folders.is_empty() {
+            return Ok(PlacedSkills {
+                extensions: self.clone(),
+                placed: Vec::new(),
+            });
+        }
         let customisation = self
             .skill_customisation()
             .await

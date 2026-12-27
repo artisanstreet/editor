@@ -708,7 +708,9 @@ async fn apply(
     admit_bundles(manifest)?;
     let mut staged = Vec::new();
     let applied = apply_staged(hub, manifest, destinations, stamp, file, &mut staged).await;
-    drop(tokio::task::spawn_blocking(move || drop(staged)));
+    if !staged.is_empty() {
+        drop(tokio::task::spawn_blocking(move || drop(staged)));
+    }
     applied
 }
 
@@ -1000,6 +1002,9 @@ async fn plan_mcp(
     destinations: Vec<artisan_api::McpServer>,
     synced_before: &[String],
 ) -> Result<McpPlan, ApplyMcpError> {
+    if destinations.is_empty() && synced_before.is_empty() {
+        return Ok(McpPlan::default());
+    }
     let current: Vec<artisan_api::McpServer> = store
         .setting("mcp_servers")
         .await
