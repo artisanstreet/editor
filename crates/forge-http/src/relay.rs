@@ -1444,14 +1444,15 @@ async fn send_payload(
         return Ok(send_frame(sink, id, FrameKind::Noise, sealed).await?);
     }
     let transfer = format!("{id}:{}", next_transfer_id());
+    let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
     for index in 0..artisan_api::chunk_count(bytes.len()) {
-        let chunk = serde_json::to_vec(&artisan_api::chunk_at(&transfer, bytes, index)).map_err(
-            |source| ChannelError::Encode {
+        chunk.clear();
+        serde_json::to_writer(&mut chunk, &artisan_api::chunk_at(&transfer, bytes, index))
+            .map_err(|source| ChannelError::Encode {
                 channel: id,
                 what: "tunnel chunk",
                 source,
-            },
-        )?;
+            })?;
         let sealed = channel.noise.seal(&chunk)?;
         send_frame(sink, id, FrameKind::Noise, sealed).await?;
     }
