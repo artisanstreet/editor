@@ -159,31 +159,41 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
     .await;
 }
 
-fn engine_changes(revision: Option<u64>) -> [Event; 3] {
+fn engine_changes(
+    revision: Option<u64>,
+    sign_in: artisan_api::SignInState,
+    usage: Option<artisan_api::UsageLimits>,
+    discovery: artisan_api::DiscoveryState,
+) -> [Event; 3] {
     let engine = artisan_api::EngineId::Claude;
     [
         Event::EngineSignIn {
             engine,
-            sign_in: artisan_api::SignInState::SignedOut,
+            sign_in,
             revision,
         },
         Event::EngineUsage {
             engine,
-            usage: None,
+            usage,
             revision,
         },
         Event::EngineDiscovery {
             engine,
-            discovery: artisan_api::DiscoveryState::Refreshing {
-                last_success_at: None,
-            },
+            discovery,
             revision,
         },
     ]
 }
 
 fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
-    for event in engine_changes(Some(rev)) {
+    for event in engine_changes(
+        Some(rev),
+        artisan_api::SignInState::SignedOut,
+        None,
+        artisan_api::DiscoveryState::Refreshing {
+            last_success_at: None,
+        },
+    ) {
         store.publish_live(event);
     }
     store.publish_live(Event::Setting {
@@ -192,7 +202,11 @@ fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
     });
 }
 
-fn check_engine_deltas(received: &[Envelope]) {
+fn check_engine_deltas(received: &[Envelope], engines: Vec<artisan_api::EngineStatus>) {
+    let current = engines
+        .into_iter()
+        .find(|status| status.engine == artisan_api::EngineId::Claude)
+        .expect("Claude is present in the HTTP snapshot");
     let deltas = received
         .iter()
         .map(|e| &e.event)
@@ -207,8 +221,8 @@ fn check_engine_deltas(received: &[Envelope]) {
         .collect::<Vec<_>>();
     assert_eq!(
         deltas,
-        engine_changes(None).each_ref(),
-        "a live delta cannot acknowledge the global revision of another queued change"
+        engine_changes(None, current.sign_in, current.usage, current.discovery).each_ref(),
+        "deltas must read current state without acknowledging another queued change"
     );
 }
 
@@ -280,7 +294,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
             .iter()
             .any(|e| matches!(e.event, Event::Engine { .. } | Event::Browsers { .. }))
     );
-    check_engine_deltas(&received);
+    check_engine_deltas(&received, state.engines);
 
     let legacy = editor
         .http()
