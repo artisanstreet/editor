@@ -5,7 +5,8 @@ use artisan_api::{
 };
 use forge_engines::{SetTitleError, SideQueryError, SideReply, UserInput};
 use forge_store::{
-    LatestRunError, NewItem, ReadThreadError, ReplaceTitleError, ResolveTextError, UpsertItemError,
+    LatestRunError, NewItem, ReadThreadWithRunError, ReplaceTitleError, ResolveTextError,
+    UpsertItemError,
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -81,20 +82,14 @@ pub(crate) enum SyncTitleError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AskError {
-    #[error("read thread {thread} to ask on the side")]
+    #[error("read thread {thread} and its latest run to ask on the side")]
     ReadThread {
         thread: ThreadId,
         #[source]
-        source: ReadThreadError,
+        source: ReadThreadWithRunError,
     },
     #[error("thread {thread} is gone")]
     NoThread { thread: ThreadId },
-    #[error("read the latest run of thread {thread} to ask on the side")]
-    LatestRun {
-        thread: ThreadId,
-        #[source]
-        source: LatestRunError,
-    },
     #[error("prepare {engine} to ask on the side of thread {thread}")]
     Prepare {
         thread: ThreadId,
@@ -709,8 +704,8 @@ impl Hub {
             return Ok(None);
         }
         let store = self.store();
-        let thread = store
-            .thread(thread_id)
+        let (thread, latest) = store
+            .thread_with_latest_run(thread_id)
             .await
             .map_err(|source| AskError::ReadThread {
                 thread: thread_id.clone(),
@@ -728,13 +723,6 @@ impl Hub {
             engine,
             source,
         };
-        let latest = store
-            .latest_run(thread_id)
-            .await
-            .map_err(|source| AskError::LatestRun {
-                thread: thread_id.clone(),
-                source,
-            })?;
         let launch = crate::launch::LaunchSession::current(engine, latest.as_ref());
         if launch.resume().is_none() || cancel.is_cancelled() {
             return Ok(None);
