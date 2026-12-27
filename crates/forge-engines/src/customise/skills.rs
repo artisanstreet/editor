@@ -427,11 +427,11 @@ fn place_first_party(
     })
 }
 
-fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
+fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSkillsError> {
     let mut skills = Vec::new();
     let mut budget = CatalogBudget::default();
     if c.first_party {
-        let placed = place_first_party(&c.skills_dir, false)?;
+        let placed = place_first_party(&c.skills_dir, materialize)?;
         for (folder_name, folder) in placed {
             let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
@@ -517,10 +517,7 @@ fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
 
 pub(super) fn wanted(c: &Customisation) -> Result<BTreeMap<String, PathBuf>, ReadSkillsError> {
     recover_replacements(&c.skills_dir).map_err(ReadSkillsError::Recover)?;
-    if c.first_party {
-        place_first_party(&c.skills_dir, true)?;
-    }
-    Ok(managed(c)?
+    Ok(managed(c, true)?
         .into_iter()
         .filter(|skill| skill.enabled && !skill.shadowed)
         .filter_map(|skill| {
@@ -531,7 +528,7 @@ pub(super) fn wanted(c: &Customisation) -> Result<BTreeMap<String, PathBuf>, Rea
 }
 
 pub fn enabled_skills(c: &Customisation) -> Result<Vec<artisan_api::Skill>, ReadSkillsError> {
-    let mut skills: Vec<artisan_api::Skill> = managed(c)?
+    let mut skills: Vec<artisan_api::Skill> = managed(c, false)?
         .into_iter()
         .filter(|skill| skill.enabled && !skill.shadowed)
         .map(|skill| artisan_api::Skill {
@@ -814,7 +811,7 @@ pub fn skill_catalog(
     homes: &[(EngineId, Option<PathBuf>)],
     c: &Customisation,
 ) -> Result<Vec<CatalogSkill>, ReadSkillsError> {
-    let managed = managed(c)?;
+    let managed = managed(c, false)?;
     let owned = owned_roots(&c.skills_dir);
     let mut catalog: Vec<CatalogSkill> = managed
         .iter()
