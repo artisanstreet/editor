@@ -75,6 +75,7 @@ operation_error!(SetDefaultAccessError(SettingFailure), "set the default access 
 operation_error!(SetDefaultModelError(SettingFailure), "make {model} the default {engine} model", engine: EngineId, model: String);
 operation_error!(SetModelConfigError(SettingFailure), "remember the config of {engine} model {model}", engine: EngineId, model: String);
 operation_error!(SetModelGroupError(WriteFailure), "remember {engine} model group {group}", engine: EngineId, group: String);
+operation_error!(SetSkillsEnabledError(WriteFailure), "turn {count} skills on or off", count: usize);
 operation_error!(SetSkillEnabledError(WriteFailure), "turn skill {skill} on or off", skill: String);
 operation_error!(SavePromptError(SettingFailure), "save the global prompt over version {base}", base: u64);
 operation_error!(
@@ -480,20 +481,30 @@ impl Store {
         enabled: bool,
     ) -> Result<(), SetSkillEnabledError> {
         let skill = id.clone();
-        self.write(move |tx| {
-            turn_skills(tx, |disabled| {
-                if enabled {
-                    disabled.remove(&id);
-                } else {
-                    disabled.insert(id);
-                }
+        self.write(move |tx| turn_skills(tx, [id], enabled))
+            .await
+            .map_err(|cause| SetSkillEnabledError {
+                skill,
+                cause: Box::new(cause),
             })
-        })
-        .await
-        .map_err(|cause| SetSkillEnabledError {
-            skill,
-            cause: Box::new(cause),
-        })
+    }
+
+    pub async fn set_skills_enabled(
+        &self,
+        ids: Vec<String>,
+        enabled: bool,
+    ) -> Result<(), SetSkillsEnabledError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let count = ids.len();
+        let bytes = crate::encoded::len(&ids);
+        self.write_carrying(bytes, move |tx| turn_skills(tx, ids, enabled))
+            .await
+            .map_err(|cause| SetSkillsEnabledError {
+                count,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn save_prompt_version(
@@ -536,11 +547,7 @@ impl Store {
                 }
             }
             if !enable_skills.is_empty() {
-                turn_skills(tx, |disabled| {
-                    for skill in &enable_skills {
-                        disabled.remove(skill);
-                    }
-                })?;
+                turn_skills(tx, enable_skills, true)?;
             }
             if let Some(PromptEdit { base, text }) = prompt {
                 save_prompt(tx, base, text)?;
@@ -834,11 +841,18 @@ fn change_servers(
 
 fn turn_skills(
     tx: &mut crate::writer::Tx<'_>,
-    turn: impl FnOnce(&mut std::collections::BTreeSet<String>),
+    ids: impl IntoIterator<Item = String>,
+    enabled: bool,
 ) -> Result<(), WriteFailure> {
     let old = read::setting(tx, "disabled_skills")?;
-    let mut disabled = setting_list(old.as_ref())?;
-    turn(&mut disabled);
+    let mut disabled = setting_list::<std::collections::BTreeSet<String>>(old.as_ref())?;
+    for id in ids {
+        if enabled {
+            disabled.remove(&id);
+        } else {
+            disabled.insert(id);
+        }
+    }
     tx.save_setting_over(
         "disabled_skills".into(),
         serde_json::Value::Array(
