@@ -1,3 +1,5 @@
+#[path = "account_settings.rs"]
+mod account_settings;
 #[path = "admin.rs"]
 mod admin;
 #[path = "blobs.rs"]
