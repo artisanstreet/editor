@@ -17,7 +17,6 @@ use super::{
     carved::face::Outline,
     chrome::card,
     kit::{Surface, TextRole},
-    sticker::Sticker,
     theme::ArtisanTheme,
 };
 
@@ -98,8 +97,6 @@ pub struct ChatBubbleSegment {
     position: SegmentPosition,
     content: Element,
     speaker: Speaker,
-    selector: Option<String>,
-    sticker: Option<Sticker>,
     arrival: Option<MessageArrival>,
 }
 
@@ -122,8 +119,6 @@ impl ChatBubbleSegment {
             position,
             content,
             speaker: Speaker::User,
-            selector: None,
-            sticker: None,
             arrival: None,
         }
     }
@@ -206,35 +201,7 @@ impl ChatBubbleSegment {
         if let Some(arrival) = self.arrival {
             frame = frame.style(arrival.content_style(self.position));
         }
-        if let Some(sticker) = &self.sticker {
-            let layers = sticker.layers(&self.theme, corners, last);
-            frame = if tail_height > 0.0 {
-                frame.child(
-                    Container::new()
-                        .style(Style::new().absolute_at(
-                            Some(0.0),
-                            Some(0.0),
-                            Some(0.0),
-                            Some(tail_height),
-                        ))
-                        .children(layers)
-                        .build()
-                        .exclude_from_hit_testing(),
-                )
-            } else {
-                frame.children(layers)
-            };
-        }
-        let element = column.child(frame.build()).build();
-        let element = match &self.sticker {
-            Some(sticker) => element.style(sticker.style()),
-            None => element,
-        };
-        if let Some(selector) = self.selector {
-            element.debug_selector(selector)
-        } else {
-            element
-        }
+        column.child(frame.build()).build()
     }
 }
 
