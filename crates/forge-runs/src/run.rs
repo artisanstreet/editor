@@ -7,7 +7,7 @@ use artisan_api::{
     ToolKind, UpdateThread, Usage,
 };
 use forge_engines::{EngineEvent, Input, LiveKind, Outcome, RunIo, Turn, UserInput};
-use forge_store::{LaunchRun, NewItem};
+use forge_store::{LaunchInputs, LaunchInputsError, LaunchRun, NewItem};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -102,27 +102,25 @@ pub(crate) enum DriveError {
     #[error("thread {thread} was removed before its run started")]
     ThreadGone { thread: ThreadId },
     #[error(transparent)]
-    LatestRun(#[from] forge_store::LatestRunError),
-    #[error(transparent)]
-    ChildLaunchRun(#[from] forge_store::ChildLaunchRunError),
+    Launch(#[from] LaunchInputsError),
     #[error(transparent)]
     CancelledItems(#[from] forge_store::CancelledItemsError),
     #[error(transparent)]
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
     DropWake(#[from] forge_store::TakeContinueError),
-    #[error(transparent)]
-    Carried(#[from] forge_store::CarriedItemsError),
 }
 
 impl DriveError {
     pub(crate) const fn retry_later(&self) -> bool {
         match self {
-            Self::PendingTurn(_) | Self::Carried(_) | Self::Begin(_) | Self::DropWake(_) => true,
+            Self::PendingTurn(_)
+            | Self::Launch(LaunchInputsError::Carried(_))
+            | Self::Begin(_)
+            | Self::DropWake(_) => true,
             Self::Route(_)
             | Self::ThreadGone { .. }
-            | Self::LatestRun(_)
-            | Self::ChildLaunchRun(_)
+            | Self::Launch(LaunchInputsError::Previous(_) | LaunchInputsError::Child(_))
             | Self::CancelledItems(_) => false,
         }
     }
@@ -360,20 +358,32 @@ pub(crate) async fn drive(
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
-    let carried = hub.store().carried_items(thread_id).await?;
-    let unstarted = unstarted(
-        &thread,
-        run_id.clone(),
-        cutoff,
-        continuation,
-        hub.store().now(),
-    );
+    let prepare = || unstarted(&thread, run_id.clone(), cutoff, continuation, store.now());
+    let LaunchInputs { carried, history } = match store
+        .launch_inputs(thread_id, thread.parent_thread_id.as_ref())
+        .await
+    {
+        Ok(inputs) => inputs,
+        Err(error @ LaunchInputsError::Carried(_)) => return Err(error.into()),
+        Err(error) => {
+            return Box::pin(fail_unstarted(hub, prepare(), &pending, &error.into())).await;
+        }
+    };
+    let unstarted = prepare();
     let Started {
         mut run,
         previous,
         carry_on,
         launch,
-    } = match Box::pin(start(hub, &thread, unstarted.clone(), route.as_ref())).await {
+    } = match Box::pin(start(
+        hub,
+        &thread,
+        unstarted.clone(),
+        history,
+        route.as_ref(),
+    ))
+    .await
+    {
         Ok(Some(started)) => started,
         Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
@@ -463,13 +473,10 @@ async fn start(
     hub: &Hub,
     thread: &artisan_api::Thread,
     mut run: Run,
+    history: Option<LaunchRun>,
     route: Option<&crate::daemon::Route>,
 ) -> Result<Option<Started>, DriveError> {
     let store = hub.store();
-    let history = match &thread.parent_thread_id {
-        Some(parent) => store.child_launch_run(&thread.id, parent).await?,
-        None => store.latest_run(&thread.id).await?.map(LaunchRun::Previous),
-    };
     let (previous, inherited) = match history {
         Some(LaunchRun::Previous(run)) => (Some(run), None),
         Some(LaunchRun::Parent(run)) => (None, Some(run)),

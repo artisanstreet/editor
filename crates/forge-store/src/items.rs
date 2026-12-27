@@ -20,6 +20,28 @@ pub(crate) const TRANSCRIPT_UNCHANGED: &str = concat!(
     include_str!("sql/state/transcript_unchanged.sql")
 );
 
+#[derive(Debug)]
+pub enum TranscriptRefresh {
+    Unchanged,
+    Items(ItemsPage),
+    Rows(RowsPage),
+}
+
+fn transcript_unchanged(
+    conn: &rusqlite::Connection,
+    thread: &ThreadId,
+    since: Seq,
+) -> Result<bool, StorageError> {
+    let step = "state/transcript_unchanged.sql";
+    let head = conn
+        .prepare_cached(TRANSCRIPT_UNCHANGED)
+        .at(step)?
+        .query_row(params![thread.as_str(), since], |row| row.get::<_, Seq>(0))
+        .optional()
+        .at(step)?;
+    Ok(head.is_some_and(|head| since <= head))
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Acceptance {
     pub title: Option<String>,
@@ -1187,6 +1209,38 @@ impl Store {
         })
     }
 
+    pub async fn refresh_transcript(
+        &self,
+        thread_id: &ThreadId,
+        limit: Option<u32>,
+        view: Option<RowsView>,
+        since: Seq,
+    ) -> Result<TranscriptRefresh, TranscriptRowsError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            if i64::try_from(since).is_ok() && transcript_unchanged(conn, &thread, since)? {
+                return Ok(TranscriptRefresh::Unchanged);
+            }
+            let query = ItemsQuery {
+                limit,
+                before: None,
+                after: None,
+            };
+            match view {
+                None => read::transcript_page(conn, &thread, &query).map(TranscriptRefresh::Items),
+                Some(view) => {
+                    read::rows_page(conn, &thread, read::RowsOf::Transcript, &query, view)
+                        .map(TranscriptRefresh::Rows)
+                }
+            }
+        })
+        .await
+        .map_err(|cause| TranscriptRowsError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn transcript_unchanged(
         &self,
         thread_id: &ThreadId,
@@ -1196,21 +1250,12 @@ impl Store {
             return Ok(false);
         }
         let thread = thread_id.clone();
-        self.read(move |conn| {
-            let step = "state/transcript_unchanged.sql";
-            let head = conn
-                .prepare_cached(TRANSCRIPT_UNCHANGED)
-                .at(step)?
-                .query_row(params![thread.0, since], |row| row.get::<_, Seq>(0))
-                .optional()
-                .at(step)?;
-            Ok(head.is_some_and(|head| since <= head))
-        })
-        .await
-        .map_err(|cause| TranscriptRowsError {
-            thread: thread_id.clone(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| transcript_unchanged(conn, &thread, since))
+            .await
+            .map_err(|cause| TranscriptRowsError {
+                thread: thread_id.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn transcript_rows(

@@ -1,4 +1,4 @@
-use crate::error::{AtStep as _, StorageError, operation_error};
+use crate::error::{AtStep as _, Staged, StorageError, operation_error};
 use crate::writer::{Tx, WriteFailure};
 use crate::{NewItem, Store, read};
 use artisan_api::daemon::{
@@ -58,6 +58,33 @@ pub enum Conversation {
     Existing {
         last_message: Option<artisan_api::Timestamp>,
     },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HistoryError {
+    #[error(transparent)]
+    Recent(#[from] RecentError),
+    #[error("read history text of item {item} in thread {thread}")]
+    Text {
+        thread: ThreadId,
+        item: ItemId,
+        #[source]
+        source: Box<crate::ContentError>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Speaker {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Excerpt {
+    pub id: ItemId,
+    pub speaker: Speaker,
+    pub truncated: bool,
+    pub text: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -413,6 +440,97 @@ impl Store {
             after,
             before,
             cause: Box::new(cause),
+        })
+    }
+
+    pub async fn daemon_history(
+        &self,
+        id: &ThreadId,
+        before: Seq,
+        reset: Seq,
+        count: u32,
+        covered: Option<Seq>,
+    ) -> Result<Vec<Excerpt>, HistoryError> {
+        let thread = id.clone();
+        self.read(move |conn| {
+            let step = "daemon/recent.sql";
+            let mut query = conn
+                .prepare_cached(include_str!("sql/daemon/recent.sql"))
+                .at(step)?;
+            let before = before.min(i64::MAX.unsigned_abs());
+            let mut rows = query
+                .query(rusqlite::params![thread.as_str(), before, count])
+                .at(step)?;
+            let mut entries = Vec::new();
+            let mut remaining = 24_000;
+            let mut overlap = 4;
+            while remaining > 0
+                && let Some(row) = rows.next().at(step)?
+            {
+                let message = read::item_row(row).at(step)?;
+                if message.seq <= reset {
+                    break;
+                }
+                if row.get::<_, Seq>(4).at(step)? <= reset {
+                    continue;
+                }
+                if covered.is_some_and(|through| message.seq <= through) {
+                    if overlap == 0 {
+                        break;
+                    }
+                    overlap -= 1;
+                    remaining = remaining.min(4000);
+                }
+                let (speaker, content) = match message.kind {
+                    ItemKind::UserMessage { text, .. } => (Speaker::User, text),
+                    ItemKind::AssistantMessage { text, .. } => (Speaker::Assistant, text),
+                    ItemKind::Tool { .. }
+                    | ItemKind::Agent { .. }
+                    | ItemKind::Question { .. }
+                    | ItemKind::Plan { .. }
+                    | ItemKind::Image { .. }
+                    | ItemKind::Compaction { .. }
+                    | ItemKind::Notice { .. }
+                    | ItemKind::Error { .. } => unreachable!(
+                        "invariant: history selects messages, found item {}",
+                        message.id
+                    ),
+                };
+                let limit = remaining.min(4000);
+                let total = content.byte_len();
+                let text = match content {
+                    artisan_api::TextContent::Inline(mut text) => {
+                        text.truncate(text.floor_char_boundary(limit));
+                        text
+                    }
+                    artisan_api::TextContent::Stored(source) => {
+                        crate::content::stored_prefix(conn, &source, limit).map_err(|cause| {
+                            Staged::Failed(HistoryError::Text {
+                                thread: thread.clone(),
+                                item: message.id.clone(),
+                                source: Box::new(cause),
+                            })
+                        })?
+                    }
+                };
+                remaining -= text.len();
+                entries.push(Excerpt {
+                    id: message.id,
+                    speaker,
+                    truncated: text.len() as u64 != total,
+                    text,
+                });
+            }
+            entries.reverse();
+            Ok(entries)
+        })
+        .await
+        .map_err(|error| match error {
+            Staged::Failed(error) => error,
+            Staged::Storage(cause) => HistoryError::Recent(RecentError {
+                thread: id.clone(),
+                cause: Box::new(cause),
+            }),
         })
     }
 

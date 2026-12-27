@@ -1407,18 +1407,27 @@ async fn transcript(
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
 ) -> Result<Json<Option<WirePage>>> {
+    use forge_store::TranscriptRefresh;
+
     let id = ThreadId(id);
     let store = app.hub.store();
-    if let Some(since) = wire.resume
+    let page = if let Some(since) = wire.resume
         && query.before.is_none()
         && query.after.is_none()
-        && store.transcript_unchanged(&id, since).await?
     {
-        return Ok(Json(None));
-    }
-    let page = match wire.rows {
-        None => WirePage::Items(store.transcript_rows(&id, query).await?),
-        Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+        match store
+            .refresh_transcript(&id, query.limit, wire.rows, since)
+            .await?
+        {
+            TranscriptRefresh::Unchanged => return Ok(Json(None)),
+            TranscriptRefresh::Items(items) => WirePage::Items(items),
+            TranscriptRefresh::Rows(rows) => WirePage::Rows(rows),
+        }
+    } else {
+        match wire.rows {
+            None => WirePage::Items(store.transcript_rows(&id, query).await?),
+            Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+        }
     };
     Ok(Json(Some(page.for_wire(wire.compact))))
 }

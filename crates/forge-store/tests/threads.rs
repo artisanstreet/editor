@@ -443,9 +443,41 @@ async fn a_child_uses_its_parents_latest_seat_only_until_its_own_first_run() {
         .upsert_run(finished_run(&parent.id, RunOutcome::Failed, None))
         .await
         .unwrap();
+    let task = store
+        .upsert_item(forge_store::NewItem {
+            id: artisan_api::ItemId::new(),
+            thread_id: parent.id.clone(),
+            run_id: Some(inherited.id.clone()),
+            parent_id: None,
+            native_id: Some("watch".to_owned()),
+            status: artisan_api::Status::Running,
+            kind: artisan_api::ItemKind::Tool {
+                tool: artisan_api::ToolKind::Shell {
+                    command: "watch".into(),
+                    cwd: None,
+                    background: true,
+                    watch: false,
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+        })
+        .await
+        .unwrap();
+    let inputs = store.launch_inputs(&parent.id, None).await.unwrap();
+    assert!(matches!(inputs.history, Some(LaunchRun::Previous(run)) if run.id == inherited.id));
+    assert_eq!(inputs.carried.len(), 1);
+    assert_eq!(inputs.carried[0].id, task.id);
     let before = store.read_count();
-    let history = store.child_launch_run(&child.id, &parent.id).await.unwrap();
+    let inputs = store
+        .launch_inputs(&child.id, Some(&parent.id))
+        .await
+        .unwrap();
     assert_eq!(store.read_count() - before, 1);
+    assert!(inputs.carried.is_empty());
+    let history = inputs.history;
     assert!(matches!(history, Some(LaunchRun::Parent(run)) if run.id == inherited.id));
     let own = store
         .upsert_run(finished_run(&child.id, RunOutcome::Done, None))

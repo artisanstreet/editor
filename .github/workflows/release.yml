@@ -32,6 +32,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          sparse-checkout: src
       - id: select
         env:
           GH_TOKEN: ${{ github.token }}
@@ -217,7 +218,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - *checkout
+      - &tools-checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            .github/workflows
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         id: decoder
         with:
@@ -334,7 +342,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
-      - *checkout
+      - *tools-checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: 'built-{ae-*,editor-linux,editor-windows}'
@@ -367,7 +375,7 @@ jobs:
     env:
       VERSION: ${{ needs.select.outputs.version }} (${{ needs.select.outputs.sha }}, x86_64-pc-windows-msvc)
     steps:
-      - *checkout
+      - *tools-checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: '{built-*,check-forge}-windows'
@@ -383,7 +391,13 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.select.outputs.version }}
     steps:
-      - *checkout
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            crates/editor-assets/app/macos
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: built-*-macos

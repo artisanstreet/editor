@@ -12,7 +12,7 @@ const DRONE: &str = "You are a worker for the specified project. Execute only th
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ContextError {
     #[error(transparent)]
-    Recent(#[from] forge_store::daemon::RecentError),
+    History(#[from] forge_store::daemon::HistoryError),
     #[error(transparent)]
     Updates(#[from] forge_store::daemon::UpdatesError),
     #[error(transparent)]
@@ -60,57 +60,26 @@ pub(super) async fn history(
     count: u32,
     covered: Option<Seq>,
 ) -> Result<String, ContextError> {
-    let mut entries = Vec::new();
-    let mut remaining = 24_000;
-    let mut overlap = 4;
-    let messages = hub
+    use forge_store::daemon::Speaker;
+
+    let entries = hub
         .store()
-        .daemon_recent(&thread.id, before.min(i64::MAX.unsigned_abs()), count)
+        .daemon_history(&thread.id, before, reset, count, covered)
         .await?;
-    for observation in messages {
-        let message = observation.item;
-        if message.seq <= reset || remaining == 0 {
-            break;
-        }
-        if observation.input_cutoff <= reset {
-            continue;
-        }
-        if covered.is_some_and(|through| message.seq <= through) {
-            if overlap == 0 {
-                break;
-            }
-            overlap -= 1;
-            remaining = remaining.min(4000);
-        }
-        let (speaker, text) = match &message.kind {
-            ItemKind::UserMessage { text, .. } => ("User", text),
-            ItemKind::AssistantMessage { text, .. } => ("Assistant", text),
-            ItemKind::Tool { .. }
-            | ItemKind::Agent { .. }
-            | ItemKind::Question { .. }
-            | ItemKind::Plan { .. }
-            | ItemKind::Image { .. }
-            | ItemKind::Compaction { .. }
-            | ItemKind::Notice { .. }
-            | ItemKind::Error { .. } => unreachable!(
-                "invariant: history selects messages, found item {}",
-                message.id
-            ),
+    let mut messages = String::new();
+    for entry in entries {
+        let speaker = match entry.speaker {
+            Speaker::User => "User",
+            Speaker::Assistant => "Assistant",
         };
-        let content = hub
-            .store()
-            .resolve_prefix(text, remaining.min(4000))
-            .await?;
-        remaining -= content.len();
-        let suffix = if content.len() as u64 == text.byte_len() {
-            ""
-        } else {
-            "…"
-        };
-        entries.push(format!("{speaker} [{}] {content}{suffix}", message.id));
+        if !messages.is_empty() {
+            messages.push('\n');
+        }
+        let suffix = if entry.truncated { "…" } else { "" };
+        write!(messages, "{speaker} [{}] {}{suffix}", entry.id, entry.text)
+            .expect("invariant: a String accepts history text");
     }
-    entries.reverse();
-    Ok(entries.join("\n"))
+    Ok(messages)
 }
 
 pub(super) fn instructions(route: &Route, thread: &Thread) -> String {
