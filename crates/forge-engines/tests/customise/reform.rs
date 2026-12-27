@@ -50,7 +50,7 @@ fn codex_mcp_preserves_distinct_names_and_keeps_secrets_out_of_args() {
     let result = launch(
         EngineId::Codex,
         directory.path(),
-        &[server("docs.web"), server("docs_web")],
+        vec![server("docs.web"), server("docs_web")],
     )
     .unwrap();
     assert_eq!(result.args, <[String; 0]>::default());
