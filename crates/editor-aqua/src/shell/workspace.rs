@@ -2319,17 +2319,19 @@ enum PromptFocus {
 
 impl PromptFocus {
     fn observe(self, ui: &aqua::UiApp) -> Self {
-        let prompt = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-prompt"));
-        let mounted = ui.tree().sole_node_with_key(prompt).is_some();
-        let focused = ui
-            .tree()
-            .focused()
-            .and_then(|node| ui.tree().get(node))
-            .is_some_and(|record| record.key == Some(prompt));
-        match (self, mounted, focused) {
-            (_, true, true) => Self::Typing,
-            (Self::Typing | Self::Parked, false, _) => Self::Parked,
-            (Self::Parked, true, false) => Self::Returning,
+        let tree = ui.tree();
+        let prompt = keyed_node(ui, "composer-prompt".into());
+        let focused = tree.focused();
+        match (self, prompt, focused) {
+            (_, Some(input), Some(node)) if node == input => Self::Typing,
+            (Self::Typing, Some(input), Some(node))
+                if tree.is_within(input, node)
+                    && tree.get(node).is_some_and(|ancestor| !ancestor.focusable) =>
+            {
+                Self::Returning
+            }
+            (Self::Typing | Self::Parked, None, _) => Self::Parked,
+            (Self::Parked, Some(_), _) => Self::Returning,
             (Self::Elsewhere | Self::Typing | Self::Returning, _, _) => Self::Elsewhere,
         }
     }
@@ -2451,3 +2453,7 @@ fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
 #[cfg(test)]
 #[path = "../../tests/shell/drain_coalescing.rs"]
 mod drain_coalescing_tests;
+
+#[cfg(test)]
+#[path = "../../tests/shell/workspace/prompt.rs"]
+mod prompt_tests;
