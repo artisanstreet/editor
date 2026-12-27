@@ -44,7 +44,7 @@ rustix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 divan.workspace = true
 flate2.workspace = true
-test-support = { workspace = true, features = ["logs"] }
+test-support = { workspace = true, features = ["logs", "items"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [[bench]]

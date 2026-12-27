@@ -6,8 +6,8 @@ use crate::entries::tests::{
 };
 use crate::read::{self, RowsOf, tag, to_body};
 use artisan_api::{
-    BlobHash, EngineId, Item, ItemId, ItemKind, ItemsQuery, NoticeKind, PageRow, Phase, RowsView,
-    Run, RunId, RunState, Seat, Status, ThreadId, ToolKind, Usage,
+    BlobHash, EngineId, Item, ItemId, ItemKind, ItemsQuery, NoticeKind, PageRow, RowsView, Run,
+    RunId, RunState, Seat, Status, ThreadId, ToolKind, Usage,
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, params};
@@ -105,12 +105,7 @@ fn every_kind() -> impl Iterator<Item = ItemKind> {
         .chain((0..200).map(move |_| random_kind(&mut dice, &[ItemId("item-2".into())])))
 }
 
-fn reply(text: &str) -> ItemKind {
-    ItemKind::AssistantMessage {
-        text: text.into(),
-        phase: Phase::Final,
-    }
-}
+use test_support::items::assistant_reply as reply;
 
 fn rows(conn: &Connection, sql: &str) -> Vec<String> {
     conn.prepare(sql)

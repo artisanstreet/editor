@@ -1,20 +1,7 @@
 use super::*;
 use artisan_api::{Collection, FileChange};
 
-fn shell(command: &str) -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Shell {
-            command: command.into(),
-            cwd: None,
-            background: false,
-            watch: false,
-        },
-        title: None,
-        output: None,
-        exit_code: Some(0),
-        approval: None,
-    }
-}
+use test_support::items::{read_tool, successful_shell as shell};
 
 fn edit(paths: &[&str]) -> ItemKind {
     ItemKind::Tool {
@@ -37,24 +24,11 @@ fn edit(paths: &[&str]) -> ItemKind {
     }
 }
 
-fn read() -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Read {
-            path: "src/lib.rs".to_owned(),
-            range: None,
-        },
-        title: None,
-        output: None,
-        exit_code: None,
-        approval: None,
-    }
-}
-
 #[test]
 fn changes_make_a_note_due_and_looking_around_does_not() {
     let mut looking = Work::default();
     for _ in 0..40 {
-        looking.finished(&read(), Status::Done);
+        looking.finished(&read_tool("src/lib.rs"), Status::Done);
     }
     looking.finished(&shell("cargo test"), Status::Done);
     let mut attention = Attention::default();

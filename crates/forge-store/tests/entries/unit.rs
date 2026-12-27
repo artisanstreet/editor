@@ -939,15 +939,7 @@ async fn an_item_whose_body_names_another_position_opens_saves_and_stays_in_its_
     }
 }
 
-fn message(text: &str) -> ItemKind {
-    ItemKind::UserMessage {
-        text: text.into(),
-        images: Vec::new(),
-        steer: false,
-        from_agent: None,
-        sender: None,
-    }
-}
+use test_support::items::user_message as message;
 
 fn saved(thread: &ThreadId, id: &str, status: Status, kind: ItemKind) -> NewItem {
     NewItem {

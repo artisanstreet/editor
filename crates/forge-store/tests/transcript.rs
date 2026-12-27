@@ -1,6 +1,6 @@
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, Run, RunId, RunStatus, Status, ThreadId, ToolKind, Usage,
+    ProjectId, Run, RunId, RunStatus, Status, ThreadId, Usage,
 };
 use forge_store::{NewItem, Store};
 
@@ -108,20 +108,7 @@ fn user(text: &str, steer: bool) -> ItemKind {
     }
 }
 
-fn shell(command: &str) -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Shell {
-            command: command.into(),
-            cwd: None,
-            background: false,
-            watch: false,
-        },
-        title: None,
-        output: None,
-        exit_code: Some(0),
-        approval: None,
-    }
-}
+use test_support::items::successful_shell as shell;
 
 fn text(text: &str, phase: Phase) -> ItemKind {
     ItemKind::AssistantMessage {

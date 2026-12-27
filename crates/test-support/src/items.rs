@@ -37,6 +37,21 @@ pub fn user_message(text: impl Into<String>) -> ItemKind {
     }
 }
 
+pub fn successful_shell(command: &str) -> ItemKind {
+    ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: command.into(),
+            cwd: None,
+            background: false,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: Some(0),
+        approval: None,
+    }
+}
+
 pub fn read_tool(path: impl Into<String>) -> ItemKind {
     ItemKind::Tool {
         tool: ToolKind::Read {
