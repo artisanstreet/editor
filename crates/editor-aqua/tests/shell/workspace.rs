@@ -1,17 +1,42 @@
-use artisan_api::tls::{Identity, fingerprint};
-use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind, Screen};
+use editor_aqua::core::{Core, ForgeClient, HostConfig, Screen};
 use editor_aqua::shell::{
     host::ShellResources, selection::SelectionAllocator, workspace::Workspace,
 };
 
-fn host_config(fingerprint: &str) -> HostConfig {
-    HostConfig {
-        id: HostId("late-host".into()),
-        name: "Late Forge".into(),
-        address: "127.0.0.1:1".into(),
-        fingerprint: fingerprint.to_owned(),
-        kind: HostKind::Local,
+fn workspace_host() -> (HostConfig, ForgeClient) {
+    test_support::editor::core::local_client(
+        "workspace-test",
+        "late-host",
+        "Late Forge",
+        "127.0.0.1:1",
+    )
+}
+
+fn recovered_workspace(core: &mut Core, config: &HostConfig) -> (aqua::UiApp, Workspace) {
+    core.navigate(Screen::NewThread {
+        host: config.id.clone(),
+        project: None,
+    });
+    let mut ui = ShellResources::new(1.0)
+        .expect("create workspace resources")
+        .ui;
+    let (mut workspace, _) = Workspace::new(core, None, SelectionAllocator::default().workspace());
+    workspace.sync_composer(core, &mut ui);
+    {
+        let mut composer = workspace
+            .composer()
+            .expect("a mounted composer")
+            .controller
+            .borrow_mut();
+        crate::shell::recovered(
+            composer
+                .session
+                .as_ref()
+                .expect("the draft session is open"),
+        );
+        composer.sync(core);
     }
+    (ui, workspace)
 }
 
 #[test]
@@ -24,10 +49,7 @@ fn start_waits_for_a_host_that_connects_after_the_workspace_mounts() {
     workspace.finish_events(&mut core, &mut ui);
     assert_eq!(core.screen(), &Screen::Home);
 
-    let identity = Identity::generate("workspace-test").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = host_config(&fingerprint);
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity).unwrap();
+    let (config, client) = workspace_host();
     test_support::editor::core::connect_client(&mut core, &config, client);
     workspace.finish_events(&mut core, &mut ui);
     assert_eq!(
@@ -43,27 +65,15 @@ fn start_waits_for_a_host_that_connects_after_the_workspace_mounts() {
 fn removing_host_invalidates_its_workspace_draft_before_the_save_timer() {
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
-    let identity = Identity::generate("workspace-draft-test").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = host_config(&fingerprint);
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity).unwrap();
+    let (config, client) = workspace_host();
     test_support::editor::core::connect_client(&mut core, &config, client);
-    core.navigate(Screen::NewThread {
-        host: config.id.clone(),
-        project: None,
-    });
-    let mut ui = ShellResources::new(1.0).unwrap().ui;
-    let (mut workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
-    workspace.sync_composer(&core, &mut ui);
+    let (_ui, mut workspace) = recovered_workspace(&mut core, &config);
     let draft = {
-        let mut composer = workspace
+        let composer = workspace
             .composer()
-            .as_ref()
-            .unwrap()
+            .expect("a mounted composer")
             .controller
-            .borrow_mut();
-        crate::shell::recovered(composer.session.as_ref().unwrap());
-        composer.sync(&core);
+            .borrow();
         composer.editor.borrow_mut().set_text("queued draft");
         composer.save();
         editor_aqua::composer::persistence::DraftHandle::clone(composer.session.as_ref().unwrap())
@@ -90,27 +100,15 @@ fn removing_host_keeps_the_composers_draft_and_unfinished_image_on_this_device()
 
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
-    let identity = Identity::generate("workspace-draft-test").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = host_config(&fingerprint);
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity).unwrap();
+    let (config, client) = workspace_host();
     test_support::editor::core::connect_client(&mut core, &config, client.clone());
-    core.navigate(Screen::NewThread {
-        host: config.id.clone(),
-        project: None,
-    });
-    let mut ui = ShellResources::new(1.0).unwrap().ui;
-    let (mut workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
-    workspace.sync_composer(&core, &mut ui);
+    let (_ui, mut workspace) = recovered_workspace(&mut core, &config);
     let draft = {
         let mut composer = workspace
             .composer()
-            .as_ref()
-            .unwrap()
+            .expect("a mounted composer")
             .controller
             .borrow_mut();
-        crate::shell::recovered(composer.session.as_ref().unwrap());
-        composer.sync(&core);
         composer
             .editor
             .borrow_mut()
@@ -200,10 +198,7 @@ fn a_sent_new_thread_only_takes_over_while_the_user_is_still_composing_it() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
-    let identity = Identity::generate("accepted-send").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = host_config(&fingerprint);
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity).unwrap();
+    let (config, client) = workspace_host();
     test_support::editor::core::connect_client(&mut core, &config, client);
     let composing = Screen::NewThread {
         host: config.id.clone(),
