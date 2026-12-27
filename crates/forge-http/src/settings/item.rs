@@ -40,10 +40,19 @@ pub(super) struct Entry<I = Item, V = Value> {
     pub value: V,
 }
 
-pub(super) type Upload<'a> = Entry<&'a Item, &'a Value>;
+pub(super) type Upload<'a> = Entry<&'a Item, Payload<'a>>;
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum Payload<'a> {
+    Buffered(&'a Value),
+    Streamed(&'a Value),
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EntryError {
+    #[error("encode an account setting for compression")]
+    Encode(#[source] serde_json::Error),
     #[error("compress an account setting")]
     Compress(#[source] std::io::Error),
     #[error("decompress an account setting")]
@@ -66,11 +75,16 @@ impl Item {
     }
 }
 
-struct FingerprintWriter(Sha256);
+#[derive(Default)]
+struct FingerprintWriter {
+    hash: Sha256,
+    bytes: usize,
+}
 
 impl std::io::Write for FingerprintWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
+        self.hash.update(buf);
+        self.bytes += buf.len();
         Ok(buf.len())
     }
 
@@ -80,21 +94,45 @@ impl std::io::Write for FingerprintWriter {
 }
 
 pub(super) fn fingerprint(value: &Value) -> String {
+    measure(value).0
+}
+
+pub(super) fn measure(value: &Value) -> (String, Payload<'_>) {
     let capacity = match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
         Value::String(_) | Value::Array(_) | Value::Object(_) => 128,
     };
-    let mut digest = std::io::BufWriter::with_capacity(capacity, FingerprintWriter(Sha256::new()));
+    let mut digest = std::io::BufWriter::with_capacity(capacity, FingerprintWriter::default());
     serde_json::to_writer(&mut digest, value).expect("invariant: account settings serialize");
     let fingerprint = digest.into_inner().unwrap_or_else(|error| {
         unreachable!("invariant: in-memory digest accepts the buffered bytes: {error}")
     });
-    hex::encode(fingerprint.0.finalize())
+    let payload = if fingerprint.bytes >= 128 * 1024 {
+        Payload::Streamed(value)
+    } else {
+        Payload::Buffered(value)
+    };
+    (hex::encode(fingerprint.hash.finalize()), payload)
 }
 
 pub(super) fn compress(entry: &Upload<'_>) -> Result<Vec<u8>, EntryError> {
-    let text = serde_json::to_vec(entry).expect("invariant: account settings serialize");
-    zstd::encode_all(text.as_slice(), 3).map_err(EntryError::Compress)
+    match entry.value {
+        Payload::Buffered(_) => {
+            let text = serde_json::to_vec(entry).expect("invariant: account settings serialize");
+            zstd::encode_all(text.as_slice(), 3).map_err(EntryError::Compress)
+        }
+        Payload::Streamed(_) => {
+            let encoder =
+                zstd::stream::Encoder::new(Vec::new(), 3).map_err(EntryError::Compress)?;
+            let mut output = std::io::BufWriter::with_capacity(1024, encoder);
+            serde_json::to_writer(&mut output, entry).map_err(EntryError::Encode)?;
+            output
+                .into_inner()
+                .map_err(|error| EntryError::Compress(error.into_error()))?
+                .finish()
+                .map_err(EntryError::Compress)
+        }
+    }
 }
 
 pub(super) fn decompress(bytes: &[u8]) -> Result<String, EntryError> {
