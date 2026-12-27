@@ -124,8 +124,8 @@ struct Delegate {
     prompt: String,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, CallToolError> {
-    serde_json::from_value(arguments.clone())
+fn decode<T: serde::de::DeserializeOwned>(arguments: &mut Value) -> Result<T, CallToolError> {
+    serde_json::from_value(arguments.take())
         .map_err(|error| Refused(format!("Check the arguments. {error}")).into())
 }
 
@@ -145,7 +145,7 @@ pub(crate) async fn call(
     machines: &Machines,
     thread: &Thread,
     name: &str,
-    arguments: &Value,
+    arguments: &mut Value,
 ) -> Result<Option<Value>, CallToolError> {
     if !matches!(
         name,

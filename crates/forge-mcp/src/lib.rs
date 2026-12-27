@@ -102,7 +102,7 @@ impl ArtisanMcp {
         let project =
             daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
         if let Some(value) =
-            daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
+            daemon::call(&self.hub, &self.machines, &thread, name, &mut arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
