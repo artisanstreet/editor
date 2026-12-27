@@ -193,7 +193,6 @@ impl HostData {
         let generation = self.project_icons.generation;
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
-        let key = project.clone();
         let task_project = project.clone();
         let task = crate::core::runtime::runtime().spawn(async move {
             let result = client
@@ -201,7 +200,11 @@ impl HostData {
                 .await
                 .map(|blob| blob.map(|blob| blob.hash));
             sender
-                .offer(HostCompletion::ProjectIcon(key, generation, result))
+                .offer(HostCompletion::ProjectIcon(
+                    task_project,
+                    generation,
+                    result,
+                ))
                 .await;
         });
         self.project_icons

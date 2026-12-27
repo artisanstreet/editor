@@ -28,7 +28,6 @@ pub(super) struct Preferences {
     pending: VecDeque<(Choice, Preference)>,
     saved: Vec<Preference>,
     writer: Writer,
-    generation: u64,
 }
 
 impl HostData {
@@ -94,8 +93,6 @@ impl HostData {
         let Some((choice, preference)) = self.preferences.pending.front().cloned() else {
             return;
         };
-        self.preferences.generation = self.preferences.generation.wrapping_add(1);
-        let generation = self.preferences.generation;
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
         let task = crate::core::runtime::runtime().spawn(async move {
@@ -106,9 +103,7 @@ impl HostData {
                 }
             };
             sender
-                .offer(HostCompletion::Preference(
-                    generation, choice, preference, result,
-                ))
+                .offer(HostCompletion::Preference(choice, preference, result))
                 .await;
         });
         self.preferences.writer = Writer::Writing {
@@ -117,14 +112,10 @@ impl HostData {
     }
     pub(super) fn finish_preference(
         &mut self,
-        generation: u64,
         choice: Choice,
         preference: Preference,
         result: Result<(), crate::core::client::CallError>,
     ) -> bool {
-        if self.preferences.generation != generation {
-            return false;
-        }
         if let Err(error) = result {
             tracing::warn!(host = %self.id, ?choice, "Forge didn't remember the picker choice: {}", ::diagnostics::chain(&error));
             self.preferences.writer = Writer::Failed(crate::core::Problem::calling_forge(
