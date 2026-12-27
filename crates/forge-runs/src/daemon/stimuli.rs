@@ -467,8 +467,6 @@ async fn launch(
     let request = SpawnAgent {
         task: format!("Investigate {command}"),
         prompt,
-        permissions: Some(artisan_api::Permissions::Auto),
-        background: true,
         ..SpawnAgent::default()
     };
     let worker = hub
