@@ -94,6 +94,31 @@ fn preparation_accepts_normalized_fixture_paths_and_produces_verified_requests()
         .unwrap();
 }
 
+async fn seeded_snapshot(
+    forge: &std::path::Path,
+    snapshot_dir: &std::path::Path,
+) -> (Fixture, SeedSnapshot) {
+    for dir in [forge, snapshot_dir] {
+        std::fs::create_dir(dir).expect("create a folder for the seed");
+        std::fs::write(
+            dir.join(".artisan-qualification"),
+            b"artisan-qualification-v1\n",
+        )
+        .expect("mark the qualification folder");
+    }
+    let input = fixture();
+    let server = ForgeServer::start(
+        forge.to_owned(),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("start Forge");
+    let snapshot = SeedSnapshot::produce(server, &input, forge, snapshot_dir)
+        .await
+        .expect("seed and capture the Forge tree");
+    (input, snapshot)
+}
+
 #[test]
 fn real_forge_seed_snapshot_restores_identical_tree_at_pinned_path() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -105,22 +130,8 @@ fn real_forge_seed_snapshot_restores_identical_tree_at_pinned_path() {
     let root = editor_aqua::qualification::fixture::canonical_path(directory.path()).unwrap();
     let forge = root.join("forge");
     let snapshot_dir = root.join("snapshot");
-    for dir in [&forge, &snapshot_dir] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::write(
-            dir.join(".artisan-qualification"),
-            b"artisan-qualification-v1\n",
-        )
-        .unwrap();
-    }
     runtime.block_on(async {
-        let input = fixture();
-        let server = ForgeServer::start(forge.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let snapshot = SeedSnapshot::produce(server, &input, &forge, &snapshot_dir)
-            .await
-            .unwrap();
+        let (input, snapshot) = seeded_snapshot(&forge, &snapshot_dir).await;
         assert_eq!(
             TreeManifest::capture_stable(&snapshot_dir).unwrap(),
             snapshot.tree
@@ -431,22 +442,8 @@ fn a_restore_that_cannot_clear_the_old_tree_still_leaves_a_complete_forge_folder
     let root = editor_aqua::qualification::fixture::canonical_path(directory.path()).unwrap();
     let forge = root.join("forge");
     let snapshot_dir = root.join("snapshot");
-    for dir in [&forge, &snapshot_dir] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::write(
-            dir.join(".artisan-qualification"),
-            b"artisan-qualification-v1\n",
-        )
-        .unwrap();
-    }
     runtime.block_on(async {
-        let input = fixture();
-        let server = ForgeServer::start(forge.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let snapshot = SeedSnapshot::produce(server, &input, &forge, &snapshot_dir)
-            .await
-            .unwrap();
+        let (_, snapshot) = seeded_snapshot(&forge, &snapshot_dir).await;
         let locked = forge.join("zz-locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::write(locked.join("held"), b"held").unwrap();
