@@ -287,13 +287,19 @@ async fn handle(
 async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {
     hub.ensure_scratch_project().await?;
     let store = hub.store();
-    let config = hub
-        .default_config()
-        .await?
-        .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
     let conversations = store.daemon_conversations().await?;
-    for (project, conversation) in &conversations {
-        if let Conversation::Missing { name } = conversation {
+    if conversations
+        .iter()
+        .any(|(_, conversation)| matches!(conversation, Conversation::Missing { .. }))
+    {
+        let config = hub
+            .default_config()
+            .await?
+            .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
+        for (project, conversation) in &conversations {
+            let Conversation::Missing { name } = conversation else {
+                continue;
+            };
             let id = project.conversation();
             store
                 .create_thread(CreateThread {
