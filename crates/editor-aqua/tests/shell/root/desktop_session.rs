@@ -39,6 +39,10 @@ fn screens() -> Vec<Display> {
 
 impl Viewer {
     fn open(upkeep: Upkeep) -> Self {
+        Self::at_size(upkeep, 1200.0, 800.0)
+    }
+
+    fn at_size(upkeep: Upkeep, width: f32, height: f32) -> Self {
         let displays = screens();
         let runtime = runtime();
         let computer = {
@@ -74,9 +78,9 @@ impl Viewer {
             host: opened.host.id.clone(),
         });
         let mut window = opened.window("Desktop");
-        window.inner_size.width = 1200.0;
-        window.inner_size.height = 800.0;
-        opened.resources.ui.set_viewport(1200.0, 800.0, 1.0);
+        window.inner_size.width = f64::from(width);
+        window.inner_size.height = f64::from(height);
+        opened.resources.ui.set_viewport(width, height, 1.0);
         let (aqua, app, directory) = super::computers::start_at(opened, window);
         let mut viewer = Self {
             computer,
@@ -156,6 +160,20 @@ impl Viewer {
             )
         })
     }
+}
+
+#[test]
+fn a_narrow_viewer_keeps_disconnect_clear_of_the_window_buttons() {
+    let mut viewer = Viewer::at_size(Upkeep::Current, 320.0, 550.0);
+    let disconnect = keyed(viewer.app.ui.ui(), "desktop-disconnect").unwrap();
+    if let Some(minimize) = viewer.labelled("Minimize window") {
+        assert!(
+            disconnect.x + disconnect.w <= minimize.x,
+            "{disconnect:?} over {minimize:?}"
+        );
+    }
+    super::computers::click(&mut viewer.aqua, &mut viewer.app, "desktop-disconnect");
+    assert!(!viewer.shows("desktop-disconnect"));
 }
 
 #[test]

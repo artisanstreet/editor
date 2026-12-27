@@ -382,7 +382,7 @@ fn menu_button(
     icon: Icon,
     label: String,
     narrow: bool,
-) -> Element {
+) -> CarvedButton {
     let send = Rc::clone(&viewer.action);
     let content = if narrow {
         Content::Icon(icon, label)
@@ -391,7 +391,6 @@ fn menu_button(
     };
     CarvedButton::new(menus::anchor(menu), *theme, Tone::Secondary, content)
         .on_activate(move |_| send.set(Some(Action::Open(menu))))
-        .build()
 }
 
 #[expect(
@@ -406,8 +405,14 @@ fn toolbar(
     width: f32,
 ) -> Element {
     let leave = Rc::clone(&viewer.action);
-    let narrow = width < PHONE;
-    let compact = width < 900.0;
+    let lead = if cfg!(target_os = "macos") && !viewing.full {
+        LIGHTS
+    } else {
+        0.0
+    };
+    let room = (width - lead).max(0.0);
+    let narrow = room < PHONE;
+    let compact = room < 900.0;
     let several = viewing
         .status
         .displays
@@ -433,18 +438,20 @@ fn toolbar(
             narrow,
         )
     });
-    let lead = if cfg!(target_os = "macos") && !viewing.full {
-        LIGHTS
+    let (row, gap, longest) = if narrow {
+        (Container::row().width(room), Space::S6, room)
     } else {
-        0.0
+        (Container::row(), Space::S8, 240.0)
     };
-    let room = (width - lead).max(0.0);
-    let (row, longest) = if narrow {
-        (Container::row().width(room), room)
-    } else {
-        (Container::row(), 240.0)
+    let cramped = room < 240.0;
+    let tool = |button: CarvedButton| {
+        if cramped {
+            button.width(ButtonSize::Md.height()).build()
+        } else {
+            button.build()
+        }
     };
-    row.spaced(if narrow { Space::S6 } else { Space::S8 })
+    row.spaced(if cramped { Space::S2 } else { gap })
         .padded(Space::S6)
         .height(crate::shell::layout::TITLEBAR_HEIGHT)
         .style(
@@ -465,32 +472,32 @@ fn toolbar(
                 theme.colors.text_muted.to_reference_paint(),
             )
         }))
-        .child(
+        .children((!cramped).then(|| {
             TextRole::LabelStrong
                 .text(theme, name.to_owned())
                 .overflow(OverflowMode::EndEllipsis)
                 .style(grow().text_wrap(false).max_width(Length::Px(longest)))
-                .build(),
-        )
-        .children(people)
-        .children(display)
-        .child(menu_button(
+                .build()
+        }))
+        .children(people.map(tool))
+        .children(display.map(tool))
+        .child(tool(menu_button(
             theme,
             viewer,
             Menu::Keys,
             Icon::Terminal,
             "Keys".into(),
             compact,
-        ))
-        .child(menu_button(
+        )))
+        .child(tool(menu_button(
             theme,
             viewer,
             Menu::More,
             Icon::Menu,
             "View".into(),
             compact,
-        ))
-        .child(
+        )))
+        .child(tool(
             CarvedButton::new(
                 "desktop-disconnect",
                 *theme,
@@ -501,9 +508,8 @@ fn toolbar(
                     Content::Label("Disconnect".into())
                 },
             )
-            .on_activate(move |_| leave.set(Some(Action::Back)))
-            .build(),
-        )
+            .on_activate(move |_| leave.set(Some(Action::Back))),
+        ))
         .build()
 }
 
