@@ -620,7 +620,6 @@ impl DataMove {
         if self.data == Data::Forge {
             retarget_codex_rollouts(from, &self.destination)?;
         }
-        remove(from)?;
         remove(&self.destination.join(RECORD))
     }
 }
