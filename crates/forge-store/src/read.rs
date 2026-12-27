@@ -465,10 +465,13 @@ pub(crate) fn pending_threads(
             include_str!("sql/pending/threads.sql")
         ))
         .at("pending/threads.sql")?;
+    let excluded = if excluded.is_empty() {
+        None
+    } else {
+        Some(to_body(excluded)?)
+    };
     query
-        .query_map(params![to_body(excluded)?, limit, now], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(params![excluded, limit, now], |row| row.get::<_, String>(0))
         .at("pending/threads.sql")?
         .map(|row| row.map(ThreadId))
         .collect::<rusqlite::Result<_>>()
