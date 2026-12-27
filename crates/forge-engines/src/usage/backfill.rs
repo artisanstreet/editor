@@ -123,6 +123,7 @@ pub(crate) fn backfill(
     Ok(done)
 }
 
+#[derive(Debug)]
 enum ScanFileError {
     Log(ScanLogError),
     Store(HistoryError),
