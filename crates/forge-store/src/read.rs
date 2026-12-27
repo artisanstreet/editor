@@ -146,6 +146,25 @@ pub(crate) fn thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>>
     )
 }
 
+pub(crate) fn thread_with_latest_run(
+    conn: &Connection,
+    id: &ThreadId,
+) -> Result<Option<(Thread, Option<Run>)>> {
+    let step = "state/thread_with_latest_run.sql";
+    conn.prepare_cached(include_str!("sql/state/thread_with_latest_run.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((
+                row.get::<_, JsonBody<Thread>>(0)?,
+                row.get::<_, Option<JsonBody<Run>>>(1)?,
+            ))
+        })
+        .optional()
+        .at(step)?
+        .map(|(thread, run)| Ok((thread.decode()?, run.map(JsonBody::decode).transpose()?)))
+        .transpose()
+}
+
 fn item_body(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let body = row.get_ref(0)?.as_str()?;
     serde_json::from_str(body).map_err(|error| {
@@ -810,6 +829,41 @@ pub(crate) fn typed_setting<T: DeserializeOwned>(
         include_str!("sql/settings/value.sql"),
         [key],
     )
+}
+
+pub(crate) fn setting_values<const N: usize>(
+    conn: &Connection,
+    keys: [&str; N],
+) -> Result<[Option<serde_json::Value>; N]> {
+    let mut values = [const { None }; N];
+    let (step, sql) = match N {
+        2 => ("settings/pair.sql", include_str!("sql/settings/pair.sql")),
+        3 => (
+            "settings/triple.sql",
+            include_str!("sql/settings/triple.sql"),
+        ),
+        4 => ("settings/four.sql", include_str!("sql/settings/four.sql")),
+        _ => {
+            for (slot, key) in values.iter_mut().zip(keys) {
+                *slot = setting(conn, key)?;
+            }
+            return Ok(values);
+        }
+    };
+    let mut statement = conn.prepare_cached(sql).at(step)?;
+    let mut rows = statement.query(rusqlite::params_from_iter(keys)).at(step)?;
+    let row = rows
+        .next()
+        .at(step)?
+        .expect("invariant: scalar setting lookups always return a row");
+    for (index, value) in values.iter_mut().enumerate() {
+        *value = row
+            .get::<_, Option<JsonBody<serde_json::Value>>>(index)
+            .at(step)?
+            .map(JsonBody::decode)
+            .transpose()?;
+    }
+    Ok(values)
 }
 
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {

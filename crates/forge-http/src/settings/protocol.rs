@@ -1,4 +1,4 @@
-use super::item::{Entry, EntryError, compress, decompress};
+use super::item::{EntryError, Upload, compress, decompress};
 use crate::core::{BuildCoreClientError, CoreCallError, CoreClient};
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::sync::MachineIdentity;
@@ -158,7 +158,7 @@ impl Cipher {
         &self,
         key: String,
         previous: u32,
-        entry: Option<&Entry>,
+        entry: Option<&Upload<'_>>,
     ) -> Result<Result<Edit, Oversized>, RequestError> {
         let value = match entry {
             Some(entry) => Some(

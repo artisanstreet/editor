@@ -69,6 +69,7 @@ operation_error!(
 operation_error!(ReadProjectsError(StorageError), "list the projects");
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
+operation_error!(ReadThreadWithRunError(StorageError), "read thread {thread} and its latest run", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
 operation_error!(LatestRunError(StorageError), "read the latest run of thread {thread}", thread: ThreadId);
 operation_error!(InspectorError(crate::ContentError), "summarize thread {thread} for the inspector", thread: ThreadId);
@@ -768,6 +769,19 @@ impl Store {
             .await
             .map_err(|cause| ReadThreadError {
                 thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn thread_with_latest_run(
+        &self,
+        id: &ThreadId,
+    ) -> Result<Option<(Thread, Option<Run>)>, ReadThreadWithRunError> {
+        let requested = id.clone();
+        self.read(move |conn| read::thread_with_latest_run(conn, &requested))
+            .await
+            .map_err(|cause| ReadThreadWithRunError {
+                thread: id.clone(),
                 cause: Box::new(cause),
             })
     }

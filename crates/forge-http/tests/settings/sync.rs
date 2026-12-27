@@ -214,6 +214,37 @@ async fn add_extensions(desktop: &Computer) {
 }
 
 #[tokio::test]
+async fn one_settings_read_pairs_a_packed_skill_with_its_disabled_state() {
+    let server = serve(Core::default()).await;
+    let desktop = Computer::new(server.url(), 1);
+    desktop.set("suggestions", json!(false)).await;
+    add_extensions(&desktop).await;
+    let hub = desktop.hub();
+    let before = hub.store().read_count();
+    let local = Local::read(hub, &mut Remotes::default()).await.unwrap();
+    assert_eq!(
+        hub.store().read_count() - before,
+        3,
+        "settings, projects and memories"
+    );
+    assert!(local.values.contains_key(&Item::Skill {
+        name: "deploy".into()
+    }));
+    assert_eq!(
+        local.values[&Item::DisabledSkill {
+            id: "local.deploy".into()
+        }],
+        true
+    );
+    assert_eq!(
+        local.values[&Item::Setting {
+            key: "suggestions".into()
+        }],
+        false
+    );
+}
+
+#[tokio::test]
 async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back() {
     let core = Core::default();
     let server = serve(Arc::clone(&core)).await;
@@ -417,15 +448,40 @@ async fn a_projects_memories_wait_until_the_computer_has_the_project() {
     let mut mini = Computer::new(server.url(), 2);
     let remote = "https://github.com/artisanstreet/editor";
     let here = desktop.project("desktop-app", remote).await;
-    desktop.remember(here, "deploys", "ask first").await;
+    desktop.remember(here.clone(), "deploys", "ask first").await;
     desktop.sync().await;
     mini.sync().await;
+    let store = mini.hub().store().clone();
+    tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store
+            .recall_index()
+            .wait_for(|state| *state != forge_store::RecallIndex::Building),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let commits = store.commits();
     mini.sync().await;
+    mini.sync().await;
+    assert_eq!(store.commits() - commits, 0, "waiting for the same project");
     assert!(mini.memories().await.is_empty());
     assert_eq!(core.lock().unwrap().head, 1);
+    desktop
+        .remember(here, "deploys", "check the staging build")
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(
+        store.account_settings("alice").await.unwrap().cursor,
+        Some(2)
+    );
     let there = mini.project("mini-app", remote).await;
     mini.sync().await;
-    assert_eq!(mini.memories().await, [(there, "ask first".to_owned())]);
+    assert_eq!(
+        mini.memories().await,
+        [(there, "check the staging build".to_owned())]
+    );
 }
 
 #[tokio::test]

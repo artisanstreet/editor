@@ -117,6 +117,15 @@ pub(crate) fn config_problem(config: &artisan_api::EngineConfig) -> Option<Confi
     (!offered).then_some(ConfigProblem::ContextWindow)
 }
 
+fn setting_bytes(old: Option<&serde_json::Value>) -> Result<usize> {
+    match old {
+        Some(value) => {
+            crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)
+        }
+        None => Ok(0),
+    }
+}
+
 fn model_candidate(value: &serde_json::Value, model: &str) -> bool {
     !value.is_object() || value.get("model").and_then(serde_json::Value::as_str) == Some(model)
 }
@@ -127,6 +136,13 @@ pub(crate) struct ModelSettings {
 }
 
 impl ModelSettings {
+    pub(crate) fn new(
+        harnesses: Option<serde_json::Value>,
+        models: Option<serde_json::Value>,
+    ) -> Self {
+        Self { harnesses, models }
+    }
+
     pub(crate) fn load(
         conn: &Connection,
         harnesses: Option<serde_json::Value>,
@@ -894,8 +910,23 @@ impl Tx<'_> {
         let previous = thread.activity_seq;
         thread.activity_seq = seq;
         if remember_config {
-            self.save_setting("default_engine_config".into(), to_value(&thread.config)?)?;
-            self.remember_model_config(&thread.config)?;
+            let default_key = "default_engine_config";
+            let harness_key = artisan_api::HARNESS_CONFIGS_KEY;
+            let [default, harnesses, models] = if thread.config.model.is_some() {
+                read::setting_values(
+                    self,
+                    [default_key, harness_key, artisan_api::MODEL_CONFIGS_KEY],
+                )?
+            } else {
+                let [default, harnesses] = read::setting_values(self, [default_key, harness_key])?;
+                [default, harnesses, None]
+            };
+            self.save_setting_over(
+                default_key.to_owned(),
+                to_value(&thread.config)?,
+                default.as_ref(),
+            )?;
+            self.remember_model_config_over(&thread.config, ModelSettings { harnesses, models })?;
         }
         self.write_thread(thread, Some(previous))?;
         if let Some(draft) = draft {
@@ -1030,48 +1061,37 @@ impl Tx<'_> {
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
     ) -> Result<(), WriteFailure> {
         let old = read::setting(self, key)?;
-        self.edit_object_setting_over(key, old.as_ref(), edit)
-    }
-
-    fn edit_object_setting_over(
-        &mut self,
-        key: &str,
-        old: Option<&serde_json::Value>,
-        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
-    ) -> Result<(), WriteFailure> {
-        let mut object = Self::object_setting(key, old.cloned());
+        let mut object = Self::object_setting(key, old.clone());
         edit(&mut object)?;
-        self.save_setting_over(key.to_owned(), serde_json::Value::Object(object), old)
-            .map(drop)
-    }
-
-    pub(crate) fn remember_model_config(
-        &mut self,
-        config: &artisan_api::EngineConfig,
-    ) -> Result<(), WriteFailure> {
-        let harnesses = read::setting(self, artisan_api::HARNESS_CONFIGS_KEY)?;
-        let settings = ModelSettings::load(self, harnesses, config.model.as_deref())?;
-        self.remember_model_config_over(config, &settings)
+        self.save_setting_over(
+            key.to_owned(),
+            serde_json::Value::Object(object),
+            old.as_ref(),
+        )
+        .map(drop)
     }
 
     pub(crate) fn remember_model_config_over(
         &mut self,
         config: &artisan_api::EngineConfig,
-        settings: &ModelSettings,
+        settings: ModelSettings,
     ) -> Result<(), WriteFailure> {
-        self.edit_object_setting_over(
-            artisan_api::HARNESS_CONFIGS_KEY,
-            settings.harnesses.as_ref(),
-            |harnesses| {
-                harnesses.insert(config.engine.to_string(), to_value(config)?);
-                Ok(())
-            },
-        )?;
+        let replacement = to_value(config)?;
+        if settings.harness(config.engine) != Some(&replacement) {
+            let key = artisan_api::HARNESS_CONFIGS_KEY;
+            let old_bytes = setting_bytes(settings.harnesses.as_ref())?;
+            let mut harnesses = Self::object_setting(key, settings.harnesses);
+            harnesses.insert(config.engine.to_string(), replacement.clone());
+            self.save_changed_setting(
+                key.to_owned(),
+                serde_json::Value::Object(harnesses),
+                old_bytes,
+            )?;
+        }
         let Some(model) = &config.model else {
             return Ok(());
         };
         let key = artisan_api::model_config_key(config.engine, model);
-        let replacement = to_value(config)?;
         let keep = |value: &serde_json::Value| {
             if !model_candidate(value, model) {
                 return true;
@@ -1103,15 +1123,16 @@ impl Tx<'_> {
                 return Ok(());
             }
         }
-        self.edit_object_setting_over(
-            artisan_api::MODEL_CONFIGS_KEY,
-            settings.models.as_ref(),
-            |configs| {
-                configs.retain(|_, value| keep(value));
-                configs.insert(key, replacement);
-                Ok(())
-            },
+        let old_bytes = setting_bytes(settings.models.as_ref())?;
+        let mut configs = Self::object_setting(artisan_api::MODEL_CONFIGS_KEY, settings.models);
+        configs.retain(|_, value| keep(value));
+        configs.insert(key, replacement);
+        self.save_changed_setting(
+            artisan_api::MODEL_CONFIGS_KEY.to_owned(),
+            serde_json::Value::Object(configs),
+            old_bytes,
         )
+        .map(drop)
     }
 
     pub(crate) fn save_setting(
@@ -1132,13 +1153,16 @@ impl Tx<'_> {
         if old == Some(&value) {
             return Ok(self.seq);
         }
+        self.save_changed_setting(key, value, setting_bytes(old)?)
+    }
+
+    fn save_changed_setting(
+        &mut self,
+        key: String,
+        value: serde_json::Value,
+        old_bytes: usize,
+    ) -> Result<Seq, WriteFailure> {
         let body = to_body(&value)?;
-        let old_bytes = match old {
-            Some(value) => {
-                crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)?
-            }
-            None => 0,
-        };
         if body.len() > old_bytes {
             let stored: u64 = self
                 .prepare_cached(include_str!("sql/settings/bytes.sql"))

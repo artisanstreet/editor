@@ -8,7 +8,7 @@ use artisan_account::{CoreMachineClient, MachineCredential};
 use artisan_api::{EngineId, Event, InstallState, Seq};
 use forge_runs::Hub;
 use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
-use item::{Entry, Item, fingerprint};
+use item::{Item, Upload, fingerprint};
 use local::{Local, Remotes};
 use protocol::{Client, Outcome, RequestError};
 use serde_json::Value;
@@ -196,6 +196,7 @@ impl Sync {
                 settled.insert(key, HeldSetting { revision, standing });
             }
         }
+        settled.retain(|key, setting| held.get(key) != Some(setting));
         if !settled.is_empty() || cursor != Some(pulled.reached) {
             self.hold(settled, Some(pulled.reached)).await?;
         }
@@ -273,19 +274,18 @@ impl Sync {
             key,
         } in outgoing
         {
-            let name = item.name();
-            let (entry, standing) = match local.values.get(&item) {
-                Some(value) => (
-                    Some(Entry {
-                        item: item.clone(),
-                        value: value.clone(),
-                    }),
-                    Standing::Applied(AppliedSetting {
-                        name,
-                        fingerprint: fingerprint(value),
-                    }),
-                ),
-                None => (None, Standing::Removed),
+            let (standing, value) = match local.values.get(&item) {
+                Some(value) => {
+                    let (fingerprint, payload) = item::measure(value);
+                    (
+                        Standing::Applied(AppliedSetting {
+                            name: item.name(),
+                            fingerprint,
+                        }),
+                        Some(payload),
+                    )
+                }
+                None => (Standing::Removed, None),
             };
             let print = match &standing {
                 Standing::Applied(applied) => applied.fingerprint.clone(),
@@ -295,6 +295,10 @@ impl Sync {
             if self.oversized.contains(&large) {
                 continue;
             }
+            let entry = value.map(|value| Upload {
+                item: &large.0,
+                value,
+            });
             if let Ok(edit) = cipher.edit(key.clone(), previous, entry.as_ref())? {
                 edits.push(edit);
                 standings.insert(key, standing);

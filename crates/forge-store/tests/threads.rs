@@ -347,6 +347,52 @@ async fn a_run_without_items_keeps_only_its_own_project_busy_until_it_ends() {
 }
 
 #[tokio::test]
+async fn a_handoff_uses_the_parents_latest_session_even_when_another_thread_ran_more_recently() {
+    use artisan_api::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&project.id)).await.unwrap();
+    let other = store.create_thread(thread(&project.id)).await.unwrap();
+    assert!(
+        store
+            .thread_with_latest_run(&ThreadId::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (loaded, latest) = store
+        .thread_with_latest_run(&parent.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.id, parent.id);
+    assert!(latest.is_none());
+
+    store
+        .upsert_run(finished_run(&parent.id, RunOutcome::Done, None))
+        .await
+        .unwrap();
+    let last = store
+        .upsert_run(finished_run(&parent.id, RunOutcome::Failed, None))
+        .await
+        .unwrap();
+    store
+        .upsert_run(finished_run(&other.id, RunOutcome::Done, None))
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let (loaded, latest) = store
+        .thread_with_latest_run(&parent.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert_eq!(loaded.id, parent.id);
+    assert_eq!(latest.unwrap().id, last.id);
+}
+
+#[tokio::test]
 async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_run() {
     use artisan_api::{ItemId, ItemKind, ItemsQuery, PlanStep, RunOutcome, Status, StepStatus};
     use forge_store::NewItem;

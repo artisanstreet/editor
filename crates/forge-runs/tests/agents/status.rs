@@ -54,6 +54,66 @@ pub(super) async fn described_agent(
 }
 
 #[tokio::test]
+async fn a_remote_task_is_attached_only_to_a_still_running_parent_turn() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let parent = &fixture.thread_id;
+    let mut run = store
+        .upsert_run(artisan_api::Run {
+            id: RunId::new(),
+            thread_id: parent.clone(),
+            engine: EngineId::Claude,
+            config: None,
+            model: None,
+            input_cutoff: 0,
+            state: artisan_api::RunState::Running,
+            usage: artisan_api::Usage::default(),
+            session_id: None,
+            seq: 0,
+            started_at: artisan_api::now(),
+            continuation: None,
+            seat: artisan_api::Seat::Primary,
+        })
+        .await
+        .unwrap();
+    let remote = || RemoteAgent {
+        machine: artisan_api::SenderMachine {
+            id: "peer".into(),
+            label: "Peer".into(),
+        },
+        thread: ThreadId::new(),
+        task: "Review".into(),
+        prompt: "Review the changes".into(),
+        config: EngineConfig::new(EngineId::Claude),
+        background: false,
+    };
+    let before = store.read_count();
+    let first = hub.track_remote_agent(parent, remote()).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    let task = store.item(&first.agent).await.unwrap().unwrap();
+    assert_eq!(task.run_id.as_ref(), Some(&run.id));
+
+    run.state = artisan_api::RunState::Finished {
+        outcome: artisan_api::RunOutcome::Done,
+        error: None,
+        ended_at: artisan_api::now(),
+    };
+    store.upsert_run(run).await.unwrap();
+    let next = hub.track_remote_agent(parent, remote()).await.unwrap();
+    assert!(
+        store
+            .item(&next.agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .run_id
+            .is_none()
+    );
+    hub.shutdown();
+}
+
+#[tokio::test]
 async fn restarting_watches_only_active_remote_tasks_and_reconciles_local_children() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let (parent, agent, child, _) = spawned_agent(&fixture).await;

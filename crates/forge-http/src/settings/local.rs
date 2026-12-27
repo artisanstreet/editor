@@ -16,8 +16,9 @@ const PROMPT: &str = "global_prompt";
 const SERVERS: &str = "mcp_servers";
 const DISABLED_SKILLS: &str = "disabled_skills";
 const SKILLS_REVISION: &str = "skills_revision";
-const EXTRA_SETTINGS: [&str; 6] = [
+const EXTRA_SETTINGS: [&str; 7] = [
     DEFAULT_ENGINE,
+    DISABLED_SKILLS,
     PROMPT,
     SERVERS,
     artisan_api::MODEL_CONFIGS_KEY,
@@ -28,8 +29,6 @@ const REMOTE_LIFETIME: Duration = Duration::from_mins(10);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadLocalError {
-    #[error(transparent)]
-    Setting(#[from] forge_store::ReadSettingError),
     #[error(transparent)]
     Settings(#[from] forge_store::ReadSettingsError),
     #[error("decode this computer's {key}")]
@@ -128,7 +127,7 @@ fn shared_settings() -> impl Iterator<Item = &'static SettingDecl> {
 }
 
 pub(super) fn shares(key: &str) -> bool {
-    matches!(key, DISABLED_SKILLS | SKILLS_REVISION)
+    key == SKILLS_REVISION
         || EXTRA_SETTINGS.contains(&key)
         || shared_settings().any(|decl| decl.key == key)
 }
@@ -152,8 +151,8 @@ impl Local {
             projects: BTreeMap::new(),
             unreadable: BTreeSet::new(),
         };
-        local.read_settings(hub).await?;
         local.read_skills(hub).await?;
+        local.read_settings(hub).await?;
         local.read_memories(hub, remotes).await?;
         Ok(local)
     }
@@ -194,6 +193,11 @@ impl Local {
         for (engine, value) in configs(artisan_api::MODEL_GROUPS_KEY)? {
             self.values.insert(Item::ModelGroups { engine }, value);
         }
+        let disabled = settings.remove(DISABLED_SKILLS);
+        for id in stored::<BTreeSet<String>>(DISABLED_SKILLS, disabled)? {
+            self.values
+                .insert(Item::DisabledSkill { id }, Value::Bool(true));
+        }
         let prompt = stored::<String>(PROMPT, settings.remove(PROMPT))?;
         if !prompt.is_empty() {
             self.values.insert(Item::Prompt, Value::String(prompt));
@@ -229,11 +233,6 @@ impl Local {
                     self.unreadable.insert(item);
                 }
             }
-        }
-        let disabled = hub.store().setting(DISABLED_SKILLS).await?;
-        for id in stored::<BTreeSet<String>>(DISABLED_SKILLS, disabled)? {
-            self.values
-                .insert(Item::DisabledSkill { id }, Value::Bool(true));
         }
         Ok(())
     }

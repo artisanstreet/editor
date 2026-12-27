@@ -5,7 +5,8 @@ use artisan_api::{
 };
 use forge_engines::{SetTitleError, SideQueryError, SideReply, UserInput};
 use forge_store::{
-    LatestRunError, NewItem, ReadThreadError, ReplaceTitleError, ResolveTextError, UpsertItemError,
+    LatestRunError, NewItem, ReadThreadWithRunError, ReplaceTitleError, ResolveTextError,
+    UpsertItemError,
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -81,20 +82,14 @@ pub(crate) enum SyncTitleError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AskError {
-    #[error("read thread {thread} to ask on the side")]
+    #[error("read thread {thread} and its latest run to ask on the side")]
     ReadThread {
         thread: ThreadId,
         #[source]
-        source: ReadThreadError,
+        source: ReadThreadWithRunError,
     },
     #[error("thread {thread} is gone")]
     NoThread { thread: ThreadId },
-    #[error("read the latest run of thread {thread} to ask on the side")]
-    LatestRun {
-        thread: ThreadId,
-        #[source]
-        source: LatestRunError,
-    },
     #[error("prepare {engine} to ask on the side of thread {thread}")]
     Prepare {
         thread: ThreadId,
@@ -625,24 +620,44 @@ impl Hub {
             })
     }
 
+    async fn turn_parts(&self, thread: &ThreadId) -> Parts {
+        let side = &self.inner.side;
+        let needs_title = || !side.is_titling(thread) && side.is_untitled(thread);
+        let cached = match (side.attention_due(thread), needs_title()) {
+            (true, true) => self
+                .read_switches([SUGGESTIONS_KEY, YOU_SHOULD_KNOW_KEY, SUMMARY_TITLES_KEY])
+                .await
+                .map(|all| all.map(Some)),
+            (true, false) => self
+                .read_switches([SUGGESTIONS_KEY, YOU_SHOULD_KNOW_KEY])
+                .await
+                .map(|[suggest, note]| [Some(suggest), Some(note), None]),
+            (false, true) => self
+                .read_switches([SUGGESTIONS_KEY, SUMMARY_TITLES_KEY])
+                .await
+                .map(|[suggest, title]| [Some(suggest), None, Some(title)]),
+            (false, false) => None,
+        };
+        let [suggest, note, title] = cached.unwrap_or([None; 3]);
+        Parts {
+            suggest: self.enabled_with(SUGGESTIONS_KEY, suggest).await,
+            note: side.attention_due(thread) && self.enabled_with(YOU_SHOULD_KNOW_KEY, note).await,
+            title: needs_title() && self.enabled_with(SUMMARY_TITLES_KEY, title).await,
+        }
+    }
+
     pub(crate) async fn after_turn(&self, thread_id: ThreadId, run_id: RunId) {
         let Some(cancel) = self.inner.side.suggestion_slot(&thread_id, &run_id) else {
             return;
         };
-        let suggest = self.enabled(SUGGESTIONS_KEY).await;
-        let note =
-            self.inner.side.attention_due(&thread_id) && self.enabled(YOU_SHOULD_KNOW_KEY).await;
-        let title = !self.inner.side.is_titling(&thread_id)
-            && self.inner.side.is_untitled(&thread_id)
-            && self.enabled(SUMMARY_TITLES_KEY).await;
-        if !suggest && !note && !title {
-            return;
-        }
-        let parts = Parts {
+        let parts @ Parts {
             suggest,
             note,
             title,
-        };
+        } = self.turn_parts(&thread_id).await;
+        if !suggest && !note && !title {
+            return;
+        }
         match self.ask(&thread_id, parts, cancel.clone()).await {
             Ok(None) => {}
             Ok(Some((answer, original))) => {
@@ -678,20 +693,34 @@ impl Hub {
         }
     }
 
+    pub(crate) async fn read_switches<const N: usize>(
+        &self,
+        keys: [&'static str; N],
+    ) -> Option<[artisan_api::Switch; N]> {
+        match self.store().switches(keys).await {
+            Ok(switches) => Some(switches),
+            Err(error) => {
+                tracing::debug!(
+                    ?keys,
+                    "retrying switches individually: {}",
+                    diagnostics::chain(&error)
+                );
+                None
+            }
+        }
+    }
+
+    async fn enabled_with(&self, key: &str, setting: Option<artisan_api::Switch>) -> bool {
+        match setting {
+            Some(setting) => switch_enabled(key, setting),
+            None => self.enabled(key).await,
+        }
+    }
+
     pub(crate) async fn enabled(&self, key: &str) -> bool {
         let decl = artisan_api::switch_decl(key);
         match self.store().setting(key).await {
-            Ok(stored) => match decl.switch(stored.as_ref()) {
-                artisan_api::Switch::Damaged(on) => {
-                    tracing::warn!(
-                        key,
-                        on,
-                        "the setting is neither on nor off, so it follows its default"
-                    );
-                    on
-                }
-                artisan_api::Switch::Stored(on) | artisan_api::Switch::Unset(on) => on,
-            },
+            Ok(stored) => switch_enabled(key, decl.switch(stored.as_ref())),
             Err(error) => {
                 tracing::warn!(key, "reading a setting: {}", diagnostics::chain(&error));
                 false
@@ -709,8 +738,8 @@ impl Hub {
             return Ok(None);
         }
         let store = self.store();
-        let thread = store
-            .thread(thread_id)
+        let (thread, latest) = store
+            .thread_with_latest_run(thread_id)
             .await
             .map_err(|source| AskError::ReadThread {
                 thread: thread_id.clone(),
@@ -728,13 +757,6 @@ impl Hub {
             engine,
             source,
         };
-        let latest = store
-            .latest_run(thread_id)
-            .await
-            .map_err(|source| AskError::LatestRun {
-                thread: thread_id.clone(),
-                source,
-            })?;
         let launch = crate::launch::LaunchSession::current(engine, latest.as_ref());
         if launch.resume().is_none() || cancel.is_cancelled() {
             return Ok(None);
@@ -799,6 +821,17 @@ impl Hub {
             .await?;
         Ok(())
     }
+}
+
+pub(crate) fn switch_enabled(key: &str, switch: artisan_api::Switch) -> bool {
+    if let artisan_api::Switch::Damaged(on) = switch {
+        tracing::warn!(
+            key,
+            on,
+            "the setting is neither on nor off, so it follows its default"
+        );
+    }
+    switch.on()
 }
 
 fn log_usage(thread_id: &ThreadId, engine: EngineId, reply: &SideReply) {
