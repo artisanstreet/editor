@@ -222,6 +222,24 @@ pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
         .at("items/by_id.sql")
 }
 
+pub(crate) fn settling_task(
+    conn: &Connection,
+    task: &ItemId,
+    child: &ThreadId,
+) -> Result<Option<(Item, bool)>> {
+    let step = "items/settling_agent.sql";
+    conn.prepare_cached(concat!(
+        include_str!("sql/items/waiting.sql"),
+        include_str!("sql/items/settling_agent.sql")
+    ))
+    .at(step)?
+    .query_row([task.as_str(), child.as_str()], |row| {
+        Ok((item_row(row)?, row.get(4)?))
+    })
+    .optional()
+    .at(step)
+}
+
 pub(crate) fn item_for_update<'a>(
     conn: &Connection,
     id: &ItemId,
