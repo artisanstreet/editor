@@ -6,7 +6,7 @@ use artisan_api::{
     ContentQuery, EngineId, FileOp, Item, ItemId, ItemKind, ProjectId, Status, TextContent,
     ThreadId, Timestamp, ToolKind,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -260,69 +260,83 @@ fn artisan_call(item: &Item) -> bool {
 
 struct Row {
     kind: RecallKind,
-    searchable: Searchable,
+    text: String,
+    paths: String,
     folded: String,
 }
 
 impl Row {
-    fn new(kind: RecallKind, searchable: Searchable) -> Self {
+    fn new(kind: RecallKind, text: String, paths: String) -> Self {
         let folded = if kind.is_message() {
-            crate::text_search::folded::text(&searchable.text)
+            crate::text_search::folded::text(&text)
         } else {
             String::new()
         };
         Self {
             kind,
-            searchable,
+            text,
+            paths,
             folded,
         }
     }
 
     fn terms(&self) -> (&str, &str) {
-        (&self.searchable.text, &self.searchable.paths)
+        (&self.text, &self.paths)
     }
 }
 
-fn saved(conn: &Connection, rowid: i64) -> Result<Option<Row>> {
-    Ok(conn
+enum Saved {
+    Missing,
+    Unchanged,
+    Changed(Row),
+}
+
+fn saved(conn: &Connection, rowid: i64, kind: RecallKind, next: &Searchable) -> Result<Saved> {
+    let step = "recall/indexed.sql";
+    let mut query = conn
         .prepare_cached(include_str!("sql/recall/indexed.sql"))
-        .at("recall/indexed.sql")?
-        .query_row([rowid], |row| {
-            Ok(Row {
-                kind: row.get(0)?,
-                searchable: Searchable {
-                    text: row.get(1)?,
-                    output: row.get(2)?,
-                    paths: row.get(3)?,
-                },
-                folded: row.get(4)?,
-            })
-        })
-        .optional()
-        .at("recall/indexed.sql")?)
+        .at(step)?;
+    let mut rows = query.query([rowid]).at(step)?;
+    let Some(row) = rows.next().at(step)? else {
+        return Ok(Saved::Missing);
+    };
+    let field = |column: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(column)?.as_str()?) };
+    let previous = row.get::<_, RecallKind>(0).at(step)?;
+    let text = field(1).at(step)?;
+    let output = field(2).at(step)?;
+    let paths = field(3).at(step)?;
+    let folded = field(4).at(step)?;
+    if previous == kind && text == next.text && output == next.output && paths == next.paths {
+        return Ok(Saved::Unchanged);
+    }
+    Ok(Saved::Changed(Row {
+        kind: previous,
+        text: text.to_owned(),
+        paths: paths.to_owned(),
+        folded: folded.to_owned(),
+    }))
 }
 
 pub(crate) fn index(conn: &Connection, item: &Item, rowid: i64, origin: Origin) -> Result<()> {
     let kind = RecallKind::of(&item.kind);
     let searchable = searchable(conn, item)?;
-    let old = match origin {
-        Origin::Inserted => None,
-        Origin::Existing => saved(conn, rowid)?,
+    let before = match origin {
+        Origin::Inserted => Saved::Missing,
+        Origin::Existing => saved(conn, rowid, kind, &searchable)?,
     };
-    if old
-        .as_ref()
-        .is_some_and(|old| old.kind == kind && old.searchable == searchable)
-    {
-        return Ok(());
-    }
-    let new = (!searchable.is_empty()).then(|| Row::new(kind, searchable));
+    let old = match before {
+        Saved::Missing => None,
+        Saved::Unchanged => return Ok(()),
+        Saved::Changed(row) => Some(row),
+    };
+    let new = (!searchable.is_empty()).then(|| Row::new(kind, searchable.text, searchable.paths));
     let terms_changed = old.as_ref().map(Row::terms) != new.as_ref().map(Row::terms);
     let folded_changed = old.as_ref().map(|old| &old.folded) != new.as_ref().map(|new| &new.folded);
     if let Some(old) = &old {
         if terms_changed {
             conn.prepare_cached(include_str!("sql/recall/unindex.sql"))
                 .at("recall/unindex.sql")?
-                .execute(params![rowid, old.searchable.text, old.searchable.paths])
+                .execute(params![rowid, old.text, old.paths])
                 .at("recall/unindex.sql")?;
         }
         if folded_changed {
@@ -332,12 +346,18 @@ pub(crate) fn index(conn: &Connection, item: &Item, rowid: i64, origin: Origin) 
                 .at("search/unindex.sql")?;
         }
     }
-    save_row(conn, rowid, item, old.as_ref(), new.as_ref())?;
+    save_row(
+        conn,
+        rowid,
+        item,
+        old.as_ref(),
+        new.as_ref().map(|row| (row, searchable.output.as_str())),
+    )?;
     if let Some(new) = &new {
         if terms_changed {
             conn.prepare_cached(include_str!("sql/recall/index.sql"))
                 .at("recall/index.sql")?
-                .execute(params![rowid, new.searchable.text, new.searchable.paths])
+                .execute(params![rowid, new.text, new.paths])
                 .at("recall/index.sql")?;
         }
         if folded_changed {
@@ -355,7 +375,7 @@ fn save_row(
     rowid: i64,
     item: &Item,
     old: Option<&Row>,
-    new: Option<&Row>,
+    new: Option<(&Row, &str)>,
 ) -> Result<()> {
     match (old, new) {
         (None, None) => {}
@@ -365,7 +385,7 @@ fn save_row(
                 .execute([rowid])
                 .at("recall/delete_text.sql")?;
         }
-        (None, Some(new)) => {
+        (None, Some((new, output))) => {
             conn.prepare_cached(include_str!("sql/recall/insert_text.sql"))
                 .at("recall/insert_text.sql")?
                 .execute(params![
@@ -374,28 +394,28 @@ fn save_row(
                     item.id.as_str(),
                     new.kind.name(),
                     item.created_at,
-                    new.searchable.text,
-                    new.searchable.output,
-                    new.searchable.paths,
+                    new.text,
+                    output,
+                    new.paths,
                     new.folded,
                 ])
                 .at("recall/insert_text.sql")?;
         }
-        (Some(old), Some(new)) if old.kind == new.kind && old.terms() == new.terms() => {
+        (Some(old), Some((new, output))) if old.kind == new.kind && old.terms() == new.terms() => {
             conn.prepare_cached(include_str!("sql/recall/update_output.sql"))
                 .at("recall/update_output.sql")?
-                .execute(params![rowid, new.searchable.output])
+                .execute(params![rowid, output])
                 .at("recall/update_output.sql")?;
         }
-        (Some(_), Some(new)) => {
+        (Some(_), Some((new, output))) => {
             conn.prepare_cached(include_str!("sql/recall/update_text.sql"))
                 .at("recall/update_text.sql")?
                 .execute(params![
                     rowid,
                     new.kind.name(),
-                    new.searchable.text,
-                    new.searchable.output,
-                    new.searchable.paths,
+                    new.text,
+                    output,
+                    new.paths,
                     new.folded,
                 ])
                 .at("recall/update_text.sql")?;
