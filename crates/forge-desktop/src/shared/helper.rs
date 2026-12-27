@@ -10,10 +10,10 @@ use super::{
 };
 use crate::frame::{CaptureError, Encoder};
 use artisan_api::desktop::shared::{
-    Blob, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardFailure, Content, CopyRows,
-    Cursor, CursorShape, DecodeError, DisplayId, Displays, EntryFailure, Envelope, Extent,
-    InputFailure, KeyChange, Notice, ParticipantId, Phase, Picture, PictureId, Tile, VideoCodec,
-    Watch,
+    Blob, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardContent, ClipboardFailure,
+    Content, CopyRows, Cursor, CursorShape, DecodeError, DisplayId, Displays, EncodeError,
+    EntryFailure, Envelope, Extent, InputFailure, KeyChange, Notice, ParticipantId, Phase, Picture,
+    PictureId, Tile, VideoCodec, Watch,
 };
 use desktop_service::{
     ipc::{
@@ -669,7 +669,20 @@ async fn write(
     mut messages: mpsc::Receiver<Envelope<FromHelper>>,
 ) -> HelperError {
     while let Some(message) = messages.recv().await {
-        match message.encode() {
+        let mut encoded = message.encode();
+        if matches!(encoded, Err(EncodeError::MessageLength { .. }))
+            && let FromHelper::Answer {
+                id,
+                answer: Answer::Clipped(Ok(Some(ClipboardContent::Text(_)))),
+            } = message.message
+        {
+            encoded = Envelope::new(FromHelper::Answer {
+                id,
+                answer: Answer::Clipped(Err(ClipboardFailure::TooLarge)),
+            })
+            .encode();
+        }
+        match encoded {
             Ok(bytes) => {
                 if let Err(error) = send_bytes(&mut stream, &bytes, PICTURE_LIMIT).await {
                     return HelperError::Send(error);
