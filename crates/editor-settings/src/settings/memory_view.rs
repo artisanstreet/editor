@@ -153,7 +153,7 @@ pub(crate) fn sections(
         .map(|problem| ui::problem(theme, "memory-error", problem).build());
     let memories = match &controller.memory.listing {
         Listing::Loaded(memories) => memories,
-        Listing::Stale | Listing::Loading => {
+        Listing::Stale | Listing::Loading | Listing::ReloadPending => {
             return vec![Section::rows(
                 "Memory",
                 vec![Row::Accompanying(ui::note(theme, "Loading memories…"))],

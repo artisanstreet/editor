@@ -823,6 +823,7 @@ impl SettingsController {
                 .set_text(&memory.summary.description);
             self.memory_body.borrow_mut().set_text(&memory.body);
         }
+        self.unsynced |= matches!(self.memory.listing, super::memory::Listing::Stale);
     }
 
     pub(crate) fn reload_memories(&mut self, core: &Core) {
