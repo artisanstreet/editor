@@ -226,42 +226,7 @@ impl PaletteView {
             .preserve_offset(palette.highlighted != 0);
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
-            let (text, label, action) = match problem {
-                SearchProblem::NoForge => (
-                    "Connect to a Forge to search older threads.".to_owned(),
-                    "Forges",
-                    Action::Select(Screen::Settings(SettingsPage::Hosts)),
-                ),
-                SearchProblem::Unreachable(1) => (
-                    "Search couldn't reach 1 Forge.".to_owned(),
-                    "Try again",
-                    Action::RetrySearch,
-                ),
-                SearchProblem::Unreachable(count) => (
-                    format!("Search couldn't reach {count} Forges."),
-                    "Try again",
-                    Action::RetrySearch,
-                ),
-            };
-            content = content.child(
-                crate::ui::kit::ProblemNotice::new(
-                    "command-palette-search-problem",
-                    *theme,
-                    &crate::core::Problem::new(text),
-                )
-                .action(
-                    Button::text(
-                        "command-palette-search-action",
-                        *theme,
-                        ButtonTone::Neutral,
-                        label,
-                    )
-                    .size(ButtonSize::Sm)
-                    .on_activate(move |_| callback(action.clone()))
-                    .build(),
-                )
-                .build(),
-            );
+            content = content.child(search_notice(theme, problem, callback));
         }
         if palette.searching() {
             content = content.child(caption(theme, "Searching threads…".to_owned()));
@@ -373,6 +338,47 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
         .detail(entry.detail.clone())
     };
     row.selected(selected)
+}
+
+fn search_notice(
+    theme: &ArtisanTheme,
+    problem: SearchProblem,
+    callback: impl Fn(Action) + 'static,
+) -> Element {
+    let (text, label, action) = match problem {
+        SearchProblem::NoForge => (
+            "Connect to a Forge to search older threads.".to_owned(),
+            "Forges",
+            Action::Select(Screen::Settings(SettingsPage::Hosts)),
+        ),
+        SearchProblem::Unreachable(1) => (
+            "Search couldn't reach 1 Forge.".to_owned(),
+            "Try again",
+            Action::RetrySearch,
+        ),
+        SearchProblem::Unreachable(count) => (
+            format!("Search couldn't reach {count} Forges."),
+            "Try again",
+            Action::RetrySearch,
+        ),
+    };
+    crate::ui::kit::ProblemNotice::new(
+        "command-palette-search-problem",
+        *theme,
+        &crate::core::Problem::new(text),
+    )
+    .action(
+        Button::text(
+            "command-palette-search-action",
+            *theme,
+            ButtonTone::Neutral,
+            label,
+        )
+        .size(ButtonSize::Sm)
+        .on_activate(move |_| callback(action.clone()))
+        .build(),
+    )
+    .build()
 }
 
 fn caption(theme: &ArtisanTheme, text: String) -> Element {
