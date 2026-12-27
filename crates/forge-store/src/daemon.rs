@@ -619,7 +619,7 @@ impl Tx<'_> {
             }
             return Ok(prior);
         }
-        let item = self.upsert_item(NewItem {
+        let post = NewItem {
             id,
             thread_id: thread,
             run_id,
@@ -630,7 +630,8 @@ impl Tx<'_> {
                 text: text.into(),
                 phase: Phase::Final,
             },
-        })?;
+        };
+        let item = self.apply_item(post, None, None)?;
         self.mark_activity(&item.thread_id, item.seq)?;
         Ok(item)
     }
