@@ -245,17 +245,18 @@ impl Store {
             {
                 return Err(CreateProjectFailure::NameTooLong { bytes: name.len() });
             }
-            if read::project(tx, &request.id)?.is_none() {
-                let live: usize = tx
-                    .query_row(include_str!("sql/state/live_projects.sql"), [], |row| {
-                        row.get(0)
-                    })
-                    .at("state/live_projects.sql")?;
-                if live >= MAX_LIVE_PROJECTS {
-                    return Err(CreateProjectFailure::TooMany {
-                        limit: MAX_LIVE_PROJECTS,
-                    });
-                }
+            if let Some(existing) = read::project(tx, &request.id)? {
+                return Ok(existing);
+            }
+            let live: usize = tx
+                .query_row(include_str!("sql/state/live_projects.sql"), [], |row| {
+                    row.get(0)
+                })
+                .at("state/live_projects.sql")?;
+            if live >= MAX_LIVE_PROJECTS {
+                return Err(CreateProjectFailure::TooMany {
+                    limit: MAX_LIVE_PROJECTS,
+                });
             }
             Ok(tx.create_project(request)?)
         })
@@ -582,12 +583,7 @@ impl Store {
         since: Seq,
         limit: usize,
     ) -> Result<Option<Vec<Envelope>>, ChangesSinceError> {
-        self.read(move |conn| read::changes_since(conn, since, limit, false, None))
-            .await
-            .map_err(|cause| ChangesSinceError {
-                since,
-                cause: Box::new(cause),
-            })
+        self.changes_since_scoped(since, limit, false, None).await
     }
 
     pub async fn changes_since_scoped(
@@ -878,19 +874,12 @@ impl Store {
     pub async fn remote_agents(&self, parent: &ThreadId) -> Result<Vec<Item>, RemoteAgentsError> {
         let thread = parent.clone();
         let parent = parent.clone();
-        self.read(move |conn| {
-            read::items(
-                conn,
-                "state/remote_agents.sql",
-                include_str!("sql/state/remote_agents.sql"),
-                [parent.as_str()],
-            )
-        })
-        .await
-        .map_err(|cause| RemoteAgentsError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::remote_agents(conn, &parent))
+            .await
+            .map_err(|cause| RemoteAgentsError {
+                thread,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn last_reply(&self, thread: &ThreadId) -> Result<Option<String>, LastReplyError> {

@@ -347,9 +347,6 @@ impl Deref for Tx<'_> {
 
 impl Tx<'_> {
     pub(crate) fn create_project(&mut self, request: CreateProject) -> Result<Project> {
-        if let Some(existing) = read::project(self, &request.id)? {
-            return Ok(existing);
-        }
         let name = request.name.unwrap_or_else(|| project_name(&request.path));
         self.save_project(Project {
             id: request.id,

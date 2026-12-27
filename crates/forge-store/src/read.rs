@@ -1439,10 +1439,6 @@ pub(crate) fn threads_page(
             bytes: search.len(),
         });
     }
-    let escaped = search
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
     let indexed = search.chars().count() >= 3;
     let (step, sql) = match (newer, indexed) {
         (true, true) => (
@@ -1465,7 +1461,10 @@ pub(crate) fn threads_page(
     let search = if indexed {
         format!("\"{}\"", search.replace('\"', "\"\""))
     } else {
-        escaped
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
     };
     let mut threads: Vec<Thread> = many(
         conn,
