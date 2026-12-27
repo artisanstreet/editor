@@ -564,6 +564,24 @@ pub(crate) fn resolve(conn: &Connection, text: &TextContent) -> Result<String> {
     }
 }
 
+pub(crate) fn stored_prefix(
+    conn: &Connection,
+    source: &ContentRef,
+    limit: usize,
+) -> Result<String> {
+    let mut remaining = limit;
+    read_stored(
+        conn,
+        source,
+        |size| String::with_capacity(size.min(limit)),
+        |prefix, chunk| {
+            let take = remaining.min(chunk.len());
+            prefix.push_str(chunk.split_at(chunk.floor_char_boundary(take)).0);
+            remaining -= take;
+        },
+    )
+}
+
 fn stored_diff_totals(conn: &Connection, source: &ContentRef) -> Result<EditTotals> {
     let cached = conn
         .prepare_cached(include_str!("sql/content/diff_totals.sql"))
