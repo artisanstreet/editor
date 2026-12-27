@@ -137,12 +137,12 @@ fn hold(
     changes: &BTreeMap<String, HeldSetting>,
     reached: Option<u32>,
 ) -> Result<(), StorageError> {
-    let known = match cursor(tx)? {
-        Some((holder, known)) if holder == account => known,
+    let advance = match cursor(tx)? {
+        Some((holder, known)) if holder == account => reached > known,
         Some(_) | None => {
             tx.execute(include_str!("sql/account_settings/clear.sql"), [])
                 .at("account_settings/clear.sql")?;
-            None
+            true
         }
     };
     for (key, HeldSetting { revision, standing }) in changes {
@@ -151,11 +151,13 @@ fn hold(
             .execute(params![key, revision, read::to_body(standing)?])
             .at("account_settings/hold.sql")?;
     }
-    tx.execute(
-        include_str!("sql/account_settings/advance.sql"),
-        params![account, reached.max(known)],
-    )
-    .at("account_settings/advance.sql")?;
+    if advance {
+        tx.execute(
+            include_str!("sql/account_settings/advance.sql"),
+            params![account, reached],
+        )
+        .at("account_settings/advance.sql")?;
+    }
     Ok(())
 }
 
