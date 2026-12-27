@@ -1020,39 +1020,35 @@ async fn plan_mcp(
         .map_err(ApplyMcpError::Decode)?
         .unwrap_or_default();
     let mut plan = McpPlan::default();
-    for destination in &destinations {
+    for destination in destinations {
         let previous = current
             .iter()
             .find(|server| server.name == destination.name);
         let server = match (previous, synced_before.contains(&destination.name)) {
             (Some(_), false) => {
                 plan.kept_local.push(LocalMcpServerKept {
-                    name: destination.name.clone(),
+                    name: destination.name,
                 });
                 continue;
             }
-            (Some(previous), true) => rebind(previous, destination.clone()),
-            (None, _) => destination.clone(),
+            (Some(previous), true) => rebind(previous, destination),
+            (None, _) => destination,
         };
-        plan.placed.push(destination.name.clone());
+        plan.placed.push(server.name.clone());
         if previous != Some(&server) {
-            plan.changed.push(format!("mcp:{}", destination.name));
+            plan.changed.push(format!("mcp:{}", server.name));
             plan.mutations.push(artisan_api::McpMutation::Upsert {
                 previous: previous.cloned(),
                 server,
             });
         }
     }
-    for server in current.iter().filter(|server| {
-        synced_before.contains(&server.name)
-            && !destinations
-                .iter()
-                .any(|destination| destination.name == server.name)
+    for server in current.into_iter().filter(|server| {
+        synced_before.contains(&server.name) && !plan.placed.contains(&server.name)
     }) {
         plan.changed.push(format!("mcp-removed:{}", server.name));
-        plan.mutations.push(artisan_api::McpMutation::Remove {
-            previous: server.clone(),
-        });
+        plan.mutations
+            .push(artisan_api::McpMutation::Remove { previous: server });
     }
     Ok(plan)
 }
