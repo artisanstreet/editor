@@ -15,16 +15,15 @@ fn typeahead_matches_composed_and_decomposed_accents() {
         SelectEntry::item("eclair", "\u{c9}clair"),
         SelectEntry::item("ember", "Ember"),
     ];
-    let select_state = Rc::clone(&state);
     let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     runtime
-        .mount(move |_| {
+        .mount(|_| {
             Select::new(
                 "theme",
                 ArtisanTheme::resolved(),
                 Some("dark"),
-                entries.clone(),
-                Rc::clone(&select_state),
+                entries,
+                Rc::clone(&state),
             )
             .build()
         })
