@@ -1,6 +1,7 @@
 use super::tests::{ACCOUNT, MACHINE, app_in, app_with, ctx, test_app};
 use super::*;
 use artisan_account::NoiseChannel;
+use artisan_account::endpoint::EndpointKind;
 use artisan_account::relay_client::InitialTicket;
 use base64::Engine as _;
 
@@ -1301,32 +1302,10 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
         },
         shutdown.clone(),
     ));
-    let client = tokio::time::timeout(
-        WAIT,
-        artisan_account::relay_client::RelayClient::connect(
-            artisan_account::relay_client::Carrier::Direct {
-                endpoint: artisan_account::endpoint::Endpoint {
-                    kind: artisan_account::endpoint::EndpointKind::Lan,
-                    address: address.ip(),
-                    port: address.port(),
-                },
-            },
-            ACCOUNT,
-            MACHINE,
-            InitialTicket::Issued {
-                ticket: "rtk_stub",
-                cnf_secret: &ADMITTED_CLIENT,
-            },
-            &b64u(&public_key(&FORGE_SECRET)),
-            artisan_account::relay_client::TicketIssuer::Person {
-                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
-                session: artisan_account::SessionToken::new("session".into()),
-            },
-        ),
-    )
-    .await
-    .expect("the direct handshake finishes in time")
-    .expect("the client opens a channel straight to Forge");
+    let client = tokio::time::timeout(WAIT, direct_client(&core, EndpointKind::Lan, address))
+        .await
+        .expect("the direct handshake finishes in time")
+        .expect("the client opens a channel straight to Forge");
     let engines = client
         .raw_bytes("GET", "/engines", None, 1 << 20)
         .await
@@ -1396,8 +1375,8 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
     };
     let attempts = artisan_account::connector::ladder(
         &[
-            endpoint(artisan_account::endpoint::EndpointKind::Lan, dead),
-            endpoint(artisan_account::endpoint::EndpointKind::Overlay, live),
+            endpoint(EndpointKind::Lan, dead),
+            endpoint(EndpointKind::Overlay, live),
         ],
         Some("ws://127.0.0.1:9"),
     );
@@ -1428,7 +1407,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
     assert_eq!(
         carrier,
         artisan_account::relay_client::Carrier::Direct {
-            endpoint: endpoint(artisan_account::endpoint::EndpointKind::Overlay, live)
+            endpoint: endpoint(EndpointKind::Overlay, live)
         }
     );
     client
@@ -1462,28 +1441,9 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         },
         shutdown.clone(),
     ));
-    let client = artisan_account::relay_client::RelayClient::connect(
-        artisan_account::relay_client::Carrier::Direct {
-            endpoint: artisan_account::endpoint::Endpoint {
-                kind: artisan_account::endpoint::EndpointKind::Public,
-                address: address.ip(),
-                port: address.port(),
-            },
-        },
-        ACCOUNT,
-        MACHINE,
-        InitialTicket::Issued {
-            ticket: "rtk_stub",
-            cnf_secret: &ADMITTED_CLIENT,
-        },
-        &b64u(&public_key(&FORGE_SECRET)),
-        artisan_account::relay_client::TicketIssuer::Person {
-            core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
-            session: artisan_account::SessionToken::new("session".into()),
-        },
-    )
-    .await
-    .expect("the client reaches Forge before punching");
+    let client = direct_client(&core, EndpointKind::Public, address)
+        .await
+        .expect("the client reaches Forge before punching");
 
     let forge = tokio::time::timeout(WAIT, client.punch(&stun.to_string()))
         .await
@@ -1509,6 +1469,66 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         .await
         .unwrap()
         .expect("the direct listener stops cleanly");
+}
+
+async fn direct_client(
+    core: &test_support::http::StubServer,
+    kind: EndpointKind,
+    address: std::net::SocketAddr,
+) -> Result<
+    artisan_account::relay_client::RelayClient,
+    artisan_account::relay_client::ConnectRelayError,
+> {
+    artisan_account::relay_client::RelayClient::connect(
+        artisan_account::relay_client::Carrier::Direct {
+            endpoint: artisan_account::endpoint::Endpoint {
+                kind,
+                address: address.ip(),
+                port: address.port(),
+            },
+        },
+        ACCOUNT,
+        MACHINE,
+        InitialTicket::Issued {
+            ticket: "rtk_stub",
+            cnf_secret: &ADMITTED_CLIENT,
+        },
+        &b64u(&public_key(&FORGE_SECRET)),
+        artisan_account::relay_client::TicketIssuer::Person {
+            core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
+            session: artisan_account::SessionToken::new("session".into()),
+        },
+    )
+    .await
+}
+
+const PING_POLICY: DirectPolicy = DirectPolicy {
+    max_connections: 4,
+    per_peer: 4,
+    auth_deadline: std::time::Duration::from_secs(5),
+    ping_interval: std::time::Duration::from_millis(80),
+    pong_timeout: std::time::Duration::from_millis(120),
+    ..DirectPolicy::DEFAULT
+};
+
+async fn direct_server(
+    core: &test_support::http::StubServer,
+    policy: DirectPolicy,
+) -> (
+    std::net::SocketAddr,
+    tokio_util::sync::CancellationToken,
+    tokio::task::JoinHandle<Result<(), ServeDirectError>>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct_with(
+        listener,
+        direct_test_peer(core),
+        shutdown.clone(),
+        policy,
+    ));
+    (address, shutdown, serving)
 }
 
 fn direct_test_peer(core: &test_support::http::StubServer) -> Peer {
@@ -1580,21 +1600,13 @@ async fn authenticate_direct_socket(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadline() {
     let core = stub_core(PeerCheck::Direct).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let shutdown = tokio_util::sync::CancellationToken::new();
     let policy = DirectPolicy {
         max_connections: 4,
         per_peer: 2,
         auth_deadline: std::time::Duration::from_millis(150),
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (address, shutdown, serving) = direct_server(&core, policy).await;
 
     let (stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1608,32 +1620,10 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
         "expected closed direct WebSocket after auth deadline, got {ended:?}"
     );
 
-    let client = tokio::time::timeout(
-        WAIT,
-        artisan_account::relay_client::RelayClient::connect(
-            artisan_account::relay_client::Carrier::Direct {
-                endpoint: artisan_account::endpoint::Endpoint {
-                    kind: artisan_account::endpoint::EndpointKind::Lan,
-                    address: address.ip(),
-                    port: address.port(),
-                },
-            },
-            ACCOUNT,
-            MACHINE,
-            InitialTicket::Issued {
-                ticket: "rtk_stub",
-                cnf_secret: &ADMITTED_CLIENT,
-            },
-            &b64u(&public_key(&FORGE_SECRET)),
-            artisan_account::relay_client::TicketIssuer::Person {
-                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
-                session: artisan_account::SessionToken::new("session".into()),
-            },
-        ),
-    )
-    .await
-    .expect("direct handshake finishes in time")
-    .expect("a legitimate client connects after the idle peer timed out");
+    let client = tokio::time::timeout(WAIT, direct_client(&core, EndpointKind::Lan, address))
+        .await
+        .expect("direct handshake finishes in time")
+        .expect("a legitimate client connects after the idle peer timed out");
     let engines = client
         .raw_bytes("GET", "/engines", None, 1 << 20)
         .await
@@ -1698,25 +1688,10 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
 
     let client = tokio::time::timeout(
         WAIT,
-        artisan_account::relay_client::RelayClient::connect(
-            artisan_account::relay_client::Carrier::Direct {
-                endpoint: artisan_account::endpoint::Endpoint {
-                    kind: artisan_account::endpoint::EndpointKind::Lan,
-                    address: std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-                    port,
-                },
-            },
-            ACCOUNT,
-            MACHINE,
-            InitialTicket::Issued {
-                ticket: "rtk_stub",
-                cnf_secret: &ADMITTED_CLIENT,
-            },
-            &b64u(&public_key(&FORGE_SECRET)),
-            artisan_account::relay_client::TicketIssuer::Person {
-                core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
-                session: artisan_account::SessionToken::new("session".into()),
-            },
+        direct_client(
+            &core,
+            EndpointKind::Lan,
+            std::net::SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), port),
         ),
     )
     .await
@@ -1744,20 +1719,12 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
 #[tokio::test(flavor = "multi_thread")]
 async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_slot() {
     let core = stub_core(PeerCheck::Direct).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let shutdown = tokio_util::sync::CancellationToken::new();
     let policy = DirectPolicy {
         max_connections: 4,
         per_peer: 1,
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (address, shutdown, serving) = direct_server(&core, policy).await;
 
     let (first, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1788,23 +1755,8 @@ async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_sl
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
     let core = stub_core(PeerCheck::Direct).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let policy = DirectPolicy {
-        max_connections: 4,
-        per_peer: 4,
-        auth_deadline: std::time::Duration::from_secs(5),
-        ping_interval: std::time::Duration::from_millis(80),
-        pong_timeout: std::time::Duration::from_millis(120),
-        ..DirectPolicy::DEFAULT
-    };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let policy = PING_POLICY;
+    let (address, shutdown, serving) = direct_server(&core, policy).await;
 
     let (dead, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1840,23 +1792,7 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() {
     let core = stub_core(PeerCheck::Direct).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let policy = DirectPolicy {
-        max_connections: 4,
-        per_peer: 4,
-        auth_deadline: std::time::Duration::from_secs(5),
-        ping_interval: std::time::Duration::from_millis(80),
-        pong_timeout: std::time::Duration::from_millis(120),
-        ..DirectPolicy::DEFAULT
-    };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (address, shutdown, serving) = direct_server(&core, PING_POLICY).await;
 
     let (live, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
