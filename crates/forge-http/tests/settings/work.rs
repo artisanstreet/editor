@@ -61,3 +61,21 @@ fn sync_pairs_each_edit_and_removal_with_only_its_own_saved_revision() {
         ]
     );
 }
+
+#[test]
+fn refreshing_uploads_replaces_the_content_and_fingerprint_together() {
+    let old = json!("from the initial snapshot");
+    let new = json!("after applying remote changes");
+    let pending = super::Outgoing {
+        previous: 7,
+        item: Item::Prompt,
+        key: "prompt".to_owned(),
+        upload: Some(super::measure(&old)),
+    };
+    let values = BTreeMap::from([(Item::Prompt, new.clone())]);
+    let updated = pending.refresh(&values);
+    let (print, payload) = updated.upload.as_ref().unwrap();
+    assert_eq!(*print, super::fingerprint(&new));
+    assert_eq!(serde_json::to_value(payload).unwrap(), new);
+    assert!(updated.refresh(&BTreeMap::new()).upload.is_none());
+}
