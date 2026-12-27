@@ -856,8 +856,11 @@ async fn execute(
             input.id = ItemId::new();
             input.text = prompt;
         }
-        if let Some(context) = &handoff {
-            input.text = format!("{context}\n\n{}", input.text);
+        if let Some(mut context) = handoff {
+            context.reserve_exact(input.text.len() + 2);
+            context.push_str("\n\n");
+            context.push_str(&input.text);
+            input.text = context;
         }
         let initial_ids: Vec<_> = pending.iter().map(|item| item.id.clone()).collect();
         let initial_ack = input.id.clone();
