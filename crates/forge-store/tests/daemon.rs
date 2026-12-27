@@ -197,6 +197,41 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn only_new_human_replies_advance_the_daemon_answer() {
+    use artisan_api::{SendMessage, Steer};
+    use forge_store::Acceptance;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let send =
+        |message, acceptance| store.send_message(project.conversation(), message, acceptance);
+    let message = || SendMessage {
+        id: ItemId::new(),
+        text: "Continue".into(),
+        images: Vec::new(),
+        steer: Steer::Queue,
+        config: None,
+        draft: None,
+    };
+    let first = message();
+    send(first.clone(), Acceptance::default()).await.unwrap();
+    let (last, _, _) = send(message(), Acceptance::default()).await.unwrap();
+    send(first, Acceptance::default()).await.unwrap();
+    send(
+        message(),
+        Acceptance {
+            from_agent: Some(ItemId::new()),
+            ..Acceptance::default()
+        },
+    )
+    .await
+    .unwrap();
+    let board = store.daemon_board().await.unwrap();
+    assert_eq!(board.answered_through[&project], last.seq);
+    assert_eq!(board.last_message[&project], last.updated_at);
+}
+
+#[tokio::test]
 async fn a_stale_activation_never_uses_the_next_profile() {
     use artisan_api::daemon::{InvalidProfile, PROFILE};
     use forge_store::daemon::ActivationError;
