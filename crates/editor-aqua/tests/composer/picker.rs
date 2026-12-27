@@ -383,59 +383,6 @@ pub(super) fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     .theme()
 }
 
-fn every_setting_engine() -> artisan_api::EngineStatus {
-    use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
-    let model = Model {
-        id: "every-setting".into(),
-        name: "Every setting".into(),
-        efforts: vec!["medium".into(), "ultra".into()],
-        variants: ["none", "thinking"]
-            .map(|id| artisan_api::Variant {
-                id: id.into(),
-                label: id.into(),
-            })
-            .into(),
-        speeds: vec![
-            artisan_api::Speed {
-                id: "standard".into(),
-                label: "Normal".into(),
-                description: None,
-                default: true,
-            },
-            artisan_api::Speed {
-                id: "fast".into(),
-                label: "Fast".into(),
-                description: None,
-                default: false,
-            },
-        ],
-        context_window: Some(1_000_000),
-        ..Model::default()
-    };
-    EngineStatus {
-        discovery: DiscoveryState::Unknown,
-        engine: EngineId::Claude,
-        install: InstallState::Installed {
-            version: "1.0.0".into(),
-            update: None,
-        },
-        sign_in: SignInState::SignedIn {
-            account: None,
-            plan: None,
-        },
-        models: vec![model].into(),
-        default_model: None,
-        commands: Vec::new().into(),
-        usage: None,
-        integrity: None,
-        versions: Vec::new().into(),
-        partial_models: false,
-        partial_commands: false,
-        accounts: Vec::new(),
-        primary_pooling: artisan_api::Pooling::Included,
-    }
-}
-
 #[test]
 fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
     use editor_aqua::composer::controller::ComposerTarget;
@@ -445,10 +392,10 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
 
     let theme = largest_text();
     let (_directory, mut core, host) = picker_host("picker-largest-text");
-    core.host_mut(&host)
-        .unwrap()
-        .engines
-        .insert(EngineId::Claude, every_setting_engine());
+    core.host_mut(&host).unwrap().engines.insert(
+        EngineId::Claude,
+        test_support::editor::forge::every_setting_engine(),
+    );
     let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,

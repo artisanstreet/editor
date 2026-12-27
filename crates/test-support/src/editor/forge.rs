@@ -245,6 +245,60 @@ pub fn thread(id: &str, seq: u64, activity: u64) -> artisan_api::Thread {
     .expect("thread")
 }
 
+#[must_use]
+pub fn every_setting_engine() -> artisan_api::EngineStatus {
+    use artisan_api::{DiscoveryState, EngineId, EngineStatus, InstallState, Model, SignInState};
+    let model = Model {
+        id: "every-setting".into(),
+        name: "Every setting".into(),
+        efforts: vec!["medium".into(), "ultra".into()],
+        variants: ["none", "thinking"]
+            .map(|id| artisan_api::Variant {
+                id: id.into(),
+                label: id.into(),
+            })
+            .into(),
+        speeds: vec![
+            artisan_api::Speed {
+                id: "standard".into(),
+                label: "Normal".into(),
+                description: None,
+                default: true,
+            },
+            artisan_api::Speed {
+                id: "fast".into(),
+                label: "Fast".into(),
+                description: None,
+                default: false,
+            },
+        ],
+        context_window: Some(1_000_000),
+        ..Model::default()
+    };
+    EngineStatus {
+        discovery: DiscoveryState::Unknown,
+        engine: EngineId::Claude,
+        install: InstallState::Installed {
+            version: "1.0.0".into(),
+            update: None,
+        },
+        sign_in: SignInState::SignedIn {
+            account: None,
+            plan: None,
+        },
+        models: vec![model].into(),
+        default_model: None,
+        commands: Vec::new().into(),
+        usage: None,
+        integrity: None,
+        versions: Vec::new().into(),
+        partial_models: false,
+        partial_commands: false,
+        accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
+    }
+}
+
 pub fn empty_state() -> State {
     State {
         head: 0,

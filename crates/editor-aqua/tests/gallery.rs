@@ -112,14 +112,6 @@ fn overlays_and_the_catalog_reach_real_state() {
     assert_eq!(gallery.shown().selected, Some("overlay-palette"));
     assert!(gallery.activate(&mut shell, "overlay-inspector"));
     assert_eq!(gallery.shown().selected, Some("overlay-inspector"));
-    assert!(
-        gallery.activate(&mut shell, "overlay-model-picker"),
-        "the model picker opens on the thread composer"
-    );
-    assert!(
-        gallery.activate(&mut shell, "overlay-project-picker"),
-        "the project picker opens on the thread composer"
-    );
     assert!(gallery.activate(&mut shell, "design-buttons"));
     assert_eq!(gallery.shown().catalog, Some("design-buttons"));
     let element = gallery
@@ -131,6 +123,72 @@ fn overlays_and_the_catalog_reach_real_state() {
         resources.ui.find_debug_selector("gallery-stage").is_some(),
         "the component catalog is shown"
     );
+}
+
+#[test]
+fn the_gallery_only_reports_open_pickers_that_display_options() {
+    use editor_aqua::composer::view::PopupKind;
+    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
+    use test_support::editor::shell::{headless, recovered, window_id};
+
+    for (entry, kind, option) in [
+        ("overlay-model-picker", PopupKind::Model, "Every setting"),
+        ("overlay-project-picker", PopupKind::Project, "New project"),
+    ] {
+        let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
+        let mut runtime = headless(opened.window("gallery"));
+        let mut app = ShellApplication::new(
+            editor_aqua::core::EditorFiles {
+                dir: opened.directory.path().join("gallery"),
+            },
+            opened.resources,
+            GalleryViews::new(RootViews::default(), true),
+        );
+        app.shell = opened.shell;
+        app.initial = None;
+        app.notifications_start = NotificationStart::Disabled;
+        assert!(
+            !app.views.activate(&mut app.shell, entry),
+            "missing thread metadata"
+        );
+        app.shell.core.navigate(Screen::NewThread {
+            host: opened.host.id.clone(),
+            project: None,
+        });
+        let engine = test_support::editor::forge::every_setting_engine();
+        app.shell
+            .core
+            .host_mut(&opened.host.id)
+            .unwrap()
+            .engines
+            .insert(engine.engine, engine);
+        let workspace = app.shell.entry.workspace_mut().unwrap();
+        workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
+        let composer = workspace.composer().unwrap();
+        recovered(composer.controller.borrow().session.as_ref().unwrap());
+        runtime.dispatch_start(&mut app, window_id());
+        app.ui.ui_mut().build_frame().unwrap();
+        assert!(app.views.activate(&mut app.shell, entry));
+        runtime.dispatch_input(
+            &mut app,
+            window_id(),
+            &aqua_core::InputEvent::KeyDown(aqua_core::KeyEvent {
+                key: aqua_core::Key::Named(aqua_core::NamedKey::Enter),
+                modifiers: aqua_core::Modifiers::ALT,
+                repeat: false,
+            }),
+        );
+        runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+        app.ui.ui_mut().build_frame().unwrap();
+        let owner = app.shell.entry.workspace().unwrap().composer().unwrap();
+        let panel = owner
+            .popup_root(kind, app.ui.ui())
+            .unwrap_or_else(|| panic!("{entry} opens the requested menu"));
+        let tree = app.ui.ui().tree();
+        assert!(tree.traverse().into_iter().any(|node| tree.is_within(node, panel)
+            && tree.get(node).is_some_and(|record| matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text()==option))),
+            "{entry} displays {option}");
+    }
 }
 
 #[test]

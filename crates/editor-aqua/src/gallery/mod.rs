@@ -411,8 +411,9 @@ fn picker(shell: &mut Shell, menu: crate::composer::picker::Menu) -> bool {
     let Some(owner) = workspace.composer.as_mut() else {
         return false;
     };
-    owner.controller.borrow_mut().open_picker(menu, data);
-    true
+    let mut composer = owner.controller.borrow_mut();
+    composer.open_picker(menu, data);
+    composer.picker.menu == Some(menu)
 }
 
 impl SectionViews for GalleryViews {
