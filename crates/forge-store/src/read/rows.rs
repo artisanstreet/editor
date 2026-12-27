@@ -6,9 +6,7 @@ use crate::entries::cursor::{
 use crate::entries::{Lane, NumberedThread};
 use crate::error::AtStep as _;
 use crate::work_spans;
-use artisan_api::{
-    Item, ItemId, ItemsQuery, PageRow, RowsPage, RowsView, ThreadId, WorkChain, WorkSpan,
-};
+use artisan_api::{ItemId, ItemsQuery, PageRow, RowsPage, RowsView, ThreadId, WorkChain, WorkSpan};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 struct Reading<'a> {
@@ -27,20 +25,8 @@ impl Reading<'_> {
     }
 
     fn add_entry(&mut self, entry: Entry) -> Result<()> {
-        self.add_item(entry.drawn(self.conn, self.thread)?)
-    }
-
-    fn add_item(&mut self, item: Box<Item>) -> Result<()> {
-        self.runs
-            .add(self.conn, self.thread.id, item.run_id.as_ref())?;
-        self.found.push(PageRow::Item(item));
-        Ok(())
-    }
-
-    fn add_chain(&mut self, chain: WorkChain) -> Result<()> {
-        self.runs
-            .add(self.conn, self.thread.id, chain.run_id.as_ref())?;
-        self.found.push(PageRow::Chain(chain));
+        self.found
+            .push(PageRow::Item(entry.drawn(self.conn, self.thread)?));
         Ok(())
     }
 
@@ -72,7 +58,7 @@ impl Reading<'_> {
                 (link, _) => link,
             };
             if let Some(chain) = open.take() {
-                self.add_chain(chain)?;
+                self.found.push(PageRow::Chain(chain));
             }
             if self.full() {
                 return Ok(true);
@@ -86,11 +72,11 @@ impl Reading<'_> {
                         member.category,
                     ));
                 }
-                Link::Apart(item) => self.add_item(item)?,
+                Link::Apart(item) => self.found.push(PageRow::Item(item)),
             }
         }
         if let Some(chain) = open {
-            self.add_chain(chain)?;
+            self.found.push(PageRow::Chain(chain));
         }
         Ok(false)
     }
@@ -309,9 +295,15 @@ fn numbered_rows(
     if page.direction == Direction::Earlier {
         page.found.reverse();
     }
+    let ids = page.found.iter().filter_map(|row| match row {
+        PageRow::Item(item) => item.run_id.as_ref(),
+        PageRow::Chain(chain) => chain.run_id.as_ref(),
+        PageRow::Work(_) => None,
+    });
+    let runs = page.runs.finish(conn, thread.id, ids)?;
     Ok(RowsPage {
         rows: page.found,
-        runs: page.runs.into_runs(),
+        runs,
         more,
     })
 }

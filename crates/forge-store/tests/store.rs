@@ -1601,6 +1601,74 @@ async fn failed_work_stays_visible_until_a_retry_answers_it() {
 }
 
 #[tokio::test]
+async fn transcript_pages_return_only_the_latest_and_the_runs_referenced_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let other = add_thread(&store).await;
+    let mut expected = Vec::new();
+    for n in 0..12 {
+        let owner = if n == 3 { &other } else { &thread };
+        let saved = store.upsert_run(run(owner, RunStatus::Done)).await.unwrap();
+        store
+            .upsert_item(reply(
+                &thread,
+                &format!("answer-{n}"),
+                Some(&saved.id),
+                "done",
+                Status::Done,
+            ))
+            .await
+            .unwrap();
+        if n > 0 {
+            expected.push(saved);
+        }
+    }
+    store
+        .upsert_item(reply(
+            &thread,
+            "again",
+            Some(&expected[0].id),
+            "more",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "absent",
+            Some(&RunId::new()),
+            "untracked",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    expected.push(
+        store
+            .upsert_run(run(&thread, RunStatus::Running))
+            .await
+            .unwrap(),
+    );
+    expected.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(13),
+    };
+    let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+    assert!(page.more);
+    assert_eq!(page.runs, expected);
+    for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+        let page = store
+            .transcript_row_page(&thread, query.clone(), view)
+            .await
+            .unwrap();
+        assert!(page.more);
+        assert_eq!(page.runs, expected);
+    }
+}
+
+#[tokio::test]
 async fn transcript_pages_do_not_spend_the_root_window_on_agent_output() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;

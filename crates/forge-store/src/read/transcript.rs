@@ -85,6 +85,53 @@ impl PageRuns {
         Ok(record.as_mut())
     }
 
+    pub(super) fn finish<'a>(
+        self,
+        conn: &Connection,
+        thread: &ThreadId,
+        ids: impl Iterator<Item = &'a RunId>,
+    ) -> Result<Vec<Run>> {
+        let mut needed = Vec::new();
+        for id in ids {
+            if needed.last() != Some(&id) && !self.0.contains_key(id) {
+                needed.push(id);
+            }
+        }
+        if needed.is_empty() {
+            return Ok(self.into_runs());
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        let mut runs = Vec::with_capacity(self.0.len() + needed.len());
+        runs.extend(self.0.into_values().flatten().map(|record| record.run));
+        if needed.len() < 8 {
+            for id in needed {
+                runs.extend(run_in_thread(conn, thread, id)?);
+            }
+        } else {
+            let step = "runs/page.sql";
+            let mut query = conn
+                .prepare_cached(include_str!("../sql/runs/page.sql"))
+                .at(step)?;
+            let mut rows = query
+                .query(params![thread.as_str(), super::to_body(&needed)?])
+                .at(step)?;
+            while let Some(row) = rows.next().at(step)? {
+                if let Some(body) = row.get::<_, Option<super::JsonBody<Run>>>(1).at(step)? {
+                    runs.push(body.decode()?);
+                } else {
+                    let index: usize = row.get(0).at(step)?;
+                    let id = needed
+                        .get(index)
+                        .expect("invariant: json_each indexes the supplied run ids");
+                    runs.extend(run(conn, id)?);
+                }
+            }
+        }
+        runs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        Ok(runs)
+    }
+
     pub(super) fn into_runs(self) -> Vec<Run> {
         self.0
             .into_values()
@@ -184,8 +231,6 @@ impl Page<'_> {
                     if !self.budget.admit(bytes) {
                         return Ok(true);
                     }
-                    self.runs
-                        .add(self.conn, self.thread.id, item.run_id.as_ref())?;
                     self.items.push(item);
                 }
                 Slot::Span(span) => {
@@ -269,10 +314,15 @@ pub(crate) fn transcript_page(
         page.items.reverse();
         page.work.reverse();
     }
+    let runs = page.runs.finish(
+        conn,
+        thread.id,
+        page.items.iter().filter_map(|item| item.run_id.as_ref()),
+    )?;
     snapshot.commit().at("finish a transcript read snapshot")?;
     Ok(ItemsPage {
         items: page.items,
-        runs: page.runs.into_runs(),
+        runs,
         more,
         work: page.work,
     })
