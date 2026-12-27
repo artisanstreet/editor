@@ -88,6 +88,15 @@ async fn a_damaged_value_only_breaks_reads_that_need_it_and_names_the_key() {
 
     let intact = store.settings(&["suggestions"]).await.unwrap();
     assert_eq!(intact["suggestions"], true);
+    for keys in [
+        ["suggestions", "default_engine_config"],
+        ["default_engine_config", "suggestions"],
+    ] {
+        let error = store.setting_pair::<bool, bool>(keys).await.unwrap_err();
+        assert!(matches!(
+            error, forge_store::ReadSettingsError::Decode { key, .. } if key == "default_engine_config"
+        ));
+    }
     let error = store
         .settings(&["suggestions", "default_engine_config"])
         .await

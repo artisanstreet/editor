@@ -942,6 +942,39 @@ pub(crate) fn stored_setting<T: DeserializeOwned>(
         .transpose()
 }
 
+pub(crate) fn setting_pair<A: DeserializeOwned, B: DeserializeOwned>(
+    conn: &Connection,
+    keys: [&str; 2],
+) -> Result<(Option<A>, Option<B>), crate::ReadSettingsError> {
+    const STEP: &str = "settings/pair.sql";
+
+    fn value<T: DeserializeOwned>(
+        row: &rusqlite::Row<'_>,
+        index: usize,
+        key: &str,
+    ) -> Result<Option<T>, crate::ReadSettingsError> {
+        row.get::<_, Option<JsonBody<T>>>(index)
+            .at(STEP)?
+            .map(|body| {
+                body.0.map_err(|source| crate::ReadSettingsError::Decode {
+                    key: key.to_owned(),
+                    source,
+                })
+            })
+            .transpose()
+    }
+
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/settings/pair.sql"))
+        .at(STEP)?;
+    let mut rows = statement.query(keys).at(STEP)?;
+    let row = rows
+        .next()
+        .at(STEP)?
+        .expect("invariant: scalar setting lookups always return a row");
+    Ok((value(row, 0, keys[0])?, value(row, 1, keys[1])?))
+}
+
 pub(crate) fn setting_values<const N: usize>(
     conn: &Connection,
     keys: [&str; N],
