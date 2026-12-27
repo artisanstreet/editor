@@ -4229,6 +4229,57 @@ async fn side_queries_asked_with(setting: serde_json::Value) -> Vec<String> {
     asked.lock().unwrap().clone()
 }
 
+#[tokio::test]
+async fn a_turn_with_work_and_no_title_checks_all_three_switches_once() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = &fixture.thread_id;
+    let run = RunId::new();
+    let side = &hub.inner.side;
+    side.open_suggestion(thread, &run, EngineId::Claude, &hub.inner.shutdown);
+    side.untitled(thread);
+    let mut work = side::Work::default();
+    let EngineEvent::Item { kind, .. } = tool(
+        "edit",
+        ToolKind::Edit {
+            changes: ["a/one", "a/two", "a/three"]
+                .map(|path| artisan_api::FileChange {
+                    path: path.to_owned(),
+                    op: artisan_api::FileOp::Modify,
+                    diff: None,
+                })
+                .to_vec()
+                .into(),
+        },
+    ) else {
+        unreachable!("invariant: a test tool emits an item")
+    };
+    work.finished(&kind, Status::Done);
+    side.weigh(thread, &work);
+    for key in [SUGGESTIONS_KEY, YOU_SHOULD_KNOW_KEY, SUMMARY_TITLES_KEY] {
+        store
+            .set_setting(key.to_owned(), false.into())
+            .await
+            .unwrap();
+    }
+    let before = store.read_count();
+    hub.after_turn(thread.clone(), run.clone()).await;
+    assert_eq!(store.read_count() - before, 1, "all switches off");
+    store
+        .set_setting(YOU_SHOULD_KNOW_KEY.to_owned(), true.into())
+        .await
+        .unwrap();
+    let before = store.read_count();
+    hub.after_turn(thread.clone(), run).await;
+    assert_eq!(
+        store.read_count() - before,
+        2,
+        "a note also needs the session"
+    );
+    hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn turned_off_side_queries_ask_nothing() {
     assert!(

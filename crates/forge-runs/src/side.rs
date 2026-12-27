@@ -620,24 +620,44 @@ impl Hub {
             })
     }
 
+    async fn turn_parts(&self, thread: &ThreadId) -> Parts {
+        let side = &self.inner.side;
+        let needs_title = || !side.is_titling(thread) && side.is_untitled(thread);
+        let cached = match (side.attention_due(thread), needs_title()) {
+            (true, true) => self
+                .read_switches([SUGGESTIONS_KEY, YOU_SHOULD_KNOW_KEY, SUMMARY_TITLES_KEY])
+                .await
+                .map(|all| all.map(Some)),
+            (true, false) => self
+                .read_switches([SUGGESTIONS_KEY, YOU_SHOULD_KNOW_KEY])
+                .await
+                .map(|[suggest, note]| [Some(suggest), Some(note), None]),
+            (false, true) => self
+                .read_switches([SUGGESTIONS_KEY, SUMMARY_TITLES_KEY])
+                .await
+                .map(|[suggest, title]| [Some(suggest), None, Some(title)]),
+            (false, false) => None,
+        };
+        let [suggest, note, title] = cached.unwrap_or([None; 3]);
+        Parts {
+            suggest: self.enabled_with(SUGGESTIONS_KEY, suggest).await,
+            note: side.attention_due(thread) && self.enabled_with(YOU_SHOULD_KNOW_KEY, note).await,
+            title: needs_title() && self.enabled_with(SUMMARY_TITLES_KEY, title).await,
+        }
+    }
+
     pub(crate) async fn after_turn(&self, thread_id: ThreadId, run_id: RunId) {
         let Some(cancel) = self.inner.side.suggestion_slot(&thread_id, &run_id) else {
             return;
         };
-        let suggest = self.enabled(SUGGESTIONS_KEY).await;
-        let note =
-            self.inner.side.attention_due(&thread_id) && self.enabled(YOU_SHOULD_KNOW_KEY).await;
-        let title = !self.inner.side.is_titling(&thread_id)
-            && self.inner.side.is_untitled(&thread_id)
-            && self.enabled(SUMMARY_TITLES_KEY).await;
-        if !suggest && !note && !title {
-            return;
-        }
-        let parts = Parts {
+        let parts @ Parts {
             suggest,
             note,
             title,
-        };
+        } = self.turn_parts(&thread_id).await;
+        if !suggest && !note && !title {
+            return;
+        }
         match self.ask(&thread_id, parts, cancel.clone()).await {
             Ok(None) => {}
             Ok(Some((answer, original))) => {
@@ -687,6 +707,13 @@ impl Hub {
                 );
                 None
             }
+        }
+    }
+
+    async fn enabled_with(&self, key: &str, setting: Option<artisan_api::Switch>) -> bool {
+        match setting {
+            Some(setting) => switch_enabled(key, setting),
+            None => self.enabled(key).await,
         }
     }
 
