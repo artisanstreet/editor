@@ -129,6 +129,17 @@ impl Engines {
             })
     }
 
+    #[must_use]
+    pub fn pooled_sign_ins(&self, engine: EngineId) -> Vec<(AccountId, SignInState)> {
+        self.pooled_accounts(engine)
+            .iter()
+            .map(|account| {
+                let sign_in = super::with_plan(account.sign_in.state(), account.usage.plan(engine));
+                (account.id.clone(), sign_in)
+            })
+            .collect()
+    }
+
     pub(super) fn pooled_statuses(&self, engine: EngineId) -> Vec<AccountStatus> {
         self.pooled_accounts(engine)
             .iter()
