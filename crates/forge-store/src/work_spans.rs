@@ -130,49 +130,49 @@ pub(crate) fn moved(
     if old == new {
         return Ok(());
     }
-    leave(conn, thread, position, old, new)?;
-    enter(conn, thread, position, new)
+    if matches!(old, Place::Outside) {
+        let crossing = reaching(conn, thread, position)?.filter(|span| span.last > position);
+        return enter(conn, thread, position, new, crossing);
+    }
+    if let Place::Member { .. } = old {
+        let mut span = reaching(conn, thread, position)?
+            .filter(|span| span.last >= position)
+            .expect("invariant: every work row lies in a stored work span");
+        if span.items > 1 {
+            span.items -= 1;
+            span.worked -= old.worked();
+            return keep_span(conn, thread, position, span, new);
+        }
+        delete(conn, thread.id, span.first)?;
+    }
+    match new {
+        Place::Outside => join_across(conn, thread, position),
+        Place::Breaker => Ok(()),
+        Place::Member { .. } => enter(conn, thread, position, new, None),
+    }
 }
 
-fn leave(
+fn keep_span(
     conn: &Connection,
     thread: NumberedThread<'_>,
     position: Seq,
-    old: &Place,
+    mut span: Span,
     new: &Place,
 ) -> Result<()> {
-    let close_gap = || match new {
-        Place::Outside => join_across(conn, thread, position),
-        Place::Breaker | Place::Member { .. } => Ok(()),
-    };
-    match old {
-        Place::Outside => Ok(()),
-        Place::Breaker => close_gap(),
-        Place::Member { .. } => {
-            let span = reaching(conn, thread, position)?
-                .filter(|span| span.last >= position)
-                .expect("invariant: every work row lies in a stored work span");
-            let mut kept = Span {
-                items: span.items - 1,
-                worked: span.worked - old.worked(),
-                ..span.clone()
-            };
-            if kept.items == 0 {
-                delete(conn, thread.id, span.first)?;
-                return close_gap();
-            }
-            if position == span.first {
-                kept.first = neighbour(conn, thread, position, Side::After)?
-                    .position()
-                    .expect("invariant: a span's later rows follow its first");
-            } else if position == span.last {
-                kept.last = neighbour(conn, thread, position, Side::Before)?
-                    .position()
-                    .expect("invariant: a span's earlier rows precede its last");
-            }
-            replace(conn, thread.id, span.first, &kept)
-        }
+    let first = span.first;
+    if position == first {
+        span.first = neighbour(conn, thread, position, Side::After)?
+            .position()
+            .expect("invariant: a span's later rows follow its first");
+    } else if position == span.last {
+        span.last = neighbour(conn, thread, position, Side::Before)?
+            .position()
+            .expect("invariant: a span's earlier rows precede its last");
+    } else if !matches!(new, Place::Outside) {
+        return enter(conn, thread, position, new, Some(span));
     }
+    replace(conn, thread.id, first, &span)?;
+    enter(conn, thread, position, new, None)
 }
 
 fn join_across(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<()> {
@@ -211,14 +211,22 @@ fn join_across(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> 
     )
 }
 
-fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Place) -> Result<()> {
+fn enter(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    new: &Place,
+    crossing: Option<Span>,
+) -> Result<()> {
     let Place::Member { run, .. } = new else {
-        if matches!(new, Place::Breaker) {
-            split_around(conn, thread, position)?;
+        if matches!(new, Place::Breaker)
+            && let Some(span) = crossing
+        {
+            split_around(conn, thread, position, span)?;
         }
         return Ok(());
     };
-    if let Some(span) = reaching(conn, thread, position)?.filter(|span| span.last > position) {
+    if let Some(span) = crossing {
         if &span.run == run {
             return replace(
                 conn,
@@ -231,7 +239,7 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
                 },
             );
         }
-        split_around(conn, thread, position)?;
+        split_around(conn, thread, position, span)?;
     }
     let left = neighbour(conn, thread, position, Side::Before)?
         .member_of(run.as_ref())
@@ -285,10 +293,12 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
     }
 }
 
-fn split_around(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<()> {
-    let Some(span) = reaching(conn, thread, position)?.filter(|span| span.last > position) else {
-        return Ok(());
-    };
+fn split_around(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    span: Span,
+) -> Result<()> {
     let first = thread.key(Lane::Work, span.first).value();
     let at = thread.key(Lane::Work, position).value();
     let last = thread.key(Lane::Work, span.last).value();
