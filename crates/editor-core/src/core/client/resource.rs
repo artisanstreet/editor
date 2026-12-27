@@ -14,6 +14,18 @@ struct Query<'a> {
     offset: Option<u64>,
 }
 
+impl<'a> Query<'a> {
+    fn new(path: &'a str, from_home: bool, item: Option<&'a str>, size: ImageSize) -> Self {
+        Self {
+            path,
+            from_home,
+            item,
+            edge: size.edge(),
+            offset: None,
+        }
+    }
+}
+
 enum Destination<'a> {
     Memory(&'a mut Vec<u8>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -57,13 +69,7 @@ impl ForgeClient {
         item: Option<&str>,
         size: ImageSize,
     ) -> Result<Vec<u8>, CallError> {
-        let query = Query {
-            path,
-            from_home,
-            item,
-            edge: size.edge(),
-            offset: None,
-        };
+        let query = Query::new(path, from_home, item, size);
         let mut bytes = Vec::new();
         self.receive_resource(thread, query, Destination::Memory(&mut bytes))
             .await?;
@@ -79,13 +85,7 @@ impl ForgeClient {
         item: Option<&str>,
         size: ImageSize,
     ) -> Result<crate::core::media::MediaData, CallError> {
-        let query = Query {
-            path,
-            from_home,
-            item,
-            edge: size.edge(),
-            offset: None,
-        };
+        let query = Query::new(path, from_home, item, size);
         let mut preview = crate::core::media::Collector::new();
         self.receive_resource(thread, query, Destination::Preview(&mut preview))
             .await?;
@@ -105,13 +105,7 @@ impl ForgeClient {
         item: Option<&str>,
         destination: &mut (impl AsyncWrite + Send + Unpin),
     ) -> Result<(), CallError> {
-        let query = Query {
-            path,
-            from_home,
-            item,
-            edge: None,
-            offset: None,
-        };
+        let query = Query::new(path, from_home, item, ImageSize::Original);
         self.receive_resource(thread, query, Destination::Writer(destination))
             .await
     }

@@ -869,44 +869,25 @@ enum Transport {
     Silent,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn with_heartbeat<B: Send + 'static>(
-    bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,
-    silence: Silence,
-) -> futures::stream::BoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
-        let cutoff = silence.cutoff();
-        async move {
-            let mut bytes = bytes?;
-            match tokio::time::timeout(cutoff, bytes.next()).await {
-                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-                Ok(None) => None,
-                Err(_elapsed) => Some((Err(Transport::Silent), None)),
-            }
-        }
-    })
-    .boxed()
-}
-
-#[cfg(target_arch = "wasm32")]
 fn with_heartbeat<B: 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + 'static,
     silence: Silence,
-) -> futures::stream::LocalBoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
-        let cutoff = silence.cutoff();
-        async move {
-            let mut bytes = bytes?;
-            match artisan_runtime::timeout(cutoff, bytes.next()).await {
-                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-                Ok(None) => None,
-                Err(_elapsed) => Some((Err(Transport::Silent), None)),
+) -> impl futures::Stream<Item = Result<B, Transport>> + Unpin {
+    Box::pin(futures::stream::unfold(
+        Some(Box::pin(bytes)),
+        move |bytes| {
+            let cutoff = silence.cutoff();
+            async move {
+                let mut bytes = bytes?;
+                match artisan_runtime::timeout(cutoff, bytes.next()).await {
+                    Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
+                    Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
+                    Ok(None) => None,
+                    Err(_elapsed) => Some((Err(Transport::Silent), None)),
+                }
             }
-        }
-    })
-    .boxed_local()
+        },
+    ))
 }
 
 enum Admitted {

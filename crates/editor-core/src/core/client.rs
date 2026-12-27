@@ -1160,13 +1160,7 @@ impl ForgeClient {
     pub async fn blob(&self, hash: &BlobHash, size: ImageSize) -> Result<Vec<u8>, CallError> {
         self.call_bytes(
             self.request(reqwest::Method::GET, &format!("/blobs/{hash}"))
-                .query(
-                    &size
-                        .edge()
-                        .map(|edge| ("edge", edge))
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                ),
+                .query(size.edge().map(|edge| ("edge", edge)).as_slice()),
             BodyLimit::BLOB,
         )
         .await
