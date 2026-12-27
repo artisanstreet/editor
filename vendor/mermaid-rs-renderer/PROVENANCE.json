@@ -32,7 +32,7 @@
     },
     {
       "file": "src/render.rs",
-      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions."
+      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme."
     },
     {
       "file": "src/parser.rs",
@@ -531,7 +531,7 @@
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "3a5079a23aeb8970463bd612142abd03a8295c2e5ea90fb5b8014f7fd8348b41",
+      "sha256": "7bf594e10dda1025dd429383ec92c05a3a284917d5f30757b880c70e1184db9c",
       "modified": true
     },
     {

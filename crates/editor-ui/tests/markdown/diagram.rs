@@ -396,3 +396,50 @@ fn continued_timeline_events_stay_under_their_own_section_and_period() {
         }
     }
 }
+
+#[test]
+fn timeline_text_stands_out_against_the_card_in_both_color_modes() {
+    let parsed = parse_mermaid_strict("timeline\n2026 : Milestone").unwrap();
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let theme = diagram_theme(ArtisanTheme::for_mode(mode));
+        let config = LayoutConfig::default();
+        let layout = compute_layout(&parsed.graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        let source = outline_text(&svg).unwrap();
+        let width = layout.width.ceil() as u32;
+        let height = layout.height.ceil() as u32;
+        let raster = rasterize(
+            &VectorSource::Svg(Arc::new(SvgSource {
+                source: source.into(),
+                tint: None,
+            })),
+            width,
+            height,
+            VectorBudget::default(),
+        )
+        .unwrap();
+        let mermaid_rs_renderer::layout::DiagramData::Timeline(chart) = layout.diagram else {
+            panic!("a timeline")
+        };
+        let card = &chart.events[0];
+        let brightness = raster
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pixel)| {
+                let x = (index % width as usize) as f32 - card.x;
+                let y = (index / width as usize) as f32 - card.y;
+                (x > 3.0
+                    && x < card.width - 3.0
+                    && y > 3.0
+                    && y < card.height - 3.0
+                    && pixel[3] > 200)
+                    .then(|| u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2]))
+            })
+            .collect::<Vec<_>>();
+        let range = brightness.iter().max().unwrap() - brightness.iter().min().unwrap();
+        assert!(range > 340, "the glyphs and the card blend together");
+    }
+}

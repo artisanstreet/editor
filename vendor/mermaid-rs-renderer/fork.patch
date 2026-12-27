@@ -1289,7 +1289,32 @@ diff -ruN a/src/render.rs b/src/render.rs
      svg.push_str(&format!(
          "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
          layout.line_start_x,
-@@ -5799,10 +5808,13 @@
+@@ -3854,14 +3863,7 @@
+         theme.primary_border_color
+     ));
+
+-    // Colors for events
+-    let colors = [
+-        "#ECECFF", "#FFE6CC", "#D5E8D4", "#F8CECC", "#FFF2CC", "#E1D5E7",
+-    ];
+-
+-    // Events
+-    for (i, event) in layout.events.iter().enumerate() {
+-        let color = colors[i % colors.len()];
++    for event in &layout.events {
+         let vertical = layout.direction == crate::ir::Direction::TopDown;
+         let center_x = event.x + event.width / 2.0;
+         let circle_x = if vertical {
+@@ -3901,7 +3903,7 @@
+         // Event box
+         svg.push_str(&format!(
+             "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" ry=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
+-            event.x, event.y, event.width, event.height, color, theme.primary_border_color
++            event.x, event.y, event.width, event.height, theme.primary_color, theme.primary_border_color
+         ));
+
+         // Time label (bold, at top of box)
+@@ -5799,10 +5801,13 @@
      svg
  }
 
@@ -1305,7 +1330,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          }
          None => {
              print!("{}", svg);
-@@ -5811,40 +5823,6 @@
+@@ -5811,40 +5816,6 @@
      Ok(())
  }
 
@@ -1346,7 +1371,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn escape_xml(input: &str) -> String {
      input
          .replace('&', "&amp;")
-@@ -5854,38 +5832,6 @@
+@@ -5854,38 +5825,6 @@
          .replace('\'', "&apos;")
  }
 
@@ -1385,7 +1410,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn link_attrs(link: &crate::ir::NodeLink) -> String {
      let url = escape_xml(&link.url);
      let mut attrs = format!("href=\"{}\" xlink:href=\"{}\"", url, url);
-@@ -5974,16 +5920,6 @@
+@@ -5974,16 +5913,6 @@
      )
  }
 
@@ -1402,7 +1427,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn shape_svg(node: &crate::layout::NodeLayout, theme: &Theme, config: &LayoutConfig) -> String {
      let stroke = node
          .style
-@@ -6607,35 +6543,4 @@
+@@ -6607,35 +6536,4 @@
          assert!(svg.contains("q0,-0.00 0.00,-0.00"));
          assert!(svg.contains("h120.00"));
      }

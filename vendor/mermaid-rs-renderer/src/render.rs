@@ -3863,14 +3863,7 @@ fn render_timeline(
         theme.primary_border_color
     ));
 
-    // Colors for events
-    let colors = [
-        "#ECECFF", "#FFE6CC", "#D5E8D4", "#F8CECC", "#FFF2CC", "#E1D5E7",
-    ];
-
-    // Events
-    for (i, event) in layout.events.iter().enumerate() {
-        let color = colors[i % colors.len()];
+    for event in &layout.events {
         let vertical = layout.direction == crate::ir::Direction::TopDown;
         let center_x = event.x + event.width / 2.0;
         let circle_x = if vertical {
@@ -3910,7 +3903,7 @@ fn render_timeline(
         // Event box
         svg.push_str(&format!(
             "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" ry=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
-            event.x, event.y, event.width, event.height, color, theme.primary_border_color
+            event.x, event.y, event.width, event.height, theme.primary_color, theme.primary_border_color
         ));
 
         // Time label (bold, at top of box)
