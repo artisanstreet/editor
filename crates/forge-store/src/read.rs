@@ -492,6 +492,31 @@ pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Opti
     )
 }
 
+pub(crate) fn unattended_run(conn: &Connection, thread: &Thread) -> Result<Option<Run>> {
+    let step = "pending/result.sql";
+    let mut query = conn
+        .prepare_cached(include_str!("sql/pending/result.sql"))
+        .at(step)?;
+    let mut rows = query
+        .query([thread.id.as_str(), thread.project_id.as_str()])
+        .at(step)?;
+    let Some(row) = rows.next().at(step)? else {
+        return Ok(None);
+    };
+    if row
+        .get::<_, JsonBody<Project>>(0)
+        .at(step)?
+        .decode()?
+        .removed
+    {
+        return Ok(None);
+    }
+    row.get::<_, Option<JsonBody<Run>>>(1)
+        .at(step)?
+        .map(JsonBody::decode)
+        .transpose()
+}
+
 pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> {
     scalar(
         conn,

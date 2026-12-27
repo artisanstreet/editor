@@ -57,15 +57,10 @@ fn current(
         .filter(|project| !project.removed)
         .map(|_| CurrentAttention::Question)),
         Attention::Stopped { run, .. } => {
-            if read::project(conn, &thread.project_id)?.is_none_or(|project| project.removed)
-                || !thread.is_unread()
-                || thread.background_work
-                || thread.parked_until.is_some()
-                || read::awaits_user(conn, &thread.id)?
-            {
+            if !thread.is_unread() || thread.background_work || thread.parked_until.is_some() {
                 return Ok(None);
             }
-            let outcome = read::latest_run(conn, &thread.id)?
+            let outcome = read::unattended_run(conn, &thread)?
                 .filter(|latest| &latest.id == run)
                 .and_then(|latest| RunOutcome::of(latest.status()));
             if outcome == Some(RunOutcome::Interrupted) {
