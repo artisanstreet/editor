@@ -144,6 +144,42 @@ fn comparing_an_edit_honours_pending_and_local_values_before_the_account_copy() 
     );
 }
 
+#[test]
+fn editor_delivery_preserves_overlay_order_and_rejects_unshareable_overrides() {
+    let fleet = artisan_account::network::fleet::Fleet {
+        revision: 9,
+        preferences: preferences(&[
+            ("theme", json!("light")),
+            ("notifications", json!(true)),
+            ("suggestions", json!(true)),
+            ("codex_enabled", json!(true)),
+        ]),
+    };
+    let mut outbox: Outbox = serde_json::from_value(json!({
+        "refused": {
+            "notifications": "false",
+            "suggestions": "\"invalid\"",
+            "microphone": "\"remote\""
+        }
+    }))
+    .unwrap();
+    outbox.queue(
+        preferences(&[
+            ("theme", json!("dark")),
+            ("lower_refresh_rate", json!(true)),
+        ]),
+        false,
+    );
+    let mut expected = fleet.preferences.clone();
+    outbox.overlay(&mut expected);
+    assert_eq!(
+        outbox.editor_values(&fleet),
+        expected
+            .values(artisan_api::SettingOwner::Editor)
+            .collect::<Vec<_>>()
+    );
+}
+
 #[tokio::test]
 async fn core_refusing_one_setting_still_receives_the_others_and_is_not_asked_again() {
     let account = Account::open(Core {

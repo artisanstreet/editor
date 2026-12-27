@@ -137,6 +137,29 @@ impl Outbox {
             .retain(|key, value| self.effective_value(fleet, key) != Some(value));
     }
 
+    #[must_use]
+    pub fn editor_values(&self, fleet: &Fleet) -> Vec<(&'static str, serde_json::Value)> {
+        use artisan_api::SettingOwner;
+        static KEYS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+            let mut keys = artisan_api::SETTINGS
+                .iter()
+                .filter(|decl| decl.owner == SettingOwner::Editor)
+                .map(|decl| decl.key)
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys
+        });
+        let mut values = Vec::with_capacity(fleet.preferences.0.len().min(KEYS.len()));
+        for &key in KEYS.iter() {
+            if let Some(encoded) = self.effective_value(Some(fleet), key)
+                && let Some(value) = super::decode(key, encoded, SettingOwner::Editor)
+            {
+                values.push((key, value));
+            }
+        }
+        values
+    }
+
     pub fn queue(&mut self, mut changes: Preferences, initialize: bool) {
         changes.acknowledge(&self.refused);
         self.refused.0.retain(|key, _| !changes.0.contains_key(key));
