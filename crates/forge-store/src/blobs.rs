@@ -84,6 +84,23 @@ pub enum BlobFailure {
     Storage(#[from] StorageError),
 }
 
+impl BlobFailure {
+    #[must_use]
+    pub fn invalid_image(&self) -> bool {
+        match self {
+            Self::Rejected(_) | Self::TooManyPixels { .. } => true,
+            Self::Undecodable { source, .. } | Self::Image(source) => {
+                !matches!(source, image::ImageError::IoError(_))
+            }
+            Self::WebPEncoder
+            | Self::WebPEncode { .. }
+            | Self::Io { .. }
+            | Self::KeptImages(_)
+            | Self::Storage(_) => false,
+        }
+    }
+}
+
 fn io(step: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> BlobFailure {
     let path = path.to_path_buf();
     move |source| BlobFailure::Io { step, path, source }

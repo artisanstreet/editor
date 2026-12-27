@@ -157,6 +157,53 @@ pub(crate) async fn read_events(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_project_icon_can_be_retried_after_blob_storage_recovers() {
+    let (dir, address, store) = forge().await;
+    let editor = paired(&store, address, "Icon test").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: dir.path().display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let pixels = [14_u8, 173, 217].repeat(8 * 8);
+    let icon = webp::Encoder::from_rgb(&pixels, 8, 8).encode_lossless();
+    std::fs::create_dir(dir.path().join(".artisan")).unwrap();
+    std::fs::write(dir.path().join(".artisan/icon.webp"), &*icon).unwrap();
+    let endpoint = editor.url(&format!("/projects/{}/icon", project.id));
+    let fetch = || async {
+        editor
+            .http
+            .get(&endpoint)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Option<artisan_api::BlobRef>>()
+            .await
+            .unwrap()
+    };
+
+    let blobs = store.blob_dir();
+    let saved = dir.path().join("saved");
+    std::fs::create_dir_all(blobs).unwrap();
+    std::fs::rename(blobs, &saved).unwrap();
+    std::fs::write(blobs, "occupied").unwrap();
+    assert!(fetch().await.is_none());
+
+    std::fs::remove_file(blobs).unwrap();
+    std::fs::rename(saved, blobs).unwrap();
+    let recovered = fetch().await.expect("recover the unchanged project icon");
+    assert_eq!(
+        std::fs::read(store.blob_path(&recovered.hash).unwrap()).unwrap(),
+        &*icon
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pair_rate_limits_after_five_attempts_from_one_peer() {
     let (_dir, address, store) = forge().await;
     let invite = invite(&store).await.unwrap();

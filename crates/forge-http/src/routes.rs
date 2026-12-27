@@ -1186,11 +1186,17 @@ async fn project_icon(
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             continue;
         }
-        let source = metadata.modified().ok().map(|modified| IconSource::File {
-            path: path.clone(),
-            modified,
-            len: metadata.len(),
-        });
+        let source = match metadata.modified() {
+            Ok(modified) => Some(IconSource::File {
+                path: path.clone(),
+                modified,
+                len: metadata.len(),
+            }),
+            Err(error) => {
+                tracing::debug!(project = %id, path = %path.display(), %error, "load project icon without caching");
+                None
+            }
+        };
         match source
             .as_ref()
             .and_then(|source| app.icons.get(source, store))
@@ -1214,6 +1220,9 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");
+                if !error.cause.invalid_image() {
+                    continue;
+                }
                 Icon::Unusable
             }
         };
@@ -1236,6 +1245,9 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");
+                if !error.cause.invalid_image() {
+                    return Ok(Json(None));
+                }
                 Icon::Unusable
             }
         };
