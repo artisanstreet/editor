@@ -301,7 +301,7 @@ pub(crate) fn codex_line(line: &str) -> LogLine {
     if !line.contains("\"token_count\"") {
         return LogLine::Other;
     }
-    let Ok(json) = serde_json::from_str::<Value>(line) else {
+    let Ok(json) = fields::codex(line) else {
         return LogLine::Other;
     };
     let payload = &json["payload"];

@@ -107,6 +107,36 @@ fn codex_token_counts_carry_real_usage_readings() {
 }
 
 #[test]
+fn codex_uses_the_latest_usage_for_weight_and_cumulative_totals_for_identity() {
+    let line = serde_json::json!({
+        "timestamp": "2026-12-07T04:12:53.502Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {"total_tokens": 2000, "input_tokens": 1900},
+                "last_token_usage": {"input_tokens": 9, "cached_input_tokens": 5, "output_tokens": 1, "total_tokens": 10}
+            },
+            "rate_limits": {
+                "limit_name": "agent",
+                "secondary": {"used_percent": 37.0, "window_minutes": 10080},
+                "credits": {"primary": {"used_percent": 10.0}}
+            }
+        }
+    }).to_string();
+    let LogLine::Turn { activity, readings } = codex_line(&line) else {
+        panic!("a scoped usage reading is a turn");
+    };
+    assert_eq!(activity.id, "2026-12-07T04:12:53.502Z:2000");
+    assert!((activity.weight - 0.000_012_5).abs() < 1e-12);
+    assert_eq!(readings.len(), 1);
+    assert_eq!(
+        readings[0].key,
+        WindowKey::new(UsageCadence::Week, Some("agent"))
+    );
+    assert!((readings[0].reading.used_percent - 37.0).abs() < 1e-9);
+}
+
+#[test]
 fn each_log_resumes_at_its_own_line_among_new_and_unchanged_sessions() {
     let home = tempfile::tempdir().unwrap();
     let projects = home.path().join(".claude/projects/repo");

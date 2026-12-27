@@ -6,6 +6,12 @@ use serde_json::Value;
 enum Fields {
     Claude,
     ClaudeMessage,
+    Codex,
+    Payload,
+    Info,
+    LastUsage,
+    TotalUsage,
+    Limits,
     Skip,
 }
 
@@ -64,7 +70,17 @@ impl<'de> Visitor<'de> for Fields {
         while let Some(key) = map.next_key::<String>()? {
             let value = match (self, key.as_str()) {
                 (Self::Claude, "message") => map.next_value_seed(Self::ClaudeMessage)?,
-                (Self::Claude, "type" | "timestamp")
+                (Self::Codex, "payload") => map.next_value_seed(Self::Payload)?,
+                (Self::Payload, "info") => map.next_value_seed(Self::Info)?,
+                (Self::Payload, "rate_limits") => map.next_value_seed(Self::Limits)?,
+                (Self::Info, "last_token_usage") => map.next_value_seed(Self::LastUsage)?,
+                (Self::Info, "total_token_usage") => map.next_value_seed(Self::TotalUsage)?,
+                (Self::Codex, "timestamp")
+                | (Self::Payload, "type")
+                | (Self::LastUsage, "input_tokens" | "cached_input_tokens" | "output_tokens")
+                | (Self::TotalUsage, "total_tokens")
+                | (Self::Limits, "limit_name" | "primary" | "secondary")
+                | (Self::Claude, "type" | "timestamp")
                 | (Self::ClaudeMessage, "model" | "id" | "usage") => map.next_value()?,
                 _ => {
                     map.next_value_seed(Self::Skip)?;
@@ -78,8 +94,18 @@ impl<'de> Visitor<'de> for Fields {
 }
 
 pub(super) fn claude(line: &str) -> serde_json::Result<Value> {
-    let mut input = serde_json::Deserializer::from_str(line);
-    let fields = Fields::Claude.deserialize(&mut input)?;
-    input.end()?;
-    Ok(fields)
+    Fields::Claude.read(line)
+}
+
+pub(super) fn codex(line: &str) -> serde_json::Result<Value> {
+    Fields::Codex.read(line)
+}
+
+impl Fields {
+    fn read(self, line: &str) -> serde_json::Result<Value> {
+        let mut input = serde_json::Deserializer::from_str(line);
+        let fields = self.deserialize(&mut input)?;
+        input.end()?;
+        Ok(fields)
+    }
 }
