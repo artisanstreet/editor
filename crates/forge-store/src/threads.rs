@@ -79,6 +79,7 @@ operation_error!(
     AgentSnapshotError(crate::ContentError),
     "read the agent snapshot"
 );
+operation_error!(LookupAgentItemError(StorageError), "look up agent by task or thread {id}", id: String);
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
@@ -868,6 +869,37 @@ impl Store {
         })
         .await
         .map_err(|cause| AgentSnapshotError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn lookup_agent_item(&self, id: &str) -> Result<Option<Item>, LookupAgentItemError> {
+        let requested = ItemId::from(id);
+        self.read(move |conn| {
+            if let Some(task) = read::item(conn, &requested)? {
+                return Ok(Some(task));
+            }
+            let step = "items/child_task.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/items/child_task.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested.as_str()]).at(step)?;
+            let Some(row) = rows.next().at(step)? else {
+                return Ok(None);
+            };
+            let child = read::json_column::<Thread>(row, 4)
+                .at(step)?
+                .map_err(StorageError::decode::<Thread>)?;
+            if child.spawned_by.is_none()
+                || matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null)
+            {
+                return Ok(None);
+            }
+            read::item_row(row).at(step).map(Some)
+        })
+        .await
+        .map_err(|cause| LookupAgentItemError {
+            id: id.to_owned(),
             cause: Box::new(cause),
         })
     }
