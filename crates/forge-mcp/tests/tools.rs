@@ -360,40 +360,42 @@ async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_s
         })
     };
 
+    hub.store()
+        .set_setting("suggestions".into(), json!(false))
+        .await
+        .unwrap();
+    hub.store()
+        .set_setting(artisan_api::THREAD_RETENTION_DAYS_KEY.into(), json!(null))
+        .await
+        .unwrap();
+    let mut asks = hub
+        .store()
+        .subscribe_only(|event| matches!(event, Event::EditorCall { .. }));
     let listing = call("list_settings", json!({}));
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
-    test_support::wait::eventually(
-        "the listing to ask the Editor for a setting",
+    let question = test_support::wait::within(
+        "the listing to reach the Editor",
         Duration::from_secs(10),
-        || {
-            let hub = hub.clone();
-            let asked = std::sync::Arc::clone(&asked);
-            async move {
-                let found = hub
-                    .distributed_live_snapshot()
-                    .await
-                    .unwrap()
-                    .1
-                    .into_iter()
-                    .find_map(|event| {
-                        if let Event::EditorCall { id, .. } = event {
-                            Some(id)
-                        } else {
-                            None
-                        }
-                    });
-                let reached = found.is_some();
-                *asked.lock().unwrap() = found;
-                reached
-            }
-        },
+        asks.recv(),
     )
-    .await;
-    let asked = asked.lock().unwrap().take().unwrap();
-    hub.answer_distributed_editor_call(&asked, EditorReply::Error("closed".into()))
+    .await
+    .unwrap();
+    let Event::EditorCall { id: asked, .. } = &question.event else {
+        panic!("expected an Editor call");
+    };
+    hub.store()
+        .set_setting("suggestions".into(), json!(true))
+        .await
+        .unwrap();
+    hub.answer_distributed_editor_call(asked, EditorReply::Error("closed".into()))
         .await
         .unwrap();
     let listed = listing.await.unwrap().to_string();
+    assert!(listed.contains("`suggestions` | `false`"), "{listed}");
+    let retention = artisan_api::THREAD_RETENTION_DAYS_KEY;
+    assert!(
+        listed.contains(&format!("`{retention}` | `null`")),
+        "{listed}"
+    );
     assert!(listed.contains("`theme`"), "{listed}");
     assert!(!listed.contains("`dark_mode`"), "{listed}");
 

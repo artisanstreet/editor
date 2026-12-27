@@ -1435,16 +1435,23 @@ pub(crate) async fn call(
         "list_settings" => {
             let mut editor_open = true;
             let mut out = String::from("| Setting | Key | Value |\n|---|---|---|\n");
-            for decl in artisan_api::SETTINGS
+            let declarations = artisan_api::SETTINGS
                 .iter()
-                .filter(|decl| artisan_api::superseded_setting(decl.key).is_none())
-            {
+                .filter(|decl| artisan_api::superseded_setting(decl.key).is_none());
+            let keys: Vec<_> = declarations
+                .clone()
+                .filter(|decl| decl.owner == SettingOwner::Forge)
+                .map(|decl| decl.key)
+                .collect();
+            let mut saved = store
+                .settings(&keys)
+                .await
+                .map_err(forge("list Forge settings"))?;
+            for decl in declarations {
                 let value = match decl.owner {
                     SettingOwner::Forge => Some(
-                        store
-                            .setting(decl.key)
-                            .await
-                            .map_err(forge("read the setting"))?
+                        saved
+                            .remove(decl.key)
                             .unwrap_or_else(|| decl.default_value()),
                     ),
                     SettingOwner::Editor if editor_open => hub
