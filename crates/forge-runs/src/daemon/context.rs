@@ -212,7 +212,7 @@ pub(crate) async fn context(
                             update.id
                         );
                     };
-                    let content = hub.store().resolve_text(&message).await?;
+                    let content = hub.store().borrow_text(&message).await?;
                     write!(
                         text,
                         "\n[{}] {}",

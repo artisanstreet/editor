@@ -140,12 +140,20 @@ impl Store {
         &self,
         text: &artisan_api::TextContent,
     ) -> Result<String, ResolveTextError> {
+        self.borrow_text(text).await.map(Cow::into_owned)
+    }
+
+    pub async fn borrow_text<'a>(
+        &self,
+        text: &'a artisan_api::TextContent,
+    ) -> Result<Cow<'a, str>, ResolveTextError> {
         if let artisan_api::TextContent::Inline(text) = text {
-            return Ok(text.clone());
+            return Ok(Cow::Borrowed(text));
         }
         let text = text.clone();
         self.read(move |conn| content::resolve(conn, &text))
             .await
+            .map(Cow::Owned)
             .map_err(|cause| ResolveTextError {
                 cause: Box::new(cause),
             })
