@@ -43,7 +43,7 @@ fn the_accessibility_revision_holds_still_until_the_tree_changes() {
 }
 
 #[test]
-fn assistive_tech_hears_the_editor_window_in_english() {
+fn assistive_tech_reads_the_editor_window_name_and_language() {
     let (aqua, mut app, id, _directory) = started();
     let window = observed(id);
     app.prepare_accessibility(&window, aqua.clock());
@@ -54,19 +54,7 @@ fn assistive_tech_hears_the_editor_window_in_english() {
         .find(|node| node.semantic.node == root)
         .expect("the root is in the tree");
     assert_eq!(root.semantic.language.as_deref(), Some("en"));
-}
 
-#[test]
-fn assistive_tech_reads_the_editor_window_by_name() {
-    let (aqua, mut app, id, _directory) = started();
-    let window = observed(id);
-    app.prepare_accessibility(&window, aqua.clock());
-    app.build_scene(&window, aqua.clock());
-    let (root, _, nodes) = app.a11y_nodes_for(id).expect("editor semantic tree");
-    let root = nodes
-        .iter()
-        .find(|node| node.semantic.node == root)
-        .expect("the root is in the tree");
     assert_eq!(root.semantic.label, "Artisan Editor");
 }
 
