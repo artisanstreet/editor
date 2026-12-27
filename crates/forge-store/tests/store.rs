@@ -1650,15 +1650,12 @@ async fn accepted_long_answers_can_be_saved_and_replayed_at_the_text_limit() {
     store.upsert_item(ask).await.unwrap();
     let text = "é".repeat(artisan_api::INLINE_TEXT_BYTES / 2);
     let answers = |text| vec![Some(artisan_api::QuestionAnswer::Text { text })];
-    assert!(
-        store
-            .validate_question_answers(&id, &answers(format!("{text}x")))
-            .await
-            .is_err()
-    );
-    let accepted = answers(text.clone());
     store
-        .validate_question_answers(&id, &accepted)
+        .validate_question_answers(&id, answers(format!("{text}x")))
+        .await
+        .expect_err("one byte over the answer limit");
+    let accepted = store
+        .validate_question_answers(&id, answers(text.clone()))
         .await
         .unwrap();
     let input = store

@@ -902,16 +902,16 @@ impl Store {
     pub async fn validate_question_answers(
         &self,
         id: &ItemId,
-        answers: &[Option<artisan_api::QuestionAnswer>],
-    ) -> Result<(), ValidateAnswersError> {
+        answers: Vec<Option<artisan_api::QuestionAnswer>>,
+    ) -> Result<Vec<Option<artisan_api::QuestionAnswer>>, ValidateAnswersError> {
         let question = id.clone();
-        let answers = answers.to_vec();
         self.read(move |conn| {
             let item = read::item(conn, &question)?.ok_or(AnswerFailure::NotFound)?;
             let ItemKind::Question { questions, .. } = item.kind else {
                 return Err(AnswerRefused::NotAQuestion { item: question }.into());
             };
-            Ok(collection::validate_answers(conn, &questions, &answers)?)
+            collection::validate_answers(conn, &questions, &answers)?;
+            Ok(answers)
         })
         .await
         .map_err(|cause| ValidateAnswersError {

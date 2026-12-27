@@ -823,11 +823,15 @@ impl Hub {
 
     async fn answer_item(&self, item: Item, answer: Answer) -> Result<(), AnswerError> {
         let item_id = &item.id;
-        if let Answer::Question { answers } = &answer {
-            self.store()
-                .validate_question_answers(item_id, answers)
-                .await?;
-        }
+        let answer = match answer {
+            Answer::Question { answers } => Answer::Question {
+                answers: self
+                    .store()
+                    .validate_question_answers(item_id, answers)
+                    .await?,
+            },
+            approval @ Answer::Approval { .. } => approval,
+        };
         if let Answer::Approval { decision } = &answer {
             let approval = match &item.kind {
                 ItemKind::Tool { approval, .. } | ItemKind::Plan { approval, .. } => {
@@ -866,10 +870,10 @@ impl Hub {
                     ..
                 }
             )
-            && let Answer::Question { answers } = &answer
+            && let Answer::Question { answers } = answer
         {
             self.store()
-                .answer_question(item_id.clone(), answers.clone())
+                .answer_question(item_id.clone(), answers)
                 .await?;
             self.resume_pending();
             return Ok(());
