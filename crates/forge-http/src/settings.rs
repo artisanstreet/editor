@@ -193,6 +193,7 @@ impl Sync {
                 settled.insert(key, HeldSetting { revision, standing });
             }
         }
+        settled.retain(|key, setting| held.get(key) != Some(setting));
         if !settled.is_empty() || cursor != Some(pulled.reached) {
             self.hold(settled, Some(pulled.reached)).await?;
         }
