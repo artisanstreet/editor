@@ -83,6 +83,8 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     TurnSkill(#[from] forge_store::SetSkillEnabledError),
     #[error(transparent)]
+    TurnSkills(#[from] forge_store::SetSkillsEnabledError),
+    #[error(transparent)]
     InvalidMemory(#[from] forge_store::memories::InvalidMemory),
     #[error(transparent)]
     Remember(#[from] forge_store::memories::RememberError),

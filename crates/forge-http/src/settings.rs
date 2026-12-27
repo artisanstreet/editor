@@ -106,12 +106,15 @@ fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled
     }
 }
 
-fn same_model_phase(left: &Wanted, right: &Wanted) -> bool {
+fn same_batch(left: &Wanted, right: &Wanted) -> bool {
     left.value.is_some() == right.value.is_some()
-        && matches!((&left.item, &right.item), (Item::ModelConfig { model: a }, Item::ModelConfig { model: b }) if a != b)
+        && matches!((&left.item, &right.item),
+            (Item::ModelConfig { model: a }, Item::ModelConfig { model: b })
+            | (Item::DisabledSkill { id: a }, Item::DisabledSkill { id: b })
+            if a != b)
 }
 
-fn fits_model_batch(group: &[Wanted]) -> bool {
+fn fits_batch(group: &[Wanted]) -> bool {
     group.len() > 1
         && group
             .iter()
@@ -120,8 +123,29 @@ fn fits_model_batch(group: &[Wanted]) -> bool {
             <= forge_store::SETTINGS_BYTES
 }
 
-async fn apply_models(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyError> {
+async fn apply_batch(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyError> {
     use serde::Deserialize as _;
+    let first = group
+        .first()
+        .expect("invariant: a settings batch has at least two edits");
+    if matches!(first.item, Item::DisabledSkill { .. }) {
+        let ids = group
+            .iter()
+            .map(|change| {
+                let Item::DisabledSkill { id } = &change.item else {
+                    unreachable!(
+                        "invariant: grouped skill switches cannot contain {:?}",
+                        change.item
+                    );
+                };
+                id.clone()
+            })
+            .collect();
+        hub.store()
+            .set_skills_enabled(ids, first.value.is_none())
+            .await?;
+        return Ok(());
+    }
     let mut edits = Vec::with_capacity(group.len());
     for change in group {
         let Item::ModelConfig { model } = &change.item else {
@@ -260,16 +284,16 @@ impl Sync {
         let (mut skills, mut servers) = (false, false);
         let mut outcomes = Vec::with_capacity(wanted.len());
         let mut wanted = wanted.into_iter();
-        while let Some(group) = wanted.as_slice().chunk_by(same_model_phase).next() {
+        while let Some(group) = wanted.as_slice().chunk_by(same_batch).next() {
             let count = group.len();
-            let grouped = fits_model_batch(group)
-                && match apply_models(&self.hub, group).await {
+            let grouped = fits_batch(group)
+                && match apply_batch(&self.hub, group).await {
                     Ok(()) => true,
                     Err(error) => {
                         tracing::debug!(
                             count,
                             error = diagnostics::chain(&error),
-                            "retrying model settings individually"
+                            "retrying grouped settings individually"
                         );
                         false
                     }

@@ -402,6 +402,36 @@ async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
 }
 
 #[tokio::test]
+async fn a_skill_sync_publishes_complete_lists_and_preserves_local_choices() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = "disabled_skills";
+    mini.set(key, json!(["local.mine"])).await;
+    desktop
+        .set(key, json!(["local.a", "local.b", "local.c"]))
+        .await;
+    desktop.sync().await;
+    let store = mini.hub().store().clone();
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(key).await,
+        Some(json!(["local.a", "local.b", "local.c", "local.mine"]))
+    );
+    assert_eq!(store.head() - before, 1);
+    desktop.sync().await;
+    desktop
+        .set(key, json!(["local.c", "local.d", "local.e", "local.mine"]))
+        .await;
+    desktop.sync().await;
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+    assert_eq!(store.head() - before, 2);
+}
+
+#[tokio::test]
 async fn model_sync_publishes_one_map_per_phase_and_keeps_other_models() {
     let server = serve(Core::default()).await;
     let mut desktop = Computer::new(server.url(), 1);
