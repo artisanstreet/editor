@@ -153,17 +153,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
 
 #[tokio::test]
 async fn recent_threads_stay_and_a_removal_survives_a_restart() {
-    let dir = tempfile::tempdir().expect("create the test's temporary directory");
-    let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap()
-        .id;
+    let (dir, store, project) = open().await;
     let thread = add_thread(&store, &project, None).await;
 
     let kept = store

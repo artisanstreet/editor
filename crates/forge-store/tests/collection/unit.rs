@@ -1,5 +1,26 @@
 use super::*;
 use artisan_api::{PlanStep, StepStatus, TextContent};
+fn content_rows(conn: &Connection) -> u64 {
+    conn.query_row(include_str!("content_rows.sql"), [], |row| row.get(0))
+        .expect("count sources")
+}
+
+fn record_rows(conn: &Connection) -> u64 {
+    conn.query_row(include_str!("record_rows.sql"), [], |row| row.get(0))
+        .expect("count records")
+}
+
+fn duplicate_options(conn: &Connection) -> CollectionRef {
+    let options = (0..5000)
+        .map(|index| artisan_api::QuestionOption {
+            id: format!("opaque-{index}"),
+            label: "Same".into(),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    store(&stamped(conn), &options, &BTreeSet::new(), 0, 0).expect("store duplicate labels")
+}
+
 fn database() -> Connection {
     let mut conn = Connection::open_in_memory().unwrap();
     crate::schema::migrate(
@@ -26,18 +47,8 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
     assert!(serde_json::to_string(&reference).unwrap().len() < 256);
     let duplicate = store(&stamped(&conn), &original, &BTreeSet::new(), 0, 0).unwrap();
     assert_eq!(reference, duplicate);
-    assert_eq!(
-        conn.query_row(include_str!("content_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        conn.query_row(include_str!("record_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        5000
-    );
+    assert_eq!(content_rows(&conn), 1);
+    assert_eq!(record_rows(&conn), 5000);
     let mut actual = Vec::new();
     let mut offset = 0;
     while offset < reference.count {
@@ -292,12 +303,7 @@ fn a_collection_reports_its_first_invalid_dependency_before_saving_records() {
         store(&stamped(&conn), &records, &dependencies, 0, 0),
         Err(ContentError::SelfDependency { content }) if content == parent
     ));
-    assert_eq!(
-        conn.query_row(include_str!("record_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(record_rows(&conn), 0);
 }
 
 #[test]
@@ -339,12 +345,7 @@ fn nested_sources_survive_item_updates_then_collect_after_parent_grace() {
         0
     );
     assert_eq!(crate::content::collect(&conn, i64::MAX).unwrap(), 1);
-    assert_eq!(
-        conn.query_row(include_str!("record_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(record_rows(&conn), 0);
 }
 #[test]
 fn rollback_and_missing_index_cannot_publish_partial_collections() {
@@ -353,18 +354,8 @@ fn rollback_and_missing_index_cannot_publish_partial_collections() {
         let tx = conn.transaction().unwrap();
         store(&stamped(&tx), &steps(5000), &BTreeSet::new(), 0, 0).unwrap();
     }
-    assert_eq!(
-        conn.query_row(include_str!("content_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        conn.query_row(include_str!("record_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(content_rows(&conn), 0);
+    assert_eq!(record_rows(&conn), 0);
     let reference = store(&stamped(&conn), &steps(5000), &BTreeSet::new(), 0, 0).unwrap();
     conn.execute(
         include_str!("drop_record_4000.sql"),
@@ -425,14 +416,7 @@ fn selected_labels_follow_answer_order_across_pages_and_number_unselected_duplic
 #[test]
 fn selected_option_lookup_uses_opaque_keys_and_preserves_duplicate_labels() {
     let conn = database();
-    let options = (0..5000)
-        .map(|index| artisan_api::QuestionOption {
-            id: format!("opaque-{index}"),
-            label: "Same".into(),
-            description: None,
-        })
-        .collect::<Vec<_>>();
-    let reference = store(&stamped(&conn), &options, &BTreeSet::new(), 0, 0).unwrap();
+    let reference = duplicate_options(&conn);
     let question = artisan_api::Question {
         id: "question".into(),
         header: None,
@@ -635,14 +619,7 @@ fn missing_final_index_record_cannot_return_a_short_successful_page() {
 #[test]
 fn canonical_answer_display_is_derived_once_and_free_text_stays_literal() {
     let conn = database();
-    let options = (0..5000)
-        .map(|index| artisan_api::QuestionOption {
-            id: format!("opaque-{index}"),
-            label: "Same".into(),
-            description: None,
-        })
-        .collect::<Vec<_>>();
-    let reference = store(&stamped(&conn), &options, &BTreeSet::new(), 0, 0).unwrap();
+    let reference = duplicate_options(&conn);
     let mut kind = artisan_api::ItemKind::Question {
         blocking: false,
         questions: vec![artisan_api::Question {
@@ -723,18 +700,8 @@ fn duplicate_opaque_record_keys_roll_back_with_the_item_transaction() {
         )
         .expect_err("duplicate option ids are refused");
     }
-    assert_eq!(
-        conn.query_row(include_str!("content_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        conn.query_row(include_str!("record_rows.sql"), [], |row| row
-            .get::<_, u64>(0))
-            .unwrap(),
-        0
-    );
+    assert_eq!(content_rows(&conn), 0);
+    assert_eq!(record_rows(&conn), 0);
 }
 
 fn stamped(conn: &Connection) -> crate::content::Stamped<'_> {

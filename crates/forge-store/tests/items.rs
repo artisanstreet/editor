@@ -222,27 +222,6 @@ async fn live_names(store: &Store, ids: &[String]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn agents_started_after_others_finished_get_plain_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let thread = thread_in(&store).await;
-    for round in 0..2 {
-        for index in 0..AGENT_NAMES.len() {
-            let id = format!("round-{round}-agent-{index}");
-            let name = spawn_named(&store, &thread, &id).await;
-            assert!(
-                AGENT_NAMES.contains(&name.as_str()),
-                "agent {index} of round {round} is named {name}"
-            );
-            store
-                .upsert_item(agent(&thread, &id, Status::Done, Some(name)))
-                .await
-                .unwrap();
-        }
-    }
-}
-
-#[tokio::test]
 async fn a_finished_agent_woken_while_another_holds_its_name_is_renamed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -255,7 +234,11 @@ async fn a_finished_agent_woken_while_another_holds_its_name_is_renamed() {
     let mut ids = vec!["first".to_owned()];
     for index in 0..AGENT_NAMES.len() {
         let id = format!("next-{index}");
-        spawn_named(&store, &thread, &id).await;
+        let name = spawn_named(&store, &thread, &id).await;
+        assert!(
+            AGENT_NAMES.contains(&name.as_str()),
+            "unexpected suffix for {id}: {name}"
+        );
         ids.push(id);
     }
     let woken = store

@@ -309,7 +309,14 @@ async fn a_compaction_summary_between_4_kib_and_the_inline_limit_is_accepted() {
     else {
         panic!("checkpoint retained");
     };
+    assert!(matches!(kept, TextContent::Inline(_)));
+    let before = store.read_count();
     assert_eq!(store.resolve_text(&kept).await.unwrap(), summary);
+    assert_eq!(
+        store.read_count(),
+        before,
+        "inline summaries require no storage read"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -361,24 +368,5 @@ async fn text_a_message_no_longer_uses_is_collected_a_day_later_on_forges_clock(
         store.gc_content().await.unwrap(),
         1,
         "collected once Forge's clock passes the day"
-    );
-}
-
-#[tokio::test]
-async fn resolve_text_short_circuits_inline_without_entering_store_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let before = store.read_count();
-
-    let resolved = store
-        .resolve_text(&TextContent::Inline("inline text".into()))
-        .await
-        .unwrap();
-
-    assert_eq!(resolved, "inline text");
-    assert_eq!(
-        store.read_count(),
-        before,
-        "inline text must not acquire READ_SLOTS or enter Store::read"
     );
 }
