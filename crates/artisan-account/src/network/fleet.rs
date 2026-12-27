@@ -120,11 +120,15 @@ impl Preferences {
     }
 
     fn edit_map(&mut self, key: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
-        let mut map = self
-            .values(SettingOwner::Forge)
-            .find(|(name, _)| *name == key)
-            .and_then(|(_, value)| value.as_object().cloned())
-            .unwrap_or_else(serde_json::Map::new);
+        let previous = self
+            .0
+            .get(key)
+            .and_then(|encoded| decode(key, encoded, SettingOwner::Forge));
+        let mut map = if let Some(Value::Object(map)) = previous {
+            map
+        } else {
+            serde_json::Map::new()
+        };
         edit(&mut map);
         self.record(key, &Value::Object(map));
     }
@@ -147,16 +151,9 @@ impl Preferences {
     }
 
     pub fn values(&self, target: SettingOwner) -> impl Iterator<Item = (&str, Value)> {
-        self.0
-            .iter()
-            .filter_map(move |(key, encoded)| match serde_json::from_str(encoded) {
-                Ok(value) if owner(key, &value) == Some(target) => Some((key.as_str(), value)),
-                Ok(_) => None,
-                Err(error) => {
-                    tracing::warn!(%key,%error,"invalid fleet preference");
-                    None
-                }
-            })
+        self.0.iter().filter_map(move |(key, encoded)| {
+            decode(key, encoded, target).map(|value| (key.as_str(), value))
+        })
     }
 
     #[must_use]
@@ -183,6 +180,16 @@ pub fn portable(server: &artisan_api::McpServer) -> bool {
                     && matches!(url.path(), "/" | "/mcp" | "/sse" | "/mcp/" | "/sse/")
             })
         })
+}
+
+fn decode(key: &str, encoded: &str, target: SettingOwner) -> Option<Value> {
+    match serde_json::from_str(encoded) {
+        Ok(value) => (owner(key, &value) == Some(target)).then_some(value),
+        Err(error) => {
+            tracing::warn!(%key, %error, "invalid fleet preference");
+            None
+        }
+    }
 }
 
 fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
