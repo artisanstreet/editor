@@ -159,11 +159,8 @@ impl Mouse {
                     modifiers,
                 })
             }
-            InputEvent::PointerCancel { .. } => {
-                self.release();
-                Some(Event::ReleaseAll)
-            }
-            InputEvent::PointerLeft
+            InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
             | InputEvent::Gesture { .. }
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)

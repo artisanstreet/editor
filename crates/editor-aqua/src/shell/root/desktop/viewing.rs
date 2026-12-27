@@ -443,31 +443,7 @@ impl Viewing {
                 phase,
                 gesture: aqua_core::Gesture::Magnify { ratio },
             } => return self.pinched(*at, *phase, *ratio),
-            InputEvent::PointerCancel { contact } => {
-                if let Some(Stroke { at, pen, .. }) =
-                    self.stroke.take_if(|stroke| stroke.contact == *contact)
-                {
-                    self.send(
-                        reach,
-                        Event::Pen {
-                            at,
-                            phase: Phase::Cancel,
-                            pen,
-                        },
-                    );
-                    return true;
-                }
-                self.pan = None;
-                if self.touch.holds(*contact) {
-                    let style = self.touch_style(self.can(Capability::Touch));
-                    let steps = self.touch.interrupt(style);
-                    return self.steps(reach, steps);
-                }
-                if !self.mouse.dragging() {
-                    return false;
-                }
-                self.stroke = None;
-            }
+            InputEvent::PointerCancel { contact } => return self.cancel_contact(reach, *contact),
             InputEvent::PointerMove(pointer) if pointer.kind != PointerKind::Touch => {
                 self.local = Local::Mouse(pointer.position);
             }
@@ -528,6 +504,33 @@ impl Viewing {
             | InputEvent::Focused(_) => return false,
         }
         self.point(reach, event)
+    }
+
+    fn cancel_contact(&mut self, reach: &mut Reach<'_, '_>, contact: u64) -> bool {
+        if let Some(Stroke { at, pen, .. }) =
+            self.stroke.take_if(|stroke| stroke.contact == contact)
+        {
+            self.send(
+                reach,
+                Event::Pen {
+                    at,
+                    phase: Phase::Cancel,
+                    pen,
+                },
+            );
+            return true;
+        }
+        if self.touch.holds(contact) {
+            let style = self.touch_style(self.can(Capability::Touch));
+            let steps = self.touch.interrupt(style);
+            return self.steps(reach, steps);
+        }
+        self.pan = None;
+        if self.mouse.dragging() {
+            self.let_go(reach.remote);
+            return true;
+        }
+        false
     }
 
     fn point(&mut self, reach: &mut Reach<'_, '_>, event: &InputEvent) -> bool {
