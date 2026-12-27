@@ -142,7 +142,7 @@ impl Domain {
         if self.span().is_finite() {
             f32_of((value - self.lo) / self.span())
         } else {
-            f32_of((value * 0.5 - self.lo * 0.5) / (self.hi * 0.5 - self.lo * 0.5))
+            f32_of(self.lo.mul_add(-0.5, value * 0.5) / self.lo.mul_add(-0.5, self.hi * 0.5))
         }
     }
 
