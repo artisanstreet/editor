@@ -915,3 +915,53 @@ async fn an_app_that_never_answers_in_full_is_not_waited_for_again_and_again() {
         .count();
     assert_eq!(patient, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn measurements_do_not_publish_an_unrequested_picture() {
+    for system in [System::Linux, System::Windows] {
+        let desk = start_on(system, Access::Unattended, None);
+        desk.here("windows", json!({})).await.unwrap();
+        for (tool, arguments, want) in [
+            ("look", json!({"window":"w1","screenshot":false}), false),
+            ("look", json!({"window":"w1"}), true),
+            (
+                "look",
+                json!({"window":"w1","area":{"x":0,"y":0,"width":80,"height":60},"screenshot":false}),
+                true,
+            ),
+            (
+                "act",
+                json!({"window":"w1","steps":[{"do":"wait","ms":10}],"screenshot":true}),
+                true,
+            ),
+            (
+                "act",
+                json!({"window":"w1","steps":[{"do":"wait","ms":10}],"screenshot":false}),
+                false,
+            ),
+            (
+                "act",
+                json!({"window":"w1","steps":[{"do":"wait","ms":10}]}),
+                false,
+            ),
+        ] {
+            let Reply::Seen { text, picture } = desk
+                .desk
+                .run(
+                    Origin::Here,
+                    &ThreadId::from("t1"),
+                    "Agent",
+                    &command(tool, arguments),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("a window observation")
+            };
+            assert_eq!(picture.is_some(), want, "{text}");
+            if tool == "look" {
+                assert_eq!(text.contains("Picture:"), want, "{text}");
+            }
+        }
+    }
+}
