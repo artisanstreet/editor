@@ -950,17 +950,18 @@ impl Store {
 
     pub async fn agent_snapshots(
         &self,
-        targets: Vec<AgentSnapshotTarget>,
+        targets: impl Into<std::sync::Arc<[AgentSnapshotTarget]>>,
     ) -> Result<Vec<AgentSnapshot>, AgentSnapshotError> {
+        let targets = targets.into();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut children = read::ChildStates::new(&tx);
             let mut snapshots = Vec::with_capacity(targets.len());
-            for target in targets {
+            for target in targets.iter() {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread, waiting) = children.watched_agent(&item_id, &child)?;
-                        let state = children.snapshot(&child, waiting)?;
+                        let (item, thread, waiting) = children.watched_agent(item_id, child)?;
+                        let state = children.snapshot(child, waiting)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
@@ -974,7 +975,7 @@ impl Store {
                         })));
                     }
                     AgentSnapshotTarget::Remote { item_id } => {
-                        let item = read::item(&tx, &item_id)?;
+                        let item = read::item(&tx, item_id)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))

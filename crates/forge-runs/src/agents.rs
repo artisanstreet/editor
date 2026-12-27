@@ -1538,11 +1538,15 @@ impl Hub {
                 }
             }
         }
+        let targets: std::sync::Arc<[_]> = targets.into();
         let deadline = tokio::time::Instant::now() + timeout.min(LONGEST_WAIT);
         let mut changes = self.inner.agents.subscribe_keys(watch_keys);
         loop {
             changes.mark_seen();
-            let snapshots = self.store().agent_snapshots(targets.clone()).await?;
+            let snapshots = self
+                .store()
+                .agent_snapshots(std::sync::Arc::clone(&targets))
+                .await?;
             let mut agents = Vec::with_capacity(found.len());
             for ((fallback_item, child), snapshot) in found.iter().zip(snapshots) {
                 match (child, snapshot) {
