@@ -346,8 +346,8 @@ impl Core {
         vec![Order::Save {
             link,
             settings: Settings {
-                access,
                 owner: self.settings.owner.clone(),
+                access,
             },
         }]
     }
