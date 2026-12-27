@@ -123,6 +123,77 @@ fn the_microphone_picker_leaves_the_whole_language_button_reachable() {
 }
 
 #[test]
+fn settings_search_page_links_keep_their_text_readable_in_the_dark() {
+    use aqua_core::InputEvent;
+    use editor_aqua::ui::theme::ThemeMode;
+    use test_support::editor::{shell::render_region, ui::mounted};
+
+    let viewport = Size::new(880.0, 640.0);
+    let controller = SettingsController::default();
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let search = view::search_editor(&controller, theme, Rc::new(|_| {}));
+    let mut app = mounted(250.0, 40.0, search);
+    assert!(app.focus_key("settings-search"));
+    app.handle_input(&InputEvent::TextInput {
+        text: "theme".into(),
+    });
+    let panel = general_dialog(viewport, theme, &controller).build_panel(viewport);
+    let link = render_region(
+        viewport,
+        panel,
+        r#"settings-search-open-General-Some("Appearance")"#,
+    );
+    let padding = link.rows().flat_map(|row| row.take(4));
+    let mut samples: Vec<_> = padding.map(|pixel| pixel[1]).collect();
+    let middle = samples.len() / 2;
+    let background = *samples.select_nth_unstable(middle).1;
+    let ink = link.pixels().map(|pixel| pixel[1]).max().unwrap();
+    assert!(
+        ink.saturating_sub(background) > 90,
+        "the page link has pale text ({ink}) over a light background ({background})"
+    );
+}
+
+#[test]
+fn the_installed_speech_models_have_no_bright_specks_outside_their_buttons() {
+    use editor_aqua::ui::carved::download::{Shown, Stage, download_button};
+    use editor_aqua::ui::theme::ThemeMode;
+    use test_support::editor::shell::render_region;
+
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let stage = Stage::Kept {
+        used: true,
+        aimed: false,
+    };
+    let button = download_button(
+        "model",
+        &theme,
+        "Whisper",
+        stage,
+        Shown::resting(stage),
+        |_| {},
+        || {},
+    );
+    let panel = Container::column()
+        .padding(16.0)
+        .fill(theme.colors.background.to_paint())
+        .child(button)
+        .build();
+    let image = render_region(Size::new(96.0, 96.0), panel, "model");
+    let background = image[(0, 0)][1];
+    let brightest = image
+        .enumerate_pixels()
+        .filter(|&(x, y, _)| x == 0 || y == 0 || x + 1 == image.width() || y + 1 == image.height())
+        .map(|(_, _, pixel)| pixel[1])
+        .max()
+        .unwrap();
+    assert!(
+        brightest <= background.saturating_add(8),
+        "bright spots ({brightest}) around a dark border on background {background}"
+    );
+}
+
+#[test]
 fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
     use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
     use aqua_core::{InputEvent, PointerEvent, PointerKind};

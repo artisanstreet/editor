@@ -317,7 +317,7 @@ pub(crate) fn found_heading(
         Ink::Plain
     };
     let opener = live::track(
-        Button::builder()
+        bare_button()
             .height(24.0)
             .radius(RADIUS_SM)
             .style(
