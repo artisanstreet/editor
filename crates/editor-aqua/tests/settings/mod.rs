@@ -658,9 +658,11 @@ fn the_phone_settings_fit_the_build_badge_and_keep_labels_clear_of_controls() {
             let tree = app.tree();
             tree.traverse()
                 .into_iter()
-                .filter_map(|id| match &tree.get(id)?.kind {
-                    NodeKind::Text(text) if text.text() == label => tree.visual_rect(id),
-                    _ => None,
+                .filter_map(|id| {
+                    let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                        return None;
+                    };
+                    (text.text() == label).then_some(tree.visual_rect(id)?)
                 })
                 .max_by(|left, right| left.y.total_cmp(&right.y))
                 .unwrap_or_else(|| panic!("{label} missing from {page:?}"))

@@ -147,10 +147,10 @@ fn settings_search_page_links_keep_their_text_readable_in_the_dark() {
     let mut samples: Vec<_> = padding.map(|pixel| pixel[1]).collect();
     let middle = samples.len() / 2;
     let background = *samples.select_nth_unstable(middle).1;
-    let ink = link.pixels().map(|pixel| pixel[1]).max().unwrap();
+    let brightest = link.pixels().map(|pixel| pixel[1]).max().unwrap();
     assert!(
-        ink.saturating_sub(background) > 90,
-        "the page link has pale text ({ink}) over a light background ({background})"
+        brightest.saturating_sub(background) > 90,
+        "the page link has pale text ({brightest}) over a light background ({background})"
     );
 }
 
@@ -167,7 +167,7 @@ fn the_installed_speech_models_have_no_bright_specks_outside_their_buttons() {
     };
     let button = download_button(
         "model",
-        &theme,
+        theme,
         "Whisper",
         stage,
         Shown::resting(stage),
