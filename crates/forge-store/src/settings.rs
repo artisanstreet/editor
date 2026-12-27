@@ -254,7 +254,7 @@ impl Store {
                 read::to_value(&config)?,
                 default.as_ref(),
             )?;
-            tx.remember_model_config_over(&config, &settings)?;
+            tx.remember_model_config_over(&config, settings)?;
             Ok(config)
         })
         .await
@@ -293,7 +293,7 @@ impl Store {
                 read::to_value(&config)?,
                 default.as_ref(),
             )?;
-            tx.remember_model_config_over(&config, &settings)?;
+            tx.remember_model_config_over(&config, settings)?;
             Ok(config)
         })
         .await

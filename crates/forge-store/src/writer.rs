@@ -117,6 +117,15 @@ pub(crate) fn config_problem(config: &artisan_api::EngineConfig) -> Option<Confi
     (!offered).then_some(ConfigProblem::ContextWindow)
 }
 
+fn setting_bytes(old: Option<&serde_json::Value>) -> Result<usize> {
+    match old {
+        Some(value) => {
+            crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)
+        }
+        None => Ok(0),
+    }
+}
+
 fn model_candidate(value: &serde_json::Value, model: &str) -> bool {
     !value.is_object() || value.get("model").and_then(serde_json::Value::as_str) == Some(model)
 }
@@ -1059,13 +1068,13 @@ impl Tx<'_> {
     ) -> Result<(), WriteFailure> {
         let harnesses = read::setting(self, artisan_api::HARNESS_CONFIGS_KEY)?;
         let settings = ModelSettings::load(self, harnesses, config.model.as_deref())?;
-        self.remember_model_config_over(config, &settings)
+        self.remember_model_config_over(config, settings)
     }
 
     pub(crate) fn remember_model_config_over(
         &mut self,
         config: &artisan_api::EngineConfig,
-        settings: &ModelSettings,
+        settings: ModelSettings,
     ) -> Result<(), WriteFailure> {
         self.edit_object_setting_over(
             artisan_api::HARNESS_CONFIGS_KEY,
@@ -1111,15 +1120,16 @@ impl Tx<'_> {
                 return Ok(());
             }
         }
-        self.edit_object_setting_over(
-            artisan_api::MODEL_CONFIGS_KEY,
-            settings.models.as_ref(),
-            |configs| {
-                configs.retain(|_, value| keep(value));
-                configs.insert(key, replacement);
-                Ok(())
-            },
+        let old_bytes = setting_bytes(settings.models.as_ref())?;
+        let mut configs = Self::object_setting(artisan_api::MODEL_CONFIGS_KEY, settings.models);
+        configs.retain(|_, value| keep(value));
+        configs.insert(key, replacement);
+        self.save_changed_setting(
+            artisan_api::MODEL_CONFIGS_KEY.to_owned(),
+            serde_json::Value::Object(configs),
+            old_bytes,
         )
+        .map(drop)
     }
 
     pub(crate) fn save_setting(
@@ -1140,13 +1150,16 @@ impl Tx<'_> {
         if old == Some(&value) {
             return Ok(self.seq);
         }
+        self.save_changed_setting(key, value, setting_bytes(old)?)
+    }
+
+    fn save_changed_setting(
+        &mut self,
+        key: String,
+        value: serde_json::Value,
+        old_bytes: usize,
+    ) -> Result<Seq, WriteFailure> {
         let body = to_body(&value)?;
-        let old_bytes = match old {
-            Some(value) => {
-                crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)?
-            }
-            None => 0,
-        };
         if body.len() > old_bytes {
             let stored: u64 = self
                 .prepare_cached(include_str!("sql/settings/bytes.sql"))
