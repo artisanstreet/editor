@@ -154,14 +154,18 @@ fn a_row_with_a_hover_card_still_lights_on_hover() {
 
 pub(crate) fn painted_with_keyboard_focus(element: Element, key: &str) -> (usize, usize) {
     let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
-    assert!(app.tree_mut().set_layout_pixel_scale(Some(1.0)));
-    app.mount(move |_| element).unwrap();
+    assert!(
+        app.tree_mut().set_layout_pixel_scale(Some(1.0)),
+        "the control uses the window's layout scale"
+    );
+    app.mount(move |_| element).expect("the control mounts");
     app.advance_clock(0.0);
     app.set_viewport(400.0, 200.0, 1.0);
     assert!(app.build_frame().is_ok(), "the control lays out");
-    let Some(node) = app.tree().sole_node_with_key(hash_key(Key::from(key))) else {
-        return (0, 0);
-    };
+    let node = app
+        .tree()
+        .sole_node_with_key(hash_key(Key::from(key)))
+        .expect("the mounted control has a unique key");
     let painted = |app: &mut aqua::UiApp| {
         app.tree_mut()
             .emit_scene()
