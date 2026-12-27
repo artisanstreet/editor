@@ -7,6 +7,12 @@ use rusqlite::params;
 use serde::Deserialize as _;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug)]
+pub enum SyncProjects {
+    All,
+    WithMemories,
+}
+
 #[derive(Debug)]
 pub struct SyncSettings {
     pub values: BTreeMap<String, serde_json::Value>,
@@ -172,14 +178,20 @@ impl Store {
         .await
     }
 
-    pub async fn sync_settings(&self, keys: &[&str]) -> Result<SyncSettings, ReadSettingsError> {
+    pub async fn sync_settings(
+        &self,
+        keys: &[&str],
+        scope: SyncProjects,
+    ) -> Result<SyncSettings, ReadSettingsError> {
         let requested = read::to_body(keys)?;
         self.read(move |conn| {
             let step = "settings/sync.sql";
             let mut statement = conn
                 .prepare_cached(include_str!("sql/settings/sync.sql"))
                 .at(step)?;
-            let mut rows = statement.query([requested]).at(step)?;
+            let mut rows = statement
+                .query(params![requested, matches!(scope, SyncProjects::All)])
+                .at(step)?;
             let mut values = BTreeMap::new();
             let mut projects = Vec::new();
             while let Some(row) = rows.next().at(step)? {
