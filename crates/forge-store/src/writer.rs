@@ -1063,20 +1063,17 @@ impl Tx<'_> {
         }
     }
 
-    pub(crate) fn edit_object_setting(
+    pub(crate) fn edit_object_setting_over(
         &mut self,
         key: &str,
-        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
+        old: Option<serde_json::Value>,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
     ) -> Result<(), WriteFailure> {
-        let old = read::setting(self, key)?;
-        let mut object = Self::object_setting(key, old.clone());
-        edit(&mut object)?;
-        self.save_setting_over(
-            key.to_owned(),
-            serde_json::Value::Object(object),
-            old.as_ref(),
-        )
-        .map(drop)
+        let old_bytes = setting_bytes(old.as_ref())?;
+        let mut object = Self::object_setting(key, old);
+        edit(&mut object);
+        self.save_changed_setting(key.to_owned(), serde_json::Value::Object(object), old_bytes)
+            .map(drop)
     }
 
     pub(crate) fn remember_model_config_over(
