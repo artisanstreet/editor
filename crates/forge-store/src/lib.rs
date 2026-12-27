@@ -91,7 +91,9 @@ pub use pairing::{
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
-pub use read::{Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, WAITING_ITEMS};
+pub use read::{
+    Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, TranscriptItems, WAITING_ITEMS,
+};
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,
     PrepareIndexError, RecallGrepError, RecallIndex, RecallKind, RecallScope, RecallSearchError,

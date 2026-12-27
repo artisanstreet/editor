@@ -1108,14 +1108,45 @@ impl Store {
         parent: Option<&ItemId>,
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptPageError> {
-        let thread = thread_id.clone();
         let parent = parent.cloned();
-        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, parent.as_ref()))
-            .await
-            .map_err(|cause| TranscriptPageError {
-                thread: thread_id.clone(),
-                cause: Box::new(cause),
-            })
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::scoped_items_page(conn, thread, &query, parent.as_ref())?.with_runs(conn)
+        })
+        .await
+    }
+
+    pub async fn transcript_items(
+        &self,
+        thread_id: &ThreadId,
+        parent: Option<&ItemId>,
+        query: ItemsQuery,
+    ) -> Result<read::TranscriptItems, TranscriptPageError> {
+        let parent = parent.cloned();
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::scoped_items_page(conn, thread, &query, parent.as_ref())
+        })
+        .await
+    }
+
+    async fn read_transcript<T: Send + 'static>(
+        &self,
+        thread_id: &ThreadId,
+        load: impl FnOnce(&rusqlite::Connection, &ThreadId) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, TranscriptPageError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            let snapshot =
+                rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+                    .at("begin a read snapshot")?;
+            let page = load(&snapshot, &thread)?;
+            snapshot.commit().at("finish an items read snapshot")?;
+            Ok(page)
+        })
+        .await
+        .map_err(|cause| TranscriptPageError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn transcript_unchanged(

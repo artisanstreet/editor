@@ -994,25 +994,33 @@ pub(crate) fn items_page(
     let read = read_budgeted(step, &mut rows, &mut Budget::new(limit))?;
     drop(rows);
     drop(statement);
-    let page = full_page(conn, direction(query), read)?;
+    let page = TranscriptItems::ordered(direction(query), read).with_runs(conn)?;
     snapshot.commit().at("finish an items read snapshot")?;
     Ok(page)
 }
 
-fn full_page(
-    conn: &Connection,
-    direction: Direction,
-    (mut items, more): (Vec<Item>, bool),
-) -> Result<ItemsPage> {
-    if direction == Direction::Earlier {
-        items.reverse();
+#[derive(Debug)]
+pub struct TranscriptItems {
+    pub items: Vec<Item>,
+    pub more: bool,
+}
+
+impl TranscriptItems {
+    fn ordered(direction: Direction, (mut items, more): (Vec<Item>, bool)) -> Self {
+        if direction == Direction::Earlier {
+            items.reverse();
+        }
+        Self { items, more }
     }
-    Ok(ItemsPage {
-        runs: page_runs(conn, &items)?,
-        items,
-        more,
-        work: Vec::new(),
-    })
+
+    pub(crate) fn with_runs(self, conn: &Connection) -> Result<ItemsPage> {
+        Ok(ItemsPage {
+            runs: page_runs(conn, &self.items)?,
+            items: self.items,
+            more: self.more,
+            work: Vec::new(),
+        })
+    }
 }
 
 pub(crate) fn scoped_items_page(
@@ -1020,10 +1028,7 @@ pub(crate) fn scoped_items_page(
     thread_id: &ThreadId,
     query: &ItemsQuery,
     agent: Option<&ItemId>,
-) -> Result<ItemsPage> {
-    let snapshot =
-        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
-            .at("begin a read snapshot")?;
+) -> Result<TranscriptItems> {
     let direction = direction(query);
     let mut budget = Budget::new(page_limit(query));
     let read = match crate::entries::numbered(conn, thread_id)? {
@@ -1041,9 +1046,7 @@ pub(crate) fn scoped_items_page(
             }
         }
     };
-    let page = full_page(conn, direction, read)?;
-    snapshot.commit().at("finish an items read snapshot")?;
-    Ok(page)
+    Ok(TranscriptItems::ordered(direction, read))
 }
 
 fn full_items<const SOURCES: usize>(
@@ -1187,7 +1190,7 @@ pub(crate) fn work_page(
         page_bounds(query),
         &mut Budget::new(page_limit(query)),
     )?;
-    let page = full_page(conn, Direction::Earlier, read)?;
+    let page = TranscriptItems::ordered(Direction::Earlier, read).with_runs(conn)?;
     snapshot.commit().at("finish a work read snapshot")?;
     Ok(page)
 }

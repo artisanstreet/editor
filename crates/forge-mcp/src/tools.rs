@@ -897,7 +897,7 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
             Vec::new()
         } else {
             store
-                .transcript_page(
+                .transcript_items(
                     thread,
                     parent.as_ref(),
                     ItemsQuery {
@@ -914,7 +914,7 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
             Vec::new()
         } else {
             store
-                .transcript_page(
+                .transcript_items(
                     thread,
                     parent.as_ref(),
                     ItemsQuery {
@@ -934,7 +934,7 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
         (items, older)
     } else {
         let page = store
-            .transcript_page(
+            .transcript_items(
                 thread,
                 None,
                 ItemsQuery {
