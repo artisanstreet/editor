@@ -1344,9 +1344,10 @@ impl SystemPrompt {
         let text = forge_engines::normalize_prompt(text);
         match self {
             Self::Off => text,
-            Self::On(system) => text
-                .strip_prefix(&forge_engines::normalize_prompt(system))
-                .map_or_else(|| text.clone(), |rest| rest.trim_start().to_owned()),
+            Self::On(system) => match text.strip_prefix(&forge_engines::normalize_prompt(system)) {
+                Some(rest) => rest.trim_start().to_owned(),
+                None => text,
+            },
         }
     }
 }
