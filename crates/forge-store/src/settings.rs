@@ -69,6 +69,7 @@ impl From<StorageError> for SettingFailure {
 
 operation_error!(ReadSettingError(StorageError), "read setting {key}", key: String);
 operation_error!(SetSettingError(SettingFailure), "save setting {key}", key: String);
+operation_error!(SetSettingsError(SettingFailure), "save {count} settings", count: usize);
 operation_error!(BumpRevisionError(SettingFailure), "bump revision {key}", key: String);
 operation_error!(MutateMcpError(SettingFailure), "change the MCP servers");
 operation_error!(SetDefaultAccessError(SettingFailure), "set the default access for {engine}", engine: EngineId);
@@ -230,16 +231,32 @@ impl Store {
     ) -> Result<Seq, SetSettingError> {
         let saved = key.clone();
         let bytes = crate::encoded::len(&value);
+        self.write_carrying(bytes, move |tx| save_checked_setting(tx, key, value))
+            .await
+            .map_err(|cause| SetSettingError {
+                key: saved,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn set_settings(
+        &self,
+        changes: Vec<(String, serde_json::Value)>,
+    ) -> Result<(), SetSettingsError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let count = changes.len();
+        let bytes = crate::encoded::len(&changes);
         self.write_carrying(bytes, move |tx| {
-            if key == artisan_api::MODEL_CUSTOMIZATIONS_KEY {
-                artisan_api::model_customizations(&value)
-                    .map_err(SettingFailure::Customizations)?;
+            for (key, value) in changes {
+                save_checked_setting(tx, key, value)?;
             }
-            Ok(tx.save_setting(key, value)?)
+            Ok(())
         })
         .await
-        .map_err(|cause| SetSettingError {
-            key: saved,
+        .map_err(|cause| SetSettingsError {
+            count,
             cause: Box::new(cause),
         })
     }
@@ -846,6 +863,17 @@ fn turn_skills(
         old.as_ref(),
     )
     .map(drop)
+}
+
+fn save_checked_setting(
+    tx: &mut crate::writer::Tx<'_>,
+    key: String,
+    value: serde_json::Value,
+) -> Result<Seq, SettingFailure> {
+    if key == artisan_api::MODEL_CUSTOMIZATIONS_KEY {
+        artisan_api::model_customizations(&value).map_err(SettingFailure::Customizations)?;
+    }
+    Ok(tx.save_setting(key, value)?)
 }
 
 fn save_prompt(
