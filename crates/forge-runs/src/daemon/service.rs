@@ -7,7 +7,7 @@ use artisan_api::{
     CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
 };
 use forge_store::daemon::{
-    ChangesError, Observation, ReadBoardError, ReminderError, UpdateBoardError,
+    ChangesError, Conversation, Observation, ReadBoardError, ReminderError, UpdateBoardError,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
@@ -21,8 +21,6 @@ enum ServiceError {
     Update(#[from] UpdateBoardError),
     #[error(transparent)]
     Changes(#[from] ChangesError),
-    #[error(transparent)]
-    Projects(#[from] forge_store::ReadProjectsError),
     #[error(transparent)]
     Conversations(#[from] forge_store::daemon::ConversationsError),
     #[error(transparent)]
@@ -289,24 +287,23 @@ async fn handle(
 async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {
     hub.ensure_scratch_project().await?;
     let store = hub.store();
-    let projects = store.projects().await?;
     let config = hub
         .default_config()
         .await?
         .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
     let conversations = store.daemon_conversations().await?;
-    for project in projects.iter().filter(|project| !project.removed) {
-        if !conversations.contains_key(&project.id) {
-            let id = project.id.conversation();
+    for (project, conversation) in &conversations {
+        if let Conversation::Missing { name } = conversation {
+            let id = project.conversation();
             store
                 .create_thread(CreateThread {
                     id,
-                    project_id: project.id.clone(),
+                    project_id: project.clone(),
                     config: config.clone(),
-                    title: Some(if project.id.is_scratch() {
+                    title: Some(if project.is_scratch() {
                         profile.name.clone()
                     } else {
-                        project.name.clone()
+                        name.clone()
                     }),
                     parent_thread_id: None,
                     spawned_by: None,
@@ -321,16 +318,17 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
                 board.activation = since;
                 board.cursor = since;
             }
-            for (project, last) in conversations {
-                if let Some(at) = last {
-                    board.observe_message(&project, at);
+            let projects: std::collections::HashSet<_> =
+                conversations.iter().map(|(id, _)| id).collect();
+            for (project, conversation) in &conversations {
+                if let Conversation::Existing {
+                    last_message: Some(at),
+                } = conversation
+                {
+                    board.observe_message(project, *at);
                 }
             }
-            board.retain_projects(|id| {
-                projects
-                    .iter()
-                    .any(|project| !project.removed && &project.id == id)
-            });
+            board.retain_projects(|id| projects.contains(id));
             board.cursor
         })
         .await?)
