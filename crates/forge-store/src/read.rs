@@ -564,6 +564,21 @@ pub(crate) fn run(conn: &Connection, id: &RunId) -> Result<Option<Run>> {
     )
 }
 
+pub(crate) fn recovery_runs(conn: &Connection, scope: Option<&str>) -> Result<Vec<(RunId, Run)>> {
+    let step = "recovery/runs.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/recovery/runs.sql"))
+        .at(step)?;
+    let mut rows = statement.query([scope]).at(step)?;
+    let mut runs = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let run = row.get::<_, JsonBody<Run>>(1).at(step)?.decode()?;
+        let id = RunId::from(row.get::<_, String>(0).at(step)?);
+        runs.push((id, run));
+    }
+    Ok(runs)
+}
+
 pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Option<Run>> {
     ChildStates::new(conn).latest_run(thread_id)
 }
