@@ -156,6 +156,10 @@ fn location(
     location_label: &str,
     emit: Rc<dyn Fn(Event)>,
 ) -> Element {
+    let mark = tab.mark.view(theme.colors.text_muted);
+    if theme.form == Form::Narrow {
+        return mark;
+    }
     let name = if let Some(url) = &tab.url {
         let url = url.clone();
         Link::new(
@@ -186,8 +190,8 @@ fn location(
                 .align(AlignItems::CENTER)
                 .min_width(Length::Pct(0.0)),
         )
-        .child(tab.mark.view(theme.colors.text_muted))
-        .children((theme.form != Form::Narrow).then_some(name))
+        .child(mark)
+        .child(name)
         .build()
 }
 
