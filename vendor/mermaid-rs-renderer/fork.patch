@@ -724,6 +724,151 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
          let (color_start, _) = &node_colors[edge.from_idx];
          let (color_end, _) = &node_colors[edge.to_idx];
          let gradient_id = format!("sankey-grad-{edge_idx}");
+diff -ruN a/src/layout/timeline.rs b/src/layout/timeline.rs
+--- a/src/layout/timeline.rs
++++ b/src/layout/timeline.rs
+@@ -1,6 +1,7 @@
+ use super::*;
+
+ struct MeasuredTimelineEvent {
++    section: Option<TextBlock>,
+     time: TextBlock,
+     events: Vec<TextBlock>,
+     width: f32,
+@@ -40,7 +41,28 @@
+
+     let mut max_event_height = min_event_height;
+     let mut measured_events = Vec::with_capacity(data.events.len());
++    let mut previous_section = None;
++    let mut sections = Vec::new();
++    let mut section_row = 0.0_f32;
+     for event in &data.events {
++        let section = event
++            .section
++            .as_deref()
++            .filter(|label| !label.is_empty() && Some(*label) != previous_section)
++            .map(|label| {
++                measure_label_with_max_width(
++                    label,
++                    font_size,
++                    max_event_width,
++                    config,
++                    true,
++                    theme.font_family.as_str(),
++                )
++            });
++        previous_section = event.section.as_deref();
++        if let Some(label) = &section {
++            section_row = section_row.max(label.height + 16.0);
++        }
+         let time_block = measure_label_with_font_size(
+             &event.time,
+             font_size,
+@@ -111,6 +133,7 @@
+         max_event_height = max_event_height.max(event_height);
+
+         measured_events.push(MeasuredTimelineEvent {
++            section,
+             time: time_block,
+             events: event_blocks,
+             width: event_width,
+@@ -128,13 +151,24 @@
+             } else {
+                 measured_events
+                     .iter()
+-                    .map(|event| event.height)
++                    .map(|event| {
++                        event.height
++                            + event
++                                .section
++                                .as_ref()
++                                .map_or(0.0, |section| section.height + 12.0)
++                    })
+                     .sum::<f32>()
+                     + (measured_events.len() - 1) as f32 * event_spacing
+             };
+             let content_width = measured_events
+                 .iter()
+-                .map(|event| event.width)
++                .map(|event| {
++                    event
++                        .section
++                        .as_ref()
++                        .map_or(event.width, |section| event.width.max(section.width))
++                })
+                 .fold(min_event_width, f32::max);
+             let width = event_x + content_width + padding;
+             let height = content_top + content_height + padding;
+@@ -142,6 +176,17 @@
+             let mut events = Vec::with_capacity(measured_events.len());
+
+             for measured in measured_events {
++                if let Some(label) = measured.section {
++                    let height = label.height;
++                    sections.push(TimelineSectionLayout {
++                        x: event_x,
++                        y,
++                        width: label.width,
++                        height,
++                        label,
++                    });
++                    y += height + 12.0;
++                }
+                 let circle_y = y + measured.height / 2.0;
+                 events.push(TimelineEventLayout {
+                     time: measured.time,
+@@ -166,16 +211,26 @@
+                 content_top + content_height,
+             )
+         } else {
+-            let line_y = padding + title_height + 60.0;
++            let content_y = padding + title_height;
++            let line_y = content_y + section_row + 60.0;
+             let num_events = measured_events.len().max(1);
+             let total_events_width =
+                 num_events as f32 * min_event_width + (num_events - 1) as f32 * event_spacing;
+             let width = padding * 2.0 + total_events_width;
+-            let height = padding * 2.0 + title_height + max_event_height + 100.0;
++            let height = padding * 2.0 + title_height + section_row + max_event_height + 100.0;
+             let mut events = Vec::with_capacity(measured_events.len());
+
+             for (i, measured) in measured_events.into_iter().enumerate() {
+                 let x = padding + i as f32 * (min_event_width + event_spacing);
++                if let Some(label) = measured.section {
++                    sections.push(TimelineSectionLayout {
++                        x,
++                        y: content_y + 24.0,
++                        width: measured.width,
++                        height: label.height,
++                        label,
++                    });
++                }
+                 let y = line_y + 30.0;
+                 events.push(TimelineEventLayout {
+                     time: measured.time,
+@@ -200,22 +255,6 @@
+             )
+         };
+
+-    let sections: Vec<TimelineSectionLayout> = data
+-        .sections
+-        .iter()
+-        .enumerate()
+-        .map(|(i, section)| {
+-            let label = measure_label(section, theme, config);
+-            TimelineSectionLayout {
+-                label,
+-                x: padding + i as f32 * 200.0,
+-                y: padding,
+-                width: 180.0,
+-                height: 30.0,
+-            }
+-        })
+-        .collect();
+-
+     let mut nodes = BTreeMap::new();
+     nodes.insert(
+         "__timeline_metrics_content".to_string(),
 diff -ruN a/src/layout_dump.rs b/src/layout_dump.rs
 --- a/src/layout_dump.rs
 +++ b/src/layout_dump.rs
@@ -948,7 +1093,111 @@ diff -ruN a/src/parser.rs b/src/parser.rs
              }
 
              if let Some((node_id, node_label, node_shape, node_classes)) = parse_node_only(&line) {
-@@ -2431,10 +2432,10 @@
+@@ -2104,22 +2105,7 @@
+     let (lines, init_config) = preprocess_input(input)?;
+
+     let mut current_section: Option<String> = None;
+-    let mut pending_time: Option<String> = None;
+-    let mut pending_events: Vec<String> = Vec::new();
+-
+-    let flush_pending = |graph: &mut Graph,
+-                         pending_time: &mut Option<String>,
+-                         pending_events: &mut Vec<String>,
+-                         current_section: &Option<String>| {
+-        if let Some(time) = pending_time.take() {
+-            graph.timeline.events.push(crate::ir::TimelineEvent {
+-                time,
+-                events: std::mem::take(pending_events),
+-                section: current_section.clone(),
+-            });
+-        }
+-        pending_events.clear();
+-    };
++    let mut pending: Option<crate::ir::TimelineEvent> = None;
+
+     for raw_line in lines {
+         let line = raw_line.trim();
+@@ -2142,53 +2128,40 @@
+             continue;
+         }
+         if lower.starts_with("section") {
+-            // Flush any pending event before starting new section
+-            flush_pending(
+-                &mut graph,
+-                &mut pending_time,
+-                &mut pending_events,
+-                &current_section,
+-            );
+-
+-            let label = line.get(7..).unwrap_or("").trim();
+-            graph.timeline.sections.push(label.to_string());
+-            current_section = Some(label.to_string());
++            if let Some(event) = pending.take() {
++                graph.timeline.events.push(event);
++            }
++            let label = line[7..].trim();
++            graph.timeline.sections.push(label.to_owned());
++            current_section = Some(label.to_owned());
+             continue;
+         }
+
+-        // Parse timeline event line: "time : event" or "time : event1 : event2"
+-        if let Some(colon_idx) = line.find(':') {
+-            let time_part = line[..colon_idx].trim();
+-            let events_part = line[colon_idx + 1..].trim();
+-
+-            if !time_part.is_empty() {
+-                // New time entry - flush any previous
+-                flush_pending(
+-                    &mut graph,
+-                    &mut pending_time,
+-                    &mut pending_events,
+-                    &current_section,
+-                );
+-                pending_time = Some(time_part.to_string());
+-
+-                // Parse events (can be multiple separated by :)
+-                for event in events_part.split(':') {
+-                    let event = event.trim();
+-                    if !event.is_empty() {
+-                        pending_events.push(event.to_string());
+-                    }
++        if let Some((period, events)) = line.split_once(':') {
++            let time = period.trim();
++            if !time.is_empty() {
++                let next = crate::ir::TimelineEvent {
++                    time: time.to_owned(),
++                    events: Vec::new(),
++                    section: current_section.clone(),
++                };
++                if let Some(event) = pending.replace(next) {
++                    graph.timeline.events.push(event);
+                 }
+             }
++            if let Some(event) = &mut pending {
++                event.events.extend(
++                    events
++                        .split(':')
++                        .map(str::trim)
++                        .filter(|text| !text.is_empty())
++                        .map(str::to_owned),
++                );
++            }
+         }
+     }
+
+-    // Flush any remaining pending event
+-    flush_pending(
+-        &mut graph,
+-        &mut pending_time,
+-        &mut pending_events,
+-        &current_section,
+-    );
++    graph.timeline.events.extend(pending);
+
+     Ok(ParseOutput { graph, init_config })
+ }
+@@ -2431,10 +2404,10 @@
      let mut start: Option<String> = None;
      let mut duration: Option<String> = None;
      for detail in details {
@@ -962,7 +1211,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
          }
      }
      (start, duration)
-@@ -4613,24 +4614,6 @@
+@@ -4613,24 +4586,6 @@
          .collect()
  }
 
@@ -987,7 +1236,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
  fn parse_state_diagram(input: &str) -> Result<ParseOutput> {
      let mut graph = Graph::new();
      graph.kind = DiagramKind::State;
-@@ -5300,9 +5283,10 @@
+@@ -5300,9 +5255,10 @@
      // subgraph node sets overlap and their boxes are forced to overlap.
      // Membership in the current stack chain (ancestors) is fine: that is how
      // nested subgraphs are represented here.
@@ -1020,7 +1269,27 @@ diff -ruN a/src/render.rs b/src/render.rs
  use serde::Serialize;
  use std::cmp::Ordering;
  use std::collections::HashMap;
-@@ -5799,10 +5797,13 @@
+@@ -3844,7 +3842,18 @@
+         ));
+     }
+
+-    // Main timeline line
++    for section in &layout.sections {
++        svg.push_str(&text_block_svg(
++            section.x + section.width / 2.0,
++            section.y + section.height / 2.0,
++            &section.label,
++            theme,
++            config,
++            false,
++            Some(theme.primary_text_color.as_str()),
++        ));
++    }
++
+     svg.push_str(&format!(
+         "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
+         layout.line_start_x,
+@@ -5799,10 +5808,13 @@
      svg
  }
 
@@ -1036,7 +1305,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          }
          None => {
              print!("{}", svg);
-@@ -5811,40 +5812,6 @@
+@@ -5811,40 +5823,6 @@
      Ok(())
  }
 
@@ -1077,7 +1346,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn escape_xml(input: &str) -> String {
      input
          .replace('&', "&amp;")
-@@ -5854,38 +5821,6 @@
+@@ -5854,38 +5832,6 @@
          .replace('\'', "&apos;")
  }
 
@@ -1116,7 +1385,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn link_attrs(link: &crate::ir::NodeLink) -> String {
      let url = escape_xml(&link.url);
      let mut attrs = format!("href=\"{}\" xlink:href=\"{}\"", url, url);
-@@ -5974,16 +5909,6 @@
+@@ -5974,16 +5920,6 @@
      )
  }
 
@@ -1133,7 +1402,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn shape_svg(node: &crate::layout::NodeLayout, theme: &Theme, config: &LayoutConfig) -> String {
      let stroke = node
          .style
-@@ -6607,35 +6532,4 @@
+@@ -6607,35 +6543,4 @@
          assert!(svg.contains("q0,-0.00 0.00,-0.00"));
          assert!(svg.contains("h120.00"));
      }

@@ -359,3 +359,40 @@ fn sankey_columns_and_both_ends_of_each_flow_fit_without_overlapping() {
         }
     }
 }
+
+#[test]
+fn continued_timeline_events_stay_under_their_own_section_and_period() {
+    for direction in ["LR", "TD"] {
+        let input = format!(
+            "timeline {direction}\n  title Launch\n  : Orphan\n  section Pilot\n  2020 : First\n\n    : Second\n  2021 : Third\n  section Rollout\n    : Missing\n  2020 : Fourth"
+        );
+        let parsed = parse_mermaid_strict(&input).unwrap();
+        let events = &parsed.graph.timeline.events;
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].events, ["First", "Second"]);
+        assert_eq!(events[1].events, ["Third"]);
+        assert_eq!(events[2].events, ["Fourth"]);
+        let theme = Theme::mermaid_default();
+        let config = LayoutConfig::default();
+        let layout = compute_layout(&parsed.graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        for name in ["Pilot", "Rollout", "First", "Second", "Third", "Fourth"] {
+            assert_eq!(svg.matches(name).count(), 1, "{direction} missing {name}");
+        }
+        let mermaid_rs_renderer::layout::DiagramData::Timeline(chart) = layout.diagram else {
+            panic!("a timeline")
+        };
+        let [first, second] = chart.sections.as_slice() else {
+            panic!("two sections")
+        };
+        if direction == "LR" {
+            assert!(first.x + first.width <= second.x && second.y + second.height < chart.line_y);
+        } else {
+            assert!(first.y + first.height <= chart.events[0].y);
+            assert!(
+                second.y > chart.events[1].y + chart.events[1].height
+                    && second.y + second.height <= chart.events[2].y
+            );
+        }
+    }
+}

@@ -3842,7 +3842,18 @@ fn render_timeline(
         ));
     }
 
-    // Main timeline line
+    for section in &layout.sections {
+        svg.push_str(&text_block_svg(
+            section.x + section.width / 2.0,
+            section.y + section.height / 2.0,
+            &section.label,
+            theme,
+            config,
+            false,
+            Some(theme.primary_text_color.as_str()),
+        ));
+    }
+
     svg.push_str(&format!(
         "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
         layout.line_start_x,

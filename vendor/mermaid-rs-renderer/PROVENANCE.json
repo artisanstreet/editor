@@ -32,11 +32,11 @@
     },
     {
       "file": "src/render.rs",
-      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow."
+      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions."
     },
     {
       "file": "src/parser.rs",
-      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates."
+      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates. Accept continuations only within a timeline period."
     },
     {
       "file": "src/error.rs",
@@ -57,6 +57,10 @@
     {
       "file": "src/layout/sankey.rs",
       "reason": "Fit all nodes in each rank and stack both ends of incoming and outgoing links."
+    },
+    {
+      "file": "src/layout/timeline.rs",
+      "reason": "Reserve measured space for each section in both directions."
     }
   ],
   "omitted_upstream_files": [
@@ -485,8 +489,8 @@
     {
       "path": "src/layout/timeline.rs",
       "upstream_sha256": "dfd95f065f487237803c51d0f2af62fbd62ce8f68455bceedfe479884a1f3631",
-      "sha256": "dfd95f065f487237803c51d0f2af62fbd62ce8f68455bceedfe479884a1f3631",
-      "modified": false
+      "sha256": "44da8bb5c1c0986ee8094aa1941de3e6e662dfc06bb1cf1a7b1db3d361460edb",
+      "modified": true
     },
     {
       "path": "src/layout/treemap.rs",
@@ -521,13 +525,13 @@
     {
       "path": "src/parser.rs",
       "upstream_sha256": "043aa5df6e944be02e50d879a2c4c384fae4dd9a06ad540b5e8c8b55d6972dd1",
-      "sha256": "3a31431b601bee1e47d8393190336e6f4877a40532edd0ed2a86f61cb10dfabf",
+      "sha256": "f6974cae5574d398e88e9608bbff6a6c9e3c39ab4ba136d4f1d919d7d4bbe53e",
       "modified": true
     },
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "2a86421b704868850bd7ff340154d3746e7d474c0e22bb8915214ba500e37667",
+      "sha256": "3a5079a23aeb8970463bd612142abd03a8295c2e5ea90fb5b8014f7fd8348b41",
       "modified": true
     },
     {

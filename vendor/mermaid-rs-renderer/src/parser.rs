@@ -2105,22 +2105,7 @@ fn parse_timeline_diagram(input: &str) -> Result<ParseOutput> {
     let (lines, init_config) = preprocess_input(input)?;
 
     let mut current_section: Option<String> = None;
-    let mut pending_time: Option<String> = None;
-    let mut pending_events: Vec<String> = Vec::new();
-
-    let flush_pending = |graph: &mut Graph,
-                         pending_time: &mut Option<String>,
-                         pending_events: &mut Vec<String>,
-                         current_section: &Option<String>| {
-        if let Some(time) = pending_time.take() {
-            graph.timeline.events.push(crate::ir::TimelineEvent {
-                time,
-                events: std::mem::take(pending_events),
-                section: current_section.clone(),
-            });
-        }
-        pending_events.clear();
-    };
+    let mut pending: Option<crate::ir::TimelineEvent> = None;
 
     for raw_line in lines {
         let line = raw_line.trim();
@@ -2143,53 +2128,40 @@ fn parse_timeline_diagram(input: &str) -> Result<ParseOutput> {
             continue;
         }
         if lower.starts_with("section") {
-            // Flush any pending event before starting new section
-            flush_pending(
-                &mut graph,
-                &mut pending_time,
-                &mut pending_events,
-                &current_section,
-            );
-
-            let label = line.get(7..).unwrap_or("").trim();
-            graph.timeline.sections.push(label.to_string());
-            current_section = Some(label.to_string());
+            if let Some(event) = pending.take() {
+                graph.timeline.events.push(event);
+            }
+            let label = line[7..].trim();
+            graph.timeline.sections.push(label.to_owned());
+            current_section = Some(label.to_owned());
             continue;
         }
 
-        // Parse timeline event line: "time : event" or "time : event1 : event2"
-        if let Some(colon_idx) = line.find(':') {
-            let time_part = line[..colon_idx].trim();
-            let events_part = line[colon_idx + 1..].trim();
-
-            if !time_part.is_empty() {
-                // New time entry - flush any previous
-                flush_pending(
-                    &mut graph,
-                    &mut pending_time,
-                    &mut pending_events,
-                    &current_section,
-                );
-                pending_time = Some(time_part.to_string());
-
-                // Parse events (can be multiple separated by :)
-                for event in events_part.split(':') {
-                    let event = event.trim();
-                    if !event.is_empty() {
-                        pending_events.push(event.to_string());
-                    }
+        if let Some((period, events)) = line.split_once(':') {
+            let time = period.trim();
+            if !time.is_empty() {
+                let next = crate::ir::TimelineEvent {
+                    time: time.to_owned(),
+                    events: Vec::new(),
+                    section: current_section.clone(),
+                };
+                if let Some(event) = pending.replace(next) {
+                    graph.timeline.events.push(event);
                 }
+            }
+            if let Some(event) = &mut pending {
+                event.events.extend(
+                    events
+                        .split(':')
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned),
+                );
             }
         }
     }
 
-    // Flush any remaining pending event
-    flush_pending(
-        &mut graph,
-        &mut pending_time,
-        &mut pending_events,
-        &current_section,
-    );
+    graph.timeline.events.extend(pending);
 
     Ok(ParseOutput { graph, init_config })
 }
