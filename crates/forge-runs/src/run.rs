@@ -389,7 +389,7 @@ pub(crate) async fn drive(
     } else if thread.spawned_by.is_none() {
         hub.inner
             .side
-            .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+            .open_suggestion(thread_id, &run_id, engine, &hub.inner.shutdown);
         items.weighed = Some(crate::side::Work::default());
     }
     let adapter_cancel = cancel.child_token();

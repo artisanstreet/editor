@@ -307,16 +307,21 @@ impl SideQueries {
         &self,
         thread: &ThreadId,
         run: &RunId,
-        cancel: CancellationToken,
+        engine: EngineId,
+        shutdown: &CancellationToken,
     ) {
-        let previous = held(&self.suggestions).insert(
-            thread.clone(),
-            Suggested {
-                run: run.clone(),
-                cancel,
-                text: None,
-            },
-        );
+        let previous = if forge_engines::capabilities(engine).side_queries {
+            held(&self.suggestions).insert(
+                thread.clone(),
+                Suggested {
+                    run: run.clone(),
+                    cancel: shutdown.child_token(),
+                    text: None,
+                },
+            )
+        } else {
+            held(&self.suggestions).remove(thread)
+        };
         if let Some(previous) = previous {
             previous.cancel.cancel();
             if previous.text.is_some() {
