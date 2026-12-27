@@ -5,26 +5,20 @@ use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
 pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
-    let entry = inventory::find(id);
-    let (title, detail, body) = match entry {
-        Some(entry) => (entry.label, entry.detail, specimen(theme, id, motion)),
-        None => (
-            "Catalog",
-            "Unknown entry",
-            body_text(theme, "No entry with that id."),
-        ),
+    let Some(entry) = inventory::find(id) else {
+        unreachable!("invariant: the gallery only activates registered entries, got {id}");
     };
     let header = Container::column()
         .spaced(Space::S4)
         .child(
             TextRole::Heading
-                .text(theme, title)
+                .text(theme, entry.label)
                 .build()
                 .role(aqua_core::Role::Heading(1)),
         )
         .child(
             TextRole::Caption
-                .text(theme, detail)
+                .text(theme, entry.detail)
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .build(),
         )
@@ -33,7 +27,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .spaced(Space::S16)
         .style(Style::new().flex_shrink(0.0))
         .child(Container::new().style(Divider::guide(theme)).build())
-        .child(body)
+        .child(specimen(theme, id, motion))
         .build();
     Container::new()
         .width(Length::Pct(100.0))
@@ -68,10 +62,6 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .build()
         .with_key("gallery-stage")
         .debug_selector("gallery-stage")
-}
-
-fn body_text(theme: &ArtisanTheme, text: &str) -> Element {
-    TextRole::Prose.text(theme, text.to_owned()).build()
 }
 
 fn specimen(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
@@ -308,11 +298,15 @@ fn text_roles(theme: &ArtisanTheme) -> Element {
                 .spaced(Space::S12)
                 .style(Style::new().align(aqua_ui::AlignItems::CENTER))
                 .child(
-                    TextRole::Caption
-                        .text(theme, format!("{role:?}"))
-                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                        .build()
-                        .style_width(96.0),
+                    Container::new()
+                        .style(Style::new().width(Length::Px(96.0)))
+                        .child(
+                            TextRole::Caption
+                                .inheriting_color(theme, format!("{role:?}"))
+                                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                                .build(),
+                        )
+                        .build(),
                 )
                 .child(role.text(theme, sample).build())
                 .build(),
@@ -396,17 +390,4 @@ fn surfaces(theme: &ArtisanTheme) -> Element {
         );
     }
     Surface::Card.build(theme, vec![column.build()])
-}
-
-trait StyleWidth {
-    fn style_width(self, width: f32) -> Self;
-}
-
-impl StyleWidth for Element {
-    fn style_width(self, width: f32) -> Self {
-        Container::new()
-            .style(Style::new().width(Length::Px(width)))
-            .child(self)
-            .build()
-    }
 }
