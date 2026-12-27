@@ -393,6 +393,25 @@ fn menu_button(
         .on_activate(move |_| send.set(Some(Action::Open(menu))))
 }
 
+fn display_button(
+    theme: &ArtisanTheme,
+    viewer: &Viewer,
+    viewing: &Viewing,
+    compact: bool,
+) -> Option<CarvedButton> {
+    if viewing.status.displays.as_ref()?.all().len() < 2 {
+        return None;
+    }
+    Some(menu_button(
+        theme,
+        viewer,
+        Menu::Displays,
+        Icon::Laptop,
+        viewing.display()?.name.clone(),
+        compact,
+    ))
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the window's own buttons decide where the toolbar starts, not a spacing token"
@@ -413,21 +432,6 @@ fn toolbar(
     let room = (width - lead).max(0.0);
     let narrow = room < PHONE;
     let compact = room < 900.0;
-    let several = viewing
-        .status
-        .displays
-        .as_ref()
-        .is_some_and(|displays| displays.all().len() > 1);
-    let display = several.then(|| viewing.display()).flatten().map(|display| {
-        menu_button(
-            theme,
-            viewer,
-            Menu::Displays,
-            Icon::Laptop,
-            display.name.clone(),
-            compact,
-        )
-    });
     let people = matches!(viewing.link, Link::Shared(_)).then(|| {
         menu_button(
             theme,
@@ -480,7 +484,7 @@ fn toolbar(
                 .build()
         }))
         .children(people.map(tool))
-        .children(display.map(tool))
+        .children(display_button(theme, viewer, viewing, compact).map(tool))
         .child(tool(menu_button(
             theme,
             viewer,
