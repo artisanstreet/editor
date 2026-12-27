@@ -431,21 +431,23 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         };
         tool.native_id = Some("toolu_1".into());
         store.upsert_item(tool).await.unwrap();
-        let mut question = reply(&thread, "q1", Some(&live.id), "", Status::AwaitingUser);
-        question.kind = ItemKind::Question {
-            answer_text: None,
-            blocking: true,
-            questions: vec![Question {
-                id: "q".into(),
-                header: None,
-                text: "Which?".into(),
-                multi_select: false,
-                options: Vec::new().into(),
-            }]
-            .into(),
-            answers: None,
-        };
-        store.upsert_item(question).await.unwrap();
+        for (id, blocking) in [("q1", true), ("q2", false)] {
+            let mut question = reply(&thread, id, Some(&live.id), "", Status::AwaitingUser);
+            question.kind = ItemKind::Question {
+                answer_text: None,
+                blocking,
+                questions: vec![Question {
+                    id: "q".into(),
+                    header: None,
+                    text: "Which?".into(),
+                    multi_select: false,
+                    options: Vec::new().into(),
+                }]
+                .into(),
+                answers: None,
+            };
+            store.upsert_item(question).await.unwrap();
+        }
         (thread, live, finished, store.head())
     };
 
@@ -465,24 +467,14 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         store.native_id(&tool.id).await.unwrap().as_deref(),
         Some("toolu_1")
     );
-    assert_eq!(
-        store
-            .item(&ItemId::from("q1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Cancelled
-    );
-    assert_eq!(
-        store
-            .item(&ItemId::from("m1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Done
-    );
+    for (id, status) in [
+        ("q1", Status::Cancelled),
+        ("q2", Status::AwaitingUser),
+        ("m1", Status::Done),
+    ] {
+        let item = store.item(&ItemId::from(id)).await.unwrap().unwrap();
+        assert_eq!(item.status, status, "{id}");
+    }
 
     let changes = store.changes_since(seen, 100).await.unwrap().unwrap();
     assert!(changes.iter().any(|envelope| matches!(&envelope.event,
