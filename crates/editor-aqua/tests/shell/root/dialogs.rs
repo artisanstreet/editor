@@ -17,7 +17,7 @@ struct Window {
     runtime: aqua::Aqua,
     app: ShellApplication<RootViews>,
     id: aqua::prelude::AquaWindowId,
-    _forge: test_support::editor::forge::StubForge,
+    forge: test_support::editor::forge::StubForge,
     _directory: tempfile::TempDir,
 }
 
@@ -63,9 +63,16 @@ impl Window {
             runtime,
             app,
             id,
-            _forge: stub.forge,
+            forge: stub.forge,
             _directory: stub.directory,
         }
+    }
+
+    fn render_palette(&mut self) {
+        let app = &mut self.app;
+        app.views.prepare_palette(&app.shell, app.ui.ui_mut());
+        app.views.mount_palette(&app.shell, app.ui.ui_mut());
+        app.ui.ui_mut().build_frame().unwrap();
     }
 
     fn shows(&self, title: &str) -> bool {
@@ -293,6 +300,49 @@ fn search_uses_the_browser_named_in_the_open_menu_after_a_background_lookup() {
 }
 
 #[test]
+fn removing_a_forge_retires_its_pending_palette_search() {
+    use test_support::editor::core::{connect_live, stub_forge, stub_host};
+    use test_support::wait::{LIVENESS, wait_until};
+    let remote = stub_forge();
+    let second = stub_host("mini", "Mini", &remote);
+    let mut window = command_palette();
+    connect_live(&mut window.app.shell.core, &second);
+    window.runtime.dispatch_input(
+        &mut window.app,
+        window.id,
+        &InputEvent::TextInput {
+            text: "zebra".into(),
+        },
+    );
+    window.app.ui.ui_mut().build_frame().unwrap();
+    let removed = remote.take("GET", "/threads");
+    let first = window.forge.take("GET", "/threads");
+    let shell = &mut window.app.shell;
+    let workspace = shell.entry.workspace_mut().unwrap();
+    workspace.drain_palette(&shell.core);
+    window.render_palette();
+    assert!(window.shows("Searching threads…"));
+    let shell = &mut window.app.shell;
+    shell.core.remove_host(&second.id).unwrap();
+    first.respond(artisan_api::ThreadsPage {
+        threads: Vec::new(),
+        runs: Vec::new(),
+        next: None,
+        newer: false,
+    });
+    wait_until("the active Forge answers the palette", LIVENESS, || {
+        shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .drain_palette(&shell.core)
+    });
+    window.render_palette();
+    assert!(window.shows("Nothing matches “zebra”."));
+    drop(removed);
+}
+
+#[test]
 fn remounting_the_palette_restores_the_query_that_filters_the_results() {
     let mut window = command_palette();
     let app = &mut window.app;
@@ -300,8 +350,6 @@ fn remounting_the_palette_restores_the_query_that_filters_the_results() {
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.search_palette(&shell.core, "zebra".into());
     app.views.dialogs.close_palette(app.ui.ui_mut());
-    app.views.prepare_palette(shell, app.ui.ui_mut());
-    app.views.mount_palette(shell, app.ui.ui_mut());
-    app.ui.ui_mut().build_frame().unwrap();
+    window.render_palette();
     assert!(window.shows("zebra"));
 }

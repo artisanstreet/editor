@@ -2264,7 +2264,6 @@ impl Workspace {
                 .filter(|(_, host)| host.is_live())
                 .map(|(config, host)| SearchHost {
                     id: config.id.clone(),
-                    name: config.name.clone(),
                     client: host.client.clone(),
                     instance: host.instance(),
                 })
@@ -2275,11 +2274,8 @@ impl Workspace {
     }
 
     pub(crate) fn drain_palette(&mut self, core: &Core) -> bool {
-        let changed = self.pending.remove(&Sync::Palette)
-            | self
-                .palette
-                .as_mut()
-                .is_some_and(|palette| palette.drain(core));
+        let changed =
+            self.pending.remove(&Sync::Palette) | self.palette.as_mut().is_some_and(Palette::drain);
         if changed {
             self.refresh_palette(core);
         }

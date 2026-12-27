@@ -172,16 +172,10 @@ fn an_unreachable_search_offers_retry_and_an_empty_one_says_nothing_matches() {
     let emit: Rc<dyn Fn(Event)> = Rc::new(move |event| received.borrow_mut().push(event));
     let mut palette = Palette {
         query: "zebra".into(),
-        pending: 2,
+        search_error: Some(SearchProblem::Unreachable(2)),
         ..Palette::default()
     };
     let view = PaletteView::new(&palette, Rc::clone(&emit));
-    let (_app, texts) = palette_texts(&view, &palette, Rc::clone(&emit));
-    assert!(texts.iter().any(|text| text == "Searching threads…"));
-    assert!(!texts.iter().any(|text| text.starts_with("Nothing matches")));
-
-    palette.pending = 0;
-    palette.search_error = Some(SearchProblem::Unreachable(2));
     let (mut app, texts) = palette_texts(&view, &palette, Rc::clone(&emit));
     assert!(
         texts
