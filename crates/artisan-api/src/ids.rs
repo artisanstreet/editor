@@ -51,6 +51,12 @@ id!(ItemId);
 id!(RunId);
 id!(ProjectId);
 
+impl std::borrow::Borrow<str> for ThreadId {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl ProjectId {
     #[must_use]
     pub fn scratch() -> Self {
