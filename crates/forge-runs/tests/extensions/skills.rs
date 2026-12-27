@@ -3,16 +3,7 @@ use super::*;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_disabled_skills_setting_keeps_skills_out_instead_of_enabling_them() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let hub = &fixture.hub;
-    write_skill(
-        &hub.extensions().skills_dir(),
-        "review",
-        "Reviews the diff.",
-    );
-    hub.extensions()
-        .set_skill_enabled("local.review", false)
-        .await
-        .unwrap();
+    let hub = hub_with_review_turned_off(&fixture).await;
     hub.store()
         .set_setting(
             extensions::DISABLED_SKILLS_KEY.to_owned(),

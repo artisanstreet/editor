@@ -77,9 +77,13 @@ use std::time::Duration;
 
 type Script = Arc<dyn Fn(Turn, RunIo) -> BoxFuture<'static, Outcome> + Send + Sync>;
 
-struct Scripted(Script);
+enum TestHarness {
+    Scripted(Script),
+    Unscripted(Script),
+}
+use TestHarness::{Scripted, Unscripted};
 
-impl Harness for Scripted {
+impl Harness for TestHarness {
     fn compact(
         &self,
         _turn: Turn,
@@ -94,7 +98,10 @@ impl Harness for Scripted {
     }
 
     fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
-        let script = Arc::clone(&self.0);
+        let script = match self {
+            Self::Scripted(script) => Arc::clone(script),
+            Self::Unscripted(script) => return script(turn, io),
+        };
         Box::pin(async move {
             io.emit(EngineEvent::InputAccepted {
                 id: turn.input.id.clone(),
@@ -106,27 +113,6 @@ impl Harness for Scripted {
             .await;
             script(turn, io).await
         })
-    }
-}
-
-struct Unscripted(Script);
-
-impl Harness for Unscripted {
-    fn compact(
-        &self,
-        _turn: Turn,
-        _cancel: CancellationToken,
-    ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>> {
-        Box::pin(async {
-            Ok(forge_engines::SideReply {
-                text: "## Objective\n- Continue the task.".to_owned(),
-                ..Default::default()
-            })
-        })
-    }
-
-    fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
-        (self.0)(turn, io)
     }
 }
 
