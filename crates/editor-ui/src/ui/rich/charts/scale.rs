@@ -114,8 +114,8 @@ impl Domain {
         }
         let pad = if lo.abs() > 0.0 { lo.abs() * 0.1 } else { 1.0 };
         Self {
-            lo: lo - pad,
-            hi: hi + pad,
+            lo: (lo - pad).max(-f64::MAX),
+            hi: (hi + pad).min(f64::MAX),
         }
     }
 
@@ -139,7 +139,11 @@ impl Domain {
     }
 
     pub(crate) fn fraction(self, value: f64) -> f32 {
-        f32_of((value - self.lo) / self.span())
+        if self.span().is_finite() {
+            f32_of((value - self.lo) / self.span())
+        } else {
+            f32_of((value * 0.5 - self.lo * 0.5) / (self.hi * 0.5 - self.lo * 0.5))
+        }
     }
 
     pub(crate) fn fraction_down(self, value: f64) -> f32 {
@@ -147,7 +151,12 @@ impl Domain {
     }
 
     pub(crate) fn value_at(self, t: f32) -> f64 {
-        f64::from(t).mul_add(self.span(), self.lo)
+        let t = f64::from(t);
+        if self.span().is_finite() {
+            t.mul_add(self.span(), self.lo)
+        } else {
+            t.mul_add(self.hi, (1.0 - t) * self.lo)
+        }
     }
 }
 
@@ -177,22 +186,29 @@ pub(crate) struct Ticks {
 
 pub(crate) fn nice_ticks(domain: Domain, count: usize, pin_lo: bool, pin_hi: bool) -> Ticks {
     let step = nice_step(domain.span() / f64_of(count.max(1)));
+    if !domain.span().is_finite() || !step.is_finite() {
+        let count = count.clamp(2, 200);
+        let values = (0..=count)
+            .map(|i| domain.value_at(f32_of_count(i) / f32_of_count(count)))
+            .collect();
+        return Ticks { domain, values };
+    }
     let lo = if pin_lo {
         domain.lo
     } else {
-        (domain.lo / step).floor() * step
+        ((domain.lo / step).floor() * step).max(-f64::MAX)
     };
     let hi = if pin_hi {
         domain.hi
     } else {
-        (domain.hi / step).ceil() * step
+        ((domain.hi / step).ceil() * step).min(f64::MAX)
     };
     let domain = Domain::new(lo, hi);
     let first = (domain.lo / step).ceil();
     let mut values = Vec::new();
     for k in 0..=200u32 {
         let value = (first + f64::from(k)) * step;
-        if value > step.mul_add(1e-9, domain.hi) {
+        if !value.is_finite() || value > step.mul_add(1e-9, domain.hi) {
             break;
         }
         let value = if value.abs() < step * 1e-9 {
@@ -208,3 +224,7 @@ pub(crate) fn nice_ticks(domain: Domain, count: usize, pin_lo: bool, pin_hi: boo
 pub(crate) fn ticks_within(domain: Domain, count: usize) -> Ticks {
     nice_ticks(domain, count, true, true)
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/ui/rich/charts/scale.rs"]
+mod tests;
