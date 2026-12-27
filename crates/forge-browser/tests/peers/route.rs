@@ -162,3 +162,46 @@ fn a_browser_removed_elsewhere_is_no_longer_used() {
     let refused = routes.choose(&thread, None, &nothing, START).unwrap_err().0;
     assert!(refused.contains("No browser is paired"), "{refused}");
 }
+
+#[tokio::test]
+async fn a_failed_initial_dial_never_polls_for_a_browser_call_that_was_not_sent() {
+    use crate::peers::{PeerCallError, Peers};
+    use artisan_account::{CoreMachineClient, MachineCredential};
+    use forge_mcp::machines::Machines;
+    use tokio::time::{Duration, timeout};
+
+    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = core.local_addr().unwrap();
+    let endpoint = CoreMachineClient::new(
+        &format!("http://{address}"),
+        MachineCredential::new("account".into(), "desktop".into(), [1; 32]),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hub = forge_runs::Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().into(),
+    );
+    let peers = Peers::new(
+        Machines::enrolled(endpoint, format!("ws://{address}")),
+        crate::Broker::new(hub, address, "test".to_owned()),
+    );
+    let caller = ThreadId::new();
+    let laptop = on("Laptop", connected("b", "Chrome", START));
+    let request = peers.call(&caller, "Review", &laptop, &crate::command::Command::Tabs);
+    tokio::pin!(request);
+    let failed = timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            answer = &mut request => panic!("expected a dial attempt, got {answer:?}"),
+            connection = core.accept() => drop(connection.unwrap()),
+        }
+        tokio::select! {
+            answer = &mut request => answer.unwrap_err(),
+            connection = core.accept() => panic!("unexpected second dial {connection:?}"),
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(failed, PeerCallError::Dial { .. }), "{failed}");
+}
