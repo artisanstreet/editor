@@ -190,6 +190,7 @@ pub struct Conversation {
     reveal_started: Option<Instant>,
     away: bool,
     generation: u64,
+    issued: u64,
     work_reading: Option<Seq>,
     page_task: Option<AbortOnDropHandle<()>>,
     awaiting_thread: Option<Fetch>,
@@ -360,6 +361,7 @@ impl Conversation {
             reveal_started: None,
             away: false,
             generation: 0,
+            issued: 0,
             work_reading: None,
             page_task: None,
             awaiting_thread: None,
@@ -553,12 +555,17 @@ impl Conversation {
             && self.landing.is_none()
     }
 
+    fn issue_generation(issued: &mut u64) -> u64 {
+        *issued = issued.wrapping_add(1);
+        *issued
+    }
+
     fn hold(&mut self, core: &Core, host: HostId, thread: ThreadId, instance: HostInstance) {
         let (view, effects) = ThreadView::open(thread.clone());
         let origin = Origin {
             host,
             instance,
-            generation: self.generation.wrapping_add(1),
+            generation: Self::issue_generation(&mut self.issued),
         };
         let Some(page) = effects.into_iter().find_map(|effect| match effect {
             Effect::Fetch(fetch) => self.spawn_page(core, &origin, &thread, fetch),
@@ -592,11 +599,13 @@ impl Conversation {
         else {
             return;
         };
+        let superseded = self.issued != origin.generation;
         self.close(core);
-        if self.generation != origin.generation {
+        if superseded {
             self.open_thread(core, origin.host, thread);
             return;
         }
+        self.generation = origin.generation;
         self.install(
             core,
             origin.host,
@@ -632,7 +641,7 @@ impl Conversation {
         self.pending = None;
         self.park();
         self.hold = None;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = Self::issue_generation(&mut self.issued);
         self.page_task = None;
         self.awaiting_thread = None;
         self.reply_tail = None;
@@ -1324,7 +1333,7 @@ impl Conversation {
         if self.agent == agent {
             return;
         }
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = Self::issue_generation(&mut self.issued);
         self.page_task = None;
         self.agent_task = None;
         self.work_task = None;
@@ -1749,7 +1758,7 @@ impl Conversation {
             } if thread_id == &thread => self.unfold(Unfolded::Rows),
             HostEvent::Reset => {
                 self.parked.retain(|(parked, _, _)| parked != host_id);
-                self.generation = self.generation.wrapping_add(1);
+                self.generation = Self::issue_generation(&mut self.issued);
                 self.page_task = None;
                 self.work_task = None;
                 self.agent_task = None;
