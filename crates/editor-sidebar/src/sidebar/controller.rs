@@ -746,12 +746,7 @@ impl Sidebar {
     }
 
     pub fn new_thread(&self, core: &mut Core, project: Option<ProjectId>) {
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_if_instance(id, instance))
-        else {
+        let Some(host) = self.host_data(core) else {
             return;
         };
         let project = project.or_else(|| {

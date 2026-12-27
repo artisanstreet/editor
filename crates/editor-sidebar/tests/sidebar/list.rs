@@ -612,22 +612,13 @@ fn a_thread_that_moves_to_the_top_leaves_the_rest_of_a_long_list_alone() {
         scene(NOW)
     ));
     let after = lists.entries(&desk, Face::Working);
-    assert_eq!(
-        after.changes_since(&before, std::iter::empty()),
-        [
-            Change::Splice {
-                at: 1,
-                removed: 0,
-                inserted: 1
-            },
-            Change::Update { rows: 2..3 },
-            Change::Splice {
-                at: 2_501,
-                removed: 1,
-                inserted: 0
-            },
-        ]
-    );
+    assert_changes_cover(&before, &after, "move to the top");
+    let invalidated: Vec<_> = replayed(&before, &after)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, key)| key.is_none().then_some(index))
+        .collect();
+    assert_eq!(invalidated, [1, 2]);
 }
 
 #[test]

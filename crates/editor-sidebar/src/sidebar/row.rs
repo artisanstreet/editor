@@ -243,16 +243,7 @@ pub(crate) fn visual_factory(
         let engine = IconSize::Sm
             .glyph(engine_icon, engine_tint.to_reference_paint())
             .aria_label(data.engine.display_name());
-        let tone = match data.state {
-            RowState::Idle => None,
-            RowState::Working => Some(theme.colors.text),
-            RowState::Waiting => Some(theme.colors.needs_answer),
-            RowState::Unread => Some(theme.colors.unread),
-            RowState::Failed => Some(theme.colors.red.solid),
-            RowState::Parked => Some(theme.colors.amber.solid),
-        };
-        let dot = tone.map(|color| {
-            let dot = state_dot(color);
+        let dot = indicator(&theme, data.state).map(|dot| {
             if data.state == RowState::Working {
                 pulse(dot)
             } else {

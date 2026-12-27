@@ -263,14 +263,7 @@ fn band(
     };
     let reading = limits.map_or_else(
         || "No limits reported".to_owned(),
-        |usage| {
-            let value = checked_label(usage.read_at, now);
-            let mut chars = value.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or(value)
-        },
+        |usage| checked_label(usage.read_at, now),
     );
     let mut title = Container::new()
         .spaced(Space::S8)
