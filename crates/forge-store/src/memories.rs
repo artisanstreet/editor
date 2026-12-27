@@ -665,31 +665,27 @@ pub struct Revision {
 operation_error!(HistoryError(StorageError), "read corrections to {name}", name: MemoryName);
 operation_error!(SearchError(StorageError), "search memories available to {project}", project: ProjectId);
 
-fn revisions(
+fn visit_revisions(
     conn: &rusqlite::Connection,
     label: &'static str,
     sql: &str,
     arguments: impl rusqlite::Params,
-) -> Result<Vec<Revision>, StorageError> {
+    mut visit: impl FnMut(Revision),
+) -> Result<(), StorageError> {
     let mut statement = conn.prepare_cached(sql).at(label)?;
-    let rows = statement
-        .query_map(arguments, |row| {
-            let memory = Memory {
-                entry: entry_from(row)?,
-                body: row.get(4)?,
-                updated_at: row.get(5)?,
-            };
-            Ok((memory, row.get::<_, String>(6)?))
-        })
-        .at(label)?;
-    rows.map(|row| {
-        let (memory, source) = row.at(label)?;
-        Ok(Revision {
-            memory,
-            origin: read::from_body(&source)?,
-        })
-    })
-    .collect()
+    let mut rows = statement.query(arguments).at(label)?;
+    while let Some(row) = rows.next().at(label)? {
+        let memory = Memory {
+            entry: entry_from(row).at(label)?,
+            body: row.get(4).at(label)?,
+            updated_at: row.get(5).at(label)?,
+        };
+        let origin = read::json_column(row, 6)
+            .at(label)?
+            .map_err(StorageError::decode::<MemoryOrigin>)?;
+        visit(Revision { memory, origin });
+    }
+    Ok(())
 }
 
 fn relevance(memory: &Memory, words: &[String]) -> usize {
@@ -715,12 +711,15 @@ impl Store {
         let project = scope.project().map(str::to_owned);
         let requested = name.clone();
         self.read(move |conn| {
-            revisions(
+            let mut history = Vec::new();
+            visit_revisions(
                 conn,
                 "memories/history.sql",
                 include_str!("sql/memories/history.sql"),
                 params![project, requested.as_str()],
-            )
+                |entry| history.push(entry),
+            )?;
+            Ok(history)
         })
         .await
         .map_err(|cause| HistoryError {
@@ -743,26 +742,26 @@ impl Store {
             .map(str::to_lowercase)
             .collect();
         self.read(move |conn| {
-            let entries = revisions(
+            let limit = limit.min(20);
+            let mut found = Vec::new();
+            visit_revisions(
                 conn,
                 "memories/search.sql",
                 include_str!("sql/memories/search.sql"),
                 [project.as_str()],
-            )?;
-            let mut found = entries
-                .into_iter()
-                .filter_map(|entry| {
+                |entry| {
                     let score = relevance(&entry.memory, &words);
-                    (score > 0).then_some((score, entry))
-                })
-                .collect::<Vec<_>>();
-            found
-                .sort_by_key(|(score, entry)| std::cmp::Reverse((*score, entry.memory.updated_at)));
-            Ok(found
-                .into_iter()
-                .take(limit.min(20))
-                .map(|(_, entry)| entry)
-                .collect())
+                    if score > 0 {
+                        let rank = (score, entry.memory.updated_at);
+                        let position = found.partition_point(|(other, _)| *other >= rank);
+                        if position < limit {
+                            found.insert(position, (rank, entry));
+                            found.truncate(limit);
+                        }
+                    }
+                },
+            )?;
+            Ok(found.into_iter().map(|(_, entry)| entry).collect())
         })
         .await
         .map_err(|cause| SearchError {

@@ -148,6 +148,47 @@ async fn a_batch_matches_individual_scope_lookups_in_one_read() {
 }
 
 #[tokio::test]
+async fn memory_search_keeps_stronger_late_matches_and_only_the_latest_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = ProjectId::new();
+    let here = MemoryScope::Project(project.clone());
+    for name in ["archive", "build", "cache"] {
+        store
+            .remember(memory(&MemoryScope::Global, name, "Blue"))
+            .await
+            .unwrap();
+    }
+    store
+        .remember(memory(&here, "obsolete", "Blue"))
+        .await
+        .unwrap();
+    store
+        .remember(memory(&here, "obsolete", "Red"))
+        .await
+        .unwrap();
+    store.remember(memory(&here, "blue", "Teal")).await.unwrap();
+    store
+        .remember(memory(&here, "sky-blue", "Blue"))
+        .await
+        .unwrap();
+
+    let all = store.search_memories(&project, "BLUE", 20).await.unwrap();
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0].memory.entry.name.as_str(), "sky-blue");
+    assert_eq!(all[1].memory.entry.name.as_str(), "blue");
+    for limit in 0..=all.len() {
+        assert_eq!(
+            store
+                .search_memories(&project, "Blue", limit)
+                .await
+                .unwrap(),
+            all[..limit]
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_full_scope_refuses_new_names_but_still_replaces_existing_ones() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
