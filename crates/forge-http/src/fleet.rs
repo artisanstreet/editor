@@ -107,9 +107,74 @@ async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), 
     Ok(())
 }
 
+async fn apply_setting(
+    store: &forge_store::Store,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<(), ApplyError> {
+    if store
+        .setting(key)
+        .await
+        .map_err(|source| ApplyError::Read {
+            key: key.into(),
+            source,
+        })?
+        .as_ref()
+        == Some(&value)
+    {
+        return Ok(());
+    }
+    store
+        .set_setting(key.into(), value)
+        .await
+        .map_err(|source| ApplyError::Write {
+            key: key.into(),
+            source,
+        })?;
+    Ok(())
+}
+
+async fn apply_switches(
+    store: &forge_store::Store,
+    switches: Vec<(&str, serde_json::Value)>,
+) -> Result<(), ApplyError> {
+    let keys = switches.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    match store.settings(&keys).await {
+        Ok(previous) => {
+            let changes = switches
+                .iter()
+                .filter(|(key, value)| previous.get(*key) != Some(value))
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect();
+            match store.set_settings(changes).await {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!(
+                        count = keys.len(),
+                        %error,
+                        "retrying fleet switch writes individually"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                count = keys.len(),
+                %error,
+                "retrying fleet switch reads individually"
+            );
+        }
+    }
+    for (key, value) in switches {
+        apply_setting(store, key, value).await?;
+    }
+    Ok(())
+}
+
 async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
     let store = hub.store();
-    for (key, value) in fleet.preferences.values(SettingOwner::Forge) {
+    let mut settings = fleet.preferences.values(SettingOwner::Forge).peekable();
+    while let Some((key, value)) = settings.next() {
         if matches!(key, SKILLS | ENDPOINTS)
             && value.as_object().is_some_and(serde_json::Map::is_empty)
         {
@@ -151,25 +216,15 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
             }
             continue;
         }
-        if store
-            .setting(key)
-            .await
-            .map_err(|source| ApplyError::Read {
-                key: key.into(),
-                source,
-            })?
-            .as_ref()
-            == Some(&value)
-        {
-            continue;
+        if value.is_boolean() && settings.peek().is_some_and(|(_, value)| value.is_boolean()) {
+            let mut switches = vec![(key, value)];
+            while let Some(change) = settings.next_if(|(_, value)| value.is_boolean()) {
+                switches.push(change);
+            }
+            apply_switches(store, switches).await?;
+        } else {
+            apply_setting(store, key, value).await?;
         }
-        store
-            .set_setting(key.into(), value)
-            .await
-            .map_err(|source| ApplyError::Write {
-                key: key.into(),
-                source,
-            })?;
     }
     Ok(())
 }
