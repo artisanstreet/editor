@@ -346,7 +346,7 @@ fn shell_approval(command: &str, decision: Option<Decision>) -> ItemKind {
     }
 }
 
-async fn first_claude_prompt(hub: &Hub) -> (std::path::PathBuf, artisan_api::GlobalPrompt) {
+async fn first_claude_prompt(hub: &Hub) -> (PathBuf, artisan_api::GlobalPrompt) {
     let file = hub
         .engines()
         .home(EngineId::Claude)

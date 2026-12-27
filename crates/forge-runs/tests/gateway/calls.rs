@@ -186,12 +186,7 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     fixture.hub.shutdown();
 }
 
-async fn call_during_title() -> (
-    Fixture,
-    crate::gateway::GatewayPass,
-    GatewayCaller,
-    Arc<Notify>,
-) {
+async fn call_during_title() -> (Fixture, gateway::GatewayPass, GatewayCaller, Arc<Notify>) {
     let hub_slot: Arc<std::sync::OnceLock<Hub>> = Arc::new(std::sync::OnceLock::new());
     let admitted: Arc<std::sync::OnceLock<GatewayCaller>> = Arc::new(std::sync::OnceLock::new());
     let run_started = Arc::new(Notify::new());
