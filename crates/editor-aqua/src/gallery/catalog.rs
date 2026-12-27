@@ -19,6 +19,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .child(
             TextRole::Caption
                 .text(theme, entry.detail)
+                .wrap(true)
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .build(),
         )
@@ -149,41 +150,29 @@ fn triggers(theme: &ArtisanTheme) -> Element {
 
 fn keys(theme: &ArtisanTheme) -> Element {
     use crate::ui::kit::{Key as KeyCap, KeyFace, KeySize};
+    let key = |id: &'static str, label: &'static str| {
+        KeyCap::new(
+            id,
+            *theme,
+            label,
+            KeySize::Lg,
+            KeyFace::Content(TextRole::Label.text(theme, label).build()),
+        )
+    };
     let row = Container::row()
         .spaced(Space::S8)
-        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
         .child(
-            KeyCap::new(
-                "specimen-key-enter",
-                *theme,
-                "Enter",
-                KeySize::Md,
-                KeyFace::Content(
-                    Container::row()
-                        .spaced(Space::S4)
-                        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                        .child(TextRole::Label.text(theme, "Enter").build())
-                        .build(),
-                ),
-            )
-            .build(),
+            key("specimen-key-enter", "Enter").build().style(
+                Style::new()
+                    .width(Length::Auto)
+                    .padding_insets(aqua_core::Insets::hv(Space::S12.px(), 0.0)),
+            ),
         )
         .child(
-            KeyCap::new(
-                "specimen-key-wide",
-                *theme,
-                "Shift",
-                KeySize::Lg,
-                KeyFace::Content(
-                    Container::row()
-                        .spaced(Space::S4)
-                        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                        .child(TextRole::Label.text(theme, "Shift").build())
-                        .build(),
-                ),
-            )
-            .wide()
-            .build(),
+            key("specimen-key-wide", "Shift")
+                .wide()
+                .build()
+                .style(Style::new().flex_shrink(1.0)),
         );
     Surface::Card.build(theme, vec![row.build()])
 }
@@ -217,7 +206,11 @@ fn inline_code(theme: &ArtisanTheme) -> Element {
     );
     let base = TextRole::Prose.style(theme);
     let spans = runs.styled_spans(&base, theme.colors.text.to_reference_text_color(), theme);
-    let text = TextRole::Prose.text(theme, runs.text).spans(spans).build();
+    let text = TextRole::Prose
+        .text(theme, runs.text)
+        .spans(spans)
+        .wrap(true)
+        .build();
     Surface::Card.build(theme, vec![text])
 }
 
@@ -308,7 +301,7 @@ fn text_roles(theme: &ArtisanTheme) -> Element {
                         )
                         .build(),
                 )
-                .child(role.text(theme, sample).build())
+                .child(role.text(theme, sample).wrap(true).build())
                 .build(),
         );
     }
@@ -326,7 +319,7 @@ fn buttons(theme: &ArtisanTheme) -> Element {
         column = column.child(
             Container::row()
                 .spaced(Space::S8)
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                .style(Style::new().align(aqua_ui::AlignItems::CENTER).wrap(true))
                 .child(
                     Button::text(format!("design-button-{label}"), *theme, tone, label)
                         .on_activate(|_| {})

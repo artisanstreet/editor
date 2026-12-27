@@ -4,7 +4,7 @@ use crate::ui::shimmer_text::ShimmerText;
 use crate::ui::theme::ArtisanTheme;
 use aqua_text::StyledSpan;
 use aqua_ui::element::{Container, Element};
-use aqua_ui::style::Length;
+use aqua_ui::style::{Length, Style};
 
 pub(super) const KEY: &str = "gallery-shimmer-variants";
 const SAMPLE: &str = "Working through the reply";
@@ -67,6 +67,7 @@ impl Variant {
 
 fn row(theme: &ArtisanTheme, label: &'static str, sample: Element) -> Element {
     Container::row()
+        .style(Style::new().wrap(true))
         .child(
             Container::new()
                 .width(Length::Px(128.0))

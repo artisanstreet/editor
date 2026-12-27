@@ -231,6 +231,35 @@ fn keyboard_navigation_scrolls_the_gallery_to_the_highlight() {
 }
 
 #[test]
+fn the_narrow_catalog_keeps_the_last_button_and_key_inside_their_row() {
+    use test_support::editor::ui::node_with_key;
+
+    let (mut opened, mut window, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    window.inner_size.width = 320.0;
+    window.inner_size.height = 640.0;
+    ui.set_viewport(320.0, 640.0, 1.0);
+    for (entry, control) in [
+        ("design-key", "specimen-key-wide"),
+        ("design-buttons", "design-button-disabled-Primary"),
+    ] {
+        assert!(gallery.activate(&mut opened.shell, entry));
+        let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+        ui.refresh(vec![root]).unwrap();
+        ui.build_frame().unwrap();
+        let node = node_with_key(ui, control);
+        let tree = ui.tree();
+        let row = tree.get(node).unwrap().parent.unwrap();
+        let container = tree.visual_rect(row).unwrap();
+        let button = tree.visual_rect(node).unwrap();
+        assert!(
+            button.w > 0.0 && button.x >= container.x && button.right() <= container.right(),
+            "{control} crosses the row edge: {button:?} in {container:?}"
+        );
+    }
+}
+
+#[test]
 fn focused_gallery_search_opens_the_highlighted_result() {
     let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
     let mut runtime = headless(opened.window("gallery"));
