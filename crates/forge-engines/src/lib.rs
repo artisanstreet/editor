@@ -45,8 +45,8 @@ pub use customise::{
     ARTISAN_MCP, BROWSER_MCP, COMPUTER_MCP, Customisation, McpServer, PackSkillError, PackedSkills,
     PlacedSkill, PortableFile, PortableSkill, PromptApplied, PromptFile, RetireSkillError,
     UnpackSkillError, adopt_skill, apply_prompt, discard_skill, enabled_skills, inspect_prompt,
-    install_skill, normalize_prompt, pack_skills, place_skill, prompt_digest, read_prompt_file,
-    reconcile_skills, retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
+    install_skill, normalize_prompt, pack_skills, place_skill, prompt_digest, prompt_display,
+    read_prompt_file, reconcile_skills, retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
 };
 pub use customise::{
     AdoptSkillError, ApplyPromptError, DiscardSkillError, FindSkillError, ImportError,

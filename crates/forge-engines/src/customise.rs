@@ -13,7 +13,7 @@ mod skills;
 
 pub use prompt::{
     ApplyPromptError, PromptApplied, PromptFile, apply_prompt, inspect_prompt, normalize_prompt,
-    prompt_digest, read_prompt_file,
+    prompt_digest, prompt_display, read_prompt_file,
 };
 pub use skills::{
     AdoptSkillError, DiscardSkillError, FindSkillError, InstallSkillError, PackSkillError,

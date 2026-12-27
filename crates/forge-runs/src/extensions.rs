@@ -1152,7 +1152,14 @@ impl Extensions {
                 homes
                     .iter()
                     .map(|(engine, home)| {
-                        prompt_state(*engine, home.as_ref(), &canonical, system, reconcile, force)
+                        prompt_state(
+                            *engine,
+                            home.as_deref(),
+                            &canonical,
+                            system,
+                            reconcile,
+                            force,
+                        )
                     })
                     .collect()
             })
@@ -1385,8 +1392,8 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
     homes
         .iter()
         .map(|(engine, home)| {
-            let probe = home.clone().unwrap_or_default();
-            let Some(file) = forge_engines::read_prompt_file(*engine, &probe) else {
+            let probe = home.as_deref().unwrap_or_else(|| Path::new(""));
+            let Some(display) = forge_engines::prompt_display(*engine, probe) else {
                 return unavailable(*engine);
             };
             PromptEngineState {
@@ -1396,7 +1403,7 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
                 } else {
                     PromptEngineStatus::EngineAbsent
                 },
-                file: Some(file.display),
+                file: Some(display),
                 external_text: None,
                 reason: None,
             }
@@ -1406,20 +1413,20 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
 
 fn prompt_state(
     engine: EngineId,
-    home: Option<&PathBuf>,
+    home: Option<&Path>,
     canonical: &str,
     system: SystemPrompt,
     reconcile: bool,
     force: Option<EngineId>,
 ) -> PromptEngineState {
-    let probe = home.cloned().unwrap_or_default();
-    let Some(file) = forge_engines::read_prompt_file(engine, &probe) else {
+    let probe = home.unwrap_or_else(|| Path::new(""));
+    let Some(display) = forge_engines::prompt_display(engine, probe) else {
         return unavailable(engine);
     };
     let state = |status, external_text, reason| PromptEngineState {
         engine,
         status,
-        file: Some(file.display.clone()),
+        file: Some(display),
         external_text,
         reason,
     };
