@@ -72,6 +72,13 @@ fn open(path: &Path) -> Connection {
     conn
 }
 
+fn write_at(database: &Path, target: usize, key: &str) {
+    let mut conn = open(database);
+    migrate_to(&mut conn, target, &upgrade())
+        .unwrap_or_else(|error| panic!("migrate to schema {target} before writing {key}: {error}"));
+    remember(&conn, key);
+}
+
 fn remember(conn: &Connection, key: &str) {
     conn.execute(include_str!("backup/remember.sql"), [key])
         .expect("write a setting");
@@ -101,16 +108,8 @@ fn reinstalling_the_previous_forge_restores_its_data_and_sets_newer_data_aside()
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, previous, &upgrade()).expect("previous Forge creates its database");
-        remember(&conn, "before upgrade");
-    }
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, MIGRATIONS.len(), &upgrade()).expect("newer Forge upgrades");
-        remember(&conn, "after upgrade");
-    }
+    write_at(&database, previous, "before upgrade");
+    write_at(&database, MIGRATIONS.len(), "after upgrade");
     match roll_back(&database, previous, 1, &every()).expect("roll back") {
         Rollback::Restored {
             found,
@@ -138,12 +137,7 @@ fn reinstalling_the_previous_forge_restores_its_data_and_sets_newer_data_aside()
 fn a_newer_database_without_a_backup_is_refused_and_left_untouched() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, MIGRATIONS.len(), &upgrade())
-            .expect("newer Forge creates its database");
-        remember(&conn, "newer");
-    }
+    write_at(&database, MIGRATIONS.len(), "newer");
     let error = back_to(&database, MIGRATIONS.len() - 1).expect_err("no backup");
     assert!(matches!(error, RollbackError::NoBackup { .. }), "{error}");
     assert_eq!(version(&database), MIGRATIONS.len());
@@ -155,11 +149,7 @@ fn a_newer_database_with_its_log_still_on_disk_is_rolled_back_keeping_the_logged
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, previous, &upgrade()).expect("previous Forge creates its database");
-        remember(&conn, "before upgrade");
-    }
+    write_at(&database, previous, "before upgrade");
     let mut crashed = open(&database);
     crashed
         .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
@@ -192,18 +182,9 @@ fn an_upgrade_interrupted_after_any_committed_migration_still_goes_back_to_where
     for committed in released + 1..MIGRATIONS.len() {
         let dir = tempfile::tempdir().expect("data dir");
         let database = dir.path().join("forge.sqlite3");
-        {
-            let mut conn = open(&database);
-            migrate_to(&mut conn, released, &upgrade()).expect("the release creates its database");
-            remember(&conn, "released");
-        }
+        write_at(&database, released, "released");
         interrupted_upgrade(&database, released, committed);
-        {
-            let mut conn = open(&database);
-            migrate_to(&mut conn, MIGRATIONS.len(), &upgrade())
-                .expect("the newer Forge finishes the upgrade after a restart");
-            remember(&conn, "upgraded");
-        }
+        write_at(&database, MIGRATIONS.len(), "upgraded");
 
         match back_to(&database, released).expect("the release goes back") {
             Rollback::Restored { restored, .. } => assert_eq!(
@@ -222,11 +203,7 @@ fn a_backup_cut_short_is_made_again_instead_of_trusting_an_older_one() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, previous, &upgrade()).expect("previous Forge creates its database");
-        remember(&conn, "written before an earlier backup");
-    }
+    write_at(&database, previous, "written before an earlier backup");
     std::fs::copy(&database, retained::backup(&database, previous))
         .expect("keep the backup an earlier, rolled-back upgrade made");
     remember(&open(&database), "written since that backup");
@@ -267,21 +244,9 @@ fn an_older_release_two_upgrades_back_still_gets_its_database() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let oldest = MIGRATIONS.len() - 2;
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, oldest, &upgrade()).expect("the oldest release creates its database");
-        remember(&conn, "oldest");
-    }
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, oldest + 1, &upgrade()).expect("the next release upgrades");
-        remember(&conn, "next");
-    }
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, MIGRATIONS.len(), &upgrade()).expect("today's Forge upgrades");
-        remember(&conn, "today");
-    }
+    write_at(&database, oldest, "oldest");
+    write_at(&database, oldest + 1, "next");
+    write_at(&database, MIGRATIONS.len(), "today");
 
     match back_to(&database, oldest).expect("the oldest release goes back") {
         Rollback::Restored {
@@ -300,16 +265,8 @@ fn a_release_between_two_backups_restores_the_older_one_and_upgrades_it_itself()
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let oldest = MIGRATIONS.len() - 3;
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, oldest, &upgrade()).expect("the oldest release creates its database");
-        remember(&conn, "oldest");
-    }
-    {
-        let mut conn = open(&database);
-        migrate_to(&mut conn, MIGRATIONS.len(), &upgrade()).expect("today's Forge upgrades");
-        remember(&conn, "today");
-    }
+    write_at(&database, oldest, "oldest");
+    write_at(&database, MIGRATIONS.len(), "today");
 
     match back_to(&database, oldest + 1).expect("a release that never ran here goes back") {
         Rollback::Restored { restored, .. } => assert_eq!(restored, oldest),
@@ -411,9 +368,7 @@ fn a_long_backup_keeps_telling_the_log_and_systemd_that_forge_is_working() {
 fn released(dir: &Path) -> (PathBuf, usize) {
     let database = dir.join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;
-    let mut conn = open(&database);
-    migrate_to(&mut conn, previous, &upgrade()).expect("the previous Forge creates its database");
-    remember(&conn, "released");
+    write_at(&database, previous, "released");
     (database, previous)
 }
 

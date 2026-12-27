@@ -302,12 +302,13 @@ fn bodies_that_do_not_read_keep_their_place_and_their_images_and_do_not_stop_the
 
     assert_eq!(standing(&conn).unwrap(), Standing::Current);
     assert_eq!(bodies(&conn), before);
-    let unread = conn
-        .prepare(include_str!("entries_migration/unread_entries.sql"))
-        .unwrap()
-        .query_map([VERSION], |_row| Ok(()))
-        .unwrap()
-        .count();
+    let unread: usize = conn
+        .query_row(
+            include_str!("entries_migration/unread_entries.sql"),
+            [VERSION],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(unread, 3, "the torn body, the binary one and the newer one");
 }
 

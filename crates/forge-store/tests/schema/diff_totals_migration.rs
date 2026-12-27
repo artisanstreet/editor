@@ -18,14 +18,14 @@ fn stored_diffs_keep_their_totals_after_the_counts_leave_the_content_table() {
         panic!("the diff was stored as a source");
     };
     migrate(&mut conn, &Upgrade::of(&crate::Environment::system())).unwrap();
-    let columns: Vec<String> = conn
-        .prepare(include_str!("diff_totals_migration/content_columns.sql"))
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
+    let retired: usize = conn
+        .query_row(
+            include_str!("diff_totals_migration/content_columns.sql"),
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
-    assert_eq!(columns, ["id", "bytes", "lines", "unreferenced_at"]);
+    assert_eq!(retired, 0);
     let tool = artisan_api::ToolKind::Edit {
         changes: vec![artisan_api::FileChange {
             path: "a".into(),
