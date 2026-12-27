@@ -129,9 +129,38 @@ fn read_model_choices(forge: &mut Forge, stage: &str) -> [EditorReply; 3] {
             &format!("{stage}-{key}"),
             EditorCall::SettingGet {
                 key: key.to_owned(),
+                also: Vec::new(),
             },
         )
     })
+}
+
+#[test]
+fn a_list_of_settings_returns_the_same_choices_until_the_first_failed_read() {
+    let mut forge = forge();
+    let choices = read_model_choices(&mut forge, "individual");
+    let reply = forge.call(
+        "together",
+        EditorCall::SettingGet {
+            key: "curated_models".into(),
+            also: [
+                "show_all_models",
+                "hide_bad_model_options",
+                "suggestions",
+                "theme",
+            ]
+            .map(String::from)
+            .into(),
+        },
+    );
+    let EditorReply::Ok(values) = reply else {
+        panic!("expected the successful settings before the Forge key");
+    };
+    let replies: Vec<EditorReply> = serde_json::from_value(values).unwrap();
+    assert_eq!(&replies[..3], &choices);
+    assert!(
+        matches!(&replies[3..], [EditorReply::Error(message)] if message.contains("suggestions"))
+    );
 }
 
 #[test]
@@ -198,6 +227,7 @@ fn an_agent_sees_the_same_model_choices_as_the_picker_across_switch_changes() {
         "read-switch",
         EditorCall::SettingGet {
             key: "curated_models".into(),
+            also: Vec::new(),
         },
     );
     assert_eq!(
