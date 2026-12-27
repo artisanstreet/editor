@@ -336,7 +336,7 @@ async fn start_mode(
         tls::server_config(&identity).map_err(|error| StartError::Tls(Box::new(error)))?,
     ));
     let shutdown = CancellationToken::new();
-    let drain = CancellationToken::new();
+    let drain = shutdown.child_token();
     let tasks = TaskTracker::new();
     let engines = Engines::new(&config.data_dir);
     let bind = || TcpListener::from_std(config.listen.bind()?).map_err(StartError::Listener);

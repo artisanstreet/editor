@@ -117,7 +117,7 @@ async fn project_with_harness(
     (hub, store, project)
 }
 
-pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
+async fn bound_forge() -> (tempfile::TempDir, Server) {
     let dir = tempfile::tempdir().unwrap();
     let mut last_error = None;
     let mut server = None;
@@ -141,6 +141,30 @@ pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
             last_error.expect("at least one attempt")
         )
     });
+    (dir, server)
+}
+
+#[tokio::test]
+async fn dropping_forge_releases_the_browser_port_for_its_replacement() {
+    let (_dir, server) = bound_forge().await;
+    let browsers = forge_browser::address_for(server.local_addr().unwrap());
+    test_support::wait::eventually(
+        "the browser listener to accept connections",
+        Duration::from_secs(10),
+        || async { tokio::net::TcpStream::connect(browsers).await.is_ok() },
+    )
+    .await;
+    drop(server);
+    test_support::wait::eventually(
+        "a replacement Forge to bind the browser port",
+        Duration::from_secs(10),
+        || async { TcpListener::bind(browsers).await.is_ok() },
+    )
+    .await;
+}
+
+pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
+    let (dir, server) = bound_forge().await;
     let address = server.local_addr().unwrap();
     let store = server.store().clone();
     tokio::spawn(server.run());
