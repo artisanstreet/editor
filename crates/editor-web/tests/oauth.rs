@@ -28,6 +28,13 @@ async fn listener() -> tokio::net::TcpListener {
         .unwrap()
 }
 
+fn preview_post(http: &reqwest::Client, origin: &str, path: &str) -> reqwest::RequestBuilder {
+    http.post(format!("{origin}/v1/{path}"))
+        .header("sec-fetch-site", "same-origin")
+        .header(header::ORIGIN, origin)
+        .header(header::CONTENT_TYPE, "application/json")
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -607,12 +614,7 @@ async fn passkeys_open_a_private_session_and_management_cannot_bypass_it() {
     let (origin, _, server) =
         start_preview(&upstream, &upstream, &data.path().join("sessions.json")).await;
     let http = client();
-    let request = |path: &str| {
-        http.post(format!("{origin}/v1/{path}"))
-            .header("sec-fetch-site", "same-origin")
-            .header(header::ORIGIN, &origin)
-            .header(header::CONTENT_TYPE, "application/json")
-    };
+    let request = |path: &str| preview_post(&http, &origin, path);
     let denied = request("account/passkeys/options")
         .body("{}")
         .send()
@@ -872,12 +874,7 @@ async fn browser_settings_forward_changes_with_the_saved_session_and_end_it_on_d
     let (origin, _, server) =
         start_preview(&upstream, &upstream, &data.path().join("sessions.json")).await;
     let http = client();
-    let post = |path: &str| {
-        http.post(format!("{origin}/v1/{path}"))
-            .header("sec-fetch-site", "same-origin")
-            .header(header::ORIGIN, &origin)
-            .header(header::CONTENT_TYPE, "application/json")
-    };
+    let post = |path: &str| preview_post(&http, &origin, path);
     let signed = post("auth/passkey/finish")
         .body(json!({"request_id":"pkreq_ok"}).to_string())
         .send()
