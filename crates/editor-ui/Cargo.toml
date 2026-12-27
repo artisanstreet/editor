@@ -23,7 +23,7 @@ aqua-ui = { workspace = true }
 aqua-reactive = { workspace = true }
 aqua-runtime = { workspace = true }
 aqua-media = { workspace = true }
-artisan-api = { workspace = true, features = ["tls"] }
+artisan-api = { workspace = true, features = ["folded", "tls"] }
 artisan-mentions.workspace = true
 artisan-markdown-index.workspace = true
 diagnostics.workspace = true
