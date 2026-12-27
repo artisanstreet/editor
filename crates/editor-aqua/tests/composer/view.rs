@@ -24,18 +24,20 @@ fn card(owner: &ComposerOwner, core: &Core, host: &HostId) -> aqua_ui::element::
         .build()
 }
 
-#[test]
-fn a_sent_message_leaves_the_prompt_on_screen_at_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let identity = Identity::generate("composer-view").unwrap();
-    let print = fingerprint(identity.certificate_der().unwrap().as_ref());
+fn connect(core: &mut Core, name: &str) -> (test_support::net::SilentListener, HostId) {
+    let identity = Identity::generate(name).expect("create the composer identity");
+    let print = fingerprint(
+        identity
+            .certificate_der()
+            .expect("read the certificate")
+            .as_ref(),
+    );
     let forge = test_support::net::SilentListener::bind();
     let address = forge.address().to_string();
-    let client = ForgeClient::new(&address, &print, &identity).unwrap();
-    let host = HostId("composer-view".into());
+    let client = ForgeClient::new(&address, &print, &identity).expect("connect the composer");
+    let host = HostId(name.into());
     test_support::editor::core::connect_client(
-        &mut core,
+        core,
         &HostConfig {
             id: host.clone(),
             name: "Forge".into(),
@@ -45,16 +47,33 @@ fn a_sent_message_leaves_the_prompt_on_screen_at_once() {
         },
         client,
     );
-    let (_spool, mut sessions) = crate::composer::draft_sessions();
-    let owner = ComposerOwner::new(
-        &core,
-        &mut sessions,
+    (forge, host)
+}
+
+fn new_thread(
+    core: &Core,
+    sessions: &mut editor_aqua::composer::persistence::DraftSessions,
+    host: &HostId,
+    project: Option<artisan_api::ProjectId>,
+) -> ComposerOwner {
+    ComposerOwner::new(
+        core,
+        sessions,
         ComposerTarget::NewThread {
             host: host.clone(),
-            project: None,
+            project,
         },
         std::rc::Rc::new(|_| {}),
-    );
+    )
+}
+
+#[test]
+fn a_sent_message_leaves_the_prompt_on_screen_at_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
+    let (_forge, host) = connect(&mut core, "composer-view");
+    let (_spool, mut sessions) = crate::composer::draft_sessions();
+    let owner = new_thread(&core, &mut sessions, &host, None);
     owner.controller.borrow().editor.borrow_mut().set_text(SENT);
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(700.0, 500.0, 1.0);
@@ -80,33 +99,9 @@ fn moving_the_pointer_after_arrowing_hands_the_mention_highlight_back() {
     use editor_aqua::composer::view::ComposerAction;
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let identity = Identity::generate("composer-mentions").unwrap();
-    let print = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let forge = test_support::net::SilentListener::bind();
-    let address = forge.address().to_string();
-    let client = ForgeClient::new(&address, &print, &identity).unwrap();
-    let host = HostId("composer-mentions".into());
-    test_support::editor::core::connect_client(
-        &mut core,
-        &HostConfig {
-            id: host.clone(),
-            name: "Forge".into(),
-            address,
-            fingerprint: print,
-            kind: HostKind::Local,
-        },
-        client,
-    );
+    let (_forge, host) = connect(&mut core, "composer-mentions");
     let (_spool, mut sessions) = crate::composer::draft_sessions();
-    let owner = ComposerOwner::new(
-        &core,
-        &mut sessions,
-        ComposerTarget::NewThread {
-            host,
-            project: None,
-        },
-        std::rc::Rc::new(|_| {}),
-    );
+    let owner = new_thread(&core, &mut sessions, &host, None);
     {
         let mut composer = owner.controller.borrow_mut();
         composer.mentions.catalog = ["alpha", "beta", "gamma"]
@@ -135,33 +130,9 @@ fn a_failed_stop_is_explained_on_the_card_until_dismissed() {
     use editor_aqua::composer::view::ComposerAction;
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let identity = Identity::generate("composer-notice").unwrap();
-    let print = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let forge = test_support::net::SilentListener::bind();
-    let address = forge.address().to_string();
-    let client = ForgeClient::new(&address, &print, &identity).unwrap();
-    let host = HostId("composer-notice".into());
-    test_support::editor::core::connect_client(
-        &mut core,
-        &HostConfig {
-            id: host.clone(),
-            name: "Forge".into(),
-            address,
-            fingerprint: print,
-            kind: HostKind::Local,
-        },
-        client,
-    );
+    let (_forge, host) = connect(&mut core, "composer-notice");
     let (_spool, mut sessions) = crate::composer::draft_sessions();
-    let owner = ComposerOwner::new(
-        &core,
-        &mut sessions,
-        ComposerTarget::NewThread {
-            host: host.clone(),
-            project: None,
-        },
-        std::rc::Rc::new(|_| {}),
-    );
+    let owner = new_thread(&core, &mut sessions, &host, None);
     owner.controller.borrow_mut().notice = Some(editor_aqua::core::Problem::detailed(
         "Couldn't stop the run.",
         "the host did not answer",
@@ -195,32 +166,13 @@ fn sending_a_typed_message_draws_no_focus_ring_around_the_card() {
     use editor_aqua::composer::view::ComposerAction;
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let identity = Identity::generate("composer-ring").unwrap();
-    let print = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let forge = test_support::net::SilentListener::bind();
-    let address = forge.address().to_string();
-    let client = ForgeClient::new(&address, &print, &identity).unwrap();
-    let host = HostId("composer-ring".into());
-    test_support::editor::core::connect_client(
-        &mut core,
-        &HostConfig {
-            id: host.clone(),
-            name: "Forge".into(),
-            address,
-            fingerprint: print,
-            kind: HostKind::Local,
-        },
-        client,
-    );
+    let (_forge, host) = connect(&mut core, "composer-ring");
     let (_spool, mut sessions) = crate::composer::draft_sessions();
-    let owner = ComposerOwner::new(
+    let owner = new_thread(
         &core,
         &mut sessions,
-        ComposerTarget::NewThread {
-            host: host.clone(),
-            project: Some(artisan_api::ProjectId::from("project")),
-        },
-        std::rc::Rc::new(|_| {}),
+        &host,
+        Some(artisan_api::ProjectId::from("project")),
     );
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(700.0, 500.0, 1.0);
