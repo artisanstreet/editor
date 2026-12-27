@@ -41,8 +41,6 @@ pub(crate) enum ReadLocalError {
     Skills(#[source] forge_runs::PackSkillsError),
     #[error(transparent)]
     Memories(#[from] forge_store::memories::AllMemoriesError),
-    #[error(transparent)]
-    Projects(#[from] forge_store::ReadProjectsError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -152,17 +150,20 @@ impl Local {
             unreadable: BTreeSet::new(),
         };
         local.read_skills(hub).await?;
-        local.read_settings(hub).await?;
-        local.read_memories(hub, remotes).await?;
-        Ok(local)
-    }
-
-    async fn read_settings(&mut self, hub: &Hub) -> Result<(), ReadLocalError> {
         let keys: Vec<_> = shared_settings()
             .map(|decl| decl.key)
             .chain(EXTRA_SETTINGS)
             .collect();
-        let mut settings = hub.store().settings(&keys).await?;
+        let snapshot = hub.store().sync_settings(&keys).await?;
+        local.read_settings(snapshot.values)?;
+        local.read_memories(hub, remotes, snapshot.projects).await?;
+        Ok(local)
+    }
+
+    fn read_settings(
+        &mut self,
+        mut settings: BTreeMap<String, Value>,
+    ) -> Result<(), ReadLocalError> {
         for decl in shared_settings() {
             let Some(value) = settings.remove(decl.key) else {
                 continue;
@@ -183,7 +184,10 @@ impl Local {
         if let Some(value) = settings.remove(DEFAULT_ENGINE) {
             self.values.insert(Item::DefaultEngine, value);
         }
-        let mut configs = |key| stored::<Map<String, Value>>(key, settings.remove(key));
+        let mut configs = |key| match settings.remove(key) {
+            Some(Value::Object(configs)) => Ok(configs),
+            other => stored::<Map<String, Value>>(key, other),
+        };
         for (model, value) in configs(artisan_api::MODEL_CONFIGS_KEY)? {
             self.values.insert(Item::ModelConfig { model }, value);
         }
@@ -241,9 +245,10 @@ impl Local {
         &mut self,
         hub: &Hub,
         remotes: &mut Remotes,
+        projects: Vec<artisan_api::Project>,
     ) -> Result<(), ReadLocalError> {
         let mut repositories = HashMap::new();
-        for project in hub.store().projects().await? {
+        for project in projects {
             if let Some(remote) = remotes.of(&project.id, &project.path).await {
                 self.projects
                     .entry(remote.clone())

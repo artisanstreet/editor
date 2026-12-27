@@ -224,8 +224,8 @@ async fn one_settings_read_pairs_a_packed_skill_with_its_disabled_state() {
     let local = Local::read(hub, &mut Remotes::default()).await.unwrap();
     assert_eq!(
         hub.store().read_count() - before,
-        3,
-        "settings, projects and memories"
+        2,
+        "settings and projects, then memories after Git discovery"
     );
     assert!(local.values.contains_key(&Item::Skill {
         name: "deploy".into()

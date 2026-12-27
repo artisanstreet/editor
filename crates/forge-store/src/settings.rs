@@ -7,6 +7,12 @@ use rusqlite::params;
 use serde::Deserialize as _;
 use std::collections::BTreeMap;
 
+#[derive(Debug)]
+pub struct SyncSettings {
+    pub values: BTreeMap<String, serde_json::Value>,
+    pub projects: Vec<artisan_api::Project>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ReadSettingsError {
     #[error("read selected settings")]
@@ -158,6 +164,37 @@ impl Store {
                 settings.insert(key, value);
             }
             Ok(settings)
+        })
+        .await
+    }
+
+    pub async fn sync_settings(&self, keys: &[&str]) -> Result<SyncSettings, ReadSettingsError> {
+        let requested = read::to_body(keys)?;
+        self.read(move |conn| {
+            let step = "settings/sync.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/settings/sync.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested]).at(step)?;
+            let mut values = BTreeMap::new();
+            let mut projects = Vec::new();
+            while let Some(row) = rows.next().at(step)? {
+                if let Some(key) = row.get::<_, Option<String>>(0).at(step)? {
+                    let value = read::json_column(row, 1).at(step)?.map_err(|source| {
+                        ReadSettingsError::Decode {
+                            key: key.clone(),
+                            source,
+                        }
+                    })?;
+                    values.insert(key, value);
+                } else {
+                    let project = read::json_column(row, 1)
+                        .at(step)?
+                        .map_err(StorageError::decode::<artisan_api::Project>)?;
+                    projects.push(project);
+                }
+            }
+            Ok(SyncSettings { values, projects })
         })
         .await
     }

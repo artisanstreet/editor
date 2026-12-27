@@ -423,3 +423,42 @@ async fn sync_removals_distinguish_missing_entries_from_null_and_preserve_other_
         Some(serde_json::json!({}))
     );
 }
+
+#[tokio::test]
+async fn sync_reads_only_selected_settings_and_active_repositories() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut active = Vec::new();
+    for path in ["/work/z", "/work/old", "/work/a"] {
+        let project = store
+            .create_project(artisan_api::CreateProject {
+                id: artisan_api::ProjectId::new(),
+                path: path.to_owned(),
+                name: None,
+            })
+            .await
+            .unwrap();
+        if path == "/work/old" {
+            store.remove_project(&project.id).await.unwrap().unwrap();
+        } else {
+            active.push(project);
+        }
+    }
+    store
+        .set_setting("suggestions".into(), false.into())
+        .await
+        .unwrap();
+    store
+        .set_setting("subagent_limit".into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    let snapshot = store
+        .sync_settings(&["subagent_limit", "global_prompt"])
+        .await
+        .unwrap();
+    assert_eq!(snapshot.projects, active);
+    assert_eq!(
+        snapshot.values,
+        std::collections::BTreeMap::from([("subagent_limit".to_owned(), serde_json::Value::Null)])
+    );
+}
