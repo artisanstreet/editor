@@ -327,6 +327,62 @@ fn a_two_finger_pinch_includes_movement_before_it_was_recognized() {
 }
 
 #[test]
+fn pen_strokes_end_over_the_toolbar_and_when_the_platform_cancels_contact() {
+    use artisan_api::desktop::shared::Phase;
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let toolbar = keyed(viewer.app.ui.ui(), "desktop-menu-keys")
+        .unwrap()
+        .center();
+    let pen = PointerEvent {
+        contact: 19,
+        kind: PointerKind::Pen,
+        position: Point::new(600.0, 400.0),
+        buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
+    };
+    let outside = PointerEvent {
+        position: toolbar,
+        buttons: 0,
+        ..pen
+    };
+    for event in [
+        InputEvent::PointerDown(pen, PointerButton::Primary),
+        InputEvent::PointerCancel { contact: 24 },
+        InputEvent::PointerUp(outside, PointerButton::Primary),
+        InputEvent::PointerDown(pen, PointerButton::Primary),
+        InputEvent::PointerCancel {
+            contact: pen.contact,
+        },
+        InputEvent::PointerUp(PointerEvent { buttons: 0, ..pen }, PointerButton::Primary),
+        InputEvent::TextInput {
+            text: "done".into(),
+        },
+    ] {
+        viewer
+            .aqua
+            .dispatch_input(&mut viewer.app, window_id(), &event);
+    }
+    viewer.wait("the keystrokes after the second stroke", |viewer| {
+        viewer
+            .computer
+            .actions()
+            .iter()
+            .any(|action| matches!(action, Action::Text(typed) if typed.as_str()=="done"))
+    });
+    let phases = viewer
+        .computer
+        .actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Pen { phase, .. } => Some(phase),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(phases, [Phase::Down, Phase::Up, Phase::Down, Phase::Cancel]);
+}
+
+#[test]
 fn a_finger_the_system_takes_away_is_lifted_on_the_computer() {
     use artisan_api::desktop::shared::Phase;
     let mut viewer = Viewer::open(Upkeep::Current);

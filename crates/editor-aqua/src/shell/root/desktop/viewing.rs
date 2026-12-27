@@ -55,6 +55,12 @@ pub(super) struct Note {
     until: f64,
 }
 
+struct Stroke {
+    contact: u64,
+    at: At,
+    pen: Pen,
+}
+
 pub(super) struct Viewing {
     pub(super) link: Link,
     pub(super) status: Status,
@@ -74,6 +80,7 @@ pub(super) struct Viewing {
     pub(super) toolbar_shown: bool,
     pub(super) full: bool,
     mouse: Mouse,
+    stroke: Option<Stroke>,
     touch: Touch,
     fingers: Scrolling,
     pan: Option<Point>,
@@ -122,6 +129,7 @@ impl Viewing {
             toolbar_shown: false,
             full: false,
             mouse: Mouse::default(),
+            stroke: None,
             touch: Touch::default(),
             fingers: Scrolling::default(),
             pan: None,
@@ -210,11 +218,16 @@ impl Viewing {
         self.line == Line::Steady && self.stage().controllable() && Hold::of(self.roster()).yields()
     }
 
-    pub(super) fn let_go(&mut self, remote: &Remote) {
+    fn release_input(&mut self) {
         self.keys.clear();
         self.mouse.release();
         self.touch.cancel();
+        self.stroke = None;
         self.pan = None;
+    }
+
+    pub(super) fn let_go(&mut self, remote: &Remote) {
+        self.release_input();
         if self.line == Line::Steady {
             remote.send(Order::Input(Event::ReleaseAll));
         }
@@ -258,9 +271,7 @@ impl Viewing {
             }
             News::Interrupted => {
                 self.line = Line::Interrupted;
-                self.keys.clear();
-                self.mouse.release();
-                self.touch.cancel();
+                self.release_input();
             }
             News::Painted {
                 display,
@@ -365,8 +376,12 @@ impl Viewing {
         self.mouse.dragging() || self.pan.is_some()
     }
 
-    pub(super) fn holds_finger(&self, contact: u64) -> bool {
+    pub(super) fn holds_contact(&self, contact: u64) -> bool {
         self.touch.holds(contact)
+            || self
+                .stroke
+                .as_ref()
+                .is_some_and(|stroke| stroke.contact == contact)
     }
 
     pub(super) fn uncover(&mut self, event: &InputEvent, full: bool) -> bool {
@@ -429,12 +444,29 @@ impl Viewing {
                 gesture: aqua_core::Gesture::Magnify { ratio },
             } => return self.pinched(*at, *phase, *ratio),
             InputEvent::PointerCancel { contact } => {
+                if let Some(Stroke { at, pen, .. }) =
+                    self.stroke.take_if(|stroke| stroke.contact == *contact)
+                {
+                    self.send(
+                        reach,
+                        Event::Pen {
+                            at,
+                            phase: Phase::Cancel,
+                            pen,
+                        },
+                    );
+                    return true;
+                }
                 self.pan = None;
                 if self.touch.holds(*contact) {
                     let style = self.touch_style(self.can(Capability::Touch));
                     let steps = self.touch.interrupt(style);
                     return self.steps(reach, steps);
                 }
+                if !self.mouse.dragging() {
+                    return false;
+                }
+                self.stroke = None;
             }
             InputEvent::PointerMove(pointer) if pointer.kind != PointerKind::Touch => {
                 self.local = Local::Mouse(pointer.position);
@@ -608,19 +640,20 @@ impl Viewing {
         let Some((display, _, layout)) = self.layout() else {
             return;
         };
-        let phase = if matches!(event, InputEvent::PointerDown(..)) {
-            Phase::Down
-        } else if matches!(event, InputEvent::PointerUp(..)) {
-            Phase::Up
-        } else if pointer.buttons == 0 {
-            Phase::Hover
-        } else {
-            Phase::Move
+        let contact = pointer.contact;
+        let (phase, eraser) = match (&self.stroke, event) {
+            (None, InputEvent::PointerDown(_, button)) => {
+                (Phase::Down, *button == aqua_core::PointerButton::Extra(5))
+            }
+            (Some(stroke), InputEvent::PointerUp(..)) if stroke.contact == contact => {
+                (Phase::Up, stroke.pen.eraser)
+            }
+            (Some(stroke), InputEvent::PointerMove(_)) if stroke.contact == contact => {
+                (Phase::Move, stroke.pen.eraser)
+            }
+            (None, InputEvent::PointerMove(_)) if pointer.buttons == 0 => (Phase::Hover, false),
+            _ => return,
         };
-        let eraser = matches!(
-            event,
-            InputEvent::PointerDown(_, aqua_core::PointerButton::Extra(5))
-        );
         let tilt = pointer.detail.tilt.reported();
         let pressure = pointer.detail.pressure.reported().map_or(
             if pointer.buttons == 0 { 0.0 } else { 0.5 },
@@ -634,6 +667,8 @@ impl Viewing {
             barrel: pointer.buttons & 2 != 0,
         };
         let at = layout.nearest(display, pointer.position);
+        self.stroke =
+            matches!(phase, Phase::Down | Phase::Move).then_some(Stroke { contact, at, pen });
         self.send(reach, Event::Pen { at, phase, pen });
     }
 

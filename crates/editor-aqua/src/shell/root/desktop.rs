@@ -218,7 +218,7 @@ impl Desktop {
             InputEvent::PointerDown(pointer, _) => over(ui, pointer.position),
             InputEvent::PointerMove(pointer) | InputEvent::PointerUp(pointer, _) => {
                 viewing.holds_pointer()
-                    || viewing.holds_finger(pointer.contact)
+                    || viewing.holds_contact(pointer.contact)
                     || over(ui, pointer.position)
             }
             InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. } => over(ui, *at),
