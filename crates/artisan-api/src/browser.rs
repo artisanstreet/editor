@@ -71,7 +71,7 @@ impl BrowserIcon {
 
 impl Serialize for BrowserIcon {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(self.rgba()))
+        serializer.collect_str(&base64::display::Base64Display::new(self.rgba(), &STANDARD))
     }
 }
 
