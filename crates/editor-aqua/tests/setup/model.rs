@@ -9,6 +9,19 @@ fn words(arguments: &[&str]) -> Vec<String> {
     arguments.iter().map(|word| (*word).to_owned()).collect()
 }
 
+fn default_local_install() -> Effect {
+    Effect::Install(words(&[
+        "install",
+        "--apply",
+        "--editor",
+        "here",
+        "--forge",
+        "here",
+        "--desktop",
+        "setup",
+    ]))
+}
+
 fn choices(setup: &Setup) -> &Choices {
     match setup.state() {
         State::Choosing(choices) => choices,
@@ -180,16 +193,7 @@ fn local_setup_stays_on_this_computer_after_a_failed_install() {
     assert_eq!(choices(&setup).discovery(), &Discovery::LocalOnly);
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
-        Some(Effect::Install(words(&[
-            "install",
-            "--apply",
-            "--editor",
-            "here",
-            "--forge",
-            "here",
-            "--desktop",
-            "setup"
-        ])))
+        Some(default_local_install())
     );
 }
 
@@ -201,16 +205,7 @@ fn the_default_install_keeps_the_default_folder_and_this_pc() {
     ))));
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
-        Some(Effect::Install(words(&[
-            "install",
-            "--apply",
-            "--editor",
-            "here",
-            "--forge",
-            "here",
-            "--desktop",
-            "setup"
-        ])))
+        Some(default_local_install())
     );
 }
 
@@ -281,16 +276,7 @@ fn a_failed_install_can_go_back_and_change_what_was_chosen() {
     setup.apply(Event::Chose(Choice::Selected(0)));
     assert_eq!(
         setup.apply(Event::Chose(Choice::Started)),
-        Some(Effect::Install(words(&[
-            "install",
-            "--apply",
-            "--editor",
-            "here",
-            "--forge",
-            "here",
-            "--desktop",
-            "setup"
-        ])))
+        Some(default_local_install())
     );
 }
 

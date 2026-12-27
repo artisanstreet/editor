@@ -10,6 +10,7 @@ use editor_aqua::ui::theme::ArtisanTheme;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use test_support::editor::ui::painted_texts;
 
 fn shown(setup: &Setup) -> (UiApp, Rc<RefCell<Vec<Choice>>>) {
     shown_with_motion(setup, false)
@@ -138,19 +139,7 @@ fn a_failure_shows_its_reason_and_offers_another_try() {
         reason: "Forge didn't start: the port is in use".to_owned(),
     })));
     let (mut app, heard) = shown(&setup);
-    let said: Vec<String> = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| match &app.tree().get(node)?.kind {
-            aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-        })
-        .collect();
+    let said = painted_texts(&app);
     assert!(
         said.iter().any(|line| line == "Setup couldn't finish."),
         "the failure is on screen: {said:?}"
@@ -211,21 +200,6 @@ fn dozens_of_distros_scroll_inside_the_window_and_keep_install_reachable() {
     assert_eq!(*heard.borrow(), [Choice::Selected(1), Choice::Started]);
 }
 
-fn texts(app: &UiApp) -> Vec<String> {
-    app.tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| match &app.tree().get(node)?.kind {
-            aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-        })
-        .collect()
-}
-
 #[test]
 fn a_failed_install_offers_a_way_back_to_the_choices() {
     let mut setup = with_three_distros();
@@ -240,7 +214,7 @@ fn a_failed_install_offers_a_way_back_to_the_choices() {
     setup.apply(Event::Chose(Choice::Back));
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Where should agents work?")
     );
@@ -251,7 +225,7 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
     let setup = Setup::fresh("1.2.0", PathBuf::from(r"C:\Artisan Street"), true);
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Looking for WSL distributions…")
     );
@@ -259,12 +233,12 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
     setup.apply(Event::DistrosUnavailable("wsl.exe timed out".to_owned()));
     let (mut app, heard) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Couldn't list WSL distributions.")
     );
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .all(|text| !text.contains("wsl.exe timed out"))
     );
@@ -279,7 +253,7 @@ fn closing_mid_install_says_the_installer_is_stopping() {
     setup.apply(Event::CloseRequested);
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Stopping the installer…")
     );
