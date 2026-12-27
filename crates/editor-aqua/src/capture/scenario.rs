@@ -155,15 +155,33 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
     })
 }
 
-fn forge_listen() -> Result<SocketAddr, ScenarioError> {
+fn available_pairs() -> impl Iterator<Item = SocketAddr> {
     FORGE_PORTS
         .step_by(2)
-        .find(|port| {
+        .filter(|port| {
             TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
                 && TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).is_ok()
         })
         .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-        .ok_or(ScenarioError::NoForgePorts { ports: FORGE_PORTS })
+}
+
+async fn capture_forge(
+    dir: PathBuf,
+    candidates: impl Iterator<Item = SocketAddr>,
+) -> Result<ForgeServer, ScenarioError> {
+    for address in candidates {
+        match ForgeServer::start(dir.clone(), address).await {
+            Ok(server) => return Ok(server),
+            Err(StartForgeError::Start { source, .. })
+                if matches!(source.as_ref(), forge_http::StartError::Bind(error)
+                    if error.source.kind() == std::io::ErrorKind::AddrInUse) =>
+            {
+                tracing::debug!(%address, %source, "capture port was taken during startup");
+            }
+            Err(error) => return Err(ScenarioError::Start(error)),
+        }
+    }
+    Err(ScenarioError::NoForgePorts { ports: FORGE_PORTS })
 }
 
 pub(crate) struct Served {
@@ -225,9 +243,7 @@ impl Served {
             })?;
         }
         let runtime = crate::core::runtime::runtime();
-        let server = runtime
-            .block_on(ForgeServer::start(forge_dir, forge_listen()?))
-            .map_err(ScenarioError::Start)?;
+        let server = runtime.block_on(capture_forge(forge_dir, available_pairs()))?;
         runtime
             .block_on(fixture.seed(&server.store))
             .map_err(ScenarioError::Seed)?;
@@ -258,9 +274,7 @@ impl Served {
                     source,
                 }
             })?;
-            let server = runtime
-                .block_on(ForgeServer::start(machine_dir, forge_listen()?))
-                .map_err(ScenarioError::Start)?;
+            let server = runtime.block_on(capture_forge(machine_dir, available_pairs()))?;
             runtime
                 .block_on(machine.fixture().seed(&server.store))
                 .map_err(ScenarioError::Seed)?;
@@ -399,3 +413,7 @@ impl Scenario {
         self.served.shutdown();
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/capture/scenario.rs"]
+mod tests;

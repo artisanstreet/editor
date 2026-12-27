@@ -64,9 +64,12 @@ fn preparation_accepts_normalized_fixture_paths_and_produces_verified_requests()
     }
     let fixture_path = root.join("fixture.json");
     std::fs::write(&fixture_path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    #[cfg(unix)]
+    let reservation = test_support::net::PortReservation::loopback();
+    #[cfg(unix)]
+    let address = reservation.address();
+    #[cfg(not(unix))]
+    let address = test_support::net::free_port_pair();
     let request = serde_json::json!({
         "fixture": fixture_path,
         "forge_dir": paths[0],

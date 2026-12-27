@@ -325,10 +325,10 @@ pub enum StartForgeError {
     Start {
         data_dir: PathBuf,
         #[source]
-        source: ForgeFailure,
+        source: Box<forge_http::StartError>,
     },
     #[error("read the address Forge bound")]
-    Address(#[source] ForgeFailure),
+    Address(#[source] std::io::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1045,9 +1045,7 @@ impl ForgeServer {
             data_dir,
             source: source.into(),
         })?;
-        let address = server
-            .local_addr()
-            .map_err(|source| StartForgeError::Address(source.into()))?;
+        let address = server.local_addr().map_err(StartForgeError::Address)?;
         let store = server.store().clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
