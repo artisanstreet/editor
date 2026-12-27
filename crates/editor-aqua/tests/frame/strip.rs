@@ -57,12 +57,7 @@ fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
         .collect();
     let chevron_key = hash_key(Key::from(OUTLINE_CHEVRON));
     let chevron = tree
-        .traverse()
-        .into_iter()
-        .find(|id| {
-            tree.get(*id)
-                .is_some_and(|node| node.key == Some(chevron_key))
-        })
+        .find_by_key(chevron_key)
         .and_then(|id| tree.rect(id))
         .map(|rect| (rect.x, rect.right()));
     let title_y = tree

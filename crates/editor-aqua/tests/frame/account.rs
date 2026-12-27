@@ -63,17 +63,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     .unwrap();
     app.set_viewport(800.0, 900.0, 1.0);
     app.build_frame().unwrap();
-    let owner_key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("owner"));
-    let owner = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(owner_key))
-        })
-        .unwrap();
+    let owner = test_support::editor::ui::node_with_key(&app, "owner");
     let account = Account {
         identity: Identity::of("Sander", "sander@example.com", None),
         avatar: None,
@@ -380,41 +370,21 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
     let mut host = open_menu(&mut app, &events);
     assert_eq!(app.tree().focused(), host.root(&app));
 
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Command palette"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Theme"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::End))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Up))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Home))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+    for (key, label) in [
+        (NamedKey::Down, "Sander"),
+        (NamedKey::Down, "Command palette"),
+        (NamedKey::Down, "Theme"),
+        (NamedKey::End, "Sign out"),
+        (NamedKey::Down, "Sander"),
+        (NamedKey::Up, "Sign out"),
+        (NamedKey::Home, "Sander"),
+    ] {
+        assert!(
+            menu_keys::cycle(&mut app, &key_down(Key::Named(key))),
+            "cycle using {key:?}"
+        );
+        assert_eq!(focused_label(&app).as_deref(), Some(label));
+    }
 
     assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
     assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Identity)]);
