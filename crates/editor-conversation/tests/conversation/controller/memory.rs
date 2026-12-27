@@ -1,24 +1,15 @@
 use super::reset_tests::{finish_tail, fixture_at};
 use super::*;
-use artisan_api::Status;
 use editor_core::Clock;
+use test_support::items::{assistant_reply, item};
 
 fn reply(id: &str, position: u64) -> Item {
-    Item {
-        id: ItemId(id.into()),
-        thread_id: ThreadId("thread".into()),
+    item(
+        id,
+        "thread",
         position,
-        seq: position,
-        run_id: None,
-        parent_id: None,
-        status: Status::Done,
-        created_at: 0,
-        updated_at: 0,
-        kind: ItemKind::AssistantMessage {
-            text: format!("Reply {position}.").into(),
-            phase: artisan_api::Phase::Final,
-        },
-    }
+        assistant_reply(format!("Reply {position}.")),
+    )
 }
 
 #[test]

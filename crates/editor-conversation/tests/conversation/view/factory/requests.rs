@@ -203,8 +203,13 @@ fn an_accepted_approval_keeps_its_buttons_disabled_until_forge_resolves_it() {
         "an accepted answer is not sent twice"
     );
 
+    assert!(approving.keeps_answer());
     approving.publish(Status::Done);
     let texts = approving.texts();
+    assert!(
+        !approving.keeps_answer(),
+        "the resolved request leaves no local answer behind"
+    );
     assert!(
         !texts.iter().any(|text| text == "Yes"),
         "the resolved request no longer offers its buttons: {texts:?}"
@@ -265,22 +270,6 @@ fn an_approval_raised_again_while_the_answer_is_in_flight_stays_answerable() {
         "the newer request was never answered, so its buttons stay enabled"
     );
     approving.held_answer();
-}
-
-#[test]
-fn a_resolved_approval_forgets_its_local_answer_while_the_thread_stays_open() {
-    let mut approving = Approving::start();
-    assert!(approving.approve());
-    approving.held_answer().respond(serde_json::json!({}));
-    approving.settle_reply();
-    assert!(approving.keeps_answer());
-
-    approving.publish(Status::Done);
-    approving.texts();
-    assert!(
-        !approving.keeps_answer(),
-        "the resolved request leaves no local answer behind"
-    );
 }
 
 #[test]

@@ -870,13 +870,11 @@ fn a_live_background_wake_keeps_settled_work_collapsed_while_showing_live_tools(
     );
 }
 
-#[test]
-fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
+fn background_follow_up() -> ThreadView {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
     assert!(view.apply_item(prompt_in("run-a", 1), None));
     assert!(view.apply_item(reply_in("run-a", 2), None));
     view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
-
     assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
     assert!(view.apply_item(reply_in("run-b", 4), None));
     view.remember_run(run_with(
@@ -886,12 +884,13 @@ fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
         15_000,
         Some(Continuation::Background),
     ));
+    view
+}
 
-    let folded = fold(&view, None, None);
-    let collapsed: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+#[test]
+fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
+    let mut view = background_follow_up();
+    let collapsed = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&collapsed),
         ["prompt-1", "work run-a#0", "reply-2", "reply-4"]
@@ -904,11 +903,7 @@ fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
     view.work_open
         .make_mut()
         .insert(RunId("run-a".into()), true);
-    let reopened = fold(&view, None, None);
-    let open_rows: Vec<Row> = expanded(&view, reopened.rows, &reopened.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+    let open_rows = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&open_rows),
         [
@@ -1037,11 +1032,7 @@ fn a_clipped_tail_page_puts_one_header_at_the_top_not_between_replies() {
         },
     );
 
-    let folded = fold(&view, None, None);
-    let rows: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+    let rows = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&rows),
         ["work run-b#0", "reply-10", "reply-13", "reply-16"]
@@ -1192,19 +1183,7 @@ fn a_reply_with_background_work_still_running_keeps_its_turn_working() {
 
 #[test]
 fn the_new_divider_sits_above_the_first_unseen_row_and_takes_new_work_headers_with_it() {
-    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
-    assert!(view.apply_item(prompt_in("run-a", 1), None));
-    assert!(view.apply_item(reply_in("run-a", 2), None));
-    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
-    assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
-    assert!(view.apply_item(reply_in("run-b", 4), None));
-    view.remember_run(run_with(
-        "run-b",
-        RunStatus::Done,
-        10_000,
-        15_000,
-        Some(Continuation::Background),
-    ));
+    let mut view = background_follow_up();
     let marked = |view: &ThreadView, after| {
         let folded = fold(view, None, None);
         let rows = mark_unread(
