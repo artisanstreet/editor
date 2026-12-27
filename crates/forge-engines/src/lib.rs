@@ -70,7 +70,6 @@ pub use marketplace::{
 pub use mentions::{with_skill_mentions, with_thread_mentions};
 pub use safety::is_downgrade;
 pub use usage::UsageCache;
-pub(crate) use usage::has_usage_reader;
 
 use artisan_api::EngineId;
 use std::sync::Arc;

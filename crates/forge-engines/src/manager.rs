@@ -624,7 +624,7 @@ impl Engines {
             return Err(ValidateVersionError::TooOld {
                 engine,
                 version: version.to_owned(),
-                minimum: host_spec(engine).minimum.unwrap_or_default(),
+                minimum: host_spec(engine).minimum,
             });
         }
         Ok(())

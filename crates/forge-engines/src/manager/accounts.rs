@@ -37,8 +37,7 @@ impl Engines {
 
     fn usage_readers(&self, host: Host) -> impl Iterator<Item = EngineId> {
         EngineId::ALL.into_iter().filter(move |engine| {
-            crate::has_usage_reader(*engine)
-                && self.binary(*engine).is_some()
+            self.binary(*engine).is_some()
                 && !self.slot(*engine).sign_in.signed_out_claude_on_wsl(host)
         })
     }

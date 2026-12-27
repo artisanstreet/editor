@@ -1,4 +1,3 @@
-use crate::engines::{ModelSource, host_spec};
 use artisan_api::{ContextWindow, EffortNote, EngineId, Model, SlashCommand, Speed, Variant};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -82,8 +81,8 @@ pub(crate) async fn list(
     http: &reqwest::Client,
     probe: CommandProbe,
 ) -> Result<Listing, ListModelsError> {
-    let listing = match host_spec(engine).models {
-        ModelSource::ClaudeCatalog => {
+    let listing = match engine {
+        EngineId::Claude => {
             let models = claude(http, program.home);
             let commands = claude_commands(&program);
             let (mut listing, commands) = match probe {
@@ -104,9 +103,9 @@ pub(crate) async fn list(
             }
             listing
         }
-        ModelSource::CodexAppServer => codex(&program).await?,
-        ModelSource::OpenCodeCli => opencode(&program, http).await?,
-        ModelSource::AntigravityAcp => antigravity(&program, http).await?,
+        EngineId::Codex => codex(&program).await?,
+        EngineId::OpenCode => opencode(&program, http).await?,
+        EngineId::Antigravity => antigravity(&program, http).await?,
     };
     Ok(finish(engine, listing))
 }

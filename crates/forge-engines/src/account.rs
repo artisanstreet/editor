@@ -681,30 +681,6 @@ async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogou
     Ok(())
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{} signs in per provider; use its interactive CLI sign-in", engine.display_name())]
-pub(crate) struct NoDeviceLogin {
-    pub engine: EngineId,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{} signs out per provider; use its interactive CLI", engine.display_name())]
-pub(crate) struct NoLogout {
-    pub engine: EngineId,
-}
-
-fn login_args(engine: EngineId) -> Result<&'static [&'static str], NoDeviceLogin> {
-    crate::engines::host_spec(engine)
-        .device_login
-        .ok_or(NoDeviceLogin { engine })
-}
-
-fn logout_args(engine: EngineId) -> Result<&'static [&'static str], NoLogout> {
-    crate::engines::host_spec(engine)
-        .logout
-        .ok_or(NoLogout { engine })
-}
-
 fn parse_login_output(text: &str) -> (Option<String>, Option<String>) {
     let text = strip_ansi(text);
     let url = text
@@ -1215,31 +1191,34 @@ impl SignIn {
                         this.probe_snapshot(binary, generation, lease).await;
                         return;
                     }
-                    if this.engine == EngineId::Antigravity {
-                        if let Err(error) = crate::antigravity::logout(&binary, &this.home).await {
-                            tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
-                        }
-                        this.probe_snapshot(binary, generation, lease).await;
-                        return;
-                    }
-                    if this.engine == EngineId::OpenCode {
-                        if let Err(error) = opencode_logout(&binary, &this.home).await {
-                            tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
-                        }
-                        this.probe_snapshot(binary, generation, lease).await;
-                        return;
-                    }
-                    match logout_args(this.engine) {
-                        Ok(args) => {
+                    let command = |args: &'static [&'static str]| {
+                        run_short(this.engine, &binary, &this.home, args, CHECK_TIMEOUT)
+                    };
+                    let failed = |error: &dyn std::error::Error| {
+                        tracing::warn!(engine = %this.engine, error = diagnostics::chain(error), "logout failed");
+                    };
+                    match this.engine {
+                        EngineId::Antigravity => {
                             if let Err(error) =
-                                run_short(this.engine, &binary, &this.home, args, CHECK_TIMEOUT)
-                                    .await
+                                crate::antigravity::logout(&binary, &this.home).await
                             {
-                                tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
+                                failed(&error);
                             }
                         }
-                        Err(error) => {
-                            tracing::warn!(engine = %this.engine, error = %error, "logout unavailable");
+                        EngineId::OpenCode => {
+                            if let Err(error) = opencode_logout(&binary, &this.home).await {
+                                failed(&error);
+                            }
+                        }
+                        EngineId::Claude => {
+                            if let Err(error) = command(&["auth", "logout"]).await {
+                                failed(&error);
+                            }
+                        }
+                        EngineId::Codex => {
+                            if let Err(error) = command(&["logout"]).await {
+                                failed(&error);
+                            }
                         }
                     }
                     this.probe_snapshot(binary, generation, lease).await;
@@ -1359,7 +1338,7 @@ impl SignIn {
         if cancel.is_cancelled() {
             return Ok(());
         }
-        let args = login_args(engine).map_err(LoginError::NoDeviceLogin)?;
+        let args = crate::engines::host_spec(engine).device_login;
         let mut command = engine_command(self.engine, &binary, &self.home);
         command
             .args(args)
@@ -1484,8 +1463,6 @@ enum LoginError {
         #[source]
         source: std::io::Error,
     },
-    #[error(transparent)]
-    NoDeviceLogin(NoDeviceLogin),
     #[error("start {} {args}", engine.display_name())]
     Start {
         engine: EngineId,
