@@ -10,6 +10,10 @@ use artisan_api::{
     ThreadId,
 };
 
+mod summary;
+
+pub use summary::compact;
+
 operation_error!(
     PreferencesError(StorageError),
     "read Daemon model preferences"
@@ -92,6 +96,8 @@ pub struct Observation {
     pub item: Item,
     pub input_cutoff: Seq,
 }
+
+const SUMMARY_BYTES: usize = 700;
 
 fn observations(
     conn: &rusqlite::Connection,
@@ -417,6 +423,23 @@ impl Store {
             thread: id.clone(),
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn daemon_summary(
+        &self,
+        text: &artisan_api::TextContent,
+    ) -> Result<String, crate::ResolveTextError> {
+        match text {
+            artisan_api::TextContent::Inline(text) => Ok(compact(text, SUMMARY_BYTES)),
+            artisan_api::TextContent::Stored(source) => {
+                let source = source.clone();
+                self.read(move |conn| summary::stored(conn, &source))
+                    .await
+                    .map_err(|cause| crate::ResolveTextError {
+                        cause: Box::new(cause),
+                    })
+            }
+        }
     }
 
     pub async fn daemon_updates(
