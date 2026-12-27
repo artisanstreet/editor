@@ -245,20 +245,14 @@ fn committed_composition_undoes_to_the_text_before_it() {
     let mut editor = Editor::new("ab", Mode::Prompt);
     editor.replace_input(None, "k", Some(1..1));
     editor.replace_input(None, "か", Some(1..1));
+    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
+    assert_eq!(editor.text(), "abか");
+    assert_eq!(editor.marked_range(), Some(2..5));
     editor.replace_input(None, "漢", None);
     assert_eq!(editor.text(), "ab漢");
     assert!(editor.undo());
     assert_eq!(editor.text(), "ab");
     assert!(!editor.undo());
-}
-
-#[test]
-fn shift_enter_during_composition_keeps_the_preedit() {
-    let mut editor = Editor::new("", Mode::Prompt);
-    editor.replace_input(None, "候", Some(1..1));
-    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
-    assert_eq!(editor.text(), "候");
-    assert_eq!(editor.marked_range(), Some(0..3));
 }
 
 #[test]
@@ -1056,6 +1050,7 @@ fn prompt_keeps_its_name_while_a_suggestion_replaces_the_placeholder() {
 
 #[test]
 fn prompt_keeps_its_name_as_the_placeholder_rotates() {
+    use aqua_core::{DisplayItem, InputEvent};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -1088,6 +1083,22 @@ fn prompt_keeps_its_name_as_the_placeholder_rotates() {
             ("Message".to_owned(), Some("Make anything".to_owned())),
         ]
     );
+
+    let painted = |app: &aqua::UiApp, color| {
+        app.scene().ordered().any(|(_,item)|matches!(item,DisplayItem::PushSourceHslTextColor(actual) if *actual==color))
+    };
+    assert!(painted(
+        &runtime,
+        theme.colors.text_muted.to_reference_text_color()
+    ));
+    let leaf = editable_leaf(&runtime);
+    runtime.tree_mut().set_focused(Some(leaf));
+    runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
+    runtime.build_frame().expect("draw the edited prompt");
+    assert!(painted(
+        &runtime,
+        theme.colors.text.to_reference_text_color()
+    ));
 }
 
 #[test]
@@ -1233,34 +1244,6 @@ fn secondary_text_click_reports_shaped_byte_without_selecting() {
     assert!(runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Secondary)));
     assert_eq!(&*hits.borrow(), &[6]);
     assert!(runtime.selected_text().is_none());
-}
-
-#[test]
-fn prompt_switches_raw_placeholder_paint_to_raw_input_paint() {
-    use aqua_core::{DisplayItem, InputEvent};
-    use aqua_text::{SharedFonts, SharedRuns};
-    use editor_aqua::ui::text::mount::EditorController;
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    let theme = ArtisanTheme::resolved();
-    let controller = EditorController::new(Editor::new("", Mode::Prompt), |_| {});
-    let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    runtime
-        .mount(|_| controller.element(Mode::Prompt, &theme, "Write here"))
-        .unwrap();
-    runtime.set_viewport(400.0, 200.0, 1.0);
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text_muted.to_reference_text_color())));
-    let leaf = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
-    runtime.tree_mut().set_focused(Some(leaf));
-    runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text.to_reference_text_color())));
 }
 
 #[test]
