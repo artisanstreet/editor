@@ -381,14 +381,19 @@ impl Store {
         self.write_carrying(bytes, move |tx| {
             let muted = read::thread(tx, &report.thread)?
                 .is_some_and(|parent| parent.archived || parent.settled_seq >= parent.activity_seq);
-            if report.thread.is_daemon()
+            let checked = if report.thread.is_daemon()
                 && let Some(id) = &report.acceptance.from_agent
-                && read::item(tx, id)?.is_none_or(|item| item.status.is_terminal())
             {
-                return Ok(None);
-            }
+                let source = read::item(tx, id)?;
+                if source.as_ref().is_none_or(|item| item.status.is_terminal()) {
+                    return Ok(None);
+                }
+                source
+            } else {
+                None
+            };
             if let Some(agent) = agent {
-                tx.upsert_item(agent)?;
+                tx.update_agent(agent, checked)?;
             }
             if muted {
                 return Ok(None);
@@ -1406,6 +1411,21 @@ impl Tx<'_> {
         let requested = new.native_id.take();
         let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
         self.apply_item(new, old, native_id)
+    }
+
+    pub(crate) fn update_agent(
+        &mut self,
+        update: NewItem,
+        checked: Option<Item>,
+    ) -> Result<Item, WriteFailure> {
+        if let Some(prior) = checked
+            && prior.id == update.id
+            && update.native_id.is_none()
+        {
+            self.apply_item(update, Some(prior), None)
+        } else {
+            self.upsert_item(update)
+        }
     }
 
     pub(crate) fn apply_item(
