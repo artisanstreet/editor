@@ -187,7 +187,7 @@ pub(crate) fn unit(drafts: &Path, stem: &str, prefix: &str) -> PathBuf {
     unit.clone()
 }
 
-fn kept(text: &str) -> KeptDraft {
+pub(crate) fn kept(text: &str) -> KeptDraft {
     KeptDraft {
         body: DraftBody {
             text: text.to_owned(),
