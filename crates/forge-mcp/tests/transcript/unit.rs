@@ -54,7 +54,9 @@ async fn a_preview_omits_the_entire_split_character_without_fetching_it_again() 
             output: true,
         };
         let before = store.read_count();
-        let shown = super::render(&store, &[item], &options).await.unwrap();
+        let shown = super::render(&store, &[item], &options, String::new())
+            .await
+            .unwrap();
         assert!(shown.contains(&format!("{prefix}\n\n_18004 more bytes")));
         assert_eq!(store.read_count() - before, 1);
     }
@@ -92,11 +94,16 @@ async fn an_agent_reading_a_thread_is_told_which_item_lacks_its_text_instead_of_
         whole: true,
         output: true,
     };
-    let text = super::render(&store, std::slice::from_ref(&whole), &options)
-        .await
-        .unwrap();
+    let text = super::render(
+        &store,
+        std::slice::from_ref(&whole),
+        &options,
+        String::new(),
+    )
+    .await
+    .unwrap();
     assert!(text.contains("make test"), "{text}");
-    let error = super::render(&store, &[whole.for_transcript()], &options)
+    let error = super::render(&store, &[whole.for_transcript()], &options, String::new())
         .await
         .unwrap_err();
     assert!(
