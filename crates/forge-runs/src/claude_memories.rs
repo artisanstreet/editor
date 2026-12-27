@@ -175,10 +175,6 @@ impl Hub {
         if done.as_ref().and_then(serde_json::Value::as_bool) == Some(true) {
             return Ok(Imported::AlreadyDone);
         }
-        let projects = store
-            .projects()
-            .await
-            .map_err(ImportClaudeMemoriesError::Projects)?;
         let root = self
             .engines()
             .home(EngineId::Claude)
@@ -189,6 +185,14 @@ impl Hub {
             .await
             .map_err(ImportClaudeMemoriesError::Task)?
             .map_err(|source| ImportClaudeMemoriesError::Files { path: root, source })?;
+        let projects = if files.is_empty() {
+            Vec::new()
+        } else {
+            store
+                .projects()
+                .await
+                .map_err(ImportClaudeMemoriesError::Projects)?
+        };
         let (mut saved, mut known, mut unreadable) = (0, 0, 0);
         for file in files {
             match parse(scope_for(&file.folder, &projects), &file.stem, &file.text) {
