@@ -607,26 +607,44 @@ async fn exhausted_conflicts_leave_a_queued_edit_ready_to_retry() {
 
 #[tokio::test]
 async fn an_older_core_still_shares_the_fleet_settings() {
-    let mut preferences = Preferences::default();
-    preferences.record("suggestions", &json!(false));
-    let fleet = Fleet {
-        revision: 1,
-        preferences,
-    };
+    let requests = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = Arc::clone(&requests);
     let server = StubServer::serve(
         Router::new()
-            .route("/v1/config/fleet", get(move || async move { Json(fleet) }))
+            .route(
+                "/v1/config/fleet",
+                get(move || async move {
+                    let revision = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let mut preferences = Preferences::default();
+                    preferences.record("suggestions", &json!(revision == 2));
+                    Json(Fleet {
+                        revision,
+                        preferences,
+                    })
+                }),
+            )
             .fallback(|| async { StatusCode::NOT_FOUND }),
     )
     .await;
     let mut mini = Computer::new(server.url(), 2);
     let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
     let client = CoreMachineClient::new(server.url(), credential).unwrap();
-    let covered = synchronize(&mut mini.sync, &client, &mut None)
-        .await
-        .unwrap();
-    assert_eq!(covered, None);
-    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+    let mut applied = None;
+    for turn in 1..=3 {
+        if turn == 3 {
+            mini.hub()
+                .store()
+                .hold_account_settings("alice", BTreeMap::new(), Some(7))
+                .await
+                .unwrap();
+        }
+        let covered = synchronize(&mut mini.sync, &client, &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(covered, None);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), turn);
+        assert_eq!(mini.setting("suggestions").await, Some(json!(turn == 2)));
+    }
 }
 
 #[tokio::test]
