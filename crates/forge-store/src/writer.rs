@@ -762,11 +762,10 @@ impl Tx<'_> {
                 item: item.id.clone(),
             });
         }
-        let unchanged = self.events.last().filter(|_| {
-            previous
-                .as_ref()
-                .is_some_and(|old| old.row.placement == placement)
-        });
+        let unchanged = self
+            .events
+            .last()
+            .filter(|_| placement.preserves_edits(previous.as_ref()));
         let change = read::item_change(self, item.clone(), unchanged)?;
         self.events.push(change);
 
