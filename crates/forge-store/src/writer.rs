@@ -136,6 +136,13 @@ pub(crate) struct ModelSettings {
 }
 
 impl ModelSettings {
+    pub(crate) fn new(
+        harnesses: Option<serde_json::Value>,
+        models: Option<serde_json::Value>,
+    ) -> Self {
+        Self { harnesses, models }
+    }
+
     pub(crate) fn load(
         conn: &Connection,
         harnesses: Option<serde_json::Value>,
@@ -1070,15 +1077,6 @@ impl Tx<'_> {
             old.as_ref(),
         )
         .map(drop)
-    }
-
-    pub(crate) fn remember_model_config(
-        &mut self,
-        config: &artisan_api::EngineConfig,
-    ) -> Result<(), WriteFailure> {
-        let harnesses = read::setting(self, artisan_api::HARNESS_CONFIGS_KEY)?;
-        let settings = ModelSettings::load(self, harnesses, config.model.as_deref())?;
-        self.remember_model_config_over(config, settings)
     }
 
     pub(crate) fn remember_model_config_over(
