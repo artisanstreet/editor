@@ -4,6 +4,7 @@ use super::plan::{Base, Change, Step, plan};
 use super::protocol::Incoming;
 use forge_store::{AppliedSetting, HeldSetting, Standing};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 pub(super) struct Wanted {
@@ -35,10 +36,10 @@ pub(super) struct Subject<'a> {
     pub key: String,
 }
 
-fn applied(held: Option<&HeldSetting>) -> Option<AppliedSetting> {
+fn applied(held: Option<&HeldSetting>) -> Option<&AppliedSetting> {
     match &held?.standing {
-        Standing::Applied(applied) => Some(applied.clone()),
-        Standing::Waiting { applied, .. } => applied.clone(),
+        Standing::Applied(applied) => Some(applied),
+        Standing::Waiting { applied, .. } => applied.as_ref(),
         Standing::Removed => None,
     }
 }
@@ -109,19 +110,21 @@ impl Work {
             Err(error) => {
                 tracing::debug!(%key, %error, "kept an account setting this version can't read");
                 let change = change.expect("invariant: only a change is decoded");
-                self.wait(key, change, known);
+                self.wait(key, change, known.cloned());
                 return;
             }
         };
-        let named = known
-            .as_ref()
-            .map(|known| Item::parse(&known.name))
-            .transpose()
-            .expect("invariant: held settings were named by this store");
         let Some(item) = here
-            .map(|(item, _)| item.clone())
-            .or_else(|| shared.as_ref().map(|entry| entry.item.clone()))
-            .or(named)
+            .map(|(item, _)| Cow::Borrowed(item))
+            .or_else(|| shared.as_ref().map(|entry| Cow::Borrowed(&entry.item)))
+            .or_else(|| {
+                known.map(|known| {
+                    Cow::Owned(
+                        Item::parse(&known.name)
+                            .expect("invariant: held settings were named by this store"),
+                    )
+                })
+            })
         else {
             if let Some(Incoming { revision, .. }) = change {
                 let standing = Standing::Removed;
@@ -131,7 +134,7 @@ impl Work {
         };
         if local.withholds(&item) {
             if let Some(change) = change {
-                self.wait(key, change, known);
+                self.wait(key, change, known.cloned());
             }
             return;
         }
@@ -168,14 +171,14 @@ impl Work {
             Step::Apply { revision } | Step::Delete { revision } => self.wanted.push(Wanted {
                 key,
                 revision,
-                item,
+                item: item.into_owned(),
                 entry: change.and_then(|change| change.entry),
                 value: shared.map(|entry| entry.value),
-                applied: known,
+                applied: known.cloned(),
             }),
             Step::Push { previous } | Step::Remove { previous } => self.pushes.push(Outgoing {
                 previous,
-                item,
+                item: item.into_owned(),
                 key,
             }),
         }
