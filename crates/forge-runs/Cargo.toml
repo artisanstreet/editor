@@ -52,7 +52,6 @@ futures.workspace = true
 rusqlite.workspace = true
 test-support = { workspace = true, features = ["tokio", "http", "logs"] }
 image = { workspace = true, features = ["png"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

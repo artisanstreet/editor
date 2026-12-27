@@ -57,16 +57,8 @@ build-info.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
 axum.workspace = true
 futures.workspace = true
-base64.workspace = true
-ed25519-dalek.workspace = true
-forge-http.workspace = true
-forge-runs.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
 reqwest = { workspace = true, features = ["json"] }
-tempfile.workspace = true
 test-support = { workspace = true, features = ["net", "http"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [[test]]
 name = "integration"
