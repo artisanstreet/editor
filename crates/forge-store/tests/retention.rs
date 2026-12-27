@@ -2,7 +2,7 @@
 
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, ItemId, ItemKind,
-    ProjectId, Run, RunId, RunStatus, Status, ThreadId, Usage, now,
+    ProjectId, RunStatus, Status, ThreadId, now,
 };
 use forge_store::{NewItem, Store};
 use std::collections::HashSet;
@@ -41,30 +41,7 @@ fn message(thread: &ThreadId, status: Status, images: Vec<BlobHash>) -> NewItem 
     }
 }
 
-fn run(thread: &ThreadId, status: RunStatus) -> Run {
-    Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: now(),
-            },
-        ),
-        usage: Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: now(),
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    }
-}
+use test_support::items::claude_run as run;
 
 async fn open() -> (tempfile::TempDir, Store, ProjectId) {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");

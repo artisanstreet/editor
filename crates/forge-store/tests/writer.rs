@@ -147,33 +147,14 @@ fn refusing_store(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_item_save_says_which_step_of_saving_it_failed() {
-    use artisan_api::{
-        CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
-        Status, ThreadId,
-    };
+    use artisan_api::{EngineId, ItemId, ItemKind, Phase, Status};
     use forge_store::{StorageError, WriteFailure};
     use std::sync::atomic::Ordering;
     let dir = tempfile::tempdir().unwrap();
     let (store, _lock, refusal) = refusing_store(dir.path());
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/steps".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/steps", EngineId::Codex);
+    store.create_project(request).await.expect("create project");
+    let thread = store.create_thread(root).await.expect("create root thread");
     let reply = forge_store::NewItem {
         id: ItemId::new(),
         thread_id: thread.id.clone(),
@@ -258,29 +239,19 @@ struct StalledWriter {
     reason = "test helper; a failure fails the calling test"
 )]
 async fn stalled_writer() -> StalledWriter {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
+    use artisan_api::EngineId;
     let directory = tempfile::tempdir().unwrap();
     let store = forge_store::Store::open(directory.path()).unwrap();
+    let (request, root) = test_support::items::project_thread("/work/agents", EngineId::Claude);
     let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/agents".into(),
-            name: None,
-        })
+        .create_project(request)
         .await
-        .unwrap()
+        .expect("create project")
         .id;
     let parent = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.clone(),
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id;
     let blocker = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
     blocker
@@ -443,31 +414,15 @@ async fn a_queued_secret_holds_its_value_against_the_write_budget() {
 
 #[tokio::test]
 async fn a_closing_parked_session_settles_only_the_items_it_carried() {
-    use artisan_api::{
-        CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
-        Status, ThreadId,
-    };
+    use artisan_api::{EngineId, ItemId, ItemKind, Phase, Status};
     let directory = tempfile::tempdir().unwrap();
     let store = forge_store::Store::open(directory.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/app", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id;
     let open = |native: &str, status: Status, kind: ItemKind| forge_store::NewItem {
         id: ItemId::new(),

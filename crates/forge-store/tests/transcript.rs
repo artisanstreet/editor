@@ -1,33 +1,16 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, Run, RunId, RunStatus, Status, ThreadId, Usage,
+    EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase, Run, RunId, RunStatus, Status, ThreadId,
+    Usage,
 };
 use forge_store::{NewItem, Store};
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work", EngineId::Codex);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 

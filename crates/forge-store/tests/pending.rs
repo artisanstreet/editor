@@ -1,33 +1,13 @@
-use artisan_api::{
-    BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ProjectId, RunId,
-    SendMessage, ThreadId,
-};
+use artisan_api::{BlobHash, EngineId, ItemId, RunId, SendMessage, ThreadId};
 use forge_store::{Acceptance, Delivered, InputFailure, SendRejected, Store};
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 fn message(text: String, images: Vec<BlobHash>) -> SendMessage {

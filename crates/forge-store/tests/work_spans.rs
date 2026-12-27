@@ -1,6 +1,6 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, RunId, Status, ThreadId, ToolKind, WorkSpan,
+    EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase, RunId, Status, ThreadId, ToolKind,
+    WorkSpan,
 };
 use forge_store::{NewItem, Store};
 use std::collections::BTreeMap;
@@ -133,30 +133,13 @@ fn reference_after(items: &BTreeMap<ItemId, Item>, after: u64) -> Vec<WorkSpan> 
         .collect()
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/spans".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/spans", EngineId::Codex);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 

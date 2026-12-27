@@ -1,7 +1,7 @@
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind,
-    ItemsQuery, MessageDirection, Permissions, Phase, ProjectId, Question, Run, RunId, RunStatus,
-    Status, ThreadId, ToolKind, Usage, now,
+    ItemsQuery, MessageDirection, Permissions, ProjectId, Question, Run, RunId, RunStatus, Status,
+    ThreadId, ToolKind, now,
 };
 use forge_store::{Acceptance, BlobRejected, DeviceCertificate, NewItem, PairCodeHash, Store};
 use std::path::Path;
@@ -56,13 +56,7 @@ fn message(thread: &ThreadId, id: &str, text: &str) -> NewItem {
         parent_id: None,
         native_id: None,
         status: Status::Done,
-        kind: ItemKind::UserMessage {
-            text: text.into(),
-            images: Vec::new(),
-            steer: false,
-            from_agent: None,
-            sender: None,
-        },
+        kind: test_support::items::user_message(text),
     }
 }
 
@@ -74,37 +68,11 @@ fn reply(thread: &ThreadId, id: &str, run: Option<&RunId>, text: &str, status: S
         parent_id: None,
         native_id: None,
         status,
-        kind: ItemKind::AssistantMessage {
-            text: text.into(),
-            phase: Phase::Final,
-        },
+        kind: test_support::items::assistant_reply(text),
     }
 }
 
-fn run(thread: &ThreadId, status: RunStatus) -> Run {
-    Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: now(),
-            },
-        ),
-        usage: Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: now(),
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    }
-}
+use test_support::items::claude_run as run;
 
 #[expect(
     clippy::unwrap_used,
