@@ -450,13 +450,15 @@ pub(crate) fn read_range(
             offset.saturating_add(u64::from(limit))
         ])
         .at("content/chunks.sql")?;
-    let mut text = String::with_capacity(limit as usize);
+    let mut text = String::new();
     let mut actual_start = offset;
     while let Some(row) = rows.next().at("content/chunks.sql")? {
         let (chunk_start, chunk) = read_chunk(row, id, "content/chunks.sql")?;
         let from = chunk.floor_char_boundary(to_usize(offset.saturating_sub(chunk_start)));
         if text.is_empty() {
             actual_start = chunk_start + from as u64;
+            let remaining = total.saturating_sub(actual_start);
+            text.reserve_exact(to_usize(remaining.min(u64::from(limit))));
         }
         if chunk_start + from as u64 != actual_start + text.len() as u64 {
             return Err(damaged(id, Damage::ChunkGap));
