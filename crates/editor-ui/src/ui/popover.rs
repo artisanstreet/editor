@@ -210,7 +210,8 @@ pub struct PickerPopupHost {
     focus: aqua_ui::popup::PopupFocus,
 }
 
-fn above(gap: f32) -> aqua_ui::overlay::Placement {
+#[must_use]
+pub fn above(gap: f32) -> aqua_ui::overlay::Placement {
     aqua_ui::overlay::Placement {
         preferred: aqua_ui::overlay::Side::Above,
         align: aqua_ui::overlay::Align::Start,
@@ -306,7 +307,7 @@ impl std::fmt::Debug for AnimatedPickerHost {
 }
 
 impl AnimatedPickerHost {
-    pub(crate) fn set_reduced_motion(&mut self, reduced: bool) {
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
         self.open_duration = if reduced {
             std::time::Duration::ZERO
         } else {
@@ -675,13 +676,17 @@ impl AnimatedPickerHost {
         Ok(())
     }
 
-    pub fn remeasure_above(&self, app: &mut aqua::UiApp, gap: f32) -> Result<(), PopoverError> {
+    pub fn remeasure(
+        &self,
+        app: &mut aqua::UiApp,
+        placement: aqua_ui::overlay::Placement,
+    ) -> Result<(), PopoverError> {
         let overlay = self.popup.overlay;
         app.layout().map_err(|message| PopoverError::Refresh {
             overlay,
             source: aqua_runtime::PopupError::Content(message),
         })?;
-        app.set_popup_placement(overlay, above(gap))
+        app.set_popup_placement(overlay, placement)
             .ok_or(PopoverError::Closed { overlay })?;
         Ok(())
     }

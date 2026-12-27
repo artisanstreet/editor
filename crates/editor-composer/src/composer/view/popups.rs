@@ -514,48 +514,33 @@ impl ComposerOwner {
         &mut self,
         app: &mut aqua::UiApp,
         anchor: aqua_core::NodeId,
-        kind: PopupKind,
+        layout: super::PopupLayout,
         initial: Element,
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
-        use aqua_ui::popup::PopupFocus;
-        use editor_ui::popover::{AnimatedPickerHost, PickerEntrance};
+        let kind = layout.kind;
         if self.popup_is_open(kind, app) {
-            return self.refresh_popup_content(kind, app, initial, now);
+            return self.refresh_popup_content(layout, app, initial, now);
         }
-        let entrance = PickerEntrance::Scale {
-            origin: aqua_core::Point::new(0.0, 1.0),
-        };
-        let open_duration = editor_ui::picker_motion::DROPDOWN_OPEN;
-        let close_duration = editor_ui::picker_motion::DROPDOWN_CLOSE;
         let action = Rc::clone(&self.dispatch);
-        let popup = AnimatedPickerHost::open_content(
-            app,
-            anchor,
-            initial,
-            kind.gap(),
-            PopupFocus::Preserve,
-            entrance,
-            if self.reduced_motion {
-                std::time::Duration::ZERO
-            } else {
-                open_duration
-            },
-            if self.reduced_motion {
-                std::time::Duration::ZERO
-            } else {
-                close_duration
-            },
-            now,
-            move |_| {
-                action(match kind {
-                    PopupKind::Mentions => ComposerAction::DismissMentions,
-                    PopupKind::Model | PopupKind::Project | PopupKind::Host => {
-                        ComposerAction::ClosePicker
-                    }
-                });
-            },
+        let mut options = aqua_ui::popup::PopupOptions::menu();
+        options.focus = aqua_ui::popup::PopupFocus::Preserve;
+        options.placement = layout.placement;
+        options.on_close = Some(Rc::new(move |_| {
+            action(match kind {
+                PopupKind::Mentions => ComposerAction::DismissMentions,
+                PopupKind::Model | PopupKind::Project | PopupKind::Host => {
+                    ComposerAction::ClosePicker
+                }
+            });
+        }));
+        let mut popup = editor_ui::popover::AnimatedPickerHost::open_options(
+            app, anchor, initial, options, now,
         )?;
+        if self.reduced_motion {
+            popup.set_reduced_motion(true);
+            popup.advance(app, now)?;
+        }
         if let Some(old) = self.popup_slot(kind).replace(popup) {
             old.dispose(app);
         }
@@ -595,11 +580,12 @@ impl ComposerOwner {
 
     pub fn refresh_popup_content(
         &mut self,
-        kind: PopupKind,
+        layout: super::PopupLayout,
         app: &mut aqua::UiApp,
         content: Element,
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
+        let kind = layout.kind;
         if let Some(popup) = self
             .popup_slot(kind)
             .as_mut()
@@ -609,8 +595,8 @@ impl ComposerOwner {
                 popup.begin_open(app, now)?;
             }
             popup.refresh_content(app, content)?;
-            if kind == PopupKind::Model {
-                popup.remeasure_above(app, kind.gap())?;
+            if matches!(kind, PopupKind::Model | PopupKind::Project) {
+                popup.remeasure(app, layout.placement)?;
             }
         }
         Ok(())

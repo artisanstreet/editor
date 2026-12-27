@@ -33,6 +33,7 @@ mod rail_refresh;
 mod read_watch;
 pub mod reveal;
 mod sections;
+pub(super) use sections::HEADER;
 mod sidebar;
 mod sources;
 mod thread_content;

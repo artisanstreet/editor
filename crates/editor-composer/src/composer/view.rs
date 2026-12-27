@@ -1407,17 +1407,44 @@ pub enum PopupKind {
     Host,
     Mentions,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct PopupLayout {
+    kind: PopupKind,
+    placement: aqua_ui::overlay::Placement,
+}
+
 impl PopupKind {
     #[must_use]
-    pub fn space_above(self, area: aqua_core::Rect, anchor: aqua_core::Rect) -> aqua_core::Size {
-        let margin = aqua_ui::popup::PopupOptions::menu().placement.margin;
-        aqua_core::Size::new(area.w, (anchor.y - area.y - self.gap() - margin).max(0.0))
+    pub fn above(self) -> PopupLayout {
+        PopupLayout {
+            kind: self,
+            placement: editor_ui::popover::above(Space::S8.px()),
+        }
     }
 
-    const fn gap(self) -> f32 {
-        match self {
-            Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
-        }
+    #[must_use]
+    pub fn fit(
+        self,
+        theme: &ArtisanTheme,
+        area: aqua_core::Rect,
+        anchor: aqua_core::Rect,
+    ) -> (PopupLayout, aqua_core::Size) {
+        let mut layout = self.above();
+        let minimum = match self {
+            Self::Model => model_menu::preferred_minimum(theme),
+            Self::Project => project::minimum_height(theme),
+            Self::Host | Self::Mentions => return (layout, area.size()),
+        };
+        let reserved = layout.placement.margin + layout.placement.gap;
+        let above = (anchor.y - area.y - reserved).max(0.0);
+        let below = (area.bottom() - anchor.bottom() - reserved).max(0.0);
+        let height = if above < minimum && below > above {
+            layout.placement.preferred = aqua_ui::overlay::Side::Below;
+            below
+        } else {
+            above
+        };
+        (layout, aqua_core::Size::new(area.w, height))
     }
 }
 

@@ -16,7 +16,7 @@ use aqua::prelude::ObservedWindowState;
 use aqua_ui::element::Element;
 use std::rc::Rc;
 
-pub(super) const HEADER: &str = "artisan-page-header";
+pub(crate) const HEADER: &str = "artisan-page-header";
 
 fn replace(ui: &mut UiApp, key: &'static str, element: Element, around: Section) -> Outcome {
     match ui.refresh_subtree(key, element) {

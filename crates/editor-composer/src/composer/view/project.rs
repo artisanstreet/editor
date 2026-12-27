@@ -14,6 +14,12 @@ use editor_ui::{
 };
 use std::rc::Rc;
 
+pub(super) fn minimum_height(theme: &ArtisanTheme) -> f32 {
+    let rows = 3.0 * Row::MenuItem.height(theme);
+    let pad = 2.0 * Surface::Picker(Picker::Sheet).padding_px();
+    rows + pad + Divider::Seam.height(theme) + Space::S6.px()
+}
+
 pub fn project_menu(
     theme: &ArtisanTheme,
     host: &editor_core::HostData,
@@ -86,7 +92,8 @@ pub fn project_menu(
     } else {
         let pad = sheet.padding_px();
         let top = pad + action_height + Space::S6.px();
-        let available = (viewport.h - MENU_VIEWPORT_MARGIN - top - pad).max(row.height(theme));
+        let room = (viewport.h - top - pad).max(0.0);
+        let available = (room / row.height(theme)).floor().max(1.0) * row.height(theme);
         let height = super::rows(picker.projects.len().min(PROJECT_ROWS_SHOWN)) * row.height(theme);
         editor_ui::scroll_edge::InsetSection {
             edges: &picker.project_edges,

@@ -512,19 +512,20 @@ impl<V: SectionViews> ShellApplication<V> {
         };
         drop(controller);
         let ui = self.ui.ui_mut();
-        if let Some(content) = crate::shell::workspace::model_popup(
-            owner,
+        if let Some((_, layout, viewport)) = crate::shell::workspace::popup_layout(
+            crate::composer::view::PopupKind::Model,
             ui,
             theme,
-            host,
-            self.shell.core.clock().now(),
         ) {
-            if let Err(error) = owner.refresh_popup_content(
-                crate::composer::view::PopupKind::Model,
+            let content = crate::shell::workspace::model_popup(
+                owner,
                 ui,
-                content,
-                now,
-            ) {
+                theme,
+                host,
+                viewport,
+                self.shell.core.clock().now(),
+            );
+            if let Err(error) = owner.refresh_popup_content(layout, ui, content, now) {
                 tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
             }
             crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);

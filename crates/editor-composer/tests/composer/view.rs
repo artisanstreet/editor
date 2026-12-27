@@ -2155,7 +2155,7 @@ impl OpenModelMenu {
             web_time::Instant::now(),
         );
         owner
-            .open_popup_content(&mut app, anchor, super::PopupKind::Model, menu, 0.0)
+            .open_popup_content(&mut app, anchor, super::PopupKind::Model.above(), menu, 0.0)
             .unwrap();
         owner.advance_popups(&mut app, 1.0).unwrap();
         app.build_frame().unwrap();

@@ -46,8 +46,12 @@ const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 294.0;
 const LIST_INSETS: f32 = 2.0f32.mul_add(SHELL_PADDING, ENG_BAR_SPACE);
 
+pub(super) fn preferred_minimum(theme: &ArtisanTheme) -> f32 {
+    LIST_INSETS + super::super::model_list::gate_row_height(theme).min(MODEL_LIST_HEIGHT)
+}
+
 pub(super) fn list_height(theme: &ArtisanTheme, available_height: f32) -> f32 {
-    let minimum = super::super::model_list::gate_row_height(theme).min(MODEL_LIST_HEIGHT);
+    let minimum = super::super::model_list::model_row_height(theme).min(MODEL_LIST_HEIGHT);
     (available_height - LIST_INSETS).clamp(minimum, MODEL_LIST_HEIGHT)
 }
 

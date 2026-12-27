@@ -482,9 +482,21 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
     use editor_aqua::composer::view::PopupKind;
     use test_support::editor::shell::recovered;
 
-    for (entry, kind, option) in [
-        ("overlay-model-picker", PopupKind::Model, "Every setting"),
-        ("overlay-project-picker", PopupKind::Project, "New project"),
+    for (entry, kind, option, anchor, menu) in [
+        (
+            "overlay-model-picker",
+            PopupKind::Model,
+            "Every setting",
+            "composer-model",
+            "composer-model-menu",
+        ),
+        (
+            "overlay-project-picker",
+            PopupKind::Project,
+            "New project",
+            "composer-project",
+            "composer-project-menu",
+        ),
     ] {
         let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
         let mut runtime = headless(opened.window("gallery"));
@@ -498,12 +510,26 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
             project: None,
         });
         let engine = test_support::editor::forge::every_setting_engine();
-        app.shell
-            .core
-            .host_mut(&opened.host.id)
-            .unwrap()
-            .engines
-            .insert(engine.engine, engine);
+        let data = app.shell.core.host_mut(&opened.host.id).unwrap();
+        data.engines.insert(engine.engine, engine);
+        for seq in 0..=12 {
+            let id = if seq == 0 {
+                artisan_api::ProjectId::scratch()
+            } else {
+                artisan_api::ProjectId(format!("project-{seq}"))
+            };
+            data.projects.insert(
+                id.clone(),
+                artisan_api::Project {
+                    id,
+                    name: format!("Project {seq}"),
+                    path: format!("/projects/{seq}"),
+                    seq,
+                    created_at: 0,
+                    removed: false,
+                },
+            );
+        }
         let workspace = app.shell.entry.workspace_mut().unwrap();
         workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
         let composer = workspace.composer().unwrap();
@@ -522,35 +548,69 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         assert!(tree.traverse().into_iter().any(|node| tree.is_within(node, panel)
             && tree.get(node).is_some_and(|record| matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text()==option))),
             "{entry} displays {option}");
-        if kind == PopupKind::Model {
-            use aqua::prelude::{WindowEvent, WindowOptions};
-            use test_support::editor::ui::node_with_key;
-            let mut size = WindowOptions::default().inner_size;
-            for (width, height) in [(720.0, 480.0), (390.0, 640.0), (1440.0, 968.0)] {
-                size.width = width;
-                size.height = height;
-                runtime.dispatch_window_event(
-                    &mut app,
-                    window_id(),
-                    &WindowEvent::Resized(window_id(), size),
-                );
-                runtime.dispatch_frame_completed(&mut app, window_id(), 2);
-                app.ui.ui_mut().build_frame().unwrap();
-                let ui = app.ui.ui();
-                let menu = ui
-                    .tree()
-                    .visual_rect(node_with_key(ui, "composer-model-menu"))
-                    .unwrap();
-                let anchor = ui
-                    .tree()
-                    .visual_rect(node_with_key(ui, "composer-model"))
-                    .unwrap();
-                assert!(
-                    menu.y >= 0.0 && menu.bottom() <= anchor.y,
-                    "{width}×{height}: {menu:?} covers {anchor:?}"
-                );
-            }
-        }
+        assert_picker_resizes(&mut runtime, &mut app, anchor, menu);
+    }
+}
+
+fn assert_picker_resizes(
+    runtime: &mut aqua::Aqua,
+    app: &mut ShellApplication<GalleryViews>,
+    anchor_key: &str,
+    menu_key: &str,
+) {
+    use aqua::prelude::{WindowEvent, WindowOptions};
+    use test_support::editor::ui::node_with_key;
+    runtime.dispatch_input(
+        app,
+        window_id(),
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Char('g'),
+            modifiers: Modifiers::CONTROL,
+            repeat: false,
+        }),
+    );
+    runtime.dispatch_frame_completed(app, window_id(), 2);
+    app.ui
+        .ui_mut()
+        .build_frame()
+        .expect("paint the collapsed Gallery");
+    let mut size = WindowOptions::default().inner_size;
+    for (width, height) in [
+        (720.0, 480.0),
+        (560.0, 280.0),
+        (568.0, 320.0),
+        (390.0, 640.0),
+        (320.0, 550.0),
+        (844.0, 390.0),
+        (1440.0, 968.0),
+    ] {
+        size.width = width;
+        size.height = height;
+        runtime.dispatch_window_event(app, window_id(), &WindowEvent::Resized(window_id(), size));
+        runtime.dispatch_frame_completed(app, window_id(), 3);
+        app.ui
+            .ui_mut()
+            .build_frame()
+            .expect("paint the resized picker");
+        let ui = app.ui.ui();
+        let menu = ui
+            .tree()
+            .visual_rect(node_with_key(ui, menu_key))
+            .expect("the menu remains mounted");
+        let anchor = ui
+            .tree()
+            .visual_rect(node_with_key(ui, anchor_key))
+            .expect("the composer tab remains mounted");
+        let button = ui
+            .tree()
+            .visual_rect(node_with_key(ui, "gallery-open"))
+            .expect("the Gallery shortcut remains mounted");
+        assert!(
+            menu.y >= button.bottom()
+                && menu.bottom() <= ui.viewport().h
+                && (menu.bottom() <= anchor.y || menu.y >= anchor.bottom()),
+            "{width}×{height}: {menu:?} must clear {button:?} and {anchor:?}"
+        );
     }
 }
 

@@ -318,7 +318,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
         let anchor = app.tree().focused().unwrap();
         let panel = || Container::new().width(120.0).height(80.0).build();
         owner
-            .open_popup_content(&mut app, anchor, PopupKind::Model, panel(), 0.0)
+            .open_popup_content(&mut app, anchor, PopupKind::Model.above(), panel(), 0.0)
             .unwrap();
         let root = owner.popup_root(PopupKind::Model, &app).unwrap();
         owner.advance_popups(&mut app, 0.11).unwrap();
@@ -326,7 +326,7 @@ fn replacing_same_host_id_does_not_reuse_old_composer_or_draft_session() {
         owner.advance_popups(&mut app, 0.25).unwrap();
         let before = app.tree().paint(root).unwrap();
         owner
-            .open_popup_content(&mut app, anchor, PopupKind::Model, panel(), 0.25)
+            .open_popup_content(&mut app, anchor, PopupKind::Model.above(), panel(), 0.25)
             .unwrap();
         assert_eq!(owner.popup_root(PopupKind::Model, &app), Some(root));
         let after = app.tree().paint(root).unwrap();

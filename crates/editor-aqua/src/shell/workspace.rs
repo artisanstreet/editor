@@ -1044,7 +1044,6 @@ impl Workspace {
         else {
             return false;
         };
-        let viewport = ui.overlay_area().size();
         let emit: view::Dispatch = enqueue(&self.composer_actions);
         let (menu, mentions) = {
             let composer = owner.controller.borrow();
@@ -1070,53 +1069,44 @@ impl Workspace {
                 }
                 continue;
             }
-            let anchor_key = popup_anchor(kind, ui);
+            let Some((anchor, layout, viewport)) = popup_layout(kind, ui, theme) else {
+                continue;
+            };
             let content = match kind {
-                PopupKind::Model => model_popup(owner, ui, theme, host, self.clock.now()),
+                PopupKind::Model => model_popup(owner, ui, theme, host, viewport, self.clock.now()),
                 PopupKind::Project => {
                     let composer = owner.controller.borrow();
-                    Some(view::project_menu(
+                    view::project_menu(
                         theme,
                         host,
                         &composer.picker,
                         composer.project(host).as_ref(),
                         viewport,
-                        if owner.popup_is_open(kind, ui) {
-                            crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL)
-                        } else {
-                            aqua_core::Point::ZERO
-                        },
+                        crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL),
                         &emit,
-                    ))
+                    )
                 }
-                PopupKind::Host => Some(view::host_menu(
+                PopupKind::Host => view::host_menu(
                     theme,
                     &crate::composer::hosts::host_choices(core),
                     &host_id,
                     viewport,
                     &emit,
-                )),
+                ),
                 PopupKind::Mentions => {
-                    let width = keyed_node(ui, aqua_ui::element::Key::from(mention_anchor(ui)))
-                        .and_then(|node| ui.tree().rect(node))
-                        .map_or(viewport.w, |rect| rect.w);
-                    owner.mention_menu(
+                    let width = ui.tree().rect(anchor).map_or(viewport.w, |rect| rect.w);
+                    let Some(menu) = owner.mention_menu(
                         theme,
                         viewport,
                         width,
                         crate::shell::wheel::kept_offset(ui, view::MENTION_SCROLL).y,
-                    )
+                    ) else {
+                        continue;
+                    };
+                    menu
                 }
             };
-            let Some(content) = content else { continue };
-            let result = if owner.popup_is_open(kind, ui) {
-                owner.refresh_popup_content(kind, ui, content, now)
-            } else if let Some(anchor) = keyed_node(ui, anchor_key.into()) {
-                owner.open_popup_content(ui, anchor, kind, content, now)
-            } else {
-                continue;
-            };
-            match result {
+            match owner.open_popup_content(ui, anchor, layout, content, now) {
                 Ok(()) if kind == PopupKind::Mentions => owner.mention_revealed(),
                 Ok(()) => {}
                 Err(error) => {
@@ -2394,27 +2384,48 @@ fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'s
     }
 }
 
-pub(super) fn model_popup(
-    owner: &crate::composer::view::ComposerOwner,
+pub(super) fn popup_layout(
+    kind: crate::composer::view::PopupKind,
     ui: &mut aqua::UiApp,
     theme: &crate::ui::theme::ArtisanTheme,
-    host: &editor_core::HostData,
-    now: web_time::Instant,
-) -> Option<aqua_ui::element::Element> {
-    let kind = crate::composer::view::PopupKind::Model;
+) -> Option<(
+    aqua_core::NodeId,
+    crate::composer::view::PopupLayout,
+    aqua_core::Size,
+)> {
     let node = keyed_node(ui, popup_anchor(kind, ui).into())?;
     if let Err(error) = ui.layout() {
-        tracing::warn!(%error, "could not position the composer model menu");
+        tracing::warn!(%error, ?kind, "could not position composer menu");
         return None;
     }
     let anchor = ui.tree().visual_rect(node)?;
-    Some(owner.model_menu(
+    let mut area = ui.overlay_area();
+    if let Some(header) = keyed_node(ui, crate::shell::root::HEADER.into())
+        .and_then(|node| ui.tree().visual_rect(node))
+    {
+        let top = header.bottom().clamp(area.y, area.bottom());
+        area.h = area.bottom() - top;
+        area.y = top;
+    }
+    let (layout, viewport) = kind.fit(theme, area, anchor);
+    Some((node, layout, viewport))
+}
+
+pub(super) fn model_popup(
+    owner: &crate::composer::view::ComposerOwner,
+    ui: &aqua::UiApp,
+    theme: &crate::ui::theme::ArtisanTheme,
+    host: &editor_core::HostData,
+    viewport: aqua_core::Size,
+    now: web_time::Instant,
+) -> aqua_ui::element::Element {
+    owner.model_menu(
         theme,
         host,
-        kind.space_above(ui.overlay_area(), anchor),
+        viewport,
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
         now,
-    ))
+    )
 }
 
 pub(crate) fn sync_model_options(
