@@ -267,6 +267,26 @@ pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
         .at("items/by_id.sql")
 }
 
+pub(crate) fn item_in_project(
+    conn: &Connection,
+    id: &ItemId,
+    project: &ProjectId,
+) -> Result<Option<Item>> {
+    let step = "items/in_project.sql";
+    let row = conn
+        .prepare_cached(include_str!("sql/items/in_project.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((item_row(row)?, row.get::<_, Option<JsonBody<Thread>>>(4)?))
+        })
+        .optional()
+        .at(step)?;
+    match row {
+        Some((item, Some(thread))) => Ok((thread.decode()?.project_id == *project).then_some(item)),
+        Some((_, None)) | None => Ok(None),
+    }
+}
+
 pub(crate) fn settling_task(
     conn: &Connection,
     task: &ItemId,
