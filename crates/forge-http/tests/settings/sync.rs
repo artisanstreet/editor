@@ -432,6 +432,52 @@ async fn a_skill_sync_publishes_complete_lists_and_preserves_local_choices() {
 }
 
 #[tokio::test]
+async fn engine_sync_keeps_maps_separate_and_retries_malformed_groups_individually() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let harnesses = artisan_api::HARNESS_CONFIGS_KEY;
+    let groups = artisan_api::MODEL_GROUPS_KEY;
+    let local = json!({"engine":"opencode","model":"local"});
+    let claude = json!({"engine":"claude","model":"a"});
+    let codex = json!({"engine":"codex","model":"b"});
+    mini.set(harnesses, json!({"opencode":local})).await;
+    desktop
+        .set(harnesses, json!({"claude":claude,"codex":codex}))
+        .await;
+    desktop
+        .set(groups, json!({"claude":{"a":true},"codex":{"b":false}}))
+        .await;
+    desktop.sync().await;
+    let store = mini.hub().store().clone();
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(harnesses).await,
+        Some(json!({"opencode":local,"claude":claude,"codex":codex}))
+    );
+    assert_eq!(mini.setting(groups).await, desktop.setting(groups).await);
+    assert_eq!(store.head() - before, 2);
+    desktop.sync().await;
+    desktop
+        .set(groups, json!({"claude":{"a":false},"codex":{"b":1}}))
+        .await;
+    desktop.set(harnesses, json!({"opencode":local})).await;
+    desktop.sync().await;
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(harnesses).await,
+        Some(json!({"opencode":local}))
+    );
+    assert_eq!(
+        mini.setting(groups).await,
+        Some(json!({"claude":{"a":false},"codex":{"b":false}}))
+    );
+    assert_eq!(store.head() - before, 2);
+}
+
+#[tokio::test]
 async fn model_sync_publishes_one_map_per_phase_and_keeps_other_models() {
     let server = serve(Core::default()).await;
     let mut desktop = Computer::new(server.url(), 1);
