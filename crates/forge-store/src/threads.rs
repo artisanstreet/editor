@@ -398,7 +398,7 @@ impl Store {
 
     pub async fn create_thread(&self, request: CreateThread) -> Result<Thread, CreateThreadError> {
         let thread = request.id.clone();
-        self.write(move |tx| tx.create_thread(request).map_err(Staged::Failed))
+        self.write(move |tx| tx.create_thread(request, None).map_err(Staged::Failed))
             .await
             .map_err(|staged| match staged {
                 Staged::Failed(error) => error,
