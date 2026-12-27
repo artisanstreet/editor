@@ -66,5 +66,10 @@ fn catalog_generation_reuses_content_but_adoption_always_revalidates_it() {
         .unwrap();
     assert_ne!(measure_inner(folder.path(), false).unwrap().0, first.0);
     fs::write(&file, "a longer resource").unwrap();
-    assert_ne!(measure_inner(folder.path(), true).unwrap(), first);
+    let changed = measure_inner(folder.path(), true).unwrap();
+    assert_ne!(changed, first);
+    fs::rename(&file, folder.path().join("renamed.txt")).unwrap();
+    let renamed = measure_inner(folder.path(), true).unwrap();
+    assert_ne!(renamed.0, changed.0);
+    assert_eq!(renamed, measure_inner(folder.path(), false).unwrap());
 }

@@ -717,34 +717,34 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
     use std::io::Read;
     let cache = CACHE.get_or_init(Default::default);
 
-    let mut files = entries(folder)?
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| left.path().cmp(right.path()));
-    let generation = if cached {
-        files
-            .iter()
-            .map(|entry| {
-                let metadata = entry.metadata().map_err(io::Error::other)?;
-                Ok((
-                    entry.path().to_owned(),
-                    metadata.len(),
-                    metadata.modified()?,
-                ))
-            })
-            .collect::<io::Result<Vec<_>>>()
-            .ok()
-            .filter(|generation| {
-                generation
-                    .iter()
-                    .map(|(path, _, _)| path.as_os_str().len() + 48)
-                    .sum::<usize>()
-                    <= 64 * 1024
-            })
-    } else {
-        None
-    };
+    let mut files = Vec::new();
+    let mut generation = cached.then(Vec::new);
+    let mut generation_bytes = 0;
+    visit_entries(folder, |entry, metadata| {
+        if !entry.file_type().is_file() {
+            return;
+        }
+        if let Some(stamps) = &mut generation {
+            generation_bytes += entry.path().as_os_str().len() + 48;
+            if generation_bytes > 64 * 1024 {
+                generation = None;
+            } else {
+                match metadata.modified() {
+                    Ok(modified) => {
+                        stamps.push((entry.path().to_owned(), metadata.len(), modified));
+                    }
+                    Err(error) => {
+                        tracing::debug!(path = %entry.path().display(), %error, "measuring skill without a cached timestamp");
+                        generation = None;
+                    }
+                }
+            }
+        }
+        files.push(entry);
+    })?;
+    if let Some(stamps) = &mut generation {
+        stamps.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    }
     if let Some(generation) = &generation {
         let cached = cache
             .lock()
@@ -756,6 +756,7 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
             return Ok(entry.value.clone());
         }
     }
+    files.sort_by(|left, right| left.path().cmp(right.path()));
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = [0u8; 8192];
