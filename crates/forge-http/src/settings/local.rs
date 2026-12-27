@@ -181,7 +181,10 @@ impl Local {
         if let Some(value) = settings.remove(DEFAULT_ENGINE) {
             self.values.insert(Item::DefaultEngine, value);
         }
-        let mut configs = |key| stored::<Map<String, Value>>(key, settings.remove(key));
+        let mut configs = |key| match settings.remove(key) {
+            Some(Value::Object(configs)) => Ok(configs),
+            other => stored::<Map<String, Value>>(key, other),
+        };
         for (model, value) in configs(artisan_api::MODEL_CONFIGS_KEY)? {
             self.values.insert(Item::ModelConfig { model }, value);
         }
