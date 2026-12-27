@@ -72,22 +72,27 @@ impl Doc<'_> {
         }
     }
 
+    fn preview(&mut self, prefix: &str, total: usize) {
+        self.push_str(prefix);
+        let omitted = total.saturating_sub(prefix.len());
+        if omitted > 0 {
+            self.push_str(&omission(omitted));
+        }
+    }
+
     async fn text(&mut self, text: &TextContent) -> Result<()> {
         match (self.mode, text) {
             (Mode::Sourced, TextContent::Stored(source)) => {
                 self.segments.push(Segment::Source(source.clone()));
             }
             (Mode::Sourced, TextContent::Inline(text)) => self.push_str(text),
-            (Mode::Clipped(limit), TextContent::Inline(text)) => self.push_str(&clip(text, limit)),
+            (Mode::Clipped(limit), TextContent::Inline(text)) => {
+                let (kept, _) = text.split_at(text.floor_char_boundary(limit));
+                self.preview(kept, text.len());
+            }
             (Mode::Clipped(limit), TextContent::Stored(source)) => {
                 let prefix = prefix(self.store, source, limit).await?;
-                let omitted = usize::try_from(source.bytes)
-                    .unwrap_or(usize::MAX)
-                    .saturating_sub(prefix.len());
-                self.push_str(&prefix);
-                if omitted > 0 {
-                    self.push_str(&omission(omitted));
-                }
+                self.preview(&prefix, usize::try_from(source.bytes).unwrap_or(usize::MAX));
             }
         }
         Ok(())
@@ -127,14 +132,6 @@ fn omission(omitted: usize) -> String {
     format!(
         "\n\n_{omitted} more bytes; use read_thread_item with its item ID for byte-range continuation._"
     )
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let (kept, _) = text.split_at(text.floor_char_boundary(limit));
-    format!("{kept}{}", omission(text.len() - kept.len()))
 }
 
 pub(crate) async fn render(
