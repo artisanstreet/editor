@@ -166,7 +166,7 @@ async fn fixture_with_parts(
             disk,
             stop_deadline: STOP_DEADLINE,
         },
-        false,
+        None,
     )
     .await
 }
@@ -181,22 +181,20 @@ async fn fixture_stopping_within(script: Script, stop_deadline: Duration) -> Fix
             disk: disk::Probe::system(),
             stop_deadline,
         },
-        false,
+        None,
     )
     .await
 }
 
 async fn standby_fixture(script: Script) -> Fixture {
-    let fixture = fixture_in_generation(script).await;
-    fixture
-        .hub
-        .generation()
-        .unwrap()
-        .set_phase(runtime::Phase::Standby);
-    fixture
+    fixture_in_phase(script, runtime::Phase::Standby).await
 }
 
 async fn fixture_in_generation(script: Script) -> Fixture {
+    fixture_in_phase(script, runtime::Phase::Active).await
+}
+
+async fn fixture_in_phase(script: Script, phase: runtime::Phase) -> Fixture {
     let harness: Arc<dyn Harness> = Arc::new(Scripted(script));
     fixture_in(
         EngineId::Claude,
@@ -206,7 +204,7 @@ async fn fixture_in_generation(script: Script) -> Fixture {
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         },
-        true,
+        Some(phase),
     )
     .await
 }
@@ -215,7 +213,7 @@ async fn fixture_in(
     engine: EngineId,
     harness_for: HarnessFor,
     surroundings: Surroundings,
-    managed: bool,
+    phase: Option<runtime::Phase>,
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
@@ -230,7 +228,7 @@ async fn fixture_in(
     )
     .unwrap();
     let engines = Engines::new(&data);
-    let generation = managed.then(|| {
+    let generation = phase.map(|phase| {
         let registry = runtime::Registry::open(&data).unwrap();
         let generation = registry
             .register(runtime::Member {
@@ -243,7 +241,7 @@ async fn fixture_in(
                 schema: Store::schema_version(),
             })
             .unwrap();
-        generation.set_phase(runtime::Phase::Active);
+        generation.set_phase(phase);
         generation
     });
     let hub = Hub::build(
@@ -5172,7 +5170,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
             disk: disk::Probe::system(),
             stop_deadline: Duration::from_millis(200),
         },
-        false,
+        None,
     )
     .await;
     fixture.handoff_to_codex("start", "continue").await;
@@ -5209,25 +5207,11 @@ fn source_turn(turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
 }
 struct BackgroundTitle {
     session: String,
+    request: Mutex<Option<CancellationToken>>,
     release_title: Arc<Notify>,
     title_started: Arc<Notify>,
     named: Arc<Notify>,
     names: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-async fn title_fixture() -> (Fixture, Arc<BackgroundTitle>) {
-    let harness = Arc::new(BackgroundTitle {
-        session: "codex-session".to_owned(),
-        release_title: Arc::new(Notify::new()),
-        title_started: Arc::new(Notify::new()),
-        named: Arc::new(Notify::new()),
-        names: Arc::new(Mutex::new(Vec::new())),
-    });
-    let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
-    let fixture =
-        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
-    fixture.send("repair the sidebar").await;
-    (fixture, harness)
 }
 
 impl Harness for BackgroundTitle {
@@ -5247,6 +5231,7 @@ impl Harness for BackgroundTitle {
         turn: Turn,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>> {
+        *self.request.lock().unwrap() = Some(cancel.clone());
         let release = Arc::clone(&self.release_title);
         let started = Arc::clone(&self.title_started);
         Box::pin(async move {
@@ -5254,7 +5239,9 @@ impl Harness for BackgroundTitle {
                 turn.session_id.is_none(),
                 "early titles must not fork or prompt the active session"
             );
-            assert!(turn.input.text.contains("repair the sidebar"));
+            let input: String =
+                serde_json::from_str(turn.input.text.lines().last().unwrap()).unwrap();
+            assert!(input.contains("repair the sidebar"));
             started.notify_one();
             tokio::select! {
                 () = release.notified() => Ok(forge_engines::SideReply {
@@ -5286,8 +5273,7 @@ impl Harness for BackgroundTitle {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter() {
     for stopped in [false, true] {
-        let (fixture, harness) = title_fixture().await;
-        fixture.notified(&harness.title_started).await;
+        let (fixture, harness) = titling_fixture().await;
         assert_eq!(fixture.thread().await.title.as_deref(), None);
         if stopped {
             fixture.hub.cancel(&fixture.thread_id).await.unwrap();
@@ -5321,14 +5307,131 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_background_title_preserves_a_manual_rename() {
-    let (fixture, harness) = title_fixture().await;
-    tokio::time::timeout(
-        test_support::wait::LIVENESS,
-        harness.title_started.notified(),
+async fn renaming_before_the_session_arrives_skips_the_title_query() {
+    #[derive(Default)]
+    struct LateSession {
+        started: Notify,
+        resume: Arc<Notify>,
+        queries: AtomicU64,
+    }
+
+    impl Harness for LateSession {
+        fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+            self.started.notify_one();
+            let resume = Arc::clone(&self.resume);
+            Box::pin(async move {
+                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+                    .await;
+                tokio::time::timeout(test_support::wait::LIVENESS, resume.notified())
+                    .await
+                    .unwrap();
+                io.emit(EngineEvent::Session {
+                    id: "late session".to_owned(),
+                })
+                .await;
+                Outcome::done()
+            })
+        }
+
+        fn side_query(
+            &self,
+            turn: Turn,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>>
+        {
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move {
+                Err(forge_engines::SideQueryError::Unsupported {
+                    engine: turn.engine,
+                })
+            })
+        }
+    }
+
+    let harness = Arc::new(LateSession::default());
+    let adapter: Arc<dyn Harness> = Arc::<LateSession>::clone(&harness);
+    let fixture =
+        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
+    let hub = &fixture.hub;
+    hub.store()
+        .set_setting(SUGGESTIONS_KEY.to_owned(), false.into())
+        .await
+        .unwrap();
+    hub.send_message(&fixture.thread_id, message("repair the sidebar"))
+        .await
+        .unwrap();
+    tokio::time::timeout(test_support::wait::LIVENESS, harness.started.notified())
+        .await
+        .unwrap();
+    hub.update_thread(
+        &fixture.thread_id,
+        artisan_api::UpdateThread {
+            title: Some("Sidebar".to_owned()),
+            ..Default::default()
+        },
     )
     .await
+    .unwrap()
     .unwrap();
+    harness.resume.notify_one();
+    let runs = fixture.settled().await;
+    fixture.quiescent().await;
+    assert_eq!(runs[0].session_id.as_deref(), Some("late session"));
+    assert_eq!(fixture.thread().await.title.as_deref(), Some("Sidebar"));
+    assert_eq!(harness.queries.load(Ordering::Relaxed), 0);
+}
+
+async fn titling_fixture() -> (Fixture, Arc<BackgroundTitle>) {
+    let harness = Arc::new(BackgroundTitle {
+        session: "codex-session".to_owned(),
+        request: Mutex::default(),
+        release_title: Arc::new(Notify::new()),
+        title_started: Arc::new(Notify::new()),
+        named: Arc::new(Notify::new()),
+        names: Arc::new(Mutex::new(Vec::new())),
+    });
+    let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
+    let fixture =
+        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
+    fixture
+        .send("repair the sidebar\nkeep the \"🔎\" label")
+        .await;
+    fixture.notified(&harness.title_started).await;
+    (fixture, harness)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_cancels_the_pending_title_query_but_keeps_the_turn_running() {
+    let (fixture, harness) = titling_fixture().await;
+    let request = harness.request.lock().unwrap().take().unwrap();
+    assert!(!request.is_cancelled());
+    fixture
+        .hub
+        .update_thread(
+            &fixture.thread_id,
+            artisan_api::UpdateThread {
+                title: Some("Sidebar".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        request.is_cancelled(),
+        "the obsolete title request is still running"
+    );
+    assert!(fixture.hub.is_live(&fixture.thread_id));
+    fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+    fixture.settled().await;
+    fixture.quiescent().await;
+    assert!(harness.names.lock().unwrap().is_empty());
+    assert_eq!(fixture.thread().await.title.as_deref(), Some("Sidebar"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_background_title_preserves_a_manual_rename() {
+    let (fixture, harness) = titling_fixture().await;
     fixture
         .hub
         .store()

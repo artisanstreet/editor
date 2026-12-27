@@ -117,18 +117,28 @@ fn wake(parked: Parked, now: Timestamp, unclaimed_at: Option<Timestamp>) -> Wake
     }
 }
 
-pub(crate) async fn until_next(
-    hub: &Hub,
-    unclaimed_at: Option<Timestamp>,
-) -> (impl Future<Output = ()> + use<>, bool) {
-    let parked = match hub.store().next_parked().await {
+async fn next_parked(hub: &Hub) -> Parked {
+    if hub
+        .generation()
+        .is_some_and(|generation| !generation.accepting())
+    {
+        return Parked::Nothing;
+    }
+    match hub.store().next_parked().await {
         Ok(Some(due_at)) => Parked::Due(due_at),
         Ok(None) => Parked::Nothing,
         Err(error) => {
             tracing::error!("read the next parked turn: {}", diagnostics::chain(&error));
             Parked::Unreadable
         }
-    };
+    }
+}
+
+pub(crate) async fn until_next(
+    hub: &Hub,
+    unclaimed_at: Option<Timestamp>,
+) -> (impl Future<Output = ()> + use<>, bool) {
+    let parked = next_parked(hub).await;
     let wake = wake(parked, hub.store().now(), unclaimed_at);
     let waiting = async move {
         match wake {

@@ -958,22 +958,21 @@ impl Hub {
         thread_id: &ThreadId,
         update: artisan_api::UpdateThread,
     ) -> Result<Option<artisan_api::Thread>, UpdateError> {
-        let before = self
-            .store()
-            .thread(thread_id)
-            .await?
-            .map(|thread| thread.config.permissions);
         if update.title.is_some() {
             self.inner.side.titled(thread_id);
         }
         let archiving = update.archived == Some(true);
-        let thread = self.store().update_thread(thread_id, update).await?;
-        if archiving && thread.is_some() {
+        let Some((thread, before)) = self
+            .store()
+            .update_thread_with_previous_permissions(thread_id, update)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if archiving {
             self.end_parked_session(thread_id);
         }
-        if let Some(thread) = &thread
-            && before.is_some_and(|before| before != thread.config.permissions)
-        {
+        if before != thread.config.permissions {
             if thread.config.permissions == artisan_api::Permissions::Full {
                 self.allow_own_approvals(thread_id);
             }
@@ -987,7 +986,7 @@ impl Hub {
                 tracing::debug!(thread = %thread_id, "the run ended before its access changed");
             }
         }
-        Ok(thread)
+        Ok(Some(thread))
     }
 
     pub async fn clear_goal(&self, thread_id: &ThreadId) -> Result<(), ClearGoalError> {

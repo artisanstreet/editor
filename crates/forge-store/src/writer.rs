@@ -482,7 +482,7 @@ impl Tx<'_> {
         &mut self,
         id: &ThreadId,
         update: UpdateThread,
-    ) -> Result<Option<Thread>, UpdateThreadFailure> {
+    ) -> Result<Option<(Thread, artisan_api::Permissions)>, UpdateThreadFailure> {
         match update.config.as_ref().and_then(config_problem) {
             Some(ConfigProblem::ContextWindow) => return Err(UpdateThreadFailure::InvalidConfig),
             Some(ConfigProblem::TooLarge { bytes }) => {
@@ -516,7 +516,8 @@ impl Tx<'_> {
                 thread.marked_unread = false;
             }
         }
-        Ok(Some(self.save_thread_edit(&original, thread)?))
+        let saved = self.save_thread_edit(&original, thread)?;
+        Ok(Some((saved, original.config.permissions)))
     }
 
     pub(crate) fn upsert_run(
