@@ -303,6 +303,25 @@ fn finished_run(
 }
 
 #[tokio::test]
+async fn a_run_without_items_keeps_only_its_own_project_busy_until_it_ends() {
+    use artisan_api::{RunOutcome, RunState};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let other = store.create_project(project("/work/other")).await.unwrap();
+    let thread = store.create_thread(thread(&app.id)).await.unwrap();
+    let mut run = finished_run(&thread.id, RunOutcome::Done, None);
+    run.state = RunState::Running;
+    let mut live = store.upsert_run(run).await.unwrap();
+    assert!(store.has_active_threads(&app.id).await.unwrap());
+    assert!(!store.has_active_threads(&other.id).await.unwrap());
+    live.finish(RunOutcome::Done, None, 200).unwrap();
+    store.upsert_run(live).await.unwrap();
+    assert!(!store.has_active_threads(&app.id).await.unwrap());
+}
+
+#[tokio::test]
 async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_run() {
     use artisan_api::{ItemId, ItemKind, ItemsQuery, PlanStep, RunOutcome, Status, StepStatus};
     use forge_store::NewItem;

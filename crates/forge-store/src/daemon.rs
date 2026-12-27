@@ -27,7 +27,7 @@ operation_error!(ObservationThreadsError(StorageError), "read threads {threads:?
 operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
 operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
-operation_error!(ActiveError(StorageError), "read active threads of {project}", project: ProjectId);
+operation_error!(ActiveError(StorageError), "check for live threads in {project}", project: ProjectId);
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
 operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
@@ -382,15 +382,14 @@ impl Store {
         })
     }
 
-    pub async fn active_in_project(&self, id: &ProjectId) -> Result<Vec<Thread>, ActiveError> {
+    pub async fn has_active_threads(&self, id: &ProjectId) -> Result<bool, ActiveError> {
         let project = id.clone();
         self.read(move |conn| {
-            read::many(
-                conn,
-                "daemon/active.sql",
-                include_str!("sql/daemon/active.sql"),
-                [project.as_str()],
-            )
+            let step = "daemon/active.sql";
+            conn.prepare_cached(include_str!("sql/daemon/active.sql"))
+                .at(step)?
+                .query_row([project.as_str()], |row| row.get(0))
+                .at(step)
         })
         .await
         .map_err(|cause| ActiveError {
