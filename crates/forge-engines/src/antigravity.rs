@@ -268,10 +268,10 @@ struct Session {
 }
 
 async fn open(turn: &Turn, connection: &mut Connection, io: &RunIo) -> Result<Session, RunError> {
-    let servers = protocol::mcp_servers(&turn.launch.mcp_servers);
+    let servers = &turn.launch.mcp_servers;
     let cwd = turn.cwd.display().to_string();
     if let Some(id) = turn.session_id.as_ref().filter(|id| !id.is_empty()) {
-        let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers });
+        let params = protocol::session_params(Some(id), &cwd, servers);
         match connection.call("session/resume", params).await {
             Ok(value) => return session(answer("session/resume", value)?, Some(id.clone())),
             Err(failure) if failure.signed_out() => return Err(failure),
@@ -283,7 +283,7 @@ async fn open(turn: &Turn, connection: &mut Connection, io: &RunIo) -> Result<Se
         }
     }
     let value = connection
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": servers }))
+        .call("session/new", protocol::session_params(None, &cwd, servers))
         .await?;
     session(answer("session/new", value)?, None)
 }

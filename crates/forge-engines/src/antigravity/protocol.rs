@@ -541,29 +541,50 @@ pub(super) fn initialize() -> Value {
     })
 }
 
-pub(super) fn mcp_servers(servers: &[crate::McpServer]) -> Value {
-    let pairs = |map: &std::collections::BTreeMap<String, String>| -> Vec<Value> {
-        map.iter()
-            .map(|(name, value)| json!({ "name": name, "value": value }))
-            .collect()
+fn mcp_servers(servers: &[crate::McpServer]) -> Value {
+    let pairs = |map: &std::collections::BTreeMap<String, String>| {
+        Value::Array(
+            map.iter()
+                .map(|(name, value)| json!({ "name": name, "value": value }))
+                .collect(),
+        )
     };
     Value::Array(
         servers
             .iter()
-            .map(|server| match &server.url {
-                Some(url) => json!({
-                    "type": if server.sse { "sse" } else { "http" },
-                    "name": server.name,
-                    "url": url,
-                    "headers": pairs(&server.headers),
-                }),
-                None => json!({
-                    "name": server.name,
-                    "command": server.command,
-                    "args": server.args,
-                    "env": pairs(&server.env),
-                }),
+            .map(|server| {
+                if let Some(url) = &server.url {
+                    let mut remote = json!({
+                        "type": if server.sse { "sse" } else { "http" },
+                        "name": server.name,
+                        "url": url,
+                    });
+                    remote["headers"] = pairs(&server.headers);
+                    remote
+                } else {
+                    let mut local = json!({
+                        "name": server.name,
+                        "command": server.command,
+                        "args": server.args,
+                    });
+                    local["env"] = pairs(&server.env);
+                    local
+                }
             })
             .collect(),
     )
+}
+
+pub(super) fn session_params(
+    session: Option<&str>,
+    cwd: &str,
+    servers: &[crate::McpServer],
+) -> Value {
+    let mut params = serde_json::Map::with_capacity(3);
+    if let Some(id) = session {
+        params.insert("sessionId".into(), id.into());
+    }
+    params.insert("cwd".into(), cwd.into());
+    params.insert("mcpServers".into(), mcp_servers(servers));
+    Value::Object(params)
 }
