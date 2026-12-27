@@ -895,15 +895,11 @@ impl Store {
             };
             if let Some(undelivered) = undelivered {
                 for id in attempted {
-                    if let Some(old) = read::item(tx, &id)?
-                        && old.status == Status::Running
-                        && matches!(old.kind, ItemKind::UserMessage { .. })
-                    {
-                        let input = Item {
-                            status: undelivered,
-                            ..old.clone()
-                        };
-                        tx.save_revision(input, Prior::unplaced(old))?;
+                    if let Some(prior) = Prior::for_revision(tx, &id, |old| {
+                        Ok(old.status == Status::Running
+                            && matches!(old.kind, ItemKind::UserMessage { .. }))
+                    })? {
+                        tx.save_status(prior, undelivered)?;
                     }
                 }
             }
