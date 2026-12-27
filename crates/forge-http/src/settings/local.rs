@@ -380,7 +380,9 @@ impl Local {
                     .await
                     .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
             }
-            Item::Server { name } => self.apply_server(hub, name, value).await?,
+            Item::Server { name } => {
+                Self::apply_server(hub, name, self.values.get(item), value).await?;
+            }
             Item::Skill { name } => apply_skill(hub, name, value).await?,
             Item::DisabledSkill { id } => {
                 store.set_skill_enabled(id.clone(), value.is_none()).await?;
@@ -394,19 +396,12 @@ impl Local {
     }
 
     async fn apply_server(
-        &self,
         hub: &Hub,
         name: &str,
+        previous: Option<&Value>,
         value: Option<Value>,
     ) -> Result<(), ApplyError> {
-        let previous = self
-            .values
-            .get(&Item::Server {
-                name: name.to_owned(),
-            })
-            .cloned()
-            .map(serde_json::from_value::<McpServer>)
-            .transpose()?;
+        let previous = previous.map(McpServer::deserialize).transpose()?;
         let mutation = match (value, previous) {
             (Some(value), previous) => McpMutation::Upsert {
                 previous,
