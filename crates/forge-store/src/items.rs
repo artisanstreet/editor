@@ -714,17 +714,12 @@ impl Store {
     pub async fn continue_pending(&self, thread: &ThreadId) -> Result<bool, ContinuePendingError> {
         let asked = thread.clone();
         let thread = thread.clone();
-        self.read(move |conn| {
-            conn.prepare_cached(include_str!("sql/continues/pending.sql"))
-                .at("continues/pending.sql")?
-                .query_row([thread.as_str()], |row| row.get(0))
-                .at("continues/pending.sql")
-        })
-        .await
-        .map_err(|cause| ContinuePendingError {
-            thread: asked,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::continue_pending(conn, &thread))
+            .await
+            .map_err(|cause| ContinuePendingError {
+                thread: asked,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn cancelled_items(&self, run: &RunId) -> Result<Vec<Item>, CancelledItemsError> {

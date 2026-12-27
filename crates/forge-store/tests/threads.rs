@@ -559,10 +559,13 @@ async fn a_wait_keeps_the_task_or_child_when_the_other_disappears() {
     };
     assert!(first.item.is_none());
     assert_eq!(first.thread.as_ref(), Some(&worker));
-    assert!(first.state.has_runnable_input);
+    assert_eq!(
+        first.state.activity,
+        forge_store::ChildActivity::RunnableInput
+    );
     assert_eq!(second.item.as_ref(), Some(&item));
     assert!(second.thread.is_none());
-    assert!(!second.state.has_runnable_input);
+    assert_eq!(second.state.activity, forge_store::ChildActivity::Cancelled);
     assert_eq!(both.item.as_ref(), Some(&item));
     assert_eq!(both.thread.as_ref(), Some(&worker));
 }

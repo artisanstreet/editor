@@ -485,11 +485,7 @@ pub enum AgentViewError {
     #[error(transparent)]
     AwaitsUser(#[from] forge_store::AwaitsUserError),
     #[error(transparent)]
-    RunnableInput(#[from] forge_store::RunnableInputError),
-    #[error(transparent)]
-    LatestRun(#[from] forge_store::LatestRunError),
-    #[error(transparent)]
-    ContinuePending(#[from] forge_store::ContinuePendingError),
+    Activity(#[from] forge_store::ChildActivityError),
     #[error(transparent)]
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
@@ -1212,30 +1208,15 @@ impl Hub {
         child: &ThreadId,
         awaits_user: bool,
     ) -> Result<(AgentState, Option<String>), AgentViewError> {
-        let store = self.store();
         if awaits_user {
             return Ok((AgentState::WaitingForUser, None));
         }
-        if self.is_live(child) || store.has_runnable_input(child).await? {
+        if self.is_live(child) {
             return Ok((AgentState::Working, None));
         }
-        let run = store.latest_run(child).await?;
-        Ok(match run {
-            None => (AgentState::Cancelled, None),
-            Some(run) => match run.status() {
-                RunStatus::Running => (AgentState::Working, None),
-                RunStatus::Done => (AgentState::Done, None),
-                RunStatus::Interrupted | RunStatus::Failed
-                    if store.continue_pending(child).await? =>
-                {
-                    (AgentState::Working, None)
-                }
-                RunStatus::Cancelled => (AgentState::Cancelled, None),
-                RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
-                    (AgentState::Failed, run.error().map(str::to_owned))
-                }
-            },
-        })
+        Ok(Self::agent_progress(
+            self.store().child_run_activity(child).await?,
+        ))
     }
 
     async fn refresh_agent(
@@ -1260,30 +1241,14 @@ impl Hub {
         Ok(info)
     }
 
-    fn child_state_from_snapshot(
-        &self,
-        child: &ThreadId,
-        snapshot: &forge_store::ChildStateSnapshot,
-    ) -> (AgentState, Option<String>) {
-        if snapshot.awaits_user {
-            return (AgentState::WaitingForUser, None);
-        }
-        if self.is_live(child) || snapshot.has_runnable_input {
-            return (AgentState::Working, None);
-        }
-        match &snapshot.latest_run {
-            None => (AgentState::Cancelled, None),
-            Some(run) => match run.status() {
-                RunStatus::Running => (AgentState::Working, None),
-                RunStatus::Done => (AgentState::Done, None),
-                RunStatus::Interrupted | RunStatus::Failed if snapshot.continue_pending => {
-                    (AgentState::Working, None)
-                }
-                RunStatus::Cancelled => (AgentState::Cancelled, None),
-                RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
-                    (AgentState::Failed, run.error().map(str::to_owned))
-                }
-            },
+    fn agent_progress(activity: forge_store::ChildActivity) -> (AgentState, Option<String>) {
+        use forge_store::ChildActivity;
+        match activity {
+            ChildActivity::WaitingForUser => (AgentState::WaitingForUser, None),
+            ChildActivity::RunnableInput | ChildActivity::Working => (AgentState::Working, None),
+            ChildActivity::Done => (AgentState::Done, None),
+            ChildActivity::Cancelled => (AgentState::Cancelled, None),
+            ChildActivity::Failed(error) => (AgentState::Failed, error),
         }
     }
 
@@ -1379,7 +1344,13 @@ impl Hub {
         snapshot: forge_store::ChildStateSnapshot,
         resolved_task: Option<String>,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let (state, error) = self.child_state_from_snapshot(child, &snapshot);
+        let (state, error) = if snapshot.activity != forge_store::ChildActivity::WaitingForUser
+            && self.is_live(child)
+        {
+            (AgentState::Working, None)
+        } else {
+            Self::agent_progress(snapshot.activity)
+        };
         let result = if state.is_settled() {
             snapshot.last_reply
         } else {
