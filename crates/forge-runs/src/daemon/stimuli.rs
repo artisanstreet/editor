@@ -357,10 +357,6 @@ async fn finish(
     Ok(())
 }
 
-async fn busy(hub: &Hub, id: &ProjectId) -> Result<bool, RespondError> {
-    Ok(!hub.store().active_in_project(id).await?.is_empty())
-}
-
 async fn defer(hub: &Hub, incident: &Incident) -> Result<(), RespondError> {
     let id = incident.id.clone();
     let later = hub.store().now() + 120_000;
@@ -564,7 +560,7 @@ pub(super) async fn respond(
         )
         .await;
     }
-    if busy(hub, id).await? {
+    if hub.store().has_active_threads(id).await? {
         return defer(hub, incident).await;
     }
     let Some(mut text) = propose(hub, incident, action, explicit).await? else {
@@ -598,7 +594,7 @@ pub(super) async fn respond(
     if recovered(hub, incident, board.cursor).await? {
         return finish(hub, incident, "A newer run passed.", None).await;
     }
-    if action == Initiative::Proactive && busy(hub, id).await? {
+    if action == Initiative::Proactive && hub.store().has_active_threads(id).await? {
         return defer(hub, incident).await;
     }
     if let Trigger::Test {
@@ -609,7 +605,7 @@ pub(super) async fn respond(
             && let Some(head) = head
             && let Some(target) = repair::target(hub.store(), &project, source).await?
             && repository::clean(&project).await?
-            && !busy(hub, id).await?
+            && !hub.store().has_active_threads(id).await?
         {
             return launch(hub, incident, command, head, &target).await;
         }

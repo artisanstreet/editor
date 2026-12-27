@@ -277,6 +277,20 @@ async fn an_agent_whose_run_failed_before_taking_its_prompt_reports_failed() {
         status.error.as_deref(),
         Some("the working directory is gone")
     );
+    store.request_continue(child.clone()).await.unwrap();
+    let retry = fixture
+        .hub
+        .watch_thread(
+            &child,
+            artisan_api::PeerWatch {
+                after: None,
+                wait_seconds: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry.state, AgentState::Working);
+    assert!(retry.error.is_none());
     fixture.hub.shutdown();
 }
 

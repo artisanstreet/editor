@@ -312,6 +312,25 @@ fn finished_run(
 }
 
 #[tokio::test]
+async fn a_run_without_items_keeps_only_its_own_project_busy_until_it_ends() {
+    use artisan_api::{RunOutcome, RunState};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let other = store.create_project(project("/work/other")).await.unwrap();
+    let thread = store.create_thread(thread(&app.id)).await.unwrap();
+    let mut run = finished_run(&thread.id, RunOutcome::Done, None);
+    run.state = RunState::Running;
+    let mut live = store.upsert_run(run).await.unwrap();
+    assert!(store.has_active_threads(&app.id).await.unwrap());
+    assert!(!store.has_active_threads(&other.id).await.unwrap());
+    live.finish(RunOutcome::Done, None, 200).unwrap();
+    store.upsert_run(live).await.unwrap();
+    assert!(!store.has_active_threads(&app.id).await.unwrap());
+}
+
+#[tokio::test]
 async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_run() {
     use artisan_api::{ItemId, ItemKind, ItemsQuery, PlanStep, RunOutcome, Status, StepStatus};
     use forge_store::NewItem;
@@ -487,6 +506,35 @@ async fn parent_snapshots_pair_each_child_with_its_task_and_skip_missing_tasks()
 }
 
 #[tokio::test]
+async fn delegation_depth_stops_at_a_user_fork_or_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let root = store.create_thread(thread(&app.id)).await.unwrap();
+    let agent = spawn_bench_agent(&store, &root.id, &app.id).await;
+    let mut branch = thread(&app.id);
+    branch.parent_thread_id = Some(agent);
+    let fork = store.create_thread(branch).await.unwrap();
+    let first = spawn_bench_agent(&store, &fork.id, &app.id).await;
+    let second = spawn_bench_agent(&store, &first, &app.id).await;
+    let third = spawn_bench_agent(&store, &second, &app.id).await;
+    for (id, expected) in [(&fork.id, 0), (&first, 1), (&second, 2), (&third, 2)] {
+        let before = store.read_count();
+        let (found, depth) = store.thread_with_agent_depth(id, 2).await.unwrap().unwrap();
+        assert_eq!(found.id, *id);
+        assert_eq!(depth, expected);
+        assert_eq!(store.read_count() - before, 1);
+    }
+    assert_eq!(
+        store
+            .thread_with_agent_depth(&ThreadId::new(), 3)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
 async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -512,6 +560,12 @@ async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
         second_task.id.to_string(),
     ];
     let found = store.lookup_agent_items(&ids).await.unwrap();
+    for (id, expected) in ids.iter().zip(&found) {
+        let before = store.read_count();
+        let single = store.lookup_agent_item(id).await.unwrap();
+        assert_eq!(&single, expected);
+        assert_eq!(store.read_count() - before, 1);
+    }
     assert_eq!(
         found.iter().map(Option::as_ref).collect::<Vec<_>>(),
         [
@@ -568,12 +622,67 @@ async fn a_wait_keeps_the_task_or_child_when_the_other_disappears() {
     };
     assert!(first.item.is_none());
     assert_eq!(first.thread.as_ref(), Some(&worker));
-    assert!(first.state.has_runnable_input);
+    assert_eq!(
+        first.state.activity,
+        forge_store::ChildActivity::RunnableInput
+    );
     assert_eq!(second.item.as_ref(), Some(&item));
     assert!(second.thread.is_none());
-    assert!(!second.state.has_runnable_input);
+    assert_eq!(second.state.activity, forge_store::ChildActivity::Cancelled);
     assert_eq!(both.item.as_ref(), Some(&item));
     assert_eq!(both.thread.as_ref(), Some(&worker));
+}
+
+#[tokio::test]
+async fn a_child_question_takes_priority_over_queued_input_until_answered() {
+    use artisan_api::{ItemId, ItemKind, Phase, Status};
+    use forge_store::{AgentSnapshot, AgentSnapshotTarget, ChildActivity, NewItem};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let child = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let id = ItemId::new();
+    store
+        .upsert_item(NewItem {
+            id: id.clone(),
+            thread_id: child.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::AssistantMessage {
+                text: "Continue?".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+
+    for expected in [ChildActivity::WaitingForUser, ChildActivity::RunnableInput] {
+        let listed = store.parent_agents_snapshot(&parent.id).await.unwrap();
+        assert_eq!(listed.local[0].state.activity, expected);
+        assert_eq!(listed.local[1].state.activity, ChildActivity::RunnableInput);
+        let watched = store
+            .agent_snapshots(vec![AgentSnapshotTarget::Local {
+                item_id: ItemId::new(),
+                child: child.clone(),
+            }])
+            .await
+            .unwrap();
+        let [AgentSnapshot::Local(agent)] = watched.as_slice() else {
+            panic!("expected the child to remain visible without its task");
+        };
+        assert_eq!(agent.state.activity, expected);
+        if expected == ChildActivity::WaitingForUser {
+            store
+                .set_item_status(id.clone(), Status::Done)
+                .await
+                .unwrap();
+        }
+    }
 }
 
 #[tokio::test]

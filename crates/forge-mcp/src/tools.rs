@@ -4,8 +4,8 @@ use crate::server::{Failure, Tool};
 use crate::servers;
 use crate::transcript::{self, Options, RenderError};
 use artisan_api::{
-    EditorCall, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer, Permissions,
-    ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
+    EditorCall, EditorReply, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer,
+    Permissions, ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
 };
 use forge_runs::{ConfigChange, Hub, Refused, SpawnAgent, ThreadMessage};
 use forge_store::{GrepCursor, GrepQuery, RecallKind, RecallScope, SearchCursor};
@@ -662,6 +662,49 @@ async fn navigate_if_asked(hub: &Hub, navigate_user: bool, page: &str) -> String
         Ok(_) => format!(" Opened settings: {page}."),
         Err(error) => format!(" Couldn't open settings: {error}"),
     }
+}
+
+async fn listed_editor_settings(
+    hub: &Hub,
+    mut keys: impl Iterator<Item = &'static str> + Clone,
+) -> Result<Vec<Value>> {
+    let mut values = Vec::new();
+    let Some(first) = keys.next() else {
+        return Ok(values);
+    };
+    let request = EditorCall::SettingGet {
+        key: first.to_owned(),
+        also: keys.clone().map(str::to_owned).collect(),
+    };
+    match hub.call_editor(request).await {
+        Ok(batch @ Value::Array(_)) => {
+            let replies: Vec<EditorReply> = editor_reply("list_settings", batch)?;
+            for reply in replies {
+                match reply {
+                    EditorReply::Ok(value) => values.push(value),
+                    EditorReply::Error(_) => break,
+                }
+            }
+        }
+        Ok(first_value) => {
+            values.push(first_value);
+            for key in keys {
+                let request = EditorCall::SettingGet {
+                    key: key.to_owned(),
+                    also: Vec::new(),
+                };
+                match hub.call_editor(request).await {
+                    Ok(value) => values.push(value),
+                    Err(error) => {
+                        tracing::debug!(%error, key, "Editor settings unavailable");
+                        break;
+                    }
+                }
+            }
+        }
+        Err(error) => tracing::debug!(%error, key = first, "Editor settings unavailable"),
+    }
+    Ok(values)
 }
 
 fn current_setting(key: &str) -> Result<&'static artisan_api::SettingDecl> {
@@ -1361,33 +1404,32 @@ pub(crate) async fn call(
             Ok(format::agent(&info))
         }
         "list_settings" => {
-            let mut editor_open = true;
             let mut out = String::from("| Setting | Key | Value |\n|---|---|---|\n");
-            for decl in artisan_api::SETTINGS
+            let declarations = artisan_api::SETTINGS
                 .iter()
-                .filter(|decl| artisan_api::superseded_setting(decl.key).is_none())
-            {
+                .filter(|decl| artisan_api::superseded_setting(decl.key).is_none());
+            let keys: Vec<_> = declarations
+                .clone()
+                .filter(|decl| decl.owner == SettingOwner::Forge)
+                .map(|decl| decl.key)
+                .collect();
+            let mut saved = store
+                .settings(&keys)
+                .await
+                .map_err(forge("list Forge settings"))?;
+            let editor_keys = declarations
+                .clone()
+                .filter(|decl| decl.owner == SettingOwner::Editor)
+                .map(|decl| decl.key);
+            let mut editor = listed_editor_settings(hub, editor_keys).await?.into_iter();
+            for decl in declarations {
                 let value = match decl.owner {
                     SettingOwner::Forge => Some(
-                        store
-                            .setting(decl.key)
-                            .await
-                            .map_err(forge("read the setting"))?
+                        saved
+                            .remove(decl.key)
                             .unwrap_or_else(|| decl.default_value()),
                     ),
-                    SettingOwner::Editor if editor_open => hub
-                        .call_editor(EditorCall::SettingGet {
-                            key: decl.key.to_owned(),
-                        })
-                        .await
-                        .map_or_else(
-                            |_| {
-                                editor_open = false;
-                                None
-                            },
-                            Some,
-                        ),
-                    SettingOwner::Editor => None,
+                    SettingOwner::Editor => editor.next(),
                 };
                 let allowed = match &decl.kind {
                     artisan_api::SettingKind::SubagentLimit => {
@@ -1449,7 +1491,10 @@ pub(crate) async fn call(
                     .map_err(forge("read the setting"))?
                     .unwrap_or_else(|| decl.default_value()),
                 SettingOwner::Editor => hub
-                    .call_editor(EditorCall::SettingGet { key: get.key })
+                    .call_editor(EditorCall::SettingGet {
+                        key: get.key,
+                        also: Vec::new(),
+                    })
                     .await
                     .map_err(forge("read the setting from the Editor"))?,
             };

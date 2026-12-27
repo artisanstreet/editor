@@ -113,7 +113,20 @@ impl Core {
             EditorCall::HostsList => ImmediateCall::HostsList,
             EditorCall::HostRemove { host } => ImmediateCall::HostRemove { host },
             EditorCall::HostSwitch { host } => ImmediateCall::HostSwitch { host },
-            EditorCall::SettingGet { key } => ImmediateCall::SettingGet { key },
+            EditorCall::SettingGet { key, also } if !also.is_empty() => {
+                let mut replies = Vec::new();
+                for key in std::iter::once(key).chain(also) {
+                    let reply = self.immediate_reply(host_id, ImmediateCall::SettingGet { key });
+                    let failed = matches!(reply, EditorReply::Error(_));
+                    replies.push(reply);
+                    if failed {
+                        break;
+                    }
+                }
+                answer(client, id, EditorReply::Ok(json!(replies)));
+                return;
+            }
+            EditorCall::SettingGet { key, .. } => ImmediateCall::SettingGet { key },
             EditorCall::SettingSet { key, value } => {
                 self.setting_set_call(client, id, key, value);
                 return;
@@ -121,11 +134,14 @@ impl Core {
             EditorCall::OpenThread { thread } => ImmediateCall::OpenThread { thread },
             EditorCall::OpenSettings { page } => ImmediateCall::OpenSettings { page },
         };
-        let reply = match self.run_call(host_id, call) {
+        answer(client, id, self.immediate_reply(host_id, call));
+    }
+
+    fn immediate_reply(&mut self, host_id: &HostId, call: ImmediateCall) -> EditorReply {
+        match self.run_call(host_id, call) {
             Ok(value) => EditorReply::Ok(value),
             Err(error) => EditorReply::Error(::diagnostics::chain(&error)),
-        };
-        answer(client, id, reply);
+        }
     }
     fn setting_set_call(&mut self, client: ForgeClient, id: String, key: String, value: Value) {
         let revision = editor_setting(&key).and_then(|decl| {

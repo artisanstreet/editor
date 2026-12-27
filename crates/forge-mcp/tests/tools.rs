@@ -275,9 +275,12 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
     hub.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_set() {
-    let directory = tempfile::tempdir().unwrap();
+async fn settings_caller() -> (
+    tempfile::TempDir,
+    Hub,
+    impl Fn(&'static str, serde_json::Value) -> tokio::task::JoinHandle<serde_json::Value>,
+) {
+    let directory = tempfile::tempdir().expect("settings directory");
     let (store, thread) = test_thread(directory.path(), EngineId::Codex, "Settings").await;
     let hub = Hub::new(
         store,
@@ -285,7 +288,7 @@ async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_s
         directory.path().to_path_buf(),
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
-    let call = |name: &'static str, arguments: serde_json::Value| {
+    let call = move |name: &'static str, arguments: serde_json::Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
         tokio::spawn(async move {
@@ -301,45 +304,107 @@ async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_s
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
             )
             .await
-            .unwrap()["result"]
+            .expect("settings reply")["result"]
                 .take()
         })
     };
 
+    (directory, hub, call)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn older_editors_can_answer_the_settings_list_one_key_at_a_time() {
+    let (_directory, hub, call) = settings_caller().await;
+    let mut asks = hub
+        .store()
+        .subscribe_only(|event| matches!(event, Event::EditorCall { .. }));
     let listing = call("list_settings", json!({}));
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
-    test_support::wait::eventually(
-        "the listing to ask the Editor for a setting",
+    for (key, reply) in [
+        ("hide_bad_model_options", EditorReply::Ok(json!(false))),
+        ("curated_models", EditorReply::Ok(json!(true))),
+        ("show_all_models", EditorReply::Error("closed".into())),
+    ] {
+        let question =
+            test_support::wait::within("the next setting", Duration::from_secs(10), asks.recv())
+                .await
+                .unwrap();
+        let Event::EditorCall {
+            id,
+            call: artisan_api::EditorCall::SettingGet { key: requested, .. },
+        } = &question.event
+        else {
+            panic!("expected an Editor setting request");
+        };
+        assert_eq!(requested, key);
+        hub.answer_distributed_editor_call(id, reply).await.unwrap();
+    }
+    let listed = test_support::wait::within(
+        "the settings after the Editor closed",
         Duration::from_secs(10),
-        || {
-            let hub = hub.clone();
-            let asked = std::sync::Arc::clone(&asked);
-            async move {
-                let found = hub
-                    .distributed_live_snapshot()
-                    .await
-                    .unwrap()
-                    .1
-                    .into_iter()
-                    .find_map(|event| {
-                        if let Event::EditorCall { id, .. } = event {
-                            Some(id)
-                        } else {
-                            None
-                        }
-                    });
-                let reached = found.is_some();
-                *asked.lock().unwrap() = found;
-                reached
-            }
-        },
+        listing,
     )
-    .await;
-    let asked = asked.lock().unwrap().take().unwrap();
-    hub.answer_distributed_editor_call(&asked, EditorReply::Error("closed".into()))
+    .await
+    .unwrap()
+    .to_string();
+    assert!(
+        listed.contains("`hide_bad_model_options` | `false`"),
+        "{listed}"
+    );
+    assert!(listed.contains("`curated_models` | `true`"), "{listed}");
+    assert!(
+        listed.contains("`show_all_models` | the Editor isn't open"),
+        "{listed}"
+    );
+    hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_set() {
+    let (_directory, hub, call) = settings_caller().await;
+    hub.store()
+        .set_setting("suggestions".into(), json!(false))
+        .await
+        .unwrap();
+    hub.store()
+        .set_setting(artisan_api::THREAD_RETENTION_DAYS_KEY.into(), json!(null))
+        .await
+        .unwrap();
+    let mut asks = hub
+        .store()
+        .subscribe_only(|event| matches!(event, Event::EditorCall { .. }));
+    let listing = call("list_settings", json!({}));
+    let question = test_support::wait::within(
+        "the listing to reach the Editor",
+        Duration::from_secs(10),
+        asks.recv(),
+    )
+    .await
+    .unwrap();
+    let Event::EditorCall { id: asked, .. } = &question.event else {
+        panic!("expected an Editor call");
+    };
+    hub.store()
+        .set_setting("suggestions".into(), json!(true))
+        .await
+        .unwrap();
+    let replies = [
+        EditorReply::Ok(json!(false)),
+        EditorReply::Error("closed".into()),
+    ];
+    hub.answer_distributed_editor_call(asked, EditorReply::Ok(json!(replies)))
         .await
         .unwrap();
     let listed = listing.await.unwrap().to_string();
+    assert!(listed.contains("`suggestions` | `false`"), "{listed}");
+    assert!(
+        listed.contains("`hide_bad_model_options` | `false`"),
+        "{listed}"
+    );
+    let retention = artisan_api::THREAD_RETENTION_DAYS_KEY;
+    assert!(
+        listed.contains(&format!("`{retention}` | `null`")),
+        "{listed}"
+    );
     assert!(listed.contains("`theme`"), "{listed}");
     assert!(!listed.contains("`dark_mode`"), "{listed}");
 

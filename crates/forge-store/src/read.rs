@@ -389,6 +389,15 @@ pub(crate) fn pending_threads(
         .at("pending/threads.sql")
 }
 
+pub(crate) fn continue_pending(conn: &Connection, thread: &ThreadId) -> Result<bool> {
+    scalar(
+        conn,
+        "continues/pending.sql",
+        include_str!("sql/continues/pending.sql"),
+        [thread.as_str()],
+    )
+}
+
 pub(crate) fn continue_request(
     conn: &Connection,
     thread: &ThreadId,
@@ -400,17 +409,6 @@ pub(crate) fn continue_request(
         .optional()
         .at("pending/continue_request.sql")?;
     reason.map(untag).transpose()
-}
-
-pub(crate) fn has_runnable_input(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
-    conn.prepare_cached(concat!(
-        include_str!("sql/pending/ready_inputs.sql"),
-        include_str!("sql/pending/runnable_inputs.sql"),
-        include_str!("sql/pending/thread_has_input.sql")
-    ))
-    .at("pending/thread_has_input.sql")?
-    .query_row([thread_id.as_str()], |row| row.get(0))
-    .at("pending/thread_has_input.sql")
 }
 
 pub(crate) fn pending_inputs(
@@ -521,7 +519,10 @@ pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> 
     scalar(
         conn,
         "items/awaits_user.sql",
-        include_str!("sql/items/awaits_user.sql"),
+        concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/items/awaits_user.sql")
+        ),
         [thread.as_str()],
     )
 }
@@ -535,17 +536,23 @@ pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<
     )
 }
 
-pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(Thread, Item)>> {
+pub(crate) fn local_agents(
+    conn: &Connection,
+    parent: &ThreadId,
+) -> Result<Vec<(Thread, Item, bool)>> {
     let step = "state/local_agents.sql";
     let mut statement = conn
-        .prepare_cached(include_str!("sql/state/local_agents.sql"))
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/local_agents.sql")
+        ))
         .at(step)?;
     let mut rows = statement.query([parent.as_str()]).at(step)?;
     let mut found = Vec::new();
     while let Some(row) = rows.next().at(step)? {
         let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.decode()?;
         if !matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
-            found.push((thread, item_row(row).at(step)?));
+            found.push((thread, item_row(row).at(step)?, row.get(5).at(step)?));
         }
     }
     Ok(found)
@@ -555,10 +562,13 @@ pub(crate) fn watched_agent(
     conn: &Connection,
     task: &ItemId,
     child: &ThreadId,
-) -> Result<(Option<Item>, Option<Thread>)> {
+) -> Result<(Option<Item>, Option<Thread>, bool)> {
     let step = "state/watched_agent.sql";
-    let (item, thread) = conn
-        .prepare_cached(include_str!("sql/state/watched_agent.sql"))
+    let (item, thread, waiting) = conn
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/watched_agent.sql")
+        ))
         .at(step)?
         .query_row([task.as_str(), child.as_str()], |row| {
             let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
@@ -566,10 +576,14 @@ pub(crate) fn watched_agent(
             } else {
                 Some(item_row(row)?)
             };
-            Ok((item, row.get::<_, Option<JsonBody<Thread>>>(4)?))
+            Ok((
+                item,
+                row.get::<_, Option<JsonBody<Thread>>>(4)?,
+                row.get(5)?,
+            ))
         })
         .at(step)?;
-    Ok((item, thread.map(JsonBody::decode).transpose()?))
+    Ok((item, thread.map(JsonBody::decode).transpose()?, waiting))
 }
 
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
@@ -625,61 +639,89 @@ pub(crate) fn last_reply(
     }))
 }
 
-pub(crate) fn child_state_snapshot(
-    conn: &Connection,
-    child: &ThreadId,
-) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
-    let awaits = awaits_user(conn, child)?;
-    if awaits {
-        return Ok(crate::threads::ChildStateSnapshot {
-            awaits_user: true,
-            has_runnable_input: false,
-            latest_run: None,
-            continue_pending: false,
-            last_reply: None,
-        });
-    }
-    let has_input = has_runnable_input(conn, child)?;
-    if has_input {
-        return Ok(crate::threads::ChildStateSnapshot {
-            awaits_user: false,
-            has_runnable_input: true,
-            latest_run: None,
-            continue_pending: false,
-            last_reply: None,
-        });
-    }
-    let latest = latest_run(conn, child)?;
-    let continue_pending = match latest.as_ref().map(Run::status) {
-        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
-            continue_request(conn, child)?.is_some()
+pub(crate) struct ChildStates<'a> {
+    conn: &'a Connection,
+    runnable: Option<rusqlite::CachedStatement<'a>>,
+}
+
+impl<'a> ChildStates<'a> {
+    pub(crate) const fn new(conn: &'a Connection) -> Self {
+        Self {
+            conn,
+            runnable: None,
         }
-        _ => false,
-    };
-    let settled = match latest.as_ref().map(Run::status) {
-        None
-        | Some(
-            artisan_api::RunStatus::Done
-            | artisan_api::RunStatus::Cancelled
-            | artisan_api::RunStatus::Refused,
-        ) => true,
-        Some(artisan_api::RunStatus::Running) => false,
-        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
-            !continue_pending
+    }
+
+    pub(crate) fn has_runnable_input(&mut self, thread: &ThreadId) -> Result<bool> {
+        let step = "pending/thread_has_input.sql";
+        let query = match &mut self.runnable {
+            Some(query) => query,
+            None => self.runnable.insert(
+                self.conn
+                    .prepare_cached(concat!(
+                        include_str!("sql/pending/ready_inputs.sql"),
+                        include_str!("sql/pending/runnable_inputs.sql"),
+                        include_str!("sql/pending/thread_has_input.sql")
+                    ))
+                    .at(step)?,
+            ),
+        };
+        query
+            .query_row([thread.as_str()], |row| row.get(0))
+            .at(step)
+    }
+
+    pub(crate) fn activity(
+        &mut self,
+        child: &ThreadId,
+        continuing: impl FnOnce() -> Result<bool>,
+    ) -> Result<crate::ChildActivity> {
+        use crate::ChildActivity;
+        use artisan_api::RunStatus;
+        if self.has_runnable_input(child)? {
+            return Ok(ChildActivity::RunnableInput);
         }
-    };
-    let reply = if settled {
-        last_reply(conn, child)?
-    } else {
-        None
-    };
-    Ok(crate::threads::ChildStateSnapshot {
-        awaits_user: false,
-        has_runnable_input: false,
-        latest_run: latest,
-        continue_pending,
-        last_reply: reply,
-    })
+        let Some(run) = latest_run(self.conn, child)? else {
+            return Ok(ChildActivity::Cancelled);
+        };
+        if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
+            return Ok(ChildActivity::Working);
+        }
+        Ok(match run.status() {
+            RunStatus::Running => ChildActivity::Working,
+            RunStatus::Done => ChildActivity::Done,
+            RunStatus::Cancelled => ChildActivity::Cancelled,
+            RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
+                ChildActivity::Failed(run.error().map(str::to_owned))
+            }
+        })
+    }
+
+    pub(crate) fn snapshot(
+        &mut self,
+        child: &ThreadId,
+        waiting: bool,
+    ) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
+        use crate::ChildActivity;
+        let activity = if waiting {
+            ChildActivity::WaitingForUser
+        } else {
+            let conn = self.conn;
+            self.activity(child, || Ok(continue_request(conn, child)?.is_some()))?
+        };
+        let reply = match activity {
+            ChildActivity::WaitingForUser
+            | ChildActivity::RunnableInput
+            | ChildActivity::Working => None,
+            ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
+                last_reply(self.conn, child)?
+            }
+        };
+        Ok(crate::threads::ChildStateSnapshot {
+            activity,
+            last_reply: reply,
+        })
+    }
 }
 
 pub(crate) fn resolve_agent_task(

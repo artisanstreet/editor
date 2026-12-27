@@ -105,7 +105,13 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
         })
         .await
         .unwrap();
-    assert_eq!(store.active_in_project(&project).await.unwrap()[0].id, chat);
+    assert!(store.has_active_threads(&project).await.unwrap());
+    store
+        .set_item_status(draft.id.clone(), Status::AwaitingUser)
+        .await
+        .unwrap();
+    assert!(store.has_active_threads(&project).await.unwrap());
+    assert!(!store.has_active_threads(&ProjectId::new()).await.unwrap());
     let id = ItemId::new();
     let reply = store
         .daemon_post(chat.clone(), id.clone(), "Time to check in.".into())
@@ -142,7 +148,7 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
         store.daemon_recent(&chat, reply.position, 8).await.unwrap(),
         changes
     );
-    assert!(store.active_in_project(&project).await.unwrap().is_empty());
+    assert!(!store.has_active_threads(&project).await.unwrap());
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
 use crate::transcript::RenderError;
-use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ItemId, ProjectId, Thread, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;
@@ -26,8 +26,6 @@ pub enum AwarenessError {
         #[source]
         source: Box<ForgeError>,
     },
-    #[error("the calling thread {thread} is not found")]
-    CallerMissing { thread: ThreadId },
     #[error("scope must be project or host, not {scope}")]
     Scope { scope: String },
     #[error(
@@ -67,7 +65,6 @@ impl AwarenessError {
             Self::Arguments(_)
             | Self::Argument { .. }
             | Self::Missing { .. }
-            | Self::CallerMissing { .. }
             | Self::Scope { .. }
             | Self::Worker { .. }
             | Self::ItemMissing { .. }
@@ -385,25 +382,15 @@ struct List {
     state: Option<String>,
 }
 
-async fn project_scope(
-    hub: &Hub,
-    caller: &ThreadId,
+fn project_scope(
+    calling_project: &ProjectId,
     scope: Option<&str>,
     project: Option<String>,
 ) -> Result<Option<ProjectId>> {
     match (scope.unwrap_or("project"), project) {
         ("host", None) => Ok(None),
         ("project" | "host", Some(project)) => Ok(Some(ProjectId::from(project))),
-        ("project", None) => Ok(Some(
-            hub.store()
-                .thread(caller)
-                .await
-                .map_err(forge("load the calling thread"))?
-                .ok_or_else(|| AwarenessError::CallerMissing {
-                    thread: caller.clone(),
-                })?
-                .project_id,
-        )),
+        ("project", None) => Ok(Some(calling_project.clone())),
         (other, _) => Err(AwarenessError::Scope {
             scope: other.to_owned(),
         }),
@@ -454,7 +441,7 @@ async fn resolve_worker(
 
 pub(crate) async fn call(
     hub: &Hub,
-    caller: &ThreadId,
+    caller: &Thread,
     project: Option<&ProjectId>,
     raw_name: &str,
     arguments: &mut Value,
@@ -470,7 +457,9 @@ pub(crate) async fn call(
             json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
         )),
         "list_models" => list_models(hub, arguments.take()),
-        "find_threads_touching_files" => find_files(hub, caller, raw_name, arguments.take()).await,
+        "find_threads_touching_files" => {
+            find_files(hub, &caller.project_id, raw_name, arguments.take()).await
+        }
         _ => Ok(None),
     }
 }
@@ -521,20 +510,20 @@ async fn read_item(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
 
 async fn list_workers(
     hub: &Hub,
-    caller: &ThreadId,
+    caller: &Thread,
     name: &str,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
     let mut list: List = serde_json::from_value(arguments).map_err(AwarenessError::Arguments)?;
     if raw_name == "agent_list" {
-        list.parent = Some(caller.to_string());
+        list.parent = Some(caller.id.to_string());
         list.scope = Some("host".to_owned());
     }
     if raw_name == "thread_list" && list.scope.is_none() {
         list.scope = Some("host".to_owned());
     }
-    let project = project_scope(hub, caller, list.scope.as_deref(), list.project.clone()).await?;
+    let project = project_scope(&caller.project_id, list.scope.as_deref(), list.project)?;
     let active = name.starts_with("list_active_") || list.state.as_deref() == Some("working");
     if let Some(state) = &list.state
         && !["working", "any", "archived", "unread"].contains(&state.as_str())
@@ -630,7 +619,7 @@ fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
 
 async fn find_files(
     hub: &Hub,
-    caller: &ThreadId,
+    calling_project: &ProjectId,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
@@ -648,12 +637,10 @@ async fn find_files(
         return Err(AwarenessError::Paths { count: paths.len() });
     }
     let project = project_scope(
-        hub,
-        caller,
+        calling_project,
         optional::<String>(&args, "scope")?.as_deref(),
         optional(&args, "project")?,
-    )
-    .await?;
+    )?;
     let contains = optional::<String>(&args, "match_mode")?
         .as_deref()
         .unwrap_or(match raw_name {

@@ -79,8 +79,10 @@ operation_error!(
     AgentSnapshotError(crate::ContentError),
     "read the agent snapshot"
 );
+operation_error!(LookupAgentItemError(StorageError), "look up agent by task or thread {id}", id: String);
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
@@ -133,12 +135,19 @@ pub struct WorkspaceSnapshot {
     pub turn_holders: Vec<artisan_api::PendingItem>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildActivity {
+    WaitingForUser,
+    RunnableInput,
+    Working,
+    Done,
+    Cancelled,
+    Failed(Option<String>),
+}
+
 #[derive(Clone, Debug)]
 pub struct ChildStateSnapshot {
-    pub awaits_user: bool,
-    pub has_runnable_input: bool,
-    pub latest_run: Option<Run>,
-    pub continue_pending: bool,
+    pub activity: ChildActivity,
     pub last_reply: Option<AgentReply>,
 }
 
@@ -271,6 +280,40 @@ fn requested_children(
     requested_items(conn, &tasks, |index, item| {
         found[positions[index]] = Some(item);
     })
+}
+
+fn thread_with_depth(
+    conn: &rusqlite::Connection,
+    id: &ThreadId,
+    limit: usize,
+) -> Result<Option<(Thread, usize)>, ReadThreadError> {
+    let load = |thread: &ThreadId| {
+        read::thread(conn, thread).map_err(|cause| ReadThreadError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    };
+    let Some(thread) = load(id)? else {
+        return Ok(None);
+    };
+    let mut current = &thread;
+    let mut ancestor;
+    let mut depth = 0;
+    while depth < limit && current.spawned_by.is_some() {
+        depth += 1;
+        if depth == limit {
+            break;
+        }
+        let Some(parent) = &current.parent_thread_id else {
+            break;
+        };
+        let Some(next) = load(parent)? else {
+            break;
+        };
+        ancestor = next;
+        current = &ancestor;
+    }
+    Ok(Some((thread, depth)))
 }
 
 impl Store {
@@ -702,6 +745,20 @@ impl Store {
             })
     }
 
+    pub async fn thread_with_agent_depth(
+        &self,
+        id: &ThreadId,
+        limit: usize,
+    ) -> Result<Option<(Thread, usize)>, ReadThreadError> {
+        let start = id.clone();
+        self.read(move |conn| Ok::<_, StorageError>(thread_with_depth(conn, &start, limit)))
+            .await
+            .map_err(|cause| ReadThreadError {
+                thread: id.clone(),
+                cause: Box::new(cause),
+            })?
+    }
+
     pub async fn run(&self, id: &RunId) -> Result<Option<Run>, ReadRunError> {
         let run = id.clone();
         let id = id.clone();
@@ -811,24 +868,28 @@ impl Store {
         let parent = parent.clone();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut children = read::ChildStates::new(&tx);
             let mut local = Vec::new();
-            let mut add_local = |thread: Thread, item: Item| -> Result<(), crate::ContentError> {
-                let state = read::child_state_snapshot(&tx, &thread.id)?;
-                let task = read::resolve_agent_task(&tx, &item)?;
-                local.push(LocalAgentSnapshot {
-                    thread,
-                    item,
-                    state,
-                    task,
-                });
-                Ok(())
-            };
-            for (thread, item) in read::local_agents(&tx, &parent)? {
-                add_local(thread, item)?;
+            let mut add_local =
+                |thread: Thread, item: Item, waiting: bool| -> Result<(), crate::ContentError> {
+                    let state = children.snapshot(&thread.id, waiting)?;
+                    let task = read::resolve_agent_task(&tx, &item)?;
+                    local.push(LocalAgentSnapshot {
+                        thread,
+                        item,
+                        state,
+                        task,
+                    });
+                    Ok(())
+                };
+            for (thread, item, waiting) in read::local_agents(&tx, &parent)? {
+                add_local(thread, item, waiting)?;
             }
             for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
-                add_local(thread, item)?;
+                let waiting = read::awaits_user(&tx, &thread.id)?;
+                add_local(thread, item, waiting)?;
             }
+            drop(children);
             let mut remote = Vec::new();
             for item in read::remote_agents(&tx, &parent)? {
                 let task = read::resolve_agent_task(&tx, &item)?;
@@ -840,6 +901,37 @@ impl Store {
         })
         .await
         .map_err(|cause| AgentSnapshotError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn lookup_agent_item(&self, id: &str) -> Result<Option<Item>, LookupAgentItemError> {
+        let requested = ItemId::from(id);
+        self.read(move |conn| {
+            if let Some(task) = read::item(conn, &requested)? {
+                return Ok(Some(task));
+            }
+            let step = "items/child_task.sql";
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/items/child_task.sql"))
+                .at(step)?;
+            let mut rows = statement.query([requested.as_str()]).at(step)?;
+            let Some(row) = rows.next().at(step)? else {
+                return Ok(None);
+            };
+            let child = read::json_column::<Thread>(row, 4)
+                .at(step)?
+                .map_err(StorageError::decode::<Thread>)?;
+            if child.spawned_by.is_none()
+                || matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null)
+            {
+                return Ok(None);
+            }
+            read::item_row(row).at(step).map(Some)
+        })
+        .await
+        .map_err(|cause| LookupAgentItemError {
+            id: id.to_owned(),
             cause: Box::new(cause),
         })
     }
@@ -869,12 +961,13 @@ impl Store {
     ) -> Result<Vec<AgentSnapshot>, AgentSnapshotError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut children = read::ChildStates::new(&tx);
             let mut snapshots = Vec::with_capacity(targets.len());
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread) = read::watched_agent(&tx, &item_id, &child)?;
-                        let state = read::child_state_snapshot(&tx, &child)?;
+                        let (item, thread, waiting) = read::watched_agent(&tx, &item_id, &child)?;
+                        let state = children.snapshot(&child, waiting)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
@@ -905,11 +998,27 @@ impl Store {
                     }
                 }
             }
+            drop(children);
             tx.commit().at("end the read snapshot")?;
             Ok::<_, crate::ContentError>(snapshots)
         })
         .await
         .map_err(|cause| AgentSnapshotError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn child_run_activity(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildActivity, ChildActivityError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            read::ChildStates::new(conn).activity(&id, || read::continue_pending(conn, &id))
+        })
+        .await
+        .map_err(|cause| ChildActivityError {
+            thread: thread.clone(),
             cause: Box::new(cause),
         })
     }

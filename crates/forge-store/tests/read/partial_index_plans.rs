@@ -32,6 +32,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "items/awaits_user.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/items/waiting.sql"),
             include_str!("../../src/sql/items/awaits_user.sql")
         ),
         "items_live_by_thread",

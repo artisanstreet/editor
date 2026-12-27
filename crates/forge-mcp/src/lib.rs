@@ -107,7 +107,7 @@ impl ArtisanMcp {
             return Ok(ToolResult::structured(value)?);
         }
         if let Some(value) =
-            awareness::call(&self.hub, caller, project, name, &mut arguments).await?
+            awareness::call(&self.hub, &thread, project, name, &mut arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
@@ -130,7 +130,7 @@ impl ArtisanMcp {
         {
             return Ok(ToolResult::text(text));
         }
-        if let Some(text) = memory::call(&self.hub, caller, canonical, &mut arguments).await? {
+        if let Some(text) = memory::call(&self.hub, &thread, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
         if let Some(text) = skills::call(&self.hub, caller, canonical, &mut arguments).await? {
