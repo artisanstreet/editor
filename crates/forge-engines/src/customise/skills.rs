@@ -637,13 +637,22 @@ fn discovered(
 }
 
 pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
+    let mut entries = Vec::new();
+    visit_entries(folder, |entry, _| entries.push(entry))?;
+    Ok(entries)
+}
+
+fn visit_entries(
+    folder: &Path,
+    mut visit: impl FnMut(walkdir::DirEntry, &fs::Metadata),
+) -> io::Result<()> {
     if fs::symlink_metadata(folder)?.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "linked skill roots are unsupported",
         ));
     }
-    let mut entries = Vec::new();
+    let mut visited = 0;
     let mut bytes = 0u64;
     for entry in walkdir::WalkDir::new(folder)
         .min_depth(1)
@@ -656,35 +665,35 @@ pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
         if entry.file_name() == COPY_MARKER {
             continue;
         }
-        if entry.depth() > 64 || entry.file_type().is_symlink() || entries.len() >= 10000 {
+        if entry.depth() > 64 || entry.file_type().is_symlink() || visited >= 10000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill contains links or exceeds depth/file bounds",
             ));
         }
-        bytes = bytes.saturating_add(entry.metadata().map_err(io::Error::other)?.len());
+        visited += 1;
+        let metadata = entry.metadata().map_err(io::Error::other)?;
+        bytes = bytes.saturating_add(metadata.len());
         if bytes > 128 * 1024 * 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill exceeds 128 MiB",
             ));
         }
-        entries.push(entry);
+        visit(entry, &metadata);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn counts(folder: &Path) -> io::Result<(u32, u64)> {
-    let entries = entries(folder)?;
     let mut count = 0;
     let mut bytes = 0;
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-    {
-        count += 1;
-        bytes += entry.metadata().map_err(io::Error::other)?.len();
-    }
+    visit_entries(folder, |entry, metadata| {
+        if entry.file_type().is_file() {
+            count += 1;
+            bytes += metadata.len();
+        }
+    })?;
     Ok((count, bytes))
 }
 

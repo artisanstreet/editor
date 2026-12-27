@@ -27,6 +27,29 @@ fn invalid_native_metadata_is_never_adoptable() {
 }
 
 #[test]
+fn the_catalog_counts_nested_files_without_directories_or_copy_markers() {
+    let folder = tempfile::tempdir().unwrap();
+    let skill = folder.path().join("deploy");
+    fs::create_dir_all(skill.join("scripts")).unwrap();
+    let header = "---\nname: deploy\ndescription: Ship\n---\n";
+    let script = "echo deploy";
+    fs::write(skill.join("SKILL.md"), header).unwrap();
+    fs::write(skill.join("scripts/run.sh"), script).unwrap();
+    fs::write(skill.join(COPY_MARKER), "local bookkeeping").unwrap();
+    let settings = Customisation {
+        skills_dir: folder.path().to_owned(),
+        ..Customisation::default()
+    };
+    let deploy = skill_catalog(&[], &settings)
+        .unwrap()
+        .into_iter()
+        .find(|skill| skill.name == "deploy")
+        .unwrap();
+    assert_eq!(deploy.file_count, 2);
+    assert_eq!(deploy.byte_count, (header.len() + script.len()) as u64);
+}
+
+#[test]
 fn catalog_generation_reuses_content_but_adoption_always_revalidates_it() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("resource.txt");
