@@ -194,6 +194,14 @@ impl Decoder {
                     self.reply(rpc, json!({ "answers": {} }));
                     return;
                 }
+                if request.questions.iter().any(|question| question.is_secret) {
+                    self.reply_error(
+                        rpc,
+                        crate::rpc::INVALID_PARAMS,
+                        "Artisan cannot accept secret answers in chat",
+                    );
+                    return;
+                }
                 let Some(questions) = user_questions(request.questions) else {
                     let message = "ChatGPT supplied malformed user-input prompts or options";
                     tracing::warn!(thread, item = key, request = %rpc, message);

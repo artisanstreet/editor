@@ -473,6 +473,41 @@ fn waits_and_sleeps_become_rows() {
 }
 
 #[test]
+fn secret_questions_reject_the_whole_request_before_any_prompt_enters_chat() {
+    let mut decoder = Decoder::default();
+    let request = decoder.request("thread/start", json!({}));
+    decoder.take_outbox();
+    decoder
+        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
+        .unwrap();
+    let ask = |secret| {
+        json!({
+            "id": 42, "method": "item/tool/requestUserInput", "params": {
+                "threadId": "root", "itemId": "asks",
+                "questions": [
+                    {"id": "first", "question": "Pick a name"},
+                    {"id": "second", "question": "Private prompt", "isSecret": secret}
+                ]
+            }
+        })
+        .to_string()
+    };
+    assert!(decoder.feed(&ask(true)).unwrap().is_empty());
+    let replies = decoder.take_outbox();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 42);
+    assert_eq!(replies[0]["error"]["code"], crate::rpc::INVALID_PARAMS);
+    assert!(!replies[0].to_string().contains("Private prompt"));
+    assert!(matches!(
+        decoder.feed(&ask(false)).unwrap().as_slice(),
+        [EngineEvent::Item {
+            kind: artisan_api::ItemKind::Question { .. },
+            ..
+        }]
+    ));
+}
+
+#[test]
 fn a_question_without_options_is_asked_in_own_words() {
     use artisan_api::ItemKind;
     use serde_json::json;

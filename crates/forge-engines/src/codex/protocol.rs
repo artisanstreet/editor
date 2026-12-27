@@ -641,6 +641,8 @@ const fn blocking() -> bool {
 
 #[derive(Deserialize)]
 pub(super) struct UserQuestion {
+    #[serde(default, rename = "isSecret")]
+    pub is_secret: bool,
     pub id: Option<String>,
     pub header: Option<String>,
     pub question: Option<String>,
