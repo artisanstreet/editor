@@ -187,6 +187,12 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&temp, path)
 }
 
+#[derive(Serialize)]
+struct ClaudeConfig {
+    #[serde(rename = "mcpServers")]
+    servers: Map<String, Value>,
+}
+
 pub(crate) struct GatewayConfig {
     inline: String,
     env: Vec<(String, String)>,
@@ -215,7 +221,9 @@ impl GatewayConfig {
             })
             .collect();
         Self {
-            inline: json!({ "mcpServers": config }).to_string(),
+            inline: serde_json::to_string(&ClaudeConfig { servers: config }).expect(
+                "invariant: the Claude gateway map contains only JSON values with string keys",
+            ),
             env: servers
                 .iter()
                 .map(|(name, url)| (variable(name), url.clone()))
@@ -624,7 +632,9 @@ fn launch(engine: EngineId, home: &Path, servers: Vec<McpServer>) -> Result<Laun
                 crate::home::remove_config(engine, home, Path::new(CLAUDE_MCP_CONFIG))
                     .map_err(configuring)?;
             } else {
-                let config = json!({ "mcpServers": claude_servers(servers) });
+                let config = ClaudeConfig {
+                    servers: claude_servers(servers),
+                };
                 let text = serde_json::to_string_pretty(&config).map_err(|source| {
                     LaunchError::EncodeJson {
                         path: path.clone(),
