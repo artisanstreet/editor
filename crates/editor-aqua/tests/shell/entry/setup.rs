@@ -250,10 +250,18 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
 fn every_step_shows_its_proceed_button_without_scrolling() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::{form::Form, theme::ArtisanTheme};
-    use aqua_ui::{element::Container, style::Style};
+    use aqua_ui::{element::Container, style::Style, tree::NodeKind};
 
-    let directory = tempfile::tempdir().unwrap();
-    let core = test_support::editor::core::test_core(directory.path());
+    let email = "a-long-address@company.example";
+    let mut state = empty_state();
+    let mut engine = test_support::editor::forge::every_setting_engine();
+    engine.sign_in = artisan_api::SignInState::SignedIn {
+        account: Some(email.into()),
+        plan: None,
+    };
+    state.engines.push(engine);
+    let host = StubbedHost::start_on_this_computer(state, axum::Router::new(), Clock::system());
+    let core = &host.core;
     let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
     for (width, height) in [
         (1100.0, 1000.0),
@@ -261,6 +269,7 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
         (800.0, 480.0),
         (844.0, 390.0),
         (390.0, 660.0),
+        (320.0, 550.0),
     ] {
         let mut theme = ArtisanTheme::resolved();
         theme.form = Form::of(width, height);
@@ -279,7 +288,7 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
                 .height(crate::ui::chrome::TITLEBAR_HEIGHT)
                 .style(Style::new().flex_shrink(0.0))
                 .build();
-            app.mount(|_| entry.setup_screen(&core, &theme, titlebar, width, height))
+            app.mount(|_| entry.setup_screen(core, &theme, titlebar, width, height))
                 .unwrap();
             app.build_frame().unwrap();
             let button = [
@@ -301,6 +310,40 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
             let content = keyed_node(app, "settings-main-scroll").unwrap();
             let shown = app.tree().rect(content).unwrap().h;
             let whole = app.tree().content_size(content).unwrap().h;
+            if page == Page::Engines {
+                let tree = app.tree();
+                let label = tree
+                    .traverse()
+                    .into_iter()
+                    .find_map(|id| {
+                        let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                            return None;
+                        };
+                        (text.text() == email).then_some(tree.visual_rect(id)?)
+                    })
+                    .expect("the signed-in account is shown");
+                let claude = tree
+                    .visual_rect(keyed_node(app, "setup-engine-claude").unwrap())
+                    .unwrap();
+                assert!(
+                    claude.x <= label.x && label.right() <= claude.right(),
+                    "{label:?} escaped {claude:?}"
+                );
+            }
+            if page == Page::Engines && theme.form == Form::Short {
+                let viewport = app.tree().visual_rect(content).unwrap();
+                for engine in artisan_api::EngineId::ALL {
+                    let key = format!("setup-engine-{engine}");
+                    let card = app
+                        .tree()
+                        .visual_rect(keyed_node(app, &key).unwrap())
+                        .unwrap();
+                    assert!(
+                        viewport.y <= card.y && card.bottom() <= viewport.bottom(),
+                        "{engine} installation controls are cut off at {width} x {height}: {card:?} in {viewport:?}"
+                    );
+                }
+            }
             assert!(
                 shown >= whole.min(96.0),
                 "{page:?} at {width} x {height}: {shown} of {whole} shown"

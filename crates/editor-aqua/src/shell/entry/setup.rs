@@ -316,6 +316,7 @@ impl Entry {
             self.controller.leave_speech();
         }
         self.setup.page = page;
+        self.controller.scroll_edges.reset();
         self.setup.patience = Patience::Fresh;
         if page == Page::Speech {
             #[cfg(not(target_arch = "wasm32"))]

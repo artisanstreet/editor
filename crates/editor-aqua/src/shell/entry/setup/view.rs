@@ -86,12 +86,24 @@ enum Body {
     Step { content: Element, proceed: Element },
 }
 
-fn step_page(key: String, width: f32, content: Element, proceed: Element) -> Element {
+fn step_page(
+    key: String,
+    width: f32,
+    form: Form,
+    content: Element,
+    proceed: Element,
+    bands: [Element; 2],
+) -> Element {
+    let (outer, inner) = if form == Form::Short {
+        (Space::S8, Space::S8)
+    } else {
+        (Space::S24, Space::S16)
+    };
     let page = Container::column()
         .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
-        .child(Container::new().height(Space::S24.px()).build())
+        .child(Container::new().height(outer.px()).build())
         .child(Container::column().width(width).child(content).build())
-        .child(Container::new().height(Space::S16.px()).build())
+        .child(Container::new().height(inner.px()).build())
         .build();
     let scroll = Scroll::new()
         .preserve_offset(true)
@@ -114,14 +126,21 @@ fn step_page(key: String, width: f32, content: Element, proceed: Element) -> Ele
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER),
         )
-        .child(scroll)
+        .child(
+            Container::column()
+                .width(Length::Pct(100.0))
+                .style(Style::new().min_height(Length::Px(0.0)))
+                .child(scroll)
+                .children(bands)
+                .build(),
+        )
         .child(
             Container::column()
                 .width(width)
                 .style(Style::new().flex_shrink(0.0))
-                .child(Container::new().height(Space::S16.px()).build())
+                .child(Container::new().height(inner.px()).build())
                 .child(centered(proceed))
-                .child(Container::new().height(Space::S24.px()).build())
+                .child(Container::new().height(outer.px()).build())
                 .build(),
         )
         .build()
@@ -286,6 +305,11 @@ impl Entry {
     }
 
     fn exit(&self, theme: &ArtisanTheme, label: &str, content: Content) -> Element {
+        let margin = if theme.form == Form::Short {
+            Space::S4
+        } else {
+            Space::S24
+        };
         Container::column()
             .style(Style::new().align(AlignItems::CENTER).flex_shrink(0.0))
             .child(ui::carved(
@@ -296,7 +320,7 @@ impl Entry {
                 false,
                 self.choose(Action::Back),
             ))
-            .child(Container::new().height(Space::S24.px()).build())
+            .child(Container::new().height(margin.px()).build())
             .build()
     }
 
@@ -394,7 +418,7 @@ impl Entry {
         } else {
             (theme, theme)
         };
-        let compact = width < FULL_CARD_WIDTH;
+        let compact = width < FULL_CARD_WIDTH || theme.form == Form::Short;
         let (owner, id, label, action) = if cloud {
             ("Artisan", "setup-artisan", "Sign In", Action::Next)
         } else {
@@ -507,8 +531,24 @@ impl Entry {
             }
         };
         let key = format!("setup-{:?}", self.setup.page);
+        let edges = &self.controller.scroll_edges;
+        let color = theme.colors.frame;
+        let bands = [
+            edges.band(
+                "settings-edge-top",
+                crate::ui::scroll_edge::Edge::Top,
+                color,
+            ),
+            edges.band(
+                "settings-edge-bottom",
+                crate::ui::scroll_edge::Edge::Bottom,
+                color,
+            ),
+        ];
         let viewport = match body {
-            Body::Step { content, proceed } => step_page(key, width, content, proceed),
+            Body::Step { content, proceed } => {
+                step_page(key, width, theme.form, content, proceed, bands)
+            }
             Body::Whole(content) => {
                 let page = Container::column()
                     .style(
@@ -520,15 +560,23 @@ impl Entry {
                     )
                     .padded(if choice { Space::S6 } else { Space::S24 })
                     .child(Container::column().width(width).child(content).build())
-                    .children((choice && width >= 400.0).then(|| {
-                        let (_, top) = crate::frame::view::wordmark_origin();
-                        let (_, height) = crate::frame::view::wordmark_size();
-                        Container::new()
-                            .height(top + height + header_offset)
-                            .build()
-                    }))
+                    .children(
+                        (choice && width >= 400.0 && theme.form != Form::Short).then(|| {
+                            let (_, top) = crate::frame::view::wordmark_origin();
+                            let (_, height) = crate::frame::view::wordmark_size();
+                            Container::new()
+                                .height(top + height + header_offset)
+                                .build()
+                        }),
+                    )
                     .build();
-                crate::settings::view::scroll_page(key, page)
+                Container::new()
+                    .width(Length::Pct(100.0))
+                    .height(Length::Pct(100.0))
+                    .style(Style::new().min_height(Length::Px(0.0)))
+                    .child(crate::settings::view::scroll_page(key, page))
+                    .children(bands)
+                    .build()
             }
         };
         Container::column()

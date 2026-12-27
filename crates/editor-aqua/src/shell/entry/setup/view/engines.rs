@@ -1,6 +1,6 @@
 use super::{
-    Action, AlignItems, ArtisanTheme, Body, ButtonTone, Container, Core, Element, Entry, Icon,
-    JustifyContent, Space, Spaced, Style, Surface, TextRole, centered, ui,
+    Action, AlignItems, ArtisanTheme, Body, ButtonTone, Container, Core, Element, Entry, Form,
+    Icon, JustifyContent, Space, Spaced, Style, Surface, TextRole, centered, ui,
 };
 use crate::core::Problem;
 use crate::settings::view::{self, ViewAction};
@@ -126,7 +126,11 @@ impl Entry {
                 } else {
                     Tone::Horizon
                 },
-                Content::IconLabel(Icon::User, "Add account".into()),
+                if width < 112.0 {
+                    Content::Label("Add account".into())
+                } else {
+                    Content::IconLabel(Icon::User, "Add account".into())
+                },
             )
             .width(width)
             .disabled(self.controller.engines.busy.contains(&engine))
@@ -182,23 +186,30 @@ impl Entry {
         let square = 2.0f32.mul_add(-Surface::Card.padding_px(), edge);
         let body = 2.0f32.mul_add(-Surface::Inset.padding_px(), square);
         let inner = 2.0f32.mul_add(-PAD.px(), body);
+        let short = theme.form == Form::Short;
+        let caption = status.and_then(caption);
+        let compact = short || (caption.is_some() && body < 144.0);
         let (mark, tint) = engine_glyph(theme, engine);
-        let caption = status.and_then(caption).map(|text| {
+        let caption = caption.map(|text| {
+            let position = if compact {
+                Style::new()
+            } else {
+                Style::new().absolute_at(Some(0.0), None, Some(0.0), Some(0.0))
+            };
             Container::row()
-                .style(
-                    Style::new()
-                        .absolute_at(Some(0.0), None, Some(0.0), Some(0.0))
-                        .justify(JustifyContent::CENTER),
-                )
+                .width(inner)
+                .style(position.justify(JustifyContent::CENTER))
                 .child(
                     TextRole::Caption
                         .text(theme, text)
                         .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .wrap(false)
                         .overflow(OverflowMode::EndEllipsis)
                         .build(),
                 )
                 .build()
         });
+        let size = if compact { IconSize::Lg } else { IconSize::Xl };
         let logo = Container::column()
             .width(inner)
             .style(
@@ -207,17 +218,23 @@ impl Entry {
                     .justify(JustifyContent::CENTER)
                     .flex_grow(1.0),
             )
-            .child(IconSize::Xl.glyph(mark, tint.to_reference_paint()))
+            .child(size.glyph(mark, tint.to_reference_paint()))
             .children(caption)
             .build();
         let panel = ui::stack(Space::S4)
             .padded(PAD)
-            .height(body)
+            .height(if short { 84.0 } else { body })
             .child(logo)
             .children(self.engine_control(theme, engine, status, inner))
             .build();
         let header = Container::row()
-            .padded(Space::S12)
+            .padded(if short {
+                Space::S4
+            } else if edge < 150.0 {
+                Space::S6
+            } else {
+                Space::S12
+            })
             .child(
                 TextRole::Heading
                     .text(theme, engine.display_name())
