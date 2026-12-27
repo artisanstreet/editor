@@ -271,13 +271,18 @@ impl Sync {
             key,
         } in outgoing
         {
-            let value = local.values.get(&item);
-            let standing = match value {
-                Some(value) => Standing::Applied(AppliedSetting {
-                    name: item.name(),
-                    fingerprint: fingerprint(value),
-                }),
-                None => Standing::Removed,
+            let (standing, value) = match local.values.get(&item) {
+                Some(value) => {
+                    let (fingerprint, payload) = item::measure(value);
+                    (
+                        Standing::Applied(AppliedSetting {
+                            name: item.name(),
+                            fingerprint,
+                        }),
+                        Some(payload),
+                    )
+                }
+                None => (Standing::Removed, None),
             };
             let print = match &standing {
                 Standing::Applied(applied) => applied.fingerprint.clone(),
