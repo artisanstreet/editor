@@ -233,13 +233,8 @@ impl Wire {
             .ok_or(InputFailure::Unsupported)?;
         match by {
             Wheel::Notches120 { x, y } => {
-                for (axis, amount, rest) in [
-                    (Axis::HorizontalScroll, x, &mut self.wheel.0),
-                    (Axis::VerticalScroll, y, &mut self.wheel.1),
-                ] {
-                    *rest = rest.saturating_add(amount);
-                    let notches = *rest / 120;
-                    *rest %= 120;
+                let (x, y) = self.wheel.push(x, y);
+                for (axis, notches) in [(Axis::HorizontalScroll, x), (Axis::VerticalScroll, y)] {
                     if notches != 0 {
                         pointer.axis_source(AxisSource::Wheel);
                         pointer.axis_discrete(now, axis, f64::from(notches) * NOTCH, notches);

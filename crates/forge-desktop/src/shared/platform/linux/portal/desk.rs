@@ -428,6 +428,7 @@ impl Desk {
                 }
             },
             Keys::Portal => Grip::Portal(Notifier {
+                wheel: std::sync::Mutex::default(),
                 remote: granted.remote,
                 lease: Arc::clone(&lease),
             }),
