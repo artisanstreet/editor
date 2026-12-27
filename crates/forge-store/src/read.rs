@@ -146,6 +146,25 @@ pub(crate) fn thread(conn: &Connection, id: &ThreadId) -> Result<Option<Thread>>
     )
 }
 
+pub(crate) fn thread_with_latest_run(
+    conn: &Connection,
+    id: &ThreadId,
+) -> Result<Option<(Thread, Option<Run>)>> {
+    let step = "state/thread_with_latest_run.sql";
+    conn.prepare_cached(include_str!("sql/state/thread_with_latest_run.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((
+                row.get::<_, JsonBody<Thread>>(0)?,
+                row.get::<_, Option<JsonBody<Run>>>(1)?,
+            ))
+        })
+        .optional()
+        .at(step)?
+        .map(|(thread, run)| Ok((thread.decode()?, run.map(JsonBody::decode).transpose()?)))
+        .transpose()
+}
+
 fn item_body(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let body = row.get_ref(0)?.as_str()?;
     serde_json::from_str(body).map_err(|error| {

@@ -7,7 +7,7 @@ use forge_engines::{
     COMPACTION_NUDGE, SideQueryError, UserInput, compaction_prompt, is_compaction_summary,
 };
 use forge_store::{
-    LatestRunError, NewItem, ReadThreadError, ResolveCollectionsError, ResolveTextError,
+    NewItem, ReadThreadWithRunError, ResolveCollectionsError, ResolveTextError,
     TranscriptPageError, UpsertItemError,
 };
 use std::borrow::Cow;
@@ -55,16 +55,10 @@ pub(crate) enum ContextError {
         thread: ThreadId,
         parent: ThreadId,
         #[source]
-        source: ReadThreadError,
+        source: ReadThreadWithRunError,
     },
     #[error("parent thread {parent} of thread {thread} is gone")]
     NoParent { thread: ThreadId, parent: ThreadId },
-    #[error("read the latest run of parent thread {parent}")]
-    ParentRun {
-        parent: ThreadId,
-        #[source]
-        source: LatestRunError,
-    },
     #[error("store the handoff's compaction item {item} as {status:?}")]
     StoreCompaction {
         item: ItemId,
@@ -143,26 +137,22 @@ pub(crate) async fn context(
         && thread.spawned_by.is_none()
         && let Some(parent) = &thread.parent_thread_id
     {
+        let (parent_thread, session) = hub
+            .store()
+            .thread_with_latest_run(parent)
+            .await
+            .map_err(|source| ContextError::ReadParent {
+                thread: thread.id.clone(),
+                parent: parent.clone(),
+                source,
+            })?
+            .ok_or_else(|| ContextError::NoParent {
+                thread: thread.id.clone(),
+                parent: parent.clone(),
+            })?;
         source = Source {
-            thread: hub
-                .store()
-                .thread(parent)
-                .await
-                .map_err(|source| ContextError::ReadParent {
-                    thread: thread.id.clone(),
-                    parent: parent.clone(),
-                    source,
-                })?
-                .ok_or_else(|| ContextError::NoParent {
-                    thread: thread.id.clone(),
-                    parent: parent.clone(),
-                })?,
-            session: hub.store().latest_run(parent).await.map_err(|source| {
-                ContextError::ParentRun {
-                    parent: parent.clone(),
-                    source,
-                }
-            })?,
+            thread: parent_thread,
+            session,
         };
         transcript = read(hub, &source.thread, &HashSet::new()).await?;
     }
@@ -443,7 +433,6 @@ async fn summarize_or_fall_back(
             | ContextError::Elided(_)
             | ContextError::ReadParent { .. }
             | ContextError::NoParent { .. }
-            | ContextError::ParentRun { .. }
             | ContextError::StoreCompaction { .. }),
         ) => failure,
     };
