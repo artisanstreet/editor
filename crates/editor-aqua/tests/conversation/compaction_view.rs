@@ -148,9 +148,11 @@ fn long_model_switches_fit_both_names_in_a_narrow_transcript() {
             .skip_while(|id| *id != displayed);
         let icons: Vec<_> = shown
             .clone()
-            .filter_map(|id| match &tree.get(id)?.kind {
-                NodeKind::Canvas(_) => tree.visual_rect(id),
-                _ => None,
+            .filter_map(|id| {
+                let NodeKind::Canvas(_) = &tree.get(id)?.kind else {
+                    return None;
+                };
+                tree.visual_rect(id)
             })
             .collect();
         assert_eq!(icons.len(), 2, "missing provider icon: {icons:?}");
@@ -163,9 +165,11 @@ fn long_model_switches_fit_both_names_in_a_narrow_transcript() {
         [&switch.from.name, &switch.to.name].map(|name| {
             shown
                 .clone()
-                .find_map(|id| match &tree.get(id)?.kind {
-                    NodeKind::Text(text) if text.text() == name => tree.visual_rect(id),
-                    _ => None,
+                .find_map(|id| {
+                    let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                        return None;
+                    };
+                    (text.text() == name).then_some(tree.visual_rect(id)?)
                 })
                 .unwrap()
         })
