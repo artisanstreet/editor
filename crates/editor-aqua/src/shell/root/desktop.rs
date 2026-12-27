@@ -244,28 +244,14 @@ impl Desktop {
     }
 
     pub(super) fn hardware_key(&mut self, ctx: &mut AppCtx<'_>, pressed: HardwareKey) -> bool {
-        let Some(Viewer {
-            state: State::Active(active),
-            ..
-        }) = &mut self.viewer
-        else {
-            return false;
-        };
-        let Phase::Viewing(viewing) = &mut active.phase else {
+        let Some((remote, viewing)) = self.viewer.as_mut().and_then(Viewer::viewing_mut) else {
             return false;
         };
         if viewing.menu.is_some() || self.capture == KeyboardCapture::Released {
             return false;
         }
         let now = ctx.now().as_secs_f64();
-        viewing.hardware(
-            &mut Reach {
-                remote: &active.remote,
-                ctx,
-                now,
-            },
-            pressed,
-        )
+        viewing.hardware(&mut Reach { remote, ctx, now }, pressed)
     }
 
     pub(super) fn input(
@@ -373,21 +359,12 @@ impl Desktop {
                 ctx.request_frame(window, FrameReason::ANIMATION);
             }
         }
-        let changed = if let Some(Viewer {
-            state: State::Active(active),
-            ..
-        }) = &mut self.viewer
-            && let Phase::Viewing(viewing) = &mut active.phase
-        {
-            viewing.expire(now)
-                | viewing.tick(&mut Reach {
-                    remote: &active.remote,
-                    ctx,
-                    now,
-                })
-        } else {
-            false
-        };
+        let changed =
+            if let Some((remote, viewing)) = self.viewer.as_mut().and_then(Viewer::viewing_mut) {
+                viewing.expire(now) | viewing.tick(&mut Reach { remote, ctx, now })
+            } else {
+                false
+            };
         self.schedule(ctx, window);
         changed
     }

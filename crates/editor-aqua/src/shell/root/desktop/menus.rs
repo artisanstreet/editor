@@ -134,11 +134,8 @@ fn people(viewing: &Viewing) -> Vec<Entry<Action>> {
     if hold == Hold::AtTheComputer {
         entries.push(Entry::Note("Someone is using the computer itself.".into()));
     }
-    let actions = commands(viewing, hold);
-    if !actions.is_empty() {
-        entries.push(Entry::Separator);
-        entries.extend(actions);
-    }
+    entries.push(Entry::Separator);
+    entries.extend(commands(viewing, hold));
     entries
 }
 
