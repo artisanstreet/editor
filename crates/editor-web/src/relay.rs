@@ -11,7 +11,7 @@ use futures::{SinkExt as _, StreamExt as _};
 use std::{sync::Arc, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{self, Message as RelayFrame, protocol::WebSocketConfig},
 };
 
@@ -147,7 +147,12 @@ fn socket_config() -> WebSocketConfig {
 async fn open_hosted(url: String) -> Result<RelaySocket, BridgeError> {
     let (relay, _) = tokio::time::timeout(
         OPEN_TIMEOUT,
-        connect_async_with_config(url, Some(socket_config()), false),
+        connect_async_tls_with_config(
+            url,
+            Some(socket_config()),
+            false,
+            Some(artisan_account::relay_client::tls_connector()),
+        ),
     )
     .await
     .map_err(BridgeError::Timeout)?

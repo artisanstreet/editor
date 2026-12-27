@@ -153,23 +153,69 @@ async fn echo_relay(listener: tokio::net::TcpListener) {
     }
 }
 
-async fn check_relay(origin: &str, cookie: &str) {
+fn relay_request(
+    origin: &str,
+    path: &str,
+    from: &str,
+    session: Option<&str>,
+) -> tungstenite::handshake::client::Request {
     let base = origin.replacen("http://", "ws://", 1);
-    let routed = |path: &str, from: &str, session: Option<&str>| {
-        let mut request = format!("{base}{path}").into_client_request().unwrap();
+    let mut request = format!("{base}{path}").into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert(header::ORIGIN, from.parse().unwrap());
+    if let Some(session) = session {
         request
             .headers_mut()
-            .insert(header::ORIGIN, from.parse().unwrap());
-        if let Some(session) = session {
-            request
-                .headers_mut()
-                .insert(header::COOKIE, session.parse().unwrap());
-        }
-        request
+            .insert(header::COOKIE, session.parse().unwrap());
+    }
+    request
+}
+
+#[tokio::test]
+async fn the_hosted_relay_rejects_an_untrusted_certificate_without_losing_the_http_response() {
+    let core = listener().await;
+    let upstream = format!("http://{}", core.local_addr().unwrap());
+    let _core = tokio::spawn(serve(passkey_routes(), core));
+    let relay = listener().await;
+    let address = relay.local_addr().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (origin, _, _preview) = start_preview(
+        &upstream,
+        &format!("wss://{address}"),
+        &data.path().join("sessions.json"),
+    )
+    .await;
+    let signed = preview_post(&client(), &origin, "auth/passkey/finish")
+        .body(json!({"request_id":"pkreq_ok"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let session = cookie(&signed, "artisan_editor_session=");
+    let identity = artisan_api::tls::Identity::generate("relay").unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
+        artisan_api::tls::server_config(&identity).unwrap(),
+    ));
+    let serve_relay = async {
+        let (connection, _) = relay.accept().await.unwrap();
+        assert!(acceptor.accept(connection).await.is_err());
     };
+    let request = relay_request(&origin, "/v1/fleet/acct_test", &origin, Some(&session));
+    let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(serve_relay, tokio_tungstenite::connect_async(request))
+    })
+    .await
+    .unwrap();
+    let tungstenite::Error::Http(response) = result.unwrap_err() else {
+        panic!("the preview must return a gateway error");
+    };
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+}
+
+async fn check_relay(origin: &str, cookie: &str) {
     for route in ["/v1/route/acct_test/mch_test", "/v1/fleet/acct_test"] {
         let request = |account: &str, from: &str, session: Option<&str>| {
-            routed(&route.replace("acct_test", account), from, session)
+            relay_request(origin, &route.replace("acct_test", account), from, session)
         };
         for (attempt, status) in [
             (request("acct_test", origin, None), StatusCode::UNAUTHORIZED),
@@ -220,7 +266,8 @@ async fn check_relay(origin: &str, cookie: &str) {
             expect_close(&mut closing, close).await;
         }
     }
-    let (mut local, _) = tokio_tungstenite::connect_async(routed(
+    let (mut local, _) = tokio_tungstenite::connect_async(relay_request(
+        origin,
         &format!("/v1/route/acct_test/{LOCAL_MACHINE}"),
         origin,
         Some(cookie),
