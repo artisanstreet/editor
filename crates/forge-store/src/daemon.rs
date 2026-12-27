@@ -65,6 +65,27 @@ pub enum Conversation {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum ResumeError {
+    #[error(transparent)]
+    Updates(#[from] UpdatesError),
+    #[error("read update {item} in thread {thread}")]
+    Text {
+        thread: ThreadId,
+        item: ItemId,
+        #[source]
+        source: Box<crate::ContentError>,
+    },
+    #[error(transparent)]
+    Workers(#[from] WorkersError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Resume {
+    pub updates: Vec<(ItemId, String)>,
+    pub workers: Vec<Item>,
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
     #[error(transparent)]
     Recent(#[from] RecentError),
@@ -144,6 +165,25 @@ pub(crate) fn delegated(
             workers.push((thread, read::item_row(row).at(step)?));
         }
     }
+    Ok(workers)
+}
+
+fn workers(conn: &rusqlite::Connection, id: &ThreadId) -> Result<Vec<Item>, StorageError> {
+    let tx = conn.unchecked_transaction().at("begin a worker snapshot")?;
+    let mut workers: Vec<Item> = read::items(
+        &tx,
+        "daemon/working.sql",
+        include_str!("sql/daemon/working.sql"),
+        [id.as_str()],
+    )?;
+    workers.extend(delegated(&tx, id)?.into_iter().map(|(_, item)| item));
+    workers.sort_by_key(|item| {
+        (
+            item.status != Status::AwaitingUser,
+            std::cmp::Reverse(item.position),
+        )
+    });
+    workers.truncate(8);
     Ok(workers)
 }
 
@@ -383,29 +423,12 @@ impl Store {
 
     pub async fn daemon_workers(&self, thread: &ThreadId) -> Result<Vec<Item>, WorkersError> {
         let id = thread.clone();
-        self.read(move |conn| {
-            let tx = conn.unchecked_transaction().at("begin a worker snapshot")?;
-            let mut workers: Vec<Item> = read::items(
-                &tx,
-                "daemon/working.sql",
-                include_str!("sql/daemon/working.sql"),
-                [id.as_str()],
-            )?;
-            workers.extend(delegated(&tx, &id)?.into_iter().map(|(_, item)| item));
-            workers.sort_by_key(|item| {
-                (
-                    item.status != Status::AwaitingUser,
-                    std::cmp::Reverse(item.position),
-                )
-            });
-            workers.truncate(8);
-            Ok::<_, StorageError>(workers)
-        })
-        .await
-        .map_err(|cause| WorkersError {
-            thread: thread.clone(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| workers(conn, &id))
+            .await
+            .map_err(|cause| WorkersError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn repair_checks(&self, id: &ThreadId) -> Result<Vec<Item>, RepairChecksError> {
@@ -442,27 +465,58 @@ impl Store {
         }
     }
 
-    pub async fn daemon_updates(
+    pub async fn daemon_resume(
         &self,
         id: &ThreadId,
         after: Seq,
         before: Seq,
-    ) -> Result<Vec<Item>, UpdatesError> {
+    ) -> Result<Resume, ResumeError> {
         let thread = id.clone();
         self.read(move |conn| {
-            read::items(
+            let messages = read::items(
                 conn,
                 "daemon/updates.sql",
                 include_str!("sql/daemon/updates.sql"),
                 rusqlite::params![thread.as_str(), after, before],
-            )
+            )?;
+            let mut updates = Vec::with_capacity(messages.len());
+            for message in messages.into_iter().rev() {
+                let ItemKind::AssistantMessage { text, .. } = message.kind else {
+                    unreachable!(
+                        "invariant: Daemon update {} is an assistant message",
+                        message.id
+                    );
+                };
+                let summary = match text {
+                    artisan_api::TextContent::Inline(text) => compact(&text, SUMMARY_BYTES),
+                    artisan_api::TextContent::Stored(source) => summary::stored(conn, &source)
+                        .map_err(|source| {
+                            Staged::Failed(ResumeError::Text {
+                                thread: thread.clone(),
+                                item: message.id.clone(),
+                                source: Box::new(source),
+                            })
+                        })?,
+                };
+                updates.push((message.id, summary));
+            }
+            let workers = workers(conn, &thread).map_err(|cause| {
+                Staged::Failed(ResumeError::Workers(WorkersError {
+                    thread: thread.clone(),
+                    cause: Box::new(cause),
+                }))
+            })?;
+            Ok(Resume { updates, workers })
         })
         .await
-        .map_err(|cause| UpdatesError {
-            thread: id.clone(),
-            after,
-            before,
-            cause: Box::new(cause),
+        .map_err(|error| match error {
+            Staged::Failed(error) => error,
+            Staged::Storage(cause) => ResumeError::Updates(UpdatesError {
+                thread: id.clone(),
+                after,
+                before,
+                cause: Box::new(cause),
+            }),
         })
     }
 
