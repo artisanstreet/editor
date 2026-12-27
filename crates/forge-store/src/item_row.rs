@@ -141,7 +141,30 @@ impl Prior {
     }
 
     pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let item = crate::read::item_row(row)?;
+        Self::with_placement(crate::read::item_row(row)?, row)
+    }
+
+    pub(crate) fn for_revision(
+        conn: &Connection,
+        id: &ItemId,
+        revise: impl FnOnce(&Item) -> Result<bool, crate::writer::WriteFailure>,
+    ) -> Result<Option<Self>, crate::writer::WriteFailure> {
+        let step = "items/for_revision.sql";
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/items/for_revision.sql"))
+            .at(step)?;
+        let mut rows = statement.query([id.as_str()]).at(step)?;
+        let Some(row) = rows.next().at(step)? else {
+            return Ok(None);
+        };
+        let item = crate::read::item_row(row).at(step)?;
+        if !revise(&item)? {
+            return Ok(None);
+        }
+        Ok(Some(Self::with_placement(item, row).at(step)?))
+    }
+
+    fn with_placement(item: Item, row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let (stored, number) = StoredRow::columns(row, 4)?;
         Ok(Self {
             item,
