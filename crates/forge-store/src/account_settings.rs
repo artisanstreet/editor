@@ -163,12 +163,17 @@ impl Store {
     ) -> Result<(), SetMapEntryError> {
         let changed = entry.clone();
         self.write(move |tx| {
-            tx.edit_object_setting(key, |map| {
+            let old = read::setting(tx, key)?;
+            if let Some(serde_json::Value::Object(map)) = &old
+                && map.get(&entry) == value.as_ref()
+            {
+                return Ok(());
+            }
+            tx.edit_object_setting_over(key, old, |map| {
                 match value {
                     Some(value) => map.insert(entry, value),
                     None => map.remove(&entry),
                 };
-                Ok(())
             })
         })
         .await

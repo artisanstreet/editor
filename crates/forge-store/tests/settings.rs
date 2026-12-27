@@ -378,3 +378,48 @@ async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
     let saved = store.prompt_snapshot().await.unwrap();
     assert_eq!((saved.text, saved.version), (Some("24".into()), 24));
 }
+
+#[tokio::test]
+async fn sync_removals_distinguish_missing_entries_from_null_and_preserve_other_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let kept = serde_json::json!({"model": "opus"});
+    store
+        .set_setting(
+            key.into(),
+            serde_json::json!({"opus": kept, "retired": null}),
+        )
+        .await
+        .unwrap();
+    let before = store.head();
+    store
+        .set_map_entry(key, "opus".into(), Some(kept.clone()))
+        .await
+        .unwrap();
+    store
+        .set_map_entry(key, "absent".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(store.head(), before);
+    store
+        .set_map_entry(key, "retired".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting(key).await.unwrap(),
+        Some(serde_json::json!({"opus": kept}))
+    );
+    store
+        .set_setting(key.into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    store
+        .set_map_entry(key, "absent".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting(key).await.unwrap(),
+        Some(serde_json::json!({}))
+    );
+}

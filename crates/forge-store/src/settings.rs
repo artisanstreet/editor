@@ -368,7 +368,16 @@ impl Store {
     ) -> Result<(), SetModelGroupError> {
         let name = group.name.clone();
         self.write(move |tx| {
-            tx.edit_object_setting(artisan_api::MODEL_GROUPS_KEY, |groups| {
+            let key = artisan_api::MODEL_GROUPS_KEY;
+            let old = read::setting(tx, key)?;
+            let saved = old
+                .as_ref()
+                .and_then(|groups| groups.get(engine.as_str()))
+                .and_then(|groups| groups.get(&group.name));
+            if saved == Some(&serde_json::Value::Bool(group.open)) {
+                return Ok(());
+            }
+            tx.edit_object_setting_over(key, old, |groups| {
                 let entry = groups
                     .entry(engine.to_string())
                     .or_insert_with(|| serde_json::json!({}));
@@ -384,8 +393,7 @@ impl Store {
                 entry
                     .as_object_mut()
                     .expect("invariant: the model group entry was just made an object")
-                    .insert(group.name.clone(), serde_json::Value::Bool(group.open));
-                Ok(())
+                    .insert(group.name, serde_json::Value::Bool(group.open));
             })
         })
         .await
