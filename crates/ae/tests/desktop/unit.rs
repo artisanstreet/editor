@@ -1,4 +1,4 @@
-use super::{DesktopChoice, Next, Person, Presence, Shown, State, next, report};
+use super::{AccessArg, DesktopChoice, Next, Person, Presence, State, next, report};
 use desktop_service::platform::ServiceStatus;
 
 fn running(version: &str) -> ServiceStatus {
@@ -50,7 +50,7 @@ fn a_service_from_another_release_asks_to_be_updated() {
         running("0.0.5"),
         Some("0.0.6".into()),
         true,
-        Some(Shown::Ask),
+        Some(AccessArg::Ask),
         Some(true),
     );
     assert!(old.needs_update);
@@ -69,7 +69,7 @@ fn a_removed_service_shows_no_leftover_access() {
         ServiceStatus::Missing,
         Some("0.0.5".into()),
         true,
-        Some(Shown::Unattended),
+        Some(AccessArg::Unattended),
         Some(false),
     );
     assert_eq!(gone.state, State::NotInstalled);
