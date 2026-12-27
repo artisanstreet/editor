@@ -17,6 +17,8 @@ let
 
   roots = [
     "crates"
+    "assets/daemon"
+    "extension/tests/protocol/wire.json"
     "computer-helper"
     "notices"
     "vendor/mermaid-rs-renderer"
