@@ -7,7 +7,9 @@ mod work;
 use artisan_account::{CoreMachineClient, MachineCredential};
 use artisan_api::{EngineId, Event, InstallState, Seq};
 use forge_runs::Hub;
-use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
+use forge_store::{
+    AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription, SyncProjects,
+};
 use item::{Item, Upload, fingerprint};
 use local::{Local, Remotes};
 use protocol::{Client, Outcome, RequestError};
@@ -78,6 +80,32 @@ pub(crate) struct Sync {
     failing: BTreeMap<String, u32>,
 }
 
+fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled) -> SyncProjects {
+    #[derive(serde::Deserialize)]
+    struct SavedName {
+        project: Option<serde::de::IgnoredAny>,
+    }
+
+    let incoming = pulled.entries.iter().any(|(key, change)| {
+        held.get(key)
+            .is_none_or(|prior| change.revision > prior.revision)
+    });
+    if incoming
+        || held.values().any(|setting| match &setting.standing {
+            Standing::Waiting { .. } => true,
+            Standing::Applied(applied) => !matches!(
+                serde_json::from_str::<SavedName>(&applied.name),
+                Ok(SavedName { project: None })
+            ),
+            Standing::Removed => false,
+        })
+    {
+        SyncProjects::All
+    } else {
+        SyncProjects::WithMemories
+    }
+}
+
 impl Sync {
     pub(crate) fn new(
         identity: crate::sync::MachineIdentity,
@@ -133,7 +161,8 @@ impl Sync {
     async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
         let AccountSettings { cursor, held } = snapshot;
         let pulled = self.client.pull(cursor.unwrap_or(0)).await?;
-        let mut local = Local::read(&self.hub, &mut self.remotes).await?;
+        let scope = project_scope(&held, &pulled);
+        let mut local = Local::read(&self.hub, &mut self.remotes, scope).await?;
         let cipher = self.client.cipher().await?;
         let here: BTreeMap<String, (&Item, &Value)> = local
             .values
@@ -152,7 +181,7 @@ impl Sync {
         let mut round = Round::Agreed;
         if !wanted.is_empty() {
             let applied = self.apply(&local, wanted).await;
-            local = Local::read(&self.hub, &mut self.remotes).await?;
+            local = Local::read(&self.hub, &mut self.remotes, SyncProjects::All).await?;
             for Applied {
                 key,
                 revision,

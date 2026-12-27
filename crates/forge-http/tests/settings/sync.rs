@@ -221,7 +221,9 @@ async fn one_settings_read_pairs_a_packed_skill_with_its_disabled_state() {
     add_extensions(&desktop).await;
     let hub = desktop.hub();
     let before = hub.store().read_count();
-    let local = Local::read(hub, &mut Remotes::default()).await.unwrap();
+    let local = Local::read(hub, &mut Remotes::default(), SyncProjects::All)
+        .await
+        .unwrap();
     assert_eq!(
         hub.store().read_count() - before,
         2,
@@ -614,4 +616,32 @@ async fn an_older_core_still_shares_the_fleet_settings() {
         .unwrap();
     assert_eq!(covered, None);
     assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+}
+
+#[tokio::test]
+async fn a_first_memory_uses_the_remote_set_after_idle_sync_and_removing_the_last_one_propagates() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let remote = "https://github.com/artisanstreet/editor";
+    let here = desktop
+        .project("desktop-app", "https://github.com/artisanstreet/demo")
+        .await;
+    desktop.set("suggestions", json!(false)).await;
+    desktop.sync().await;
+    desktop.sync().await;
+    git(
+        &desktop.data.path().join("projects/desktop-app"),
+        &["remote", "set-url", "origin", remote],
+    )
+    .await;
+    let there = mini.project("mini-app", remote).await;
+    desktop.remember(here.clone(), "deploys", "ask first").await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.memories().await, [(there, "ask first".to_owned())]);
+    desktop.forget(&here, "deploys").await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert!(mini.memories().await.is_empty());
 }

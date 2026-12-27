@@ -141,7 +141,11 @@ fn stored<T: DeserializeOwned + Default>(
 }
 
 impl Local {
-    pub(super) async fn read(hub: &Hub, remotes: &mut Remotes) -> Result<Self, ReadLocalError> {
+    pub(super) async fn read(
+        hub: &Hub,
+        remotes: &mut Remotes,
+        scope: forge_store::SyncProjects,
+    ) -> Result<Self, ReadLocalError> {
         let mut local = Self {
             values: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -152,7 +156,7 @@ impl Local {
             .map(|decl| decl.key)
             .chain(EXTRA_SETTINGS)
             .collect();
-        let snapshot = hub.store().sync_settings(&keys).await?;
+        let snapshot = hub.store().sync_settings(&keys, scope).await?;
         local.read_settings(snapshot.values)?;
         local.read_memories(hub, remotes, snapshot.projects).await?;
         Ok(local)
