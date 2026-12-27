@@ -376,20 +376,18 @@ async fn call<T: ToolSet>(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "tools/call needs a tool name".to_owned()))?;
-    let tools = set.tools_for(caller);
-    if !tools
-        .iter()
-        .any(|tool| tool.name == set.canonical_name(name))
-    {
-        return Err((-32602, format!("Unknown tool {name}")));
-    }
+    let canonical = set.canonical_name(name);
+    let tool = set
+        .tools_for(caller)
+        .into_iter()
+        .find(|tool| tool.name == canonical)
+        .ok_or_else(|| (-32602, format!("Unknown tool {name}")))?;
     let arguments = params
         .get("arguments")
         .cloned()
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
-    if name == set.canonical_name(name)
-        && let Some(tool) = tools.into_iter().find(|tool| tool.name == name)
+    if name == canonical
         && let Err(message) = crate::validation::validate(
             &Value::from_iter([
                 ("type", Value::from("object")),
