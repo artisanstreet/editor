@@ -9,6 +9,7 @@ use forge_store::{
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio_util::sync::CancellationToken;
 
@@ -23,12 +24,6 @@ pub(crate) enum NameThreadError {
         thread: ThreadId,
         #[source]
         source: ResolveTextError,
-    },
-    #[error("quote a message of thread {thread} to name it")]
-    Encode {
-        thread: ThreadId,
-        #[source]
-        source: serde_json::Error,
     },
     #[error("prepare {engine} to name thread {thread}")]
     Prepare {
@@ -496,13 +491,9 @@ impl Hub {
                         source,
                     })?,
             };
-            text.push_str(&serde_json::to_string(&resolved).map_err(|source| {
-                NameThreadError::Encode {
-                    thread: thread.id.clone(),
-                    source,
-                }
-            })?);
-            text.push('\n');
+            text.reserve(resolved.len() + 3);
+            writeln!(text, "{}", serde_json::Value::String(resolved))
+                .expect("invariant: a String accepts a quoted title input");
         }
         let engine = thread.config.engine;
         let prepare_failed = |source| NameThreadError::Prepare {
