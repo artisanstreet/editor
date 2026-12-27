@@ -2014,7 +2014,10 @@ impl Hub {
         loop {
             changes.mark_seen();
             let (state, error) = self.child_state(thread).await?;
-            if Some(state) != watch.after || tokio::time::Instant::now() >= deadline {
+            if Some(state) != watch.after
+                || self.inner.shutdown.is_cancelled()
+                || tokio::time::Instant::now() >= deadline
+            {
                 let result = if state.is_settled() {
                     self.store()
                         .last_reply(thread)
