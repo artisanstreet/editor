@@ -26,6 +26,31 @@ async fn cards_after_turn(fixture: &Fixture) -> Vec<Vec<String>> {
 }
 
 #[tokio::test]
+async fn launch_warnings_follow_configured_order_and_sign_in_takes_priority() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    hub.store().set_setting(
+        artisan_api::MCP_AUTH_KEY.into(),
+        serde_json::json!({"wiki":"needs_token", "docs":"needs_sign_in", "mail":"signed_in", "old":"needs_token"}),
+    ).await.unwrap();
+    let configured = ["wiki", "notes", "mail", "docs", "boards"].map(String::from);
+    let answering = ["wiki", "docs", "notes", "boards"].map(String::from);
+    let issues = hub.mcp().issues(configured.into(), answering.into()).await;
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| (issue.name.as_str(), &issue.problem))
+            .collect::<Vec<_>>(),
+        [
+            ("wiki", &McpServerProblem::NeedsToken),
+            ("mail", &McpServerProblem::NoAnswer),
+            ("docs", &McpServerProblem::NeedsSignIn)
+        ]
+    );
+    hub.shutdown();
+}
+
+#[tokio::test]
 async fn a_thread_warns_about_mcp_servers_once_until_the_problems_change() {
     let reported = Arc::new(Mutex::new(vec!["notion"]));
     let reports = Arc::clone(&reported);
