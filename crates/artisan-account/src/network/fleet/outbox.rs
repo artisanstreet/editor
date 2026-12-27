@@ -131,6 +131,12 @@ impl Outbox {
         })
     }
 
+    pub fn retain_changes(&self, fleet: Option<&Fleet>, edits: &mut Preferences) {
+        edits
+            .0
+            .retain(|key, value| self.effective_value(fleet, key) != Some(value));
+    }
+
     pub fn queue(&mut self, mut changes: Preferences, initialize: bool) {
         changes.acknowledge(&self.refused);
         self.refused.0.retain(|key, _| !changes.0.contains_key(key));
