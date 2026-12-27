@@ -101,14 +101,8 @@ pub(crate) enum ContextError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AttemptFailure {
-    #[error("native compaction returned no portable summary")]
-    NoPortableSummary,
-    #[error("compaction summary did not match the required template or size limit")]
-    Template,
-    #[error("the summary request failed")]
-    Query(#[source] SideQueryError),
-}
+#[error("the summary request failed")]
+pub(crate) struct AttemptFailure(#[source] SideQueryError);
 
 #[derive(Debug)]
 struct Entry {
@@ -172,7 +166,7 @@ pub(crate) async fn context(
     let summary = summarize_or_fall_back(
         hub,
         &source,
-        target(thread, compaction.run),
+        thread.clone(),
         &transcript,
         compaction.cancel(),
     )
@@ -401,17 +395,6 @@ fn serialized(transcript: &Transcript, budget: usize) -> String {
     text
 }
 
-fn target(thread: &Thread, run: &Run) -> Thread {
-    let mut target = thread.clone();
-    target.config = run.config.clone().unwrap_or_else(|| EngineConfig {
-        permissions: thread.config.permissions,
-        ..EngineConfig::new(run.engine)
-    });
-    target.config.engine = run.engine;
-    target.config.model.clone_from(&run.model);
-    target
-}
-
 async fn summarize_or_fall_back(
     hub: &Hub,
     source: &Source,
@@ -555,14 +538,16 @@ async fn summarize(
                         return Ok(reply.text.trim().to_owned());
                     }
                     if reply.text.trim().is_empty() && turn.session_id.is_some() {
-                        last = Some(AttemptFailure::NoPortableSummary);
                         break;
                     }
-                    last = Some(AttemptFailure::Template);
-                    if retry == 0 {
-                        turn.input.text.push_str("\n\n");
-                        turn.input.text.push_str(COMPACTION_NUDGE);
+                    if retry != 0 {
+                        return Err(ContextError::Template {
+                            thread: thread.id.clone(),
+                            engine,
+                        });
                     }
+                    turn.input.text.push_str("\n\n");
+                    turn.input.text.push_str(COMPACTION_NUDGE);
                 }
                 Err(failure) => {
                     if share.is_some() && !failure.exceeds_context() {
@@ -572,16 +557,10 @@ async fn summarize(
                             source: failure,
                         });
                     }
-                    last = Some(AttemptFailure::Query(failure));
+                    last = Some(AttemptFailure(failure));
                     break;
                 }
             }
-        }
-        if matches!(last, Some(AttemptFailure::Template)) {
-            return Err(ContextError::Template {
-                thread: thread.id.clone(),
-                engine,
-            });
         }
     }
     Err(ContextError::Exhausted {
