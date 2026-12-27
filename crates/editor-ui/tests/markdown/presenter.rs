@@ -26,14 +26,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
                 .render_projected_with_code(
                     row,
                     "item",
-                    BodyContext {
-                        theme,
-                        tone: BodyTone::Foreground,
-                        on_link: None,
-                        on_color: None,
-                        scope: None,
-                        images: &[],
-                    },
+                    BodyContext::plain(theme, BodyTone::Foreground),
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[1],
@@ -171,14 +164,7 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
     streamed
         .render(
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[1],
@@ -198,14 +184,10 @@ fn visible_text(presenter: &MarkdownPresenter) -> String {
     let result = presenter
         .render_projected(
             0,
-            BodyContext {
-                theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(
+                ArtisanTheme::for_mode(ThemeMode::Dark),
+                BodyTone::Foreground,
+            ),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[1],

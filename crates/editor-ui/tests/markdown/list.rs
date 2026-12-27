@@ -54,14 +54,7 @@ fn rendered_lists_expose_items_nesting_and_task_state() {
     let rendered = presenter
         .render(
             "answer",
-            BodyContext {
-                theme: &ArtisanTheme::resolved(),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[0],
@@ -104,14 +97,7 @@ fn streamed_list_rows_expose_items_and_task_state() {
             let rendered = presenter
                 .render_projected(
                     row,
-                    BodyContext {
-                        theme: &ArtisanTheme::resolved(),
-                        tone: BodyTone::Foreground,
-                        on_link: None,
-                        on_color: None,
-                        scope: None,
-                        images: &[],
-                    },
+                    BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[0],

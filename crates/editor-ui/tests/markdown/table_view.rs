@@ -81,14 +81,7 @@ fn rendered_tables_keep_rows_and_column_headers() {
     let rendered = prepared()
         .render(
             "answer",
-            BodyContext {
-                theme: &ArtisanTheme::resolved(),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[0],
@@ -122,14 +115,7 @@ fn streamed_table_rows_keep_rows_and_column_headers() {
             let rendered = presenter
                 .render_projected(
                     row,
-                    BodyContext {
-                        theme: &ArtisanTheme::resolved(),
-                        tone: BodyTone::Foreground,
-                        on_link: None,
-                        on_color: None,
-                        scope: None,
-                        images: &[],
-                    },
+                    BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[0],

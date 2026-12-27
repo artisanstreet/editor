@@ -270,10 +270,7 @@ fn a_mention_inside_inline_html_stays_literal_but_one_after_it_is_marked() {
     );
 }
 
-#[test]
-fn a_bare_url_inside_a_title_stays_a_link() {
-    assert!(!marked("open @Read https://example.com now"));
-    let source = "open @Read https://example.com now";
+fn assert_first_link(source: &str, expected: &str) {
     let spans = first_paragraph(&message(source, &vocabulary(), 0));
     let flat = super::super::inline::flatten_inline_with_swatches(&spans);
     assert_eq!(
@@ -281,8 +278,15 @@ fn a_bare_url_inside_a_title_stays_a_link() {
             .iter()
             .map(|link| link.destination.as_str())
             .collect::<Vec<_>>(),
-        ["https://example.com"]
+        [expected]
     );
+}
+
+#[test]
+fn a_bare_url_inside_a_title_stays_a_link() {
+    assert!(!marked("open @Read https://example.com now"));
+    let source = "open @Read https://example.com now";
+    assert_first_link(source, "https://example.com");
 }
 
 #[test]
@@ -394,15 +398,7 @@ fn many_schemes_without_a_host_still_leave_the_mention_marked() {
 #[test]
 fn an_underscore_host_still_links_and_keeps_a_mention_beside_it() {
     let source = "open http://_internal/path then $review";
-    let spans = first_paragraph(&message(source, &vocabulary(), 0));
-    let flat = super::super::inline::flatten_inline_with_swatches(&spans);
-    assert_eq!(
-        flat.links
-            .iter()
-            .map(|link| link.destination.as_str())
-            .collect::<Vec<_>>(),
-        ["http://_internal/path"]
-    );
+    assert_first_link(source, "http://_internal/path");
     assert!(marked(source));
     assert!(!marked("open http://_internal/$review"));
 }
