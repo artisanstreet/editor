@@ -235,6 +235,62 @@ async fn a_new_engine_key_replaces_the_previous_lookup_without_replaying_the_ite
 }
 
 #[tokio::test]
+async fn an_agent_page_requires_the_owner_in_the_requested_thread() {
+    use artisan_api::{ItemsQuery, RowsView};
+    use forge_store::AgentPage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let other = thread_in(&store).await;
+    let owner = store
+        .upsert_item(agent(&thread, "review", Status::Running, None))
+        .await
+        .unwrap()
+        .id;
+    put_running(
+        &store,
+        &thread,
+        "shell",
+        Some("review"),
+        running_shell(false),
+    )
+    .await;
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    let before = store.read_count();
+    let page = store
+        .agent_page(&thread, &owner, query.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert!(
+        matches!(page, AgentPage::Items(page) if page.items.len() == 1 && page.items[0].id.as_str() == "shell")
+    );
+
+    let rows = Some(RowsView::Items);
+    let read = async |thread: &ThreadId, id: &ItemId| {
+        store
+            .agent_page(thread, id, query.clone(), rows)
+            .await
+            .unwrap()
+    };
+    assert!(matches!(read(&thread, &owner).await, AgentPage::Rows(page) if page.rows.len() == 1));
+    assert!(matches!(read(&other, &owner).await, AgentPage::NotInThread));
+    assert!(matches!(
+        read(&thread, &ItemId::from("shell")).await,
+        AgentPage::NotInThread
+    ));
+    assert!(matches!(
+        read(&thread, &ItemId::from("absent")).await,
+        AgentPage::Missing
+    ));
+}
+
+#[tokio::test]
 async fn multiple_agent_addresses_keep_order_and_resolve_the_latest_in_this_thread() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

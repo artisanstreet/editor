@@ -9,7 +9,7 @@ use crate::work_spans;
 use artisan_api::{
     Item, ItemId, ItemsQuery, PageRow, RowsPage, RowsView, RunId, ThreadId, WorkChain, WorkSpan,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 struct Reading<'a> {
     conn: &'a Connection,
@@ -194,6 +194,54 @@ impl Reading<'_> {
     }
 }
 
+#[derive(Debug)]
+pub enum AgentPage {
+    Missing,
+    NotInThread,
+    Items(artisan_api::ItemsPage),
+    Rows(RowsPage),
+}
+
+pub(crate) fn agent_page(
+    conn: &Connection,
+    thread: &ThreadId,
+    agent: &ItemId,
+    query: &ItemsQuery,
+    view: Option<RowsView>,
+) -> Result<AgentPage> {
+    let step = "items/agent_page.sql";
+    let owner = conn
+        .prepare_cached(include_str!("../sql/items/agent_page.sql"))
+        .at(step)?
+        .query_row([agent.as_str()], |row| {
+            Ok((super::item_row(row)?, row.get::<_, Option<i64>>(4)?))
+        })
+        .optional()
+        .at(step)?;
+    let Some((item, number)) = owner else {
+        return Ok(AgentPage::Missing);
+    };
+    if item.thread_id != *thread || !matches!(item.kind, artisan_api::ItemKind::Agent { .. }) {
+        return Ok(AgentPage::NotInThread);
+    }
+    drop(item);
+    let numbered = number.map(|n| NumberedThread::new(thread, n));
+    match view {
+        None => super::numbered_items(conn, numbered, query, Some(agent))?
+            .with_runs(conn)
+            .map(AgentPage::Items),
+        Some(view) => numbered_rows(
+            conn,
+            numbered,
+            RowsOf::Agent(agent),
+            query,
+            view,
+            PageRuns::default(),
+        )
+        .map(AgentPage::Rows),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RowsOf<'a> {
     Transcript,
@@ -217,7 +265,21 @@ pub(crate) fn rows_page(
     } else {
         PageRuns::default()
     };
-    let Some(thread) = crate::entries::numbered(conn, thread)? else {
+    let thread = crate::entries::numbered(conn, thread)?;
+    let page = numbered_rows(conn, thread, of, query, view, runs)?;
+    snapshot.commit().at("finish a transcript read snapshot")?;
+    Ok(page)
+}
+
+fn numbered_rows(
+    conn: &Connection,
+    thread: Option<NumberedThread<'_>>,
+    of: RowsOf<'_>,
+    query: &ItemsQuery,
+    view: RowsView,
+    runs: PageRuns,
+) -> Result<RowsPage> {
+    let Some(thread) = thread else {
         return Ok(RowsPage {
             rows: Vec::new(),
             runs: runs.into_runs(),
@@ -245,7 +307,6 @@ pub(crate) fn rows_page(
     if page.direction == Direction::Earlier {
         page.found.reverse();
     }
-    snapshot.commit().at("finish a transcript read snapshot")?;
     Ok(RowsPage {
         rows: page.found,
         runs: page.runs.into_runs(),

@@ -1323,7 +1323,8 @@ mod rows;
 mod transcript;
 pub use context::ItemContext;
 pub(crate) use context::item_context;
-pub(crate) use rows::{RowsOf, rows_page};
+pub use rows::AgentPage;
+pub(crate) use rows::{RowsOf, agent_page, rows_page};
 pub(crate) use transcript::transcript_page;
 
 const fn direction(query: &ItemsQuery) -> Direction {
