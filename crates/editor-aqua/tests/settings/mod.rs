@@ -597,6 +597,69 @@ fn logical_rects(element: aqua_ui::element::Element, scale: f32) -> Vec<(String,
 }
 
 #[test]
+fn the_phone_settings_fit_the_build_badge_and_keep_labels_clear_of_controls() {
+    use aqua_ui::tree::NodeKind;
+    use artisan_api::{EngineId, EngineStatus};
+    use editor_aqua::core::{Screen, SettingsPage};
+    use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view::build};
+    use editor_aqua::ui::{form::Form, theme::ArtisanTheme};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(dir.path());
+    let host = add_host(&mut core, "Desk");
+    let engine = EngineId::Claude;
+    let status: EngineStatus = serde_json::from_value(serde_json::json!({
+        "engine": engine,
+        "install": {"state": "installed", "version": "1.0.0"},
+        "sign_in": {"state": "signed_in", "account": "user@example.invalid"},
+        "models": []
+    }))
+    .unwrap();
+    core.host_mut(&host).unwrap().engines.insert(engine, status);
+    let build_info = BuildInfo {
+        profile: "release".into(),
+        ..BuildInfo::default()
+    };
+    let mut theme = ArtisanTheme::resolved();
+    theme.form = Form::Narrow;
+    for (page, label) in [
+        (SettingsPage::Engine(engine), engine.display_name()),
+        (SettingsPage::Threads, "Concurrent subagents"),
+        (SettingsPage::About, "Built by Artisan Street"),
+    ] {
+        core.navigate(Screen::Settings(page));
+        let bounds = |width| {
+            let view = build(
+                &SettingsController::default(),
+                &core,
+                &theme,
+                &build_info,
+                aqua_core::Size::new(width, 600.0),
+                true,
+                Rc::new(|_| {}),
+            );
+            let app = test_support::editor::ui::mounted(width, 600.0, view);
+            let tree = app.tree();
+            tree.traverse()
+                .into_iter()
+                .filter_map(|id| match &tree.get(id)?.kind {
+                    NodeKind::Text(text) if text.text() == label => tree.visual_rect(id),
+                    _ => None,
+                })
+                .max_by(|left, right| left.y.total_cmp(&right.y))
+                .unwrap_or_else(|| panic!("{label} missing from {page:?}"))
+        };
+        let phone = bounds(300.0);
+        assert!(phone.right() <= 300.0, "{label} clipped at {phone:?}");
+        assert!(
+            phone.h <= bounds(540.0).h,
+            "{label} squeezed into {phone:?}"
+        );
+    }
+}
+
+#[test]
 fn settings_pages_keep_their_layout_at_fractional_and_double_scale() {
     use editor_aqua::core::{Screen, SettingsPage};
     use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view::build};

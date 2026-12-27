@@ -459,25 +459,30 @@ pub(crate) fn stack_gap(pixels: f32) -> Container {
 }
 
 pub(crate) fn row_of(
-    _theme: &ArtisanTheme,
+    theme: &ArtisanTheme,
     text: Element,
     control: Option<Element>,
     auto: bool,
 ) -> Element {
+    let narrow = theme.form == Form::Narrow;
+    let vertical = if auto {
+        16.0
+    } else if narrow {
+        12.0
+    } else {
+        0.0
+    };
     let mut row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(24.0)
+            .wrap(narrow)
+            .column_gap(if narrow { 12.0 } else { 24.0 })
+            .row_gap(8.0)
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if auto { 16.0 } else { 0.0 },
-                bottom: if auto { 16.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(PAD_X, vertical)),
     );
     if !auto {
-        row = row.height(ROW_HEIGHT);
+        row = row.style(Style::new().min_height(Length::Px(ROW_HEIGHT)));
     }
     row.child(
         Container::new()
@@ -899,21 +904,19 @@ pub fn machine_row(
         .children(tile)
         .child(text)
         .build();
-    let mut row = Container::new().width(Length::Pct(100.0)).style(
+    let row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(16.0)
+            .wrap(!padded)
+            .column_gap(16.0)
+            .row_gap(8.0)
+            .min_height(Length::Px(ROW_HEIGHT))
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if padded { 14.0 } else { 0.0 },
-                bottom: if padded { 14.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(
+                PAD_X,
+                if padded { 14.0 } else { 10.0 },
+            )),
     );
-    if !padded {
-        row = row.height(ROW_HEIGHT);
-    }
     row.child(left)
         .children(control.map(|control| {
             Container::new()
