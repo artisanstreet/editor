@@ -130,9 +130,10 @@ pub use threads::{
     MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
     ReadThreadError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
     RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
-    SettledThreadsError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
-    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot,
-    WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
+    SettledThreadsError, SettlingAgent, SettlingAgentError, StateError, ThreadIdsError,
+    ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError, UpsertRunError,
+    WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot, WorkingAgentsError,
+    WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{

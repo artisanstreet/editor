@@ -137,8 +137,8 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     fixture.hub.agent_attention(&child).await;
     assert_eq!(
         store.read_count() - before,
-        3,
-        "child, agent and waiting status"
+        1,
+        "child, agent and waiting status share one reader"
     );
     assert_eq!(
         store.item(&agent).await.unwrap().unwrap().status,
