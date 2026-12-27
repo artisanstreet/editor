@@ -1,3 +1,4 @@
+use crate::entries::cursor::Direction;
 use crate::error::AtStep as _;
 use crate::{Connections, READERS_KEPT, Result, open_database};
 use rusqlite::Connection;
@@ -7,39 +8,15 @@ use std::thread::JoinHandle;
 
 const TRANSCRIPT_STATEMENTS: [(&str, &str); 19] = [
     ("entries/number.sql", include_str!("sql/entries/number.sql")),
-    (
-        "entries/lane_backward.sql",
-        include_str!("sql/entries/lane_backward.sql"),
-    ),
-    (
-        "entries/lane_forward.sql",
-        include_str!("sql/entries/lane_forward.sql"),
-    ),
-    (
-        "entries/shape_backward.sql",
-        include_str!("sql/entries/shape_backward.sql"),
-    ),
-    (
-        "entries/shape_forward.sql",
-        include_str!("sql/entries/shape_forward.sql"),
-    ),
-    (
-        "entries/bodies_backward.sql",
-        include_str!("sql/entries/bodies_backward.sql"),
-    ),
-    (
-        "entries/bodies_forward.sql",
-        include_str!("sql/entries/bodies_forward.sql"),
-    ),
+    Direction::Earlier.lane(),
+    Direction::Later.lane(),
+    Direction::Earlier.shape(),
+    Direction::Later.shape(),
+    Direction::Earlier.bodies(),
+    Direction::Later.bodies(),
     ("entries/body.sql", include_str!("sql/entries/body.sql")),
-    (
-        "transcript/spans_backward.sql",
-        include_str!("sql/transcript/spans_backward.sql"),
-    ),
-    (
-        "transcript/spans_forward.sql",
-        include_str!("sql/transcript/spans_forward.sql"),
-    ),
+    Direction::Earlier.spans(),
+    Direction::Later.spans(),
     (
         "transcript/answered_continuation.sql",
         include_str!("sql/transcript/answered_continuation.sql"),

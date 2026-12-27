@@ -254,6 +254,14 @@ fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     })
 }
 
+fn memory_from(row: &Row<'_>) -> rusqlite::Result<Memory> {
+    Ok(Memory {
+        entry: entry_from(row)?,
+        body: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
 impl Store {
     pub async fn remember(&self, memory: NewMemory) -> Result<Remembered, RememberError> {
         self.remember_from(memory, MemoryOrigin::Existing).await
@@ -412,18 +420,7 @@ impl Store {
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/memories/all.sql"))
                 .at("memories/all.sql")?
-                .query_map([], |row| {
-                    Ok(Memory {
-                        entry: MemoryEntry {
-                            scope: MemoryScope::from_column(row.get(0)?),
-                            name: MemoryName(row.get(5)?),
-                            kind: MemoryKind::from_column(&row.get::<_, String>(1)?),
-                            description: row.get(2)?,
-                        },
-                        body: row.get(3)?,
-                        updated_at: row.get(4)?,
-                    })
-                })
+                .query_map([], memory_from)
                 .at("memories/all.sql")?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .at("memories/all.sql")
@@ -443,18 +440,7 @@ impl Store {
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/memories/read.sql"))
                 .at("memories/read.sql")?
-                .query_map(params![project.as_str(), wanted.as_str()], |row| {
-                    Ok(Memory {
-                        entry: MemoryEntry {
-                            scope: MemoryScope::from_column(row.get(0)?),
-                            name: wanted.clone(),
-                            kind: MemoryKind::from_column(&row.get::<_, String>(1)?),
-                            description: row.get(2)?,
-                        },
-                        body: row.get(3)?,
-                        updated_at: row.get(4)?,
-                    })
-                })
+                .query_map(params![project.as_str(), wanted.as_str()], memory_from)
                 .at("memories/read.sql")?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .at("memories/read.sql")
@@ -493,11 +479,7 @@ impl Store {
             let mut groups = vec![Vec::new(); count];
             while let Some(row) = rows.next().at(step)? {
                 let position: usize = row.get(6).at(step)?;
-                groups[position].push(Memory {
-                    entry: entry_from(row).at(step)?,
-                    body: row.get(4).at(step)?,
-                    updated_at: row.get(5).at(step)?,
-                });
+                groups[position].push(memory_from(row).at(step)?);
             }
             for group in &mut groups {
                 group.sort_unstable_by_key(|memory| memory.entry.scope != MemoryScope::Global);
@@ -537,18 +519,7 @@ impl Store {
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/memories/one.sql"))
                 .at("memories/one.sql")?
-                .query_row(params![owned_scope.project(), wanted.as_str()], |row| {
-                    Ok(Memory {
-                        entry: MemoryEntry {
-                            scope: owned_scope.clone(),
-                            name: wanted.clone(),
-                            kind: MemoryKind::from_column(&row.get::<_, String>(0)?),
-                            description: row.get(1)?,
-                        },
-                        body: row.get(2)?,
-                        updated_at: row.get(3)?,
-                    })
-                })
+                .query_row(params![owned_scope.project(), wanted.as_str()], memory_from)
                 .optional()
                 .at("memories/one.sql")
         })
@@ -650,11 +621,7 @@ fn revisions(
     let mut statement = conn.prepare_cached(sql).at(label)?;
     let rows = statement
         .query_map(arguments, |row| {
-            let memory = Memory {
-                entry: entry_from(row)?,
-                body: row.get(4)?,
-                updated_at: row.get(5)?,
-            };
+            let memory = memory_from(row)?;
             Ok((memory, row.get::<_, String>(6)?))
         })
         .at(label)?;
