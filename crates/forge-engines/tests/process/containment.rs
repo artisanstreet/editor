@@ -63,3 +63,24 @@ async fn stand_in_for_forge() -> ! {
     println!("{ENGINE_STARTED}");
     std::future::pending().await
 }
+
+#[test]
+fn engine_teardown_finishes_after_the_async_runtime_stops() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut child = runtime.block_on(async {
+        let mut child = owned_command(
+            Command::new("/bin/true"),
+            forge_isolation::Containment::Shared,
+            WindowsPrograms::for_checks(),
+        )
+        .unwrap();
+        child.wait().await.unwrap();
+        child
+    });
+    drop(runtime);
+    futures::executor::block_on(child.end());
+    assert!(child.teardown.is_none());
+}
