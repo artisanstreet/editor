@@ -66,12 +66,16 @@ impl ToolResult {
 }
 
 impl Content {
-    fn to_json(&self) -> Value {
+    fn into_json(self) -> Value {
         match self {
-            Self::Text(text) => json!({ "type": "text", "text": text }),
-            Self::Image { mime_type, data } => {
-                json!({ "type": "image", "mimeType": mime_type, "data": data })
+            Self::Text(text) => {
+                Value::from_iter([("type", Value::from("text")), ("text", Value::String(text))])
             }
+            Self::Image { mime_type, data } => Value::from_iter([
+                ("type", Value::from("image")),
+                ("mimeType", Value::from(mime_type)),
+                ("data", Value::String(data)),
+            ]),
         }
     }
 }
@@ -397,8 +401,11 @@ async fn call<T: ToolSet>(
         Ok(result) => (result, false),
         Err(error) => (failed(set.name(), caller, name, &error), true),
     };
-    let content: Vec<Value> = result.content.iter().map(Content::to_json).collect();
-    let mut response = json!({ "content": content, "isError": is_error });
+    let content = result.content.into_iter().map(Content::into_json).collect();
+    let mut response = Value::from_iter([
+        ("content", Value::Array(content)),
+        ("isError", Value::Bool(is_error)),
+    ]);
     if let Some(structured) = result.structured_content {
         response["structuredContent"] = structured;
     }
