@@ -563,12 +563,11 @@ async fn prompt(
 ) -> Result<(), RunError> {
     let compacting = crate::commands::compact_argument(&input.text).is_some();
     let blocks = blocks(input, state.subagent_limit.take().filter(|_| !compacting)).await?;
-    let id = connection
-        .request(
-            "session/prompt",
-            json!({ "sessionId": session.id, "prompt": blocks }),
-        )
-        .await?;
+    let params = Value::Object(serde_json::Map::from_iter([
+        ("sessionId".into(), Value::String(session.id.clone())),
+        ("prompt".into(), Value::Array(blocks)),
+    ]));
+    let id = connection.request("session/prompt", params).await?;
     state.prompts.insert(id, input.id.clone());
     emit_all(io, decoder.prompted(compacting, Instant::now())).await;
     io.emit(EngineEvent::InputAccepted {
@@ -582,7 +581,7 @@ async fn blocks(
     input: &UserInput,
     limit: artisan_api::SubagentLimit,
 ) -> Result<Vec<Value>, RunError> {
-    let mut blocks = Vec::with_capacity(input.images.len() + 1);
+    let mut blocks = Vec::with_capacity(input.images.len() + 1 + usize::from(limit.is_some()));
     for path in &input.images {
         let bytes = tokio::fs::read(path)
             .await
@@ -601,17 +600,18 @@ async fn blocks(
             Some("bmp") => "image/bmp",
             _ => "image/webp",
         };
-        blocks.push(json!({
-            "type": "image",
-            "mimeType": mime,
-            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-        }));
+        let mut block = json!({ "type": "image", "mimeType": mime });
+        block["data"] = Value::String(base64::engine::general_purpose::STANDARD.encode(bytes));
+        blocks.push(block);
     }
     if !input.text.is_empty() || blocks.is_empty() {
         blocks.insert(0, json!({ "type": "text", "text": input.text }));
     }
     if let Some(limit) = limit {
-        blocks.insert(0, json!({ "type": "text", "text": crate::harness::delegation_instructions(limit) + "\n\n" }));
+        let mut instructions = json!({ "type": "text" });
+        instructions["text"] =
+            Value::String(crate::harness::delegation_instructions(limit) + "\n\n");
+        blocks.insert(0, instructions);
     }
     Ok(blocks)
 }
