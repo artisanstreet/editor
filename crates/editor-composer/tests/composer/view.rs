@@ -469,6 +469,25 @@ fn connect_host(
 }
 
 impl ProjectsHost {
+    fn mount_project_menu(&self) -> Mounted {
+        use crate::composer::picker::{Menu, PickerState};
+        let host = self.host();
+        let mut picker = PickerState::default();
+        picker.menu = Some(Menu::Project);
+        picker.refresh(host, None);
+        Mounted::new(|dispatch| {
+            super::project_menu(
+                &ArtisanTheme::resolved(),
+                host,
+                &picker,
+                None,
+                aqua_core::Size::new(420.0, 600.0),
+                aqua_core::Point::ZERO,
+                &dispatch,
+            )
+        })
+    }
+
     fn with_projects(count: i64) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let mut core = test_support::editor::core::test_core(directory.path());
@@ -503,24 +522,8 @@ impl ProjectsHost {
 
 #[test]
 fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
-    use crate::composer::picker::{Menu, PickerState};
-
     let projects = ProjectsHost::with_projects(14);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let scroller = mounted
         .app
         .tree()
@@ -1776,24 +1779,9 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
 
 #[test]
 fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
-    use crate::composer::picker::{Menu, PickerState};
     use editor_ui::scroll_edge::keyed;
     let projects = ProjectsHost::with_projects(3);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let app = &mut mounted.app;
     let rect = |key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
     let actions = rect(super::PROJECT_ACTIONS);

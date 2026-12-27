@@ -326,12 +326,13 @@ impl ComposerOwner {
         }
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
-            let project = match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
-                    project_tab(theme, &controller, host, Rc::clone(&self.dispatch))
-                }
-                super::super::controller::ComposerTarget::Thread { .. } => None,
-            };
+            let project =
+                match &controller.target {
+                    super::super::controller::ComposerTarget::NewThread { .. } => Some(
+                        project_tab(theme, &controller, host, Rc::clone(&self.dispatch)),
+                    ),
+                    super::super::controller::ComposerTarget::Thread { .. } => None,
+                };
             let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
             let model = self.model(theme, &controller, host);
             let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)

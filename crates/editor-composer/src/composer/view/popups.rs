@@ -112,6 +112,31 @@ pub(super) fn beside_row() -> aqua_ui::popup::PopupOptions {
     options
 }
 
+fn dismisses_menu(
+    event: &aqua_core::InputEvent,
+    outside: impl FnOnce(aqua_core::Point) -> bool,
+) -> bool {
+    use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
+    match event {
+        InputEvent::PointerDown(pointer, PointerButton::Primary) => outside(pointer.position),
+        InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
+        InputEvent::PointerMove(_)
+        | InputEvent::PointerDown(..)
+        | InputEvent::PointerUp(..)
+        | InputEvent::PointerCancel { .. }
+        | InputEvent::PointerLeft
+        | InputEvent::Gesture { .. }
+        | InputEvent::Scroll { .. }
+        | InputEvent::KeyUp(_)
+        | InputEvent::ModifiersChanged(_)
+        | InputEvent::TextInput { .. }
+        | InputEvent::Ime(_)
+        | InputEvent::ImeReplace { .. }
+        | InputEvent::ImeSelect { .. }
+        | InputEvent::Focused(_) => false,
+    }
+}
+
 impl ComposerOwner {
     pub fn sync_model_options(
         &mut self,
@@ -369,32 +394,16 @@ impl ComposerOwner {
         event: &aqua_core::InputEvent,
         now: f64,
     ) -> Result<bool, editor_ui::popover::PopoverError> {
-        use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
         if let Some(choices) = &self.choices_popup
             && choices.popup.is_open(app)
             && !choices.popup.is_closing()
         {
-            let outside = match event {
-                InputEvent::PointerDown(pointer, PointerButton::Primary) => choices
+            let outside = dismisses_menu(event, |point| {
+                choices
                     .popup
                     .bounds(app)
-                    .is_none_or(|menu| !menu.contains(pointer.position)),
-                InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
-                InputEvent::PointerMove(_)
-                | InputEvent::PointerDown(..)
-                | InputEvent::PointerUp(..)
-                | InputEvent::PointerCancel { .. }
-                | InputEvent::PointerLeft
-                | InputEvent::Gesture { .. }
-                | InputEvent::Scroll { .. }
-                | InputEvent::KeyUp(_)
-                | InputEvent::ModifiersChanged(_)
-                | InputEvent::TextInput { .. }
-                | InputEvent::Ime(_)
-                | InputEvent::ImeReplace { .. }
-                | InputEvent::ImeSelect { .. }
-                | InputEvent::Focused(_) => false,
-            };
+                    .is_none_or(|menu| !menu.contains(point))
+            });
             if outside {
                 self.close_choices(app, now)?;
             }
@@ -406,29 +415,12 @@ impl ComposerOwner {
         if !options.popup.is_open(app) || options.popup.is_closing() {
             return Ok(false);
         }
-        let outside = match event {
-            InputEvent::PointerDown(pointer, PointerButton::Primary) => {
-                ![options.popup.bounds(app), models.bounds(app)]
-                    .into_iter()
-                    .flatten()
-                    .any(|card| card.contains(pointer.position))
-            }
-            InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
-            InputEvent::PointerMove(_)
-            | InputEvent::PointerDown(..)
-            | InputEvent::PointerUp(..)
-            | InputEvent::PointerCancel { .. }
-            | InputEvent::PointerLeft
-            | InputEvent::Gesture { .. }
-            | InputEvent::Scroll { .. }
-            | InputEvent::KeyUp(_)
-            | InputEvent::ModifiersChanged(_)
-            | InputEvent::TextInput { .. }
-            | InputEvent::Ime(_)
-            | InputEvent::ImeReplace { .. }
-            | InputEvent::ImeSelect { .. }
-            | InputEvent::Focused(_) => false,
-        };
+        let outside = dismisses_menu(event, |point| {
+            ![options.popup.bounds(app), models.bounds(app)]
+                .into_iter()
+                .flatten()
+                .any(|card| card.contains(point))
+        });
         if outside {
             options.popup.begin_close(app, now)?;
             models.begin_close(app, now)?;
