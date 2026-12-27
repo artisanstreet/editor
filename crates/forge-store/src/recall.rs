@@ -1129,20 +1129,50 @@ fn ranked_hits(
         let after = best[page.limit - 1];
         page.last = Some(SearchCursor::Text(TextCursor::Ranked { after, statistics }));
     }
-    let step = "recall/ranked_hit.sql";
     let phrases: Vec<String> = words.iter().map(|word| phrase(word)).collect();
     let phrases = phrases.join(" AND ");
-    let mut statement = conn
-        .prepare_cached(include_str!("sql/recall/ranked_hit.sql"))
-        .at(step)?;
     page.hits.reserve_exact(best.len());
-    for position in best {
-        let hit = statement
-            .query_row(params![phrases, position.row], search_hit)
+    if let Some((first, last)) = snippet_range(words, &best) {
+        let step = "recall/ranked_hits.sql";
+        let ids: Vec<_> = best.iter().map(|position| position.row).collect();
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/recall/ranked_hits.sql"))
             .at(step)?;
-        page.hits.push(hit);
+        let mut rows = statement
+            .query(params![phrases, crate::read::to_body(&ids)?, first, last])
+            .at(step)?;
+        for _ in best {
+            let row = rows
+                .next()
+                .at(step)?
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)
+                .at(step)?;
+            page.hits.push(search_hit(row).at(step)?);
+        }
+    } else {
+        let step = "recall/ranked_hit.sql";
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/recall/ranked_hit.sql"))
+            .at(step)?;
+        for position in best {
+            let hit = statement
+                .query_row(params![phrases, position.row], search_hit)
+                .at(step)?;
+            page.hits.push(hit);
+        }
     }
     Ok(more)
+}
+
+fn snippet_range(words: &[&str], best: &[Position]) -> Option<(i64, i64)> {
+    const MIN_HITS: usize = 8;
+    const ROWS_PER_HIT: i64 = 16;
+    if best.len() < MIN_HITS || matches!(words, [word] if word.chars().count() == 3) {
+        return None;
+    }
+    let first = best.iter().map(|position| position.row).min()?;
+    let last = best.iter().map(|position| position.row).max()?;
+    (last.saturating_sub(first) < ROWS_PER_HIT * sql_limit(best.len())).then_some((first, last))
 }
 
 fn newest_text_hits(

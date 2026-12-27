@@ -80,6 +80,49 @@ async fn save(store: &Store, new: NewItem) -> ItemId {
 }
 
 #[tokio::test]
+async fn ranked_snippets_match_smaller_pages_across_interleaved_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Wetlands").await;
+    let other = thread(&store, EngineId::Codex, "Unrelated").await;
+    for i in 0..17 {
+        let text = if i % 3 == 0 {
+            format!("grey heron {i}")
+        } else {
+            format!("a heron flying in the grey sky {i}")
+        };
+        save(&store, said(&home, &text)).await;
+        save(&store, said(&other, "grey heron")).await;
+    }
+    let search = |limit, cursor| {
+        store.recall_search(
+            RecallScope {
+                thread: Some(home.clone()),
+                ..RecallScope::default()
+            },
+            "grey heron".into(),
+            false,
+            limit,
+            cursor,
+        )
+    };
+    let page = search(12, None).await.unwrap();
+    let mut expected = Vec::new();
+    let mut cursor = None;
+    for _ in 0..4 {
+        let small = search(3, cursor).await.unwrap();
+        expected.extend(small.hits);
+        cursor = small.next;
+    }
+    assert_eq!(page.hits.len(), 12);
+    assert_eq!(page.hits, expected);
+    assert_eq!(page.next, cursor);
+    let rest = search(12, page.next).await.unwrap();
+    assert_eq!(rest.hits.len(), 5);
+    assert!(rest.next.is_none());
+}
+
+#[tokio::test]
 async fn search_resumes_on_either_side_of_the_boundary_between_text_and_output() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
