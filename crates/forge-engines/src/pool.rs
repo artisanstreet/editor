@@ -54,11 +54,6 @@ pub(crate) fn mark(marker: &Path, pooling: artisan_api::Pooling) -> Result<(), M
     })
 }
 
-#[must_use]
-pub(crate) const fn pools(engine: EngineId) -> bool {
-    engine.pools_accounts()
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ListAccountsError {
     #[error("list the pooled accounts in {}", folder.display())]

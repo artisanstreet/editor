@@ -83,7 +83,7 @@ pub enum RemoveAccountError {
 }
 
 pub(super) fn load(layout: &crate::install::Layout, engine: EngineId) -> Vec<Arc<Pooled>> {
-    if !pool::pools(engine) {
+    if !engine.pools_accounts() {
         return Vec::new();
     }
     let folder = layout.pooled_accounts(engine);
@@ -135,7 +135,7 @@ impl Engines {
     }
 
     pub fn add_account(&self, engine: EngineId) -> Result<AccountId, AddAccountError> {
-        if !pool::pools(engine) {
+        if !engine.pools_accounts() {
             return Err(AddAccountError::Unpooled { engine });
         }
         let lease =
@@ -239,7 +239,7 @@ impl Engines {
     }
 
     pub(super) fn reconcile_pool(&self, engine: EngineId) {
-        if !pool::pools(engine) {
+        if !engine.pools_accounts() {
             return;
         }
         let folder = self.inner.layout.pooled_accounts(engine);
