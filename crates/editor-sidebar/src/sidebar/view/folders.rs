@@ -5,8 +5,8 @@ use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
     collection::List,
-    element::{Container, Element},
-    style::{Length, Style},
+    element::{Container, Element, Scroll},
+    style::{Axis, Length, Style},
 };
 use editor_assets::AssetId;
 use editor_ui::{
@@ -428,7 +428,11 @@ pub(crate) fn project_picker_dialog(
             .on_dismiss(move |_| emit(ViewAction::DismissProjectPicker(identity.clone())))
     };
     let dialog = if browser.compact() && directory.is_some() {
-        dialog(Surface::Dialog.build(theme, vec![panel])).bare()
+        let body = Scroll::new()
+            .style(Style::new().axis(Axis::Column).min_height(Length::Px(0.0)))
+            .child(panel)
+            .build();
+        dialog(Surface::Dialog.build(theme, vec![body])).bare()
     } else {
         dialog(panel)
     };

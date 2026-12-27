@@ -200,9 +200,7 @@ impl Dialog {
         let scroll =
             Scroll::new().style(Style::new().axis(Axis::Column).min_height(Length::Px(0.0)));
         let panel = match self.frame {
-            Frame::Bare => scroll
-                .child(Container::column().child(self.content).build())
-                .build(),
+            Frame::Bare => Container::column().child(self.content).build(),
             Frame::Panel | Frame::ScrollableContent => {
                 let heading = self.heading();
                 let content = if self.frame == Frame::ScrollableContent {

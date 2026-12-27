@@ -240,6 +240,42 @@ fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
 }
 
 #[test]
+fn the_settings_shadow_fades_onto_the_backdrop_below_the_panel() {
+    use aqua_ui::{AlignItems, JustifyContent, style::Style};
+    use editor_aqua::ui::theme::ThemeMode;
+    use test_support::editor::shell::render_region;
+
+    let size = Size::new(720.0, 480.0);
+    let theme = ArtisanTheme::for_mode(ThemeMode::Light);
+    let panel = general_dialog(size, theme, &SettingsController::default()).build_panel(size);
+    let backdrop = Container::column()
+        .width(size.w)
+        .height(size.h)
+        .fill(theme.colors.background.to_paint())
+        .style(
+            Style::new()
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::CENTER),
+        )
+        .child(panel)
+        .child(
+            Container::new()
+                .width(2.0)
+                .height(32.0)
+                .build()
+                .with_key("below-settings"),
+        )
+        .build();
+    let strip = render_region(size, backdrop, "below-settings");
+    let near = strip[(0, 1)];
+    let far = strip[(0, strip.height() - 1)];
+    assert!(
+        near[0] < far[0],
+        "the shadow stops at the frame, near {near:?}, far {far:?}"
+    );
+}
+
+#[test]
 fn scroll_fades_stay_inside_the_settings_page_and_behind_its_outline() {
     use editor_aqua::ui::{scroll_edge::Hidden, theme::ThemeMode};
     use test_support::editor::shell::render_region;
