@@ -1,5 +1,5 @@
 #[path = "../src/sessions.rs"]
-mod sessions;
+pub mod sessions;
 
 use artisan_account::network::SessionToken;
 use sessions::{OpenSessionError, Session, Sessions};
