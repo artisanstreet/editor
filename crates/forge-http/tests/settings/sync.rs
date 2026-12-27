@@ -363,8 +363,12 @@ async fn a_memory_revised_on_one_computer_reaches_the_others() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (revised.entry.description.as_str(), revised.body.as_str()),
-        ("how to write", "short sentences")
+        (
+            revised.entry.kind,
+            revised.entry.description.as_str(),
+            revised.body.as_str()
+        ),
+        (MemoryKind::Feedback, "how to write", "short sentences")
     );
 }
 

@@ -3,8 +3,8 @@ use artisan_api::{EngineConfig, McpMutation, McpServer, ProjectId, SettingDecl, 
 use forge_engines::PortableSkill;
 use forge_runs::Hub;
 use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, NewMemory};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -87,11 +87,26 @@ pub(crate) enum ApplyError {
     Forget(#[from] forge_store::memories::ForgetError),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct MemoryValue {
     kind: MemoryKind,
     description: String,
     body: String,
+}
+
+impl From<MemoryValue> for Value {
+    fn from(memory: MemoryValue) -> Self {
+        let MemoryValue {
+            kind,
+            description,
+            body,
+        } = memory;
+        Self::Object(Map::from_iter([
+            ("kind".to_owned(), Self::from(kind.as_str())),
+            ("description".to_owned(), Self::String(description)),
+            ("body".to_owned(), Self::String(body)),
+        ]))
+    }
 }
 
 #[derive(Default)]
@@ -276,10 +291,7 @@ impl Local {
                 description: memory.entry.description,
                 body: memory.body,
             };
-            self.values.insert(
-                item,
-                serde_json::to_value(value).expect("invariant: memories serialize"),
-            );
+            self.values.insert(item, value.into());
         }
         Ok(())
     }
