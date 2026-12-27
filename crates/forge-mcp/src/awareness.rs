@@ -473,9 +473,28 @@ pub(crate) async fn call(
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
         "get_agent" | "get_thread" => get_worker(hub, project, name, arguments.take()).await,
-        "list_harnesses" if raw_name != "harnesses" => Ok(Some(
-            json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
-        )),
+        "list_harnesses" if raw_name != "harnesses" => {
+            let engines = hub.engines();
+            let harnesses = EngineId::ALL
+                .into_iter()
+                .map(|engine| {
+                    let installation = engines.install_state(engine);
+                    let listing = engines.cached_listing(engine);
+                    let discovery = engines.discovery_state(engine);
+                    json!({
+                        "harness": engine,
+                        "installation": installation,
+                        "sign_in": engines.sign_in_state(engine),
+                        "default_model": listing.default,
+                        "discovery": discovery,
+                        "model_count": listing.models.len(),
+                    })
+                })
+                .collect();
+            let mut result = json!({});
+            result["harnesses"] = Value::Array(harnesses);
+            Ok(Some(result))
+        }
         "list_models" => list_models(hub, &caller.id, name, raw_name, arguments.take()),
         "find_threads_touching_files" => {
             find_files(hub, &caller.project_id, name, raw_name, arguments.take()).await
