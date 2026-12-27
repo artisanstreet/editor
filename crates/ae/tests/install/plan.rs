@@ -61,25 +61,18 @@ fn a_running_forge_is_handed_over_only_when_its_database_needs_no_upgrade() {
         recall_index: Some(recall_index),
     };
     assert_eq!(
-        forge_upgrade(true, Some(storage(12, 2)), storage(12, 2)),
+        forge_upgrade(Some(storage(12, 2)), storage(12, 2)),
         ForgeUpgrade::Online
     );
     assert_eq!(
-        forge_upgrade(true, Some(storage(11, 2)), storage(12, 2)),
+        forge_upgrade(Some(storage(11, 2)), storage(12, 2)),
         ForgeUpgrade::Restart
     );
     assert_eq!(
-        forge_upgrade(true, Some(storage(12, 1)), storage(12, 2)),
+        forge_upgrade(Some(storage(12, 1)), storage(12, 2)),
         ForgeUpgrade::Restart
     );
-    assert_eq!(
-        forge_upgrade(true, None, storage(12, 2)),
-        ForgeUpgrade::Restart
-    );
-    assert_eq!(
-        forge_upgrade(false, Some(storage(12, 2)), storage(12, 2)),
-        ForgeUpgrade::Restart
-    );
+    assert_eq!(forge_upgrade(None, storage(12, 2)), ForgeUpgrade::Restart);
 }
 
 #[test]
