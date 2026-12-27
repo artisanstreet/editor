@@ -227,15 +227,6 @@ fn apply_env(turn: &mut Turn) {
     }
 }
 
-async fn run(
-    turn: Turn,
-    io: RunIo,
-    grace: std::sync::Arc<dyn InputGrace>,
-    opening: Opening,
-) -> Outcome {
-    run_claude_code(turn, io, grace, opening).await
-}
-
 enum Adoption {
     Held(Box<resident::Held>),
     Lost(Box<resident::Held>),
@@ -352,7 +343,7 @@ fn recovery(turn: &Turn) -> UserInput {
     clippy::too_many_lines,
     reason = "one run: adopt or spawn, deliver, drive, then park or reap"
 )]
-async fn run_claude_code(
+async fn run(
     mut turn: Turn,
     mut io: RunIo,
     grace: std::sync::Arc<dyn InputGrace>,
@@ -409,7 +400,6 @@ async fn run_claude_code(
                 }
             }
         };
-        let mut delivered = 0;
         while let Some((input, steer)) = next.pop_front() {
             if let Err(failure) = deliver(&mut engine, &mut decoder, &io, &input, steer).await {
                 let error: &dyn std::error::Error = &failure;
@@ -419,9 +409,8 @@ async fn run_claude_code(
                     diagnostics::chain(&failure)
                 ));
             }
-            delivered += 1;
         }
-        if needs_title && session.is_none() && delivered > 0 {
+        if needs_title && session.is_none() {
             request_title(&mut engine, &mut decoder, &turn.input.text).await;
         }
 
@@ -711,13 +700,6 @@ async fn drive(
     })
 }
 
-async fn counted_down(settle: &mut Option<BoxFuture<'static, ()>>) {
-    match settle {
-        Some(countdown) => countdown.await,
-        None => std::future::pending().await,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Moved {
     Frame,
@@ -894,12 +876,11 @@ fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf
     if let Some(model) = config.model.as_deref().filter(|model| !model.is_empty()) {
         args.extend(["--model".to_owned(), model.to_owned()]);
     }
-    let mut settings = serde_json::Map::new();
     if let Some(fast) = fast_mode(config) {
-        settings.insert("fastMode".into(), json!(fast));
-    }
-    if !settings.is_empty() {
-        args.extend(["--settings".to_owned(), Value::Object(settings).to_string()]);
+        args.extend([
+            "--settings".to_owned(),
+            json!({"fastMode":fast}).to_string(),
+        ]);
     }
     for dir in readable {
         args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
