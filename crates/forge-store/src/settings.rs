@@ -841,7 +841,12 @@ fn turn_skills(
     turn(&mut disabled);
     tx.save_setting_over(
         "disabled_skills".into(),
-        read::to_value(&disabled)?,
+        serde_json::Value::Array(
+            disabled
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect(),
+        ),
         old.as_ref(),
     )
     .map(drop)
