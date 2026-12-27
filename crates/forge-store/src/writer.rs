@@ -1078,11 +1078,31 @@ impl Tx<'_> {
         let Some(model) = &config.model else {
             return Ok(());
         };
-        self.edit_object_setting_over(artisan_api::MODEL_CONFIGS_KEY, settings.models.as_ref(), |configs| {
-            let key = artisan_api::model_config_key(config.engine, model);
-            if let Some(kept) = configs.get(&key)
-                && let Err(error) = artisan_api::EngineConfig::deserialize(kept)
+        let key = artisan_api::model_config_key(config.engine, model);
+        let replacement = to_value(config)?;
+        let keep = |value: &serde_json::Value| {
+            if !model_candidate(value, model) {
+                return true;
+            }
+            match artisan_api::EngineConfig::deserialize(value) {
+                Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
+                Err(_kept_unread) => true,
+            }
+        };
+        if let Some(configs) = settings
+            .models
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            && let Some(kept) = configs.get(&key)
+        {
+            if kept == &replacement
+                && configs
+                    .iter()
+                    .all(|(name, value)| name == &key || keep(value))
             {
+                return Ok(());
+            }
+            if let Err(error) = artisan_api::EngineConfig::deserialize(kept) {
                 tracing::warn!(
                     key,
                     %error,
@@ -1090,18 +1110,16 @@ impl Tx<'_> {
                 );
                 return Ok(());
             }
-            configs.retain(|_, value| {
-                if !model_candidate(value, model) {
-                    return true;
-                }
-                match artisan_api::EngineConfig::deserialize(&*value) {
-                    Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
-                    Err(_kept_unread) => true,
-                }
-            });
-            configs.insert(key, to_value(config)?);
-            Ok(())
-        })
+        }
+        self.edit_object_setting_over(
+            artisan_api::MODEL_CONFIGS_KEY,
+            settings.models.as_ref(),
+            |configs| {
+                configs.retain(|_, value| keep(value));
+                configs.insert(key, replacement);
+                Ok(())
+            },
+        )
     }
 
     pub(crate) fn save_setting(
