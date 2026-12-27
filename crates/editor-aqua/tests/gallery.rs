@@ -1,10 +1,15 @@
+use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 use artisan_api::EngineId;
 use editor_aqua::core::{Screen, SettingsPage, SettingsSection};
 use editor_aqua::gallery::{GalleryViews, inventory};
-use editor_aqua::shell::application::SectionViews;
+use editor_aqua::shell::application::{NotificationStart, SectionViews, ShellApplication};
 use editor_aqua::shell::root::RootViews;
 use test_support::clock::ManualClock;
 use test_support::editor::shell::{Motion, ThreadShell};
+use test_support::editor::{
+    shell::{headless, window_id},
+    ui::click,
+};
 
 fn open() -> (
     ThreadShell,
@@ -123,13 +128,93 @@ fn overlays_and_the_catalog_reach_real_state() {
         resources.ui.find_debug_selector("gallery-stage").is_some(),
         "the component catalog is shown"
     );
+    assert!(gallery.activate(&mut shell, "view-marketplace"));
+    let next = gallery
+        .build(&mut shell, &mut resources.ui, &window)
+        .unwrap();
+    resources.ui.refresh(vec![next]).unwrap();
+    resources.ui.build_frame().unwrap();
+    assert_eq!(shell.core.screen(), &Screen::Marketplace);
+    assert!(resources.ui.find_debug_selector("gallery-stage").is_none());
+}
+
+fn gallery_shell(
+    directory: &tempfile::TempDir,
+    resources: editor_aqua::shell::host::ShellResources,
+    shell: editor_aqua::shell::host::Shell,
+) -> ShellApplication<GalleryViews> {
+    let mut app = ShellApplication::new(
+        editor_aqua::core::EditorFiles {
+            dir: directory.path().join("gallery"),
+        },
+        resources,
+        GalleryViews::new(RootViews::default(), true),
+    );
+    app.shell = shell;
+    app.initial = None;
+    app.notifications_start = NotificationStart::Disabled;
+    app
+}
+
+fn alt(key: Key) -> InputEvent {
+    InputEvent::KeyDown(KeyEvent {
+        key,
+        modifiers: Modifiers::ALT,
+        repeat: false,
+    })
+}
+
+#[test]
+fn focused_gallery_search_opens_the_highlighted_result() {
+    let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
+    let mut runtime = headless(opened.window("gallery"));
+    let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    click(app.ui.ui_mut(), "gallery-search");
+    for event in [
+        alt(Key::Char('3')),
+        alt(Key::Named(NamedKey::Down)),
+        alt(Key::Named(NamedKey::Down)),
+    ] {
+        runtime.dispatch_input(&mut app, window_id(), &event);
+    }
+    let highlight = app.views.shown().selected.expect("a highlighted design");
+    runtime.dispatch_input(&mut app, window_id(), &alt(Key::Named(NamedKey::Enter)));
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert_eq!(app.views.shown().catalog, Some(highlight));
+    assert!(app.ui.ui().find_debug_selector("gallery-stage").is_some());
+
+    runtime.dispatch_input(&mut app, window_id(), &alt(Key::Named(NamedKey::Escape)));
+    click(app.ui.ui_mut(), "gallery-tab-Views");
+    runtime.dispatch_input(&mut app, window_id(), &alt(Key::Named(NamedKey::Enter)));
+    runtime.dispatch_frame_completed(&mut app, window_id(), 2);
+    app.ui.ui_mut().build_frame().unwrap();
+    assert_eq!(app.views.shown().tab, inventory::Tab::Views);
+    assert!(app.ui.ui().find_debug_selector("gallery-stage").is_none());
+}
+
+#[test]
+fn hiding_gallery_search_releases_typed_text() {
+    let (mut opened, _, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    click(ui, "gallery-search");
+    let text = |s: &str| InputEvent::TextInput { text: s.into() };
+    let now = aqua::Instant::ZERO;
+    assert_eq!(
+        gallery.pre_input(&mut opened.shell, ui, &text("icon"), now),
+        Some(true)
+    );
+    click(ui, "gallery-hide");
+    gallery.pre_input(&mut opened.shell, ui, &text("next"), now);
+    assert_eq!(gallery.shown().query, "icon");
 }
 
 #[test]
 fn the_gallery_only_reports_open_pickers_that_display_options() {
     use editor_aqua::composer::view::PopupKind;
-    use editor_aqua::shell::application::{NotificationStart, ShellApplication};
-    use test_support::editor::shell::{headless, recovered, window_id};
+    use test_support::editor::shell::recovered;
 
     for (entry, kind, option) in [
         ("overlay-model-picker", PopupKind::Model, "Every setting"),
@@ -137,16 +222,7 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
     ] {
         let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
         let mut runtime = headless(opened.window("gallery"));
-        let mut app = ShellApplication::new(
-            editor_aqua::core::EditorFiles {
-                dir: opened.directory.path().join("gallery"),
-            },
-            opened.resources,
-            GalleryViews::new(RootViews::default(), true),
-        );
-        app.shell = opened.shell;
-        app.initial = None;
-        app.notifications_start = NotificationStart::Disabled;
+        let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
         assert!(
             !app.views.activate(&mut app.shell, entry),
             "missing thread metadata"
@@ -169,15 +245,7 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         runtime.dispatch_start(&mut app, window_id());
         app.ui.ui_mut().build_frame().unwrap();
         assert!(app.views.activate(&mut app.shell, entry));
-        runtime.dispatch_input(
-            &mut app,
-            window_id(),
-            &aqua_core::InputEvent::KeyDown(aqua_core::KeyEvent {
-                key: aqua_core::Key::Named(aqua_core::NamedKey::Enter),
-                modifiers: aqua_core::Modifiers::ALT,
-                repeat: false,
-            }),
-        );
+        runtime.dispatch_input(&mut app, window_id(), &alt(Key::Named(NamedKey::Enter)));
         runtime.dispatch_frame_completed(&mut app, window_id(), 1);
         app.ui.ui_mut().build_frame().unwrap();
         let owner = app.shell.entry.workspace().unwrap().composer().unwrap();

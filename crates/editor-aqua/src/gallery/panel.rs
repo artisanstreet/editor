@@ -1,22 +1,29 @@
 use super::inventory::{Coverage, Entry, Tab, count, groups, of_tab};
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, HitArea, Space, Spaced, Surface, TextRole};
+use crate::ui::menu_keys::{Direction, next_index};
 use crate::ui::theme::ArtisanTheme;
+use aqua_core::{InputEvent, Key, Modifiers, NamedKey};
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Hidden,
+    Browsing,
+    Search { skip_slash: bool },
+}
+
 #[derive(Debug)]
 pub struct PanelState {
-    pub(crate) tab: Tab,
-    pub(crate) query: String,
-    pub(crate) search_focused: bool,
-    pub(crate) collapsed: bool,
-    pub(crate) catalog: Option<&'static str>,
-    pub(crate) selected: Option<&'static str>,
-    pub(crate) stage: Option<&'static str>,
-    pub(crate) swallow_text: bool,
+    pub(super) tab: Tab,
+    pub(super) query: String,
+    pub(super) catalog: Option<&'static str>,
+    pub(super) selected: Option<&'static str>,
+    pub(super) stage: Option<&'static str>,
+    focus: Focus,
 }
 
 impl Default for PanelState {
@@ -24,13 +31,105 @@ impl Default for PanelState {
         Self {
             tab: Tab::Views,
             query: String::new(),
-            search_focused: false,
-            collapsed: false,
             catalog: None,
             selected: None,
             stage: None,
-            swallow_text: false,
+            focus: Focus::Browsing,
         }
+    }
+}
+
+impl PanelState {
+    pub(super) fn hidden(&self) -> bool {
+        self.focus == Focus::Hidden
+    }
+
+    fn searching(&self) -> bool {
+        matches!(self.focus, Focus::Search { .. })
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.selected = None;
+        }
+    }
+
+    fn move_selection(&mut self, direction: Direction) {
+        let entries = of_tab(self.tab, &self.query);
+        let at = self
+            .selected
+            .and_then(|id| entries.iter().position(|entry| entry.id == id));
+        self.selected = next_index(at, entries.len(), direction).map(|i| entries[i].id);
+    }
+
+    fn edit(&mut self) -> &mut String {
+        self.selected = None;
+        &mut self.query
+    }
+
+    pub(super) fn intercept(&mut self, input: &InputEvent, actions: &Actions) -> bool {
+        if let InputEvent::TextInput { text } = input
+            && self.searching()
+        {
+            let slash = matches!(self.focus, Focus::Search { skip_slash: true }) && text == "/";
+            self.focus = Focus::Search { skip_slash: false };
+            if !slash {
+                self.edit().push_str(text);
+            }
+            return true;
+        }
+        let InputEvent::KeyDown(event) = input else {
+            return false;
+        };
+        let alt = event.modifiers.contains(Modifiers::ALT);
+        let cycle = alt && event.modifiers.contains(Modifiers::SHIFT);
+        match event.key {
+            Key::Char('g') if event.modifiers.contains(Modifiers::CONTROL) => {
+                self.focus = if self.hidden() {
+                    Focus::Browsing
+                } else {
+                    Focus::Hidden
+                };
+            }
+            Key::Named(NamedKey::Escape) => {
+                if self.catalog.is_some() || self.stage.is_some() {
+                    self.catalog = None;
+                    self.stage = None;
+                } else {
+                    self.focus = match self.focus {
+                        Focus::Search { .. } => Focus::Browsing,
+                        Focus::Browsing => Focus::Hidden,
+                        Focus::Hidden => return false,
+                    };
+                }
+            }
+            Key::Named(NamedKey::Down) if alt => self.move_selection(Direction::Forward),
+            Key::Named(NamedKey::Up) if alt => self.move_selection(Direction::Backward),
+            Key::Named(NamedKey::Right) if cycle => self.switch_tab(super::next_tab(self.tab)),
+            Key::Named(NamedKey::Left) if cycle => self.switch_tab(super::previous_tab(self.tab)),
+            Key::Char('1') if alt => self.switch_tab(Tab::Views),
+            Key::Char('2') if alt => self.switch_tab(Tab::Overlays),
+            Key::Char('3') if alt => self.switch_tab(Tab::Components),
+            Key::Named(NamedKey::Enter) if alt || self.searching() => {
+                let target = if alt {
+                    self.selected
+                } else {
+                    of_tab(self.tab, &self.query).first().map(|entry| entry.id)
+                };
+                if let Some(id) = target {
+                    actions.borrow_mut().push_back(super::Pending::Entry(id));
+                }
+            }
+            Key::Named(NamedKey::Backspace) if self.searching() => {
+                self.edit().pop();
+            }
+            Key::Char('/') if self.focus == Focus::Browsing => {
+                self.focus = Focus::Search { skip_slash: true };
+            }
+            Key::Named(_) | Key::Char(_) => return false,
+        }
+        true
     }
 }
 
@@ -44,13 +143,13 @@ pub(crate) fn panel(
     dirty: &Rc<std::cell::Cell<bool>>,
 ) -> Element {
     let snapshot = state.borrow();
-    if snapshot.collapsed {
+    if snapshot.hidden() {
         let state = Rc::clone(state);
         let dirty = Rc::clone(dirty);
         let pill = Button::text("gallery-open", *theme, ButtonTone::Neutral, "Gallery")
             .size(ButtonSize::Sm)
             .on_activate(move |_| {
-                state.borrow_mut().collapsed = false;
+                state.borrow_mut().focus = Focus::Browsing;
                 dirty.set(true);
             })
             .debug_selector("gallery-open")
@@ -86,7 +185,7 @@ fn header(theme: &ArtisanTheme, state: &SharedState, dirty: &Rc<std::cell::Cell<
     let hide = Button::text("gallery-hide", *theme, ButtonTone::Quiet, "Hide")
         .size(ButtonSize::Sm)
         .on_activate(move |_| {
-            state.borrow_mut().collapsed = true;
+            state.borrow_mut().focus = Focus::Hidden;
             dirty.set(true);
         })
         .build();
@@ -127,7 +226,7 @@ fn tabs(theme: &ArtisanTheme, state: &SharedState, dirty: &Rc<std::cell::Cell<bo
             )
             .size(ButtonSize::Sm)
             .on_activate(move |_| {
-                state.borrow_mut().tab = tab;
+                state.borrow_mut().switch_tab(tab);
                 dirty.set(true);
             })
             .build(),
@@ -145,7 +244,7 @@ fn search(
     let state = Rc::clone(state);
     let dirty = Rc::clone(dirty);
     let shown = if snapshot.query.is_empty() {
-        if snapshot.search_focused {
+        if snapshot.searching() {
             "Type to search".to_owned()
         } else {
             "Search".to_owned()
@@ -154,7 +253,7 @@ fn search(
         format!(
             "{}{}",
             snapshot.query,
-            if snapshot.search_focused { "|" } else { "" }
+            if snapshot.searching() { "|" } else { "" }
         )
     };
     let ink = if snapshot.query.is_empty() {
@@ -187,7 +286,7 @@ fn search(
         let state = Rc::clone(&state);
         let dirty = Rc::clone(&dirty);
         move || {
-            state.borrow_mut().search_focused = true;
+            state.borrow_mut().focus = Focus::Search { skip_slash: false };
             dirty.set(true);
         }
     })
@@ -195,7 +294,7 @@ fn search(
     let clear = Button::text("gallery-search-clear", *theme, ButtonTone::Quiet, "Clear")
         .size(ButtonSize::Sm)
         .on_activate(move |_| {
-            state.borrow_mut().query.clear();
+            state.borrow_mut().edit().clear();
             dirty.set(true);
         })
         .build();
