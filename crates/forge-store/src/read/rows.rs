@@ -1,4 +1,4 @@
-use super::transcript::{PageRun, PageRuns, RowSources, around, inside};
+use super::transcript::{PageRuns, RowSources, around, inside};
 use super::{Result, page_bounds};
 use crate::entries::cursor::{
     self, AgentSources, Cursor, Direction, Entry, Foldable, Link, Merged, Prepared, Slot,
@@ -7,7 +7,7 @@ use crate::entries::{Lane, NumberedThread};
 use crate::error::AtStep as _;
 use crate::work_spans;
 use artisan_api::{
-    Item, ItemId, ItemsQuery, PageRow, RowsPage, RowsView, RunId, ThreadId, WorkChain, WorkSpan,
+    Item, ItemId, ItemsQuery, PageRow, RowsPage, RowsView, ThreadId, WorkChain, WorkSpan,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -26,22 +26,20 @@ impl Reading<'_> {
         self.limit.is_some_and(|limit| self.found.len() >= limit)
     }
 
-    fn add_run(&mut self, run: Option<&RunId>) -> Result<Option<&PageRun>> {
-        self.runs.add(self.conn, self.thread.id, run)
-    }
-
     fn add_entry(&mut self, entry: Entry) -> Result<()> {
         self.add_item(entry.drawn(self.conn, self.thread)?)
     }
 
     fn add_item(&mut self, item: Box<Item>) -> Result<()> {
-        self.add_run(item.run_id.as_ref())?;
+        self.runs
+            .add(self.conn, self.thread.id, item.run_id.as_ref())?;
         self.found.push(PageRow::Item(item));
         Ok(())
     }
 
     fn add_chain(&mut self, chain: WorkChain) -> Result<()> {
-        self.add_run(chain.run_id.as_ref())?;
+        self.runs
+            .add(self.conn, self.thread.id, chain.run_id.as_ref())?;
         self.found.push(PageRow::Chain(chain));
         Ok(())
     }
@@ -122,7 +120,11 @@ impl Reading<'_> {
     }
 
     fn add_span(&mut self, span: WorkSpan, low: u64, high: u64) -> Result<bool> {
-        if let Some(PageRun::Expanded(_)) = self.add_run(span.run_id.as_ref())? {
+        if let Some(run) = self
+            .runs
+            .add(self.conn, self.thread.id, span.run_id.as_ref())?
+            && run.expands(self.conn)?
+        {
             return self.add_members(&span, low, high);
         }
         if let Some(span) = work_spans::clip(self.conn, self.thread, span, low, high)? {

@@ -7,38 +7,40 @@ use artisan_api::{Item, ItemsPage, ItemsQuery, Run, RunId, Seq, ThreadId, WorkSp
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, btree_map::Entry};
 
-pub(super) enum PageRun {
-    Expanded(Run),
-    Collapsed(Run),
+pub(super) struct PageRun {
+    run: Run,
+    answered: Option<bool>,
 }
 
 impl PageRun {
-    fn load(conn: &Connection, run: Run) -> Result<Self> {
-        if !run.expands_transcript_work() {
-            return Ok(Self::Collapsed(run));
+    const fn new(run: Run) -> Self {
+        Self {
+            run,
+            answered: None,
         }
-        if run.is_live() {
-            return Ok(Self::Expanded(run));
+    }
+
+    pub(super) fn expands(&mut self, conn: &Connection) -> Result<bool> {
+        if !self.run.expands_transcript_work() {
+            return Ok(false);
+        }
+        if self.run.is_live() {
+            return Ok(true);
+        }
+        if let Some(answered) = self.answered {
+            return Ok(!answered);
         }
         let step = "transcript/answered_continuation.sql";
         let answered = conn
             .prepare_cached(include_str!("../sql/transcript/answered_continuation.sql"))
             .at(step)?
-            .query_row(params![run.thread_id.as_str(), run.id.as_str()], |row| {
-                row.get::<_, bool>(0)
-            })
+            .query_row(
+                params![self.run.thread_id.as_str(), self.run.id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
             .at(step)?;
-        Ok(if answered {
-            Self::Collapsed(run)
-        } else {
-            Self::Expanded(run)
-        })
-    }
-
-    fn into_run(self) -> Run {
-        match self {
-            Self::Expanded(run) | Self::Collapsed(run) => run,
-        }
+        self.answered = Some(answered);
+        Ok(!answered)
     }
 }
 
@@ -62,8 +64,7 @@ impl PageRuns {
     pub(super) fn with_latest(conn: &Connection, thread: &ThreadId) -> Result<Self> {
         let mut runs = Self::default();
         if let Some(latest) = latest_run(conn, thread)? {
-            runs.0
-                .insert(latest.id.clone(), Some(PageRun::load(conn, latest)?));
+            runs.0.insert(latest.id.clone(), Some(PageRun::new(latest)));
         }
         Ok(runs)
     }
@@ -73,24 +74,22 @@ impl PageRuns {
         conn: &Connection,
         thread: &ThreadId,
         id: Option<&RunId>,
-    ) -> Result<Option<&PageRun>> {
+    ) -> Result<Option<&mut PageRun>> {
         let Some(id) = id else { return Ok(None) };
         let record = match self.0.entry(id.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(
-                run_in_thread(conn, thread, id)?
-                    .map(|run| PageRun::load(conn, run))
-                    .transpose()?,
-            ),
+            Entry::Vacant(entry) => {
+                entry.insert(run_in_thread(conn, thread, id)?.map(PageRun::new))
+            }
         };
-        Ok(record.as_ref())
+        Ok(record.as_mut())
     }
 
     pub(super) fn into_runs(self) -> Vec<Run> {
         self.0
             .into_values()
             .flatten()
-            .map(PageRun::into_run)
+            .map(|record| record.run)
             .collect()
     }
 }
@@ -147,9 +146,10 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn add_work(&mut self, span: WorkSpan, low: u64, high: u64) -> Result<bool> {
-        if let Some(PageRun::Expanded(_)) =
-            self.runs
-                .add(self.conn, self.thread.id, span.run_id.as_ref())?
+        if let Some(run) = self
+            .runs
+            .add(self.conn, self.thread.id, span.run_id.as_ref())?
+            && run.expands(self.conn)?
         {
             let (items, more) = work_bodies(
                 self.conn,
