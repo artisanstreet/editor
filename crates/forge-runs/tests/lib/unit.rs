@@ -3189,7 +3189,6 @@ async fn a_full_shell_preview_is_not_resent_whole_for_every_small_chunk() {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn large_saved_question_validates_selected_identity_without_expanding_options() {
     let turns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = Arc::new(Mutex::new(String::new()));

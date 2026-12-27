@@ -151,10 +151,6 @@ async fn a_stop_the_engine_never_confirms_stays_a_stop_that_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one cancellation told from request to cleanup"
-)]
 async fn cancellation_rejects_answers_and_goal_updates_while_cleanup_is_pending() {
     let release = Arc::new(Notify::new());
     let script_release = Arc::clone(&release);

@@ -957,7 +957,8 @@ async fn execute(
                 () = cancel.cancelled() => break Ending::Stopped(Cleanup::Confirmed),
                 () = hub.inner.shutdown.cancelled() => { cancel.cancel(); break Ending::Stopped(Cleanup::Confirmed); },
                 Some(event) = reports.recv() => {
-                    if let Some(key) = approvals_lock(&approvals).observe(&event, &auto_answers) {
+                    let waiting = approvals_lock(&approvals).observe(&event, &auto_answers);
+                    if let Some(key) = waiting {
                         tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
                     }
                     let downgraded = hands_to_weaker_model(&event);
