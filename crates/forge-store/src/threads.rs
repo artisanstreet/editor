@@ -840,10 +840,11 @@ impl Store {
         let parent = parent.clone();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut children = read::ChildStates::new(&tx);
             let mut local = Vec::new();
             let mut add_local =
                 |thread: Thread, item: Item, waiting: bool| -> Result<(), crate::ContentError> {
-                    let state = read::child_state_snapshot(&tx, &thread.id, waiting)?;
+                    let state = children.snapshot(&thread.id, waiting)?;
                     let task = read::resolve_agent_task(&tx, &item)?;
                     local.push(LocalAgentSnapshot {
                         thread,
@@ -860,6 +861,7 @@ impl Store {
                 let waiting = read::awaits_user(&tx, &thread.id)?;
                 add_local(thread, item, waiting)?;
             }
+            drop(children);
             let mut remote = Vec::new();
             for item in read::remote_agents(&tx, &parent)? {
                 let task = read::resolve_agent_task(&tx, &item)?;
@@ -931,12 +933,13 @@ impl Store {
     ) -> Result<Vec<AgentSnapshot>, AgentSnapshotError> {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
+            let mut children = read::ChildStates::new(&tx);
             let mut snapshots = Vec::with_capacity(targets.len());
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
                         let (item, thread, waiting) = read::watched_agent(&tx, &item_id, &child)?;
-                        let state = read::child_state_snapshot(&tx, &child, waiting)?;
+                        let state = children.snapshot(&child, waiting)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
@@ -967,6 +970,7 @@ impl Store {
                     }
                 }
             }
+            drop(children);
             tx.commit().at("end the read snapshot")?;
             Ok::<_, crate::ContentError>(snapshots)
         })
@@ -981,12 +985,14 @@ impl Store {
         thread: &ThreadId,
     ) -> Result<ChildActivity, ChildActivityError> {
         let id = thread.clone();
-        self.read(move |conn| read::child_activity(conn, &id, || read::continue_pending(conn, &id)))
-            .await
-            .map_err(|cause| ChildActivityError {
-                thread: thread.clone(),
-                cause: Box::new(cause),
-            })
+        self.read(move |conn| {
+            read::ChildStates::new(conn).activity(&id, || read::continue_pending(conn, &id))
+        })
+        .await
+        .map_err(|cause| ChildActivityError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn settling_agent(
