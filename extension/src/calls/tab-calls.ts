@@ -14,7 +14,13 @@ export class PendingHandoff extends Data.Class<{
 const locks = new Map<number, Effect.Semaphore>();
 const aborts = new Map<number, Map<string, Deferred.Deferred<never, CallError>>>();
 const handoffs = new Map<number, PendingHandoff>();
-const refs = new Map<number, RefState>();
+
+type Snapshot = Data.TaggedEnum<{
+  Saved: { readonly state: RefState };
+  Unsaved: { readonly state: RefState };
+}>;
+const Snapshot = Data.taggedEnum<Snapshot>();
+const refs = new Map<number, Snapshot>();
 
 export const lock_for = (tab: number) =>
   Effect.sync(() =>
@@ -100,17 +106,33 @@ const restored_refs = (tab: number) =>
 
 export const refs_of = (tab: number) =>
   Option.match(Option.fromNullable(refs.get(tab)), {
-    onSome: Effect.succeed,
+    onSome: (snapshot) => Effect.succeed(snapshot.state),
     onNone: () => restored_refs(tab),
   });
 
 export const set_refs = (tab: number, state: RefState) =>
-  Effect.zipRight(
-    Effect.sync(() => void refs.set(tab, state)),
-    Effect.tryPromise(() => chrome.storage.session.set({ [next_ref_key(tab)]: state.next })).pipe(
-      Effect.catchAll((error) => Effect.logWarning(`remember the next ref for t${tab}: ${String(error)}`)),
-    ),
-  );
+  Effect.suspend(() => {
+    const previous = refs.get(tab);
+    const saved = Snapshot.Saved({ state });
+    const unchanged =
+      previous !== undefined &&
+      Snapshot.$is("Saved")(previous) &&
+      previous.state.next === state.next;
+    const snapshot = unchanged ? saved : Snapshot.Unsaved({ state });
+    refs.set(tab, snapshot);
+    return unchanged
+      ? Effect.void
+      : Effect.tryPromise(() =>
+          chrome.storage.session.set({ [next_ref_key(tab)]: state.next }),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => (refs.get(tab) === snapshot ? void refs.set(tab, saved) : undefined)),
+          ),
+          Effect.catchAll((error) =>
+            Effect.logWarning(`remember the next ref for t${tab}: ${String(error)}`),
+          ),
+        );
+  });
 
 export const forget_tab = (tab: number) =>
   Effect.sync(() => {

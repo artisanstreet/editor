@@ -78,20 +78,24 @@ pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentTargetsError,
     AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError, CancelInputsError,
     CancelledItemsError, CarriedItemsError, ContinuationChainError, ContinuePendingError,
-    InsertMessageError, ItemByNativeError, ItemsPageError, NativeIdError, NextParkedError,
-    PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn,
-    PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
-    RequestKind, ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
-    SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
-    SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
-    TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
+    InsertMessageError, ItemByNativeError, ItemContextError, ItemsPageError, NativeIdError,
+    NextParkedError, PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError,
+    PendingTurn, PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError,
+    RequestContinueError, RequestKind, ResolveCollectionsError, RestoreInputsError,
+    RunnableInputError, SendMessageError, SetItemStatusError, SettleAgentError, SettleCarriedError,
+    SettleRunError, SpawnAgentError, SpawnFailure, StreamSeedError, TakeContinueError,
+    TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError,
+    ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
-pub use read::{Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, WAITING_ITEMS};
+pub use read::{
+    Carried, ItemContext, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, TranscriptItems,
+    WAITING_ITEMS,
+};
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,
     PrepareIndexError, RecallGrepError, RecallIndex, RecallKind, RecallScope, RecallSearchError,
@@ -130,12 +134,12 @@ pub use threads::{
     InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot, LookupAgentItemError,
     LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
     MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
-    ReadThreadError, ReadThreadWithRunError, ReadsGetThroughError, RemoteAgentSnapshot,
-    RemoteAgentsError, RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES,
-    SettleThreadError, SettledThreadsError, SettlingAgent, SettlingAgentError, StateError,
-    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
-    UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
-    WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
+    ReadThreadError, ReadThreadPairError, ReadThreadWithRunError, ReadsGetThroughError,
+    RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError, ReplaceTitleError,
+    ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError, SettlingAgent,
+    SettlingAgentError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
+    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot,
+    WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{

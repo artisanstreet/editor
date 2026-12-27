@@ -73,6 +73,54 @@ fn labels(summary: &artisan_api::InspectorSummary) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn a_thread_read_distinguishes_a_missing_thread_from_an_empty_one_and_pages_its_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let id = thread(&store).await;
+    let mut query = artisan_api::ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(1),
+    };
+    assert!(
+        store
+            .thread_transcript(&ThreadId::new(), query.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (empty, page) = store
+        .thread_transcript(&id, query.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(empty.id, id);
+    assert!(page.items.is_empty());
+    assert!(!page.more);
+
+    let first = store
+        .upsert_item(prompt(&id, "first", None, false))
+        .await
+        .unwrap();
+    let second = store
+        .upsert_item(prompt(&id, "second", None, false))
+        .await
+        .unwrap();
+    let (found, page) = store
+        .thread_transcript(&id, query.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, id);
+    query.before = Some(second.position);
+    assert_eq!(page.items, [second]);
+    assert!(page.more);
+    let (_, page) = store.thread_transcript(&id, query).await.unwrap().unwrap();
+    assert_eq!(page.items, [first]);
+    assert!(!page.more);
+}
+
+#[tokio::test]
 async fn reconnect_finds_legacy_turn_holders_without_decoding_unrelated_running_messages() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

@@ -150,18 +150,44 @@ pub(crate) fn thread_with_latest_run(
     conn: &Connection,
     id: &ThreadId,
 ) -> Result<Option<(Thread, Option<Run>)>> {
-    let step = "state/thread_with_latest_run.sql";
-    conn.prepare_cached(include_str!("sql/state/thread_with_latest_run.sql"))
+    thread_with(
+        conn,
+        "state/thread_with_latest_run.sql",
+        include_str!("sql/state/thread_with_latest_run.sql"),
+        [id.as_str()],
+    )
+}
+
+pub(crate) fn thread_pair(
+    conn: &Connection,
+    caller: &ThreadId,
+    target: &ThreadId,
+) -> Result<Option<(Thread, Option<Thread>)>> {
+    thread_with(
+        conn,
+        "state/thread_pair.sql",
+        include_str!("sql/state/thread_pair.sql"),
+        [caller.as_str(), target.as_str()],
+    )
+}
+
+fn thread_with<T: DeserializeOwned>(
+    conn: &Connection,
+    step: &'static str,
+    sql: &str,
+    values: impl Params,
+) -> Result<Option<(Thread, Option<T>)>> {
+    conn.prepare_cached(sql)
         .at(step)?
-        .query_row([id.as_str()], |row| {
+        .query_row(values, |row| {
             Ok((
                 row.get::<_, JsonBody<Thread>>(0)?,
-                row.get::<_, Option<JsonBody<Run>>>(1)?,
+                row.get::<_, Option<JsonBody<T>>>(1)?,
             ))
         })
         .optional()
         .at(step)?
-        .map(|(thread, run)| Ok((thread.decode()?, run.map(JsonBody::decode).transpose()?)))
+        .map(|(thread, related)| Ok((thread.decode()?, related.map(JsonBody::decode).transpose()?)))
         .transpose()
 }
 
@@ -994,25 +1020,59 @@ pub(crate) fn items_page(
     let read = read_budgeted(step, &mut rows, &mut Budget::new(limit))?;
     drop(rows);
     drop(statement);
-    let page = full_page(conn, direction(query), read)?;
+    let page = TranscriptItems::ordered(direction(query), read).with_runs(conn)?;
     snapshot.commit().at("finish an items read snapshot")?;
     Ok(page)
 }
 
-fn full_page(
-    conn: &Connection,
-    direction: Direction,
-    (mut items, more): (Vec<Item>, bool),
-) -> Result<ItemsPage> {
-    if direction == Direction::Earlier {
-        items.reverse();
+#[derive(Debug)]
+pub struct TranscriptItems {
+    pub items: Vec<Item>,
+    pub more: bool,
+}
+
+impl TranscriptItems {
+    fn ordered(direction: Direction, (mut items, more): (Vec<Item>, bool)) -> Self {
+        if direction == Direction::Earlier {
+            items.reverse();
+        }
+        Self { items, more }
     }
-    Ok(ItemsPage {
-        runs: page_runs(conn, &items)?,
-        items,
-        more,
-        work: Vec::new(),
-    })
+
+    pub(crate) fn with_runs(self, conn: &Connection) -> Result<ItemsPage> {
+        Ok(ItemsPage {
+            runs: page_runs(conn, &self.items)?,
+            items: self.items,
+            more: self.more,
+            work: Vec::new(),
+        })
+    }
+}
+
+pub(crate) fn thread_transcript(
+    conn: &Connection,
+    id: &ThreadId,
+    query: &ItemsQuery,
+) -> Result<Option<(Thread, TranscriptItems)>> {
+    let step = "state/thread_transcript.sql";
+    let header = conn
+        .prepare_cached(include_str!("sql/state/thread_transcript.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((
+                row.get::<_, JsonBody<Thread>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+            ))
+        })
+        .optional()
+        .at(step)?;
+    let Some((body, number)) = header else {
+        return Ok(None);
+    };
+    let thread = body.decode()?;
+    let numbered = number.map(|number| NumberedThread::new(id, number));
+    let page = numbered_items(conn, numbered, query, None)?;
+    Ok(Some((thread, page)))
 }
 
 pub(crate) fn scoped_items_page(
@@ -1020,13 +1080,24 @@ pub(crate) fn scoped_items_page(
     thread_id: &ThreadId,
     query: &ItemsQuery,
     agent: Option<&ItemId>,
-) -> Result<ItemsPage> {
-    let snapshot =
-        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
-            .at("begin a read snapshot")?;
+) -> Result<TranscriptItems> {
+    numbered_items(
+        conn,
+        crate::entries::numbered(conn, thread_id)?,
+        query,
+        agent,
+    )
+}
+
+fn numbered_items(
+    conn: &Connection,
+    thread: Option<NumberedThread<'_>>,
+    query: &ItemsQuery,
+    agent: Option<&ItemId>,
+) -> Result<TranscriptItems> {
     let direction = direction(query);
     let mut budget = Budget::new(page_limit(query));
-    let read = match crate::entries::numbered(conn, thread_id)? {
+    let read = match thread {
         None => (Vec::new(), false),
         Some(thread) => {
             if let Some(agent) = agent {
@@ -1041,9 +1112,7 @@ pub(crate) fn scoped_items_page(
             }
         }
     };
-    let page = full_page(conn, direction, read)?;
-    snapshot.commit().at("finish an items read snapshot")?;
-    Ok(page)
+    Ok(TranscriptItems::ordered(direction, read))
 }
 
 fn full_items<const SOURCES: usize>(
@@ -1151,8 +1220,11 @@ fn page_runs(conn: &Connection, items: &[Item]) -> Result<Vec<Run>> {
     )
 }
 
+mod context;
 mod rows;
 mod transcript;
+pub use context::ItemContext;
+pub(crate) use context::item_context;
 pub(crate) use rows::{RowsOf, rows_page};
 pub(crate) use transcript::transcript_page;
 
@@ -1187,7 +1259,7 @@ pub(crate) fn work_page(
         page_bounds(query),
         &mut Budget::new(page_limit(query)),
     )?;
-    let page = full_page(conn, Direction::Earlier, read)?;
+    let page = TranscriptItems::ordered(Direction::Earlier, read).with_runs(conn)?;
     snapshot.commit().at("finish a work read snapshot")?;
     Ok(page)
 }

@@ -818,8 +818,9 @@ struct Read {
     include_output: bool,
 }
 
-pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
-    read_thread(hub, thread, args(arguments)?).await
+enum ReadScope<'a> {
+    Local(&'a ThreadId),
+    Bound(&'a ThreadId),
 }
 
 fn page_boundary(out: &mut String, first: Option<&artisan_api::Item>, more: bool) {
@@ -847,69 +848,50 @@ fn page_boundary(out: &mut String, first: Option<&artisan_api::Item>, more: bool
     }
 }
 
-async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String> {
+pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
+    read_thread(hub, ReadScope::Bound(thread), args(arguments)?).await
+}
+
+async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<String> {
     let store = hub.store();
-    let found = store
-        .thread(thread)
-        .await
-        .map_err(forge("load the thread"))?
-        .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
     let options = Options {
         whole: read.whole,
         output: read.include_output,
     };
-    let (mut items, more) = if let Some(id) = &read.item {
-        let item = store
-            .item(&ItemId::from(id.as_str()))
-            .await
-            .map_err(forge("load the item"))?
-            .filter(|item| &item.thread_id == thread)
-            .ok_or_else(|| Refused(format!("Thread {thread} has no item {id}.")))?;
+    let requested = read.thread.as_deref().map(thread_id);
+    let (required, fallback) = match scope {
+        ReadScope::Local(caller) => (requested.as_ref(), caller),
+        ReadScope::Bound(thread) => (Some(thread), thread),
+    };
+    let (found, mut items, more) = if let Some(id) = &read.item {
         let before = read.before.unwrap_or(5).min(50);
         let after = read.after.unwrap_or(5).min(50);
-        let parent = item.parent_id.clone();
-        let earlier = store
-            .transcript_page(
-                thread,
-                parent.as_ref(),
-                ItemsQuery {
-                    before: Some(item.position),
-                    after: None,
-                    limit: Some(before.max(1)),
-                },
-            )
+        match store
+            .item_context(&ItemId::from(id.as_str()), required, before, after)
             .await
-            .map_err(forge("read a page of the thread"))?;
-        let (mut items, more) = if before == 0 {
-            (Vec::new(), !earlier.items.is_empty())
-        } else {
-            (earlier.items, earlier.more)
-        };
-        let later = if after == 0 {
-            Vec::new()
-        } else {
-            store
-                .transcript_page(
-                    thread,
-                    parent.as_ref(),
-                    ItemsQuery {
-                        before: None,
-                        after: Some(item.position),
-                        limit: Some(after),
-                    },
-                )
-                .await
-                .map_err(forge("read a page of the thread"))?
-                .items
-        };
-        items.push(item);
-        items.extend(later);
-        (items, more)
-    } else {
-        let page = store
-            .transcript_page(
+            .map_err(forge("read the transcript around the item"))?
+        {
+            forge_store::ItemContext::MissingThread(thread) => {
+                return Err(Refused(format!("There is no thread {thread}.")).into());
+            }
+            forge_store::ItemContext::MissingItem => {
+                let message = match required {
+                    Some(thread) => format!("Thread {thread} has no item {id}."),
+                    None => format!("There is no item {id}."),
+                };
+                return Err(Refused(message).into());
+            }
+            forge_store::ItemContext::Found {
                 thread,
-                None,
+                items,
+                older,
+            } => (*thread, items, older.is_some()),
+        }
+    } else {
+        let thread = required.unwrap_or(fallback);
+        let (found, page) = store
+            .thread_transcript(
+                thread,
                 ItemsQuery {
                     before: read.cursor,
                     after: None,
@@ -917,8 +899,9 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
                 },
             )
             .await
-            .map_err(forge("read a page of the thread"))?;
-        (page.items, page.more)
+            .map_err(forge("read a page of the thread"))?
+            .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
+        (found, page.items, page.more)
     };
     items.sort_by_key(|item| item.position);
     let mut out = format!("{}\n\n---\n\n", format::thread(hub, &found));
@@ -1025,20 +1008,7 @@ pub(crate) async fn call(
                 },
             ))
         }
-        "read_thread" => {
-            let read: Read = args(arguments)?;
-            let thread = match (&read.thread, &read.item) {
-                (Some(thread), _) => thread_id(thread),
-                (None, Some(item)) => store
-                    .item(&ItemId::from(item.as_str()))
-                    .await
-                    .map_err(forge("load the item"))?
-                    .map(|item| item.thread_id)
-                    .ok_or_else(|| Refused(format!("There is no item {item}.")))?,
-                (None, None) => caller.clone(),
-            };
-            read_thread(hub, &thread, read).await
-        }
+        "read_thread" => read_thread(hub, ReadScope::Local(caller), args(arguments)?).await,
         "create_thread" => {
             #[derive(Deserialize)]
             struct Create {
@@ -1389,7 +1359,7 @@ pub(crate) async fn call(
                 .agent_status(caller, &agent)
                 .await
                 .map_err(forge("read the agent"))?;
-            read_thread(hub, &info.thread, read).await
+            read_thread(hub, ReadScope::Bound(&info.thread), read).await
         }
         "cancel_agent" => {
             #[derive(Deserialize)]

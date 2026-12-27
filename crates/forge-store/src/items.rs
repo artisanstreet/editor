@@ -200,6 +200,7 @@ operation_error!(AgentTargetsError(StorageError), "resolve {count} agent address
 operation_error!(AgentByAddressError(StorageError), "find the agent thread {thread}'s engine calls {address}", thread: ThreadId, address: String);
 operation_error!(ItemByNativeError(StorageError), "find item {native:?} of thread {thread}", thread: ThreadId, native: String);
 operation_error!(ItemsPageError(StorageError), "page the items of thread {thread}", thread: ThreadId);
+operation_error!(ItemContextError(StorageError), "read the transcript around item {item}", item: ItemId);
 operation_error!(TranscriptPageError(StorageError), "page the transcript of thread {thread}", thread: ThreadId);
 operation_error!(TranscriptRowsError(StorageError), "page the transcript rows of thread {thread}", thread: ThreadId);
 operation_error!(WorkPageError(StorageError), "page the work of thread {thread}", thread: ThreadId);
@@ -1092,14 +1093,80 @@ impl Store {
         parent: Option<&ItemId>,
         query: ItemsQuery,
     ) -> Result<ItemsPage, TranscriptPageError> {
-        let thread = thread_id.clone();
         let parent = parent.cloned();
-        self.read(move |conn| read::scoped_items_page(conn, &thread, &query, parent.as_ref()))
-            .await
-            .map_err(|cause| TranscriptPageError {
-                thread: thread_id.clone(),
-                cause: Box::new(cause),
-            })
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::scoped_items_page(conn, thread, &query, parent.as_ref())?.with_runs(conn)
+        })
+        .await
+    }
+
+    pub async fn transcript_items(
+        &self,
+        thread_id: &ThreadId,
+        parent: Option<&ItemId>,
+        query: ItemsQuery,
+    ) -> Result<read::TranscriptItems, TranscriptPageError> {
+        let parent = parent.cloned();
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::scoped_items_page(conn, thread, &query, parent.as_ref())
+        })
+        .await
+    }
+
+    pub async fn item_context(
+        &self,
+        item: &ItemId,
+        thread: Option<&ThreadId>,
+        before: u32,
+        after: u32,
+    ) -> Result<read::ItemContext, ItemContextError> {
+        let id = item.clone();
+        let thread = thread.cloned();
+        self.read(move |conn| {
+            let snapshot =
+                rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+                    .at("begin a read snapshot")?;
+            let context = read::item_context(&snapshot, &id, thread.as_ref(), before, after)?;
+            snapshot.commit().at("finish the item context snapshot")?;
+            Ok(context)
+        })
+        .await
+        .map_err(|cause| ItemContextError {
+            item: item.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn thread_transcript(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+    ) -> Result<Option<(Thread, read::TranscriptItems)>, TranscriptPageError> {
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::thread_transcript(conn, thread, &query)
+        })
+        .await
+    }
+
+    async fn read_transcript<T: Send + 'static>(
+        &self,
+        thread_id: &ThreadId,
+        load: impl FnOnce(&rusqlite::Connection, &ThreadId) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, TranscriptPageError> {
+        let thread = thread_id.clone();
+        self.read(move |conn| {
+            let snapshot =
+                rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+                    .at("begin a read snapshot")?;
+            let page = load(&snapshot, &thread)?;
+            snapshot.commit().at("finish an items read snapshot")?;
+            Ok(page)
+        })
+        .await
+        .map_err(|cause| TranscriptPageError {
+            thread: thread_id.clone(),
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn transcript_unchanged(

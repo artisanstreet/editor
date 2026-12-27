@@ -69,6 +69,7 @@ operation_error!(
 operation_error!(ReadProjectsError(StorageError), "list the projects");
 operation_error!(ReadProjectError(StorageError), "read project {project}", project: ProjectId);
 operation_error!(ReadThreadError(StorageError), "read thread {thread}", thread: ThreadId);
+operation_error!(ReadThreadPairError(StorageError), "read caller {caller} and target thread {target}", caller: ThreadId, target: ThreadId);
 operation_error!(ReadThreadWithRunError(StorageError), "read thread {thread} and its latest run", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
 operation_error!(LatestRunError(StorageError), "read the latest run of thread {thread}", thread: ThreadId);
@@ -769,6 +770,22 @@ impl Store {
             .await
             .map_err(|cause| ReadThreadError {
                 thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn thread_pair(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+    ) -> Result<Option<(Thread, Option<Thread>)>, ReadThreadPairError> {
+        let from = caller.clone();
+        let to = target.clone();
+        self.read(move |conn| read::thread_pair(conn, &from, &to))
+            .await
+            .map_err(|cause| ReadThreadPairError {
+                caller: caller.clone(),
+                target: target.clone(),
                 cause: Box::new(cause),
             })
     }

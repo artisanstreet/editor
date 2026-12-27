@@ -402,7 +402,7 @@ pub enum SendAsAgentError {
         refused: Refused,
     },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    ReadThread(#[from] forge_store::ReadThreadPairError),
     #[error(transparent)]
     Send(Box<SendError>),
 }
@@ -612,7 +612,7 @@ pub enum ReconfigureThreadError {
     #[error("thread {thread} disappeared while its settings changed")]
     Vanished { thread: ThreadId },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    ReadThread(#[from] forge_store::ReadThreadPairError),
     #[error("save the settings of thread {thread}")]
     Update {
         thread: ThreadId,
@@ -1035,20 +1035,16 @@ impl Hub {
         message: ThreadMessage,
     ) -> Result<Item, SendAsAgentError> {
         let store = self.store();
-        let from = store
-            .thread(caller)
-            .await?
-            .ok_or_else(|| SendAsAgentError::CallerNotFound {
+        let (from, target) = store.thread_pair(caller, thread).await?.ok_or_else(|| {
+            SendAsAgentError::CallerNotFound {
                 caller: caller.clone(),
-            })?;
-        store
-            .thread(thread)
-            .await?
-            .ok_or_else(|| SendAsAgentError::NoThread {
-                caller: caller.clone(),
-                thread: thread.clone(),
-                refused: Refused(format!("There is no thread {thread}.")),
-            })?;
+            }
+        })?;
+        target.ok_or_else(|| SendAsAgentError::NoThread {
+            caller: caller.clone(),
+            thread: thread.clone(),
+            refused: Refused(format!("There is no thread {thread}.")),
+        })?;
         self.accept_message(
             thread,
             SendMessage {
@@ -1686,17 +1682,13 @@ impl Hub {
             refused,
         };
         let store = self.store();
-        let from =
-            store
-                .thread(caller)
-                .await?
-                .ok_or_else(|| ReconfigureThreadError::CallerNotFound {
-                    caller: caller.clone(),
-                })?;
-        let target = store
-            .thread(thread)
-            .await?
-            .ok_or_else(|| refused(Refused(format!("There is no thread {thread}."))))?;
+        let (from, target) = store.thread_pair(caller, thread).await?.ok_or_else(|| {
+            ReconfigureThreadError::CallerNotFound {
+                caller: caller.clone(),
+            }
+        })?;
+        let target =
+            target.ok_or_else(|| refused(Refused(format!("There is no thread {thread}."))))?;
         let engine = change.harness.unwrap_or(target.config.engine);
         let (config, warnings) = reconfigure(
             &target.config,

@@ -178,7 +178,7 @@ async fn read(
     let mut omitted = false;
     'pages: loop {
         let page = store
-            .transcript_page(
+            .transcript_items(
                 &thread.id,
                 None,
                 ItemsQuery {
