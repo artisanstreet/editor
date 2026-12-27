@@ -5,6 +5,62 @@ fn times_read_as_utc_dates() {
 }
 
 #[tokio::test]
+async fn a_preview_omits_the_entire_split_character_without_fetching_it_again() {
+    use artisan_api::{
+        CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
+        Status, ThreadId,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: directory.path().display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            title: None,
+            config: EngineConfig::new(EngineId::Claude),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    for (whole, limit) in [(false, super::CLIPPED), (true, super::WHOLE)] {
+        let prefix = "a".repeat(limit - 1);
+        let text = format!("{prefix}🐈{}", "後".repeat(6000));
+        let item = store
+            .upsert_item(forge_store::NewItem {
+                id: ItemId::new(),
+                thread_id: thread.id.clone(),
+                parent_id: None,
+                run_id: None,
+                native_id: None,
+                status: Status::Done,
+                kind: ItemKind::AssistantMessage {
+                    text: text.into(),
+                    phase: Phase::Final,
+                },
+            })
+            .await
+            .unwrap();
+        let options = super::Options {
+            whole,
+            output: true,
+        };
+        let before = store.read_count();
+        let shown = super::render(&store, &[item], &options).await.unwrap();
+        assert!(shown.contains(&format!("{prefix}\n\n_18004 more bytes")));
+        assert_eq!(store.read_count() - before, 1);
+    }
+}
+
+#[tokio::test]
 async fn an_agent_reading_a_thread_is_told_which_item_lacks_its_text_instead_of_seeing_part_of_it()
 {
     let directory = tempfile::tempdir().unwrap();

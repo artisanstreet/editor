@@ -5,7 +5,7 @@ use artisan_api::{
 use forge_store::Store;
 
 const CLIPPED: usize = 4_000;
-const WHOLE: usize = 64 * 1024;
+const WHOLE: usize = artisan_api::CONTENT_RANGE_BYTES as usize;
 const LISTED_ENTRIES: u32 = 50;
 
 #[derive(Debug, thiserror::Error)]
@@ -103,37 +103,24 @@ impl Doc<'_> {
 
 async fn prefix(store: &Store, source: &ContentRef, limit: usize) -> Result<String> {
     let wanted = u64::try_from(limit).unwrap_or(u64::MAX).min(source.bytes);
-    let mut text = String::new();
-    let mut offset = 0;
-    while offset < wanted {
-        let range = store
-            .content_range(
-                &source.id,
-                ContentQuery {
-                    offset,
-                    limit: Some(
-                        u32::try_from(wanted - offset)
-                            .unwrap_or(u32::MAX)
-                            .clamp(4, artisan_api::CONTENT_RANGE_BYTES),
-                    ),
-                },
-            )
-            .await?
-            .ok_or_else(|| ResolveError::Gone {
-                id: source.id.clone(),
-            })?;
-        if range.end <= offset {
-            break;
-        }
-        offset = range.end;
-        text.push_str(&range.text);
+    if wanted == 0 {
+        return Ok(String::new());
     }
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    Ok(text)
+    let size =
+        u32::try_from(wanted).expect("invariant: transcript previews fit in one content range");
+    let range = store
+        .content_range(
+            &source.id,
+            ContentQuery {
+                offset: 0,
+                limit: Some(size.max(4)),
+            },
+        )
+        .await?
+        .ok_or_else(|| ResolveError::Gone {
+            id: source.id.clone(),
+        })?;
+    Ok(range.text)
 }
 
 fn omission(omitted: usize) -> String {
