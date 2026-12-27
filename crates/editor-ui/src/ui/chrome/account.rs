@@ -6,13 +6,14 @@ use crate::ui::engine::engine_icon;
 use crate::ui::hint_card;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::live;
-use crate::ui::kit::{Face, Hover, Radius, Space, Surface};
+use crate::ui::kit::{Divider, Face, Hover, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::images::ImageHandle;
 use aqua::{Style, pct, px};
 use aqua_core::{CursorIcon, DisplayItem, ImageRef, Insets, Role, image::ImageFit};
 use aqua_text::FontWeight;
-use aqua_ui::element::{Element, Media};
+use aqua_ui::element::{Element, Media, Scroll};
+use aqua_ui::style::Axis;
 use aqua_ui::{AlignItems, JustifyContent};
 use editor_assets::AssetId;
 use std::{rc::Rc, sync::Arc};
@@ -27,7 +28,7 @@ const RADIUS: f32 = Radius::Panel.px();
 const MENU_PADDING: f32 = Space::S6.px();
 const ITEM_RADIUS: f32 = Radius::Row.px();
 const ITEM_PAD_X: f32 = 12.0;
-const ITEM_PAD_Y: f32 = 8.0;
+const COMPACT_HEIGHT: f32 = 320.0;
 const LINE: f32 = 20.0;
 const TEXT: f32 = 14.0;
 const BADGE: f32 = 40.0;
@@ -165,6 +166,7 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
 pub struct Sheet<'a> {
     pub account: &'a Account,
     pub width: f32,
+    pub trigger_top: f32,
     pub emit: Rc<dyn Fn(Event)>,
 }
 
@@ -176,15 +178,36 @@ impl std::fmt::Debug for Sheet<'_> {
 
 pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     let palette = Palette::of(theme);
-    let entry = |spot, title: &str, icon| item(theme, &palette, spot, title, icon, &sheet.emit);
+    let placement = crate::ui::popover::above(MENU_GAP);
+    let height =
+        sheet.trigger_top - placement.gap - placement.margin - 2.0 * Surface::Menu.padding_px();
+    let compact = height < COMPACT_HEIGHT;
+    let padding = if compact { 3.0 } else { Space::S8.px() };
+    let divider = || {
+        if compact {
+            Divider::Seam
+        } else {
+            Divider::Rule
+        }
+    };
+    let row = theme.typography.size(LINE) + 2.0 * padding;
+    let identity = BADGE.max(2.0 * theme.typography.size(LINE)) + 2.0 * padding;
+    let commands = identity + 2.0 * divider().height(theme) + 3.0 * row;
+    let height = if (commands..commands + row).contains(&height) {
+        commands
+    } else {
+        height
+    };
+    let entry =
+        |spot, title: &str, icon| item(theme, &palette, spot, title, icon, &sheet.emit, padding);
     let theme_icon = if palette.dark {
         AssetId::TABLER_MOON
     } else {
         AssetId::TABLER_SUN
     };
     let content = aqua::ui::Container::column()
-        .child(header(theme, &palette, sheet))
-        .child(crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING))
+        .child(header(theme, &palette, sheet, padding))
+        .child(divider().build(theme, MENU_PADDING))
         .child(entry(
             Spot::Commands,
             "Command palette",
@@ -192,17 +215,27 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
         ))
         .child(entry(Spot::Theme, "Theme", theme_icon))
         .child(entry(Spot::Settings, "Settings", AssetId::TABLER_SETTINGS))
-        .child(crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING))
-        .children(limits(theme, &palette, &sheet.account.limits))
+        .child(divider().build(theme, MENU_PADDING))
+        .children(limits(theme, &palette, &sheet.account.limits, divider()))
         .children(
             (!matches!(sheet.account.identity, Identity::Local { .. }))
                 .then(|| entry(Spot::SignOut, "Sign out", AssetId::TABLER_LOGOUT)),
         )
         .build();
+    let scroll = Scroll::new()
+        .preserve_offset(true)
+        .style(
+            Style::new()
+                .axis(Axis::Column)
+                .max_height(px(height.max(1.0)))
+                .width(pct(100.0)),
+        )
+        .child(content)
+        .build();
     let dismiss = Rc::clone(&sheet.emit);
     crate::ui::menu_keys::dismiss_on_tab(
         Surface::Menu
-            .build(theme, vec![content])
+            .build(theme, vec![scroll])
             .style(Style::new().width(px(sheet.width)))
             .with_key("artisan-account-menu")
             .role(Role::Menu),
@@ -210,7 +243,14 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     )
 }
 
-fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element {
+fn menu_focus(theme: &ArtisanTheme) -> Style {
+    Style::new().focus_ring(
+        theme.interaction.focus_ring_width,
+        theme.colors.ring.to_paint(),
+    )
+}
+
+fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>, padding: f32) -> Element {
     let pick = Rc::clone(&sheet.emit);
     live::track(
         bare_button()
@@ -218,7 +258,12 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
                 .width(pct(100.0))
                 .align(AlignItems::CENTER)
                 .gap(12.0)
-                .padding(px(ITEM_PAD_Y))
+                .padding_insets(Insets {
+                    left: Space::S8.px(),
+                    right: Space::S8.px(),
+                    top: padding,
+                    bottom: padding,
+                })
                 .radius(px(ITEM_RADIUS))])
             .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
             .child(portrait(sheet.account, BADGE, BADGE_RADIUS, FALLBACK_GLYPH))
@@ -229,7 +274,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
                         .min_width(px(0.0))
                         .clip(true)
                         .padding_insets(Insets {
-                            right: ITEM_PAD_Y,
+                            right: Space::S8.px(),
                             ..Insets::default()
                         })])
                     .children(identity_lines(theme, palette, &sheet.account.identity))
@@ -241,7 +286,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>) -> Element
             .with_key("artisan-account-identity")
             .role(Role::MenuItem)
             .aria_label(sheet.account.identity.label().to_owned())
-            .focus_visible_style(crate::ui::kit::control::focus_ring(theme))
+            .focus_visible_style(menu_focus(theme))
             .cursor(CursorIcon::Pointer),
     )
 }
@@ -267,6 +312,7 @@ fn item(
     title: &str,
     icon: AssetId,
     emit: &Rc<dyn Fn(Event)>,
+    padding: f32,
 ) -> Element {
     let pick = Rc::clone(emit);
     live::track(
@@ -279,8 +325,8 @@ fn item(
                 .padding_insets(Insets {
                     left: ITEM_PAD_X,
                     right: ITEM_PAD_X,
-                    top: ITEM_PAD_Y,
-                    bottom: ITEM_PAD_Y,
+                    top: padding,
+                    bottom: padding,
                 })])
             .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
             .child(
@@ -299,12 +345,17 @@ fn item(
             .with_key(format!("artisan-account-{spot:?}"))
             .role(Role::MenuItem)
             .aria_label(title.to_owned())
-            .focus_visible_style(crate::ui::kit::control::focus_ring(theme))
+            .focus_visible_style(menu_focus(theme))
             .cursor(CursorIcon::Pointer),
     )
 }
 
-fn limits(theme: &ArtisanTheme, palette: &Palette, engines: &[EngineLimits]) -> Vec<Element> {
+fn limits(
+    theme: &ArtisanTheme,
+    palette: &Palette,
+    engines: &[EngineLimits],
+    divider: Divider,
+) -> Vec<Element> {
     let rows = engines
         .iter()
         .filter_map(|entry| match &entry.gauge {
@@ -315,21 +366,26 @@ fn limits(theme: &ArtisanTheme, palette: &Palette, engines: &[EngineLimits]) -> 
     if rows.is_empty() {
         return Vec::new();
     }
+    let (gap, inset) = if matches!(divider, Divider::Seam) {
+        (4.0, 4.0)
+    } else {
+        (8.0, 10.0)
+    };
     vec![
         aqua::ui::Container::column()
             .styles([Style::new()
                 .width(pct(100.0))
-                .gap(8.0)
+                .gap(gap)
                 .padding_insets(Insets {
                     left: ITEM_PAD_X,
                     right: ITEM_PAD_X,
-                    top: 10.0,
-                    bottom: 10.0,
+                    top: inset,
+                    bottom: inset,
                 })])
             .children(rows)
             .build()
             .with_key("artisan-account-limits"),
-        crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING),
+        divider.build(theme, MENU_PADDING),
     ]
 }
 

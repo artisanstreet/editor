@@ -155,12 +155,16 @@ impl RootViews {
         };
         let width =
             open_width - crate::frame::view::FOOTER_LEFT - crate::frame::view::SHEET_PADDING;
+        let trigger_top = ui.viewport().h
+            - crate::frame::view::SHEET_PADDING
+            - crate::ui::chrome::account::TRIGGER_HEIGHT;
         let content = move || {
             crate::ui::chrome::account::menu(
                 &theme,
                 &crate::ui::chrome::account::Sheet {
                     account: &account,
                     width,
+                    trigger_top,
                     emit: Rc::new(move |event| emit(crate::frame::sidebar::Event::Account(event))),
                 },
             )

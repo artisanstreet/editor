@@ -157,6 +157,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         &Sheet {
             account: &account,
             width: 160.0,
+            trigger_top: 550.0,
             emit: std::rc::Rc::new(|_| {}),
         },
     )
