@@ -486,6 +486,9 @@ impl Store {
         ids: Vec<ItemId>,
         delivered: crate::Delivered,
     ) -> Result<(), AcceptInputsError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let (accepting, into) = (thread.clone(), run.clone());
         self.write(move |tx| {
             for id in ids {
