@@ -932,6 +932,42 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
 }
 
 #[tokio::test]
+async fn only_potential_thread_mentions_read_titles_for_the_engine() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let other = second_thread(&fixture, Permissions::Full).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
+    for (typed, mentioned) in [
+        ("Contact mail@example.org or name@Full access work", false),
+        ("Here @ or here @", false),
+        ("@Full access work!", true),
+        ("mail@example.org\u{2003}@Full access work", true),
+    ] {
+        let (item, _, engine) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = hub.user_input(&item, engine, None).await.unwrap();
+        let sent = images.deliver(&input).await.text;
+        if mentioned {
+            assert!(
+                sent.starts_with(typed) && sent.contains(other.as_str()),
+                "{sent}"
+            );
+        } else {
+            assert_eq!(sent, typed);
+        }
+        assert_eq!(store.read_count() - before, u64::from(mentioned));
+    }
+}
+
+#[tokio::test]
 async fn codex_receives_skill_references_verbatim_without_a_catalog_read() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let hub = &fixture.hub;
