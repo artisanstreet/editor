@@ -146,22 +146,22 @@ fn replacing_many_links_keeps_shared_and_unchanged_sources_through_cleanup() {
         updated_at: 1,
         kind: plan(&sources[..64]),
     };
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Inserted).unwrap();
     let other = Item {
         id: ItemId::new(),
         kind: plan(&sources[..1]),
         ..item.clone()
     };
-    own(&conn, &other).unwrap();
+    own(&conn, &other, Origin::Inserted).unwrap();
     item.kind = plan(&sources[32..]);
-    own(&conn, &item).unwrap();
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
     assert_eq!(collect(&conn, i64::MAX).unwrap(), 31);
     for (i, source) in sources.iter().enumerate() {
         assert_eq!(source_present(&conn, source).unwrap(), i == 0 || i >= 32);
     }
     item.kind = plan(&[]);
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
     assert_eq!(collect(&conn, i64::MAX).unwrap(), 64);
     assert!(source_present(&conn, &sources[0]).unwrap());
 }

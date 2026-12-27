@@ -741,7 +741,7 @@ impl Tx<'_> {
         };
         let outline = read::outline_entry(self, &item)?;
         let placement = Placement::of(&item, outline, edits);
-        let rowid = item_row::save(
+        let (rowid, origin) = item_row::save(
             self,
             thread,
             &item,
@@ -749,7 +749,7 @@ impl Tx<'_> {
             native_id,
             previous.as_ref(),
         )?;
-        crate::content::own(self, &item)?;
+        crate::content::own(self, &item, origin)?;
         crate::blob_owners::own(
             self,
             &item,
