@@ -61,6 +61,8 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     Setting(#[from] forge_store::SetSettingError),
     #[error(transparent)]
+    Settings(#[from] forge_store::SetSettingsError),
+    #[error(transparent)]
     MapEntry(#[from] forge_store::SetMapEntryError),
     #[error(transparent)]
     MapEntries(#[from] forge_store::SetMapEntriesError),
@@ -161,6 +163,17 @@ fn stored<T: DeserializeOwned + Default>(
             serde_json::from_value(value).map_err(|source| ReadLocalError::Decode { key, source })
         }
     }
+}
+
+pub(super) fn checked_setting(key: &str, value: Option<Value>) -> Result<Value, ApplyError> {
+    let decl = shared_settings()
+        .find(|decl| decl.key == key)
+        .ok_or_else(|| ApplyError::UnknownSetting {
+            key: key.to_owned(),
+        })?;
+    let value = value.unwrap_or_else(|| decl.default_value());
+    decl.check(&value)?;
+    Ok(value)
 }
 
 pub(super) fn config_entry<'a>(
@@ -376,11 +389,7 @@ impl Local {
         let store = hub.store();
         match item {
             Item::Setting { key } => {
-                let decl = shared_settings()
-                    .find(|decl| decl.key == key)
-                    .ok_or_else(|| ApplyError::UnknownSetting { key: key.clone() })?;
-                let value = value.unwrap_or_else(|| decl.default_value());
-                decl.check(&value)?;
+                let value = checked_setting(key, value)?;
                 store.set_setting(key.clone(), value).await?;
             }
             Item::DefaultEngine => {

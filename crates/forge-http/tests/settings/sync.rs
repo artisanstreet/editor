@@ -402,6 +402,60 @@ async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
 }
 
 #[tokio::test]
+async fn incoming_settings_share_a_commit_and_publish_each_change_in_order() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    mini.sync().await;
+    let store = mini.hub().store().clone();
+    let mut changes = store.subscribe_only(shared_setting);
+    let index = *tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store
+            .recall_index()
+            .wait_for(|state| *state != forge_store::RecallIndex::Building),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(index, forge_store::RecallIndex::Built);
+    desktop.set("summary_titles", json!(false)).await;
+    desktop.set("suggestions", json!(false)).await;
+    desktop.set("subagent_limit", json!(4)).await;
+    desktop.sync().await;
+    let commits = store.commits();
+    let head = store.head();
+    mini.sync().await;
+    assert_eq!(
+        store.commits() - commits,
+        2,
+        "one settings commit and one cursor commit"
+    );
+    for (index, (key, value)) in [
+        ("subagent_limit", json!(4)),
+        ("suggestions", json!(false)),
+        ("summary_titles", json!(false)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let event = tokio::time::timeout(test_support::wait::LIVENESS, changes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.seq, Some(head + index as u64 + 1));
+        assert_eq!(
+            event.event,
+            Event::Setting {
+                key: key.into(),
+                value: value.clone()
+            }
+        );
+        assert_eq!(mini.setting(key).await, Some(value));
+    }
+}
+
+#[tokio::test]
 async fn a_skill_sync_publishes_complete_lists_and_preserves_local_choices() {
     let server = serve(Core::default()).await;
     let mut desktop = Computer::new(server.url(), 1);
