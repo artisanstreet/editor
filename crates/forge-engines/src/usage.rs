@@ -334,6 +334,14 @@ impl Forecaster {
                 let (Some(resets_at), Some(span)) = (window.resets_at, span(window.cadence)) else {
                     return Ok(None);
                 };
+                let period = forecast::Window {
+                    used_percent: window.used_percent,
+                    resets_at,
+                    span,
+                };
+                if period.spent_or_past(now) {
+                    return Ok(None);
+                }
                 let readings =
                     self.history
                         .readings(engine, &history::WindowKey::of(window), since)?;
@@ -352,16 +360,7 @@ impl Forecaster {
                         all_models.insert(self.history.hourly_activity(engine, None, since)?)
                     }
                 };
-                Ok(forecast::forecast(
-                    forecast::Window {
-                        used_percent: window.used_percent,
-                        resets_at,
-                        span,
-                    },
-                    &readings,
-                    activity,
-                    now,
-                ))
+                Ok(forecast::forecast(period, &readings, activity, now))
             })
             .collect()
     }
