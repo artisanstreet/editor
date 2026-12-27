@@ -36,7 +36,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
                         glyph: &glyph,
                         invalidate: &invalidate,
                         charts: Some(&services),
-                        code: None,
+                        code: Some(&uncopied_code()),
                     },
                 )
                 .map(drop)
@@ -145,10 +145,9 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
         identities = current;
     }
     assert_eq!(identities.len(), 2);
-    assert_eq!(
-        rendered_rows(reply).len(),
-        streamed.projected_count().expect("projected")
-    );
+    let rows = rendered_rows(reply);
+    assert_eq!(rows.len(), streamed.projected_count().expect("projected"));
+    assert!(rows.iter().all(Result::is_ok), "{rows:?}");
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let rich_only = "Intro.\n\n```artisan-heatmap\n{\"values\":[[1,2],[3,4]]}\n```\n\n- a\n\n```artisan-stats\n{\"tiles\":[{\"label\":\"Stale\",\"value\":\"Regenerate it.\"}]}\n```\n\nDone.\n";
     let mut streamed = MarkdownPresenter::default();
