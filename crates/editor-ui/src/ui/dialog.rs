@@ -11,7 +11,6 @@ use editor_assets::AssetId;
 use super::{
     backdrop,
     kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole, surface},
-    page,
     theme::ArtisanTheme,
 };
 
@@ -60,7 +59,6 @@ pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
     title: String,
-    description: Option<String>,
     content: Element,
     dismiss: Option<Rc<dyn Fn(DialogDismissReason)>>,
     max_width: f32,
@@ -91,7 +89,6 @@ impl Dialog {
             id: id.into(),
             theme,
             title: title.into(),
-            description: None,
             content,
             dismiss: None,
             max_width: 560.0,
@@ -189,11 +186,7 @@ impl Dialog {
             });
         let width = requested.min((viewport.w - margin).max(1.0));
         let heading = self.heading();
-        let mut body = Container::column().spaced(Space::S16);
-        if let Some(description) = self.description {
-            body = body.child(page::note(&theme, description).build());
-        }
-        let body = body.child(self.content);
+        let body = Container::column().spaced(Space::S16).child(self.content);
         let panel = match self.frame {
             Frame::Bare => body.build(),
             Frame::Panel => Surface::Dialog.build(
@@ -320,7 +313,6 @@ impl DialogHost {
         let callback = dialog.dismiss.take();
         let id = dialog.id.clone();
         let title = dialog.title.clone();
-        let description = dialog.description.clone();
         let max_width = dialog.max_width;
         let viewport_width = dialog.viewport_width;
         let dismiss = callback.clone();
@@ -330,7 +322,6 @@ impl DialogHost {
                 id: id.clone(),
                 theme: render_theme.get(),
                 title: title.clone(),
-                description: description.clone(),
                 content,
                 dismiss: dismiss.clone(),
                 max_width,

@@ -3,7 +3,7 @@ use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::{Hover, live};
 use crate::ui::kit::tokens::{IconSize, Radius, Space, TextRole};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::{StyledSpan, overflow::OverflowMode};
 use aqua_ui::AlignItems;
@@ -41,7 +41,6 @@ pub struct Trigger {
     detail: Option<String>,
     lead: Option<Lead>,
     open: bool,
-    disabled: bool,
     on_activate: Option<Box<dyn Fn()>>,
 }
 
@@ -70,7 +69,6 @@ impl Trigger {
             detail: None,
             lead: None,
             open: false,
-            disabled: false,
             on_activate: None,
         }
     }
@@ -178,14 +176,12 @@ impl Trigger {
                     })
                     .radius(Length::Px(Radius::Field.px())),
             );
-            if !self.disabled {
-                button = button.child(live::layer(
-                    Hover::Neutral,
-                    &theme,
-                    Radius::Field.px(),
-                    self.open,
-                ));
-            }
+            button = button.child(live::layer(
+                Hover::Neutral,
+                &theme,
+                Radius::Field.px(),
+                self.open,
+            ));
             if let Some(lead) = lead {
                 button = button.child(lead);
             }
@@ -195,9 +191,7 @@ impl Trigger {
                 theme.colors.text_muted.to_reference_paint(),
             ))
         };
-        if self.disabled {
-            button = button.opacity(Opacity::Disabled.alpha());
-        } else if let Some(handler) = self.on_activate {
+        if let Some(handler) = self.on_activate {
             button = button.on_activate(handler);
         }
         let element = button
@@ -207,11 +201,8 @@ impl Trigger {
             .aria_label(self.label)
             .aria_expanded(self.open)
             .keyboard_activation()
-            .disabled(self.disabled)
-            .focusable(!self.disabled);
-        if self.disabled {
-            return element;
-        }
+            .disabled(false)
+            .focusable(true);
         live::track(
             element
                 .cursor(CursorIcon::Pointer)

@@ -16,7 +16,6 @@ pub struct Switch {
     checked: bool,
     label: String,
     disabled: bool,
-    focus_visible: bool,
     on_change: Option<Box<dyn Fn(bool)>>,
 }
 
@@ -43,7 +42,6 @@ impl Switch {
             checked,
             label: label.into(),
             disabled: false,
-            focus_visible: false,
             on_change: None,
         }
     }
@@ -69,7 +67,7 @@ impl Switch {
         let track = super::carved::well::switch_track(&carve, self.checked);
         let checked = self.checked;
         let reach = REACH.px();
-        let mut style = Style::new()
+        let style = Style::new()
             .flex_shrink(0.0)
             .padding(Length::Px(reach))
             .margin_insets(Insets::uniform(-reach));
@@ -89,9 +87,6 @@ impl Switch {
                         .at(Opacity::FocusRing)
                         .to_reference_paint(),
                 }]);
-        if self.focus_visible && !self.disabled {
-            style.merge(&focus_style);
-        }
         let outer = 2.0f32.mul_add(reach, height);
         let mut root = bare_button()
             .width(2.0f32.mul_add(reach, width))

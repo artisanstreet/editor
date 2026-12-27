@@ -144,7 +144,6 @@ pub(crate) struct Slider {
     label: String,
     readout: String,
     state: Rc<RefCell<SliderState>>,
-    disabled: bool,
     on_change: Option<Rc<dyn Fn(f64)>>,
 }
 
@@ -166,7 +165,6 @@ impl Slider {
             label: label.into(),
             readout: readout.into(),
             state,
-            disabled: false,
             on_change: None,
         }
     }
@@ -243,15 +241,12 @@ impl Slider {
             .aria_label(self.label.clone())
             .aria_value(self.readout.clone())
             .aria_range(range)
-            .disabled(self.disabled)
-            .focusable(!self.disabled);
-        if self.disabled {
-            self.state.borrow_mut().dragging = false;
-            track = track.style(Style::new().opacity(Opacity::Disabled.alpha()));
-        }
-        if !self.disabled {
-            let focus = Style::new().clear_focus_ring().hsla_shadows(vec![
-                aqua_ui::style::HslaShadowLayer {
+            .disabled(false)
+            .focusable(true);
+        let focus =
+            Style::new()
+                .clear_focus_ring()
+                .hsla_shadows(vec![aqua_ui::style::HslaShadowLayer {
                     dx: 0.0,
                     dy: 0.0,
                     blur: 0.0,
@@ -262,128 +257,126 @@ impl Slider {
                         .ring
                         .at(Opacity::FocusRing)
                         .to_reference_paint(),
-                },
-            ]);
-            track = track
-                .cursor(aqua_core::CursorIcon::EwResize)
-                .focus_visible_style(focus);
-            let state = Rc::clone(&self.state);
-            let change = self.on_change.clone();
-            let next_layout = layout.clone();
-            track = track.on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Primary)) =
-                    &event.input
-                else {
-                    return InputResponse::default();
-                };
-                let mut state = state.borrow_mut();
-                state.dragging = true;
-                let changed = state
-                    .seek(pointer.position.x, event.bounds)
-                    .then_some(state.value);
-                drop(state);
-                if let (Some(value), Some(change)) = (changed, &change) {
-                    change(value);
+                }]);
+        track = track
+            .cursor(aqua_core::CursorIcon::EwResize)
+            .focus_visible_style(focus);
+        let state = Rc::clone(&self.state);
+        let change = self.on_change.clone();
+        let next_layout = layout.clone();
+        track = track.on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+            let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Primary)) =
+                &event.input
+            else {
+                return InputResponse::default();
+            };
+            let mut state = state.borrow_mut();
+            state.dragging = true;
+            let changed = state
+                .seek(pointer.position.x, event.bounds)
+                .then_some(state.value);
+            drop(state);
+            if let (Some(value), Some(change)) = (changed, &change) {
+                change(value);
+            }
+            InputResponse {
+                pointer_capture: CaptureRequest::Capture,
+                focus: FocusRequest::Focus,
+                commands: vec![UiCommand::SetStyle {
+                    node: event.current_target,
+                    style: next_layout.clone(),
+                }],
+                ..InputResponse::handled()
+            }
+        });
+        let state = Rc::clone(&self.state);
+        let change = self.on_change.clone();
+        let next_layout = layout.clone();
+        track = track.on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
+            let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
+                return InputResponse::default();
+            };
+            let mut state = state.borrow_mut();
+            if !state.dragging {
+                return InputResponse::default();
+            }
+            let changed = state
+                .seek(pointer.position.x, event.bounds)
+                .then_some(state.value);
+            drop(state);
+            if let (Some(value), Some(change)) = (changed, &change) {
+                change(value);
+            }
+            InputResponse {
+                commands: vec![UiCommand::SetStyle {
+                    node: event.current_target,
+                    style: next_layout.clone(),
+                }],
+                ..InputResponse::handled()
+            }
+        });
+        let state = Rc::clone(&self.state);
+        track = track.on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
+            state.borrow_mut().dragging = false;
+            InputResponse {
+                pointer_capture: CaptureRequest::Release,
+                ..InputResponse::handled()
+            }
+        });
+        let state = Rc::clone(&self.state);
+        track = track.on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+            state.borrow_mut().dragging = false;
+            InputResponse::default()
+        });
+        let state = Rc::clone(&self.state);
+        let change = self.on_change.clone();
+        track = track.on_accessibility_request(move |request| {
+            let mut state = state.borrow_mut();
+            let value = match request {
+                AccessibilityRequest::SetValue(value) => value,
+                AccessibilityRequest::Increment => {
+                    state.range.command(state.value, SliderCommand::Next)
                 }
-                InputResponse {
-                    pointer_capture: CaptureRequest::Capture,
-                    focus: FocusRequest::Focus,
-                    commands: vec![UiCommand::SetStyle {
-                        node: event.current_target,
-                        style: next_layout.clone(),
-                    }],
-                    ..InputResponse::handled()
+                AccessibilityRequest::Decrement => {
+                    state.range.command(state.value, SliderCommand::Previous)
                 }
-            });
-            let state = Rc::clone(&self.state);
-            let change = self.on_change.clone();
-            let next_layout = layout.clone();
-            track = track.on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
-                    return InputResponse::default();
-                };
-                let mut state = state.borrow_mut();
-                if !state.dragging {
-                    return InputResponse::default();
-                }
-                let changed = state
-                    .seek(pointer.position.x, event.bounds)
-                    .then_some(state.value);
-                drop(state);
-                if let (Some(value), Some(change)) = (changed, &change) {
-                    change(value);
-                }
-                InputResponse {
-                    commands: vec![UiCommand::SetStyle {
-                        node: event.current_target,
-                        style: next_layout.clone(),
-                    }],
-                    ..InputResponse::handled()
-                }
-            });
-            let state = Rc::clone(&self.state);
-            track = track.on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
-                state.borrow_mut().dragging = false;
-                InputResponse {
-                    pointer_capture: CaptureRequest::Release,
-                    ..InputResponse::handled()
-                }
-            });
-            let state = Rc::clone(&self.state);
-            track = track.on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
-                state.borrow_mut().dragging = false;
-                InputResponse::default()
-            });
-            let state = Rc::clone(&self.state);
-            let change = self.on_change.clone();
-            track = track.on_accessibility_request(move |request| {
-                let mut state = state.borrow_mut();
-                let value = match request {
-                    AccessibilityRequest::SetValue(value) => value,
-                    AccessibilityRequest::Increment => {
-                        state.range.command(state.value, SliderCommand::Next)
-                    }
-                    AccessibilityRequest::Decrement => {
-                        state.range.command(state.value, SliderCommand::Previous)
-                    }
-                    AccessibilityRequest::ShowContextMenu => return,
-                };
-                let changed = state.set(value).then_some(state.value);
-                drop(state);
-                if let (Some(value), Some(change)) = (changed, &change) {
-                    change(value);
-                }
-            });
-            let state = Rc::clone(&self.state);
-            let change = self.on_change;
-            track = track.on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
-                let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
-                    return InputResponse::default();
-                };
-                let command = match key.key {
-                    InputKey::Named(NamedKey::Home) => SliderCommand::Start,
-                    InputKey::Named(NamedKey::End) => SliderCommand::End,
-                    InputKey::Named(NamedKey::Left | NamedKey::Down) => SliderCommand::Previous,
-                    InputKey::Named(NamedKey::Right | NamedKey::Up) => SliderCommand::Next,
-                    InputKey::Char(_) | InputKey::Named(_) => return InputResponse::default(),
-                };
-                let mut state = state.borrow_mut();
-                let value = state.range.command(state.value, command);
-                let changed = state.set(value).then_some(state.value);
-                drop(state);
-                if let (Some(value), Some(change)) = (changed, &change) {
-                    change(value);
-                }
-                InputResponse {
-                    stop_propagation: true,
-                    commands: vec![UiCommand::SetStyle {
-                        node: event.current_target,
-                        style: layout.clone(),
-                    }],
-                    ..InputResponse::handled()
-                }
-            });
-        }
+                AccessibilityRequest::ShowContextMenu => return,
+            };
+            let changed = state.set(value).then_some(state.value);
+            drop(state);
+            if let (Some(value), Some(change)) = (changed, &change) {
+                change(value);
+            }
+        });
+        let state = Rc::clone(&self.state);
+        let change = self.on_change;
+        track = track.on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
+            let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
+                return InputResponse::default();
+            };
+            let command = match key.key {
+                InputKey::Named(NamedKey::Home) => SliderCommand::Start,
+                InputKey::Named(NamedKey::End) => SliderCommand::End,
+                InputKey::Named(NamedKey::Left | NamedKey::Down) => SliderCommand::Previous,
+                InputKey::Named(NamedKey::Right | NamedKey::Up) => SliderCommand::Next,
+                InputKey::Char(_) | InputKey::Named(_) => return InputResponse::default(),
+            };
+            let mut state = state.borrow_mut();
+            let value = state.range.command(state.value, command);
+            let changed = state.set(value).then_some(state.value);
+            drop(state);
+            if let (Some(value), Some(change)) = (changed, &change) {
+                change(value);
+            }
+            InputResponse {
+                stop_propagation: true,
+                commands: vec![UiCommand::SetStyle {
+                    node: event.current_target,
+                    style: layout.clone(),
+                }],
+                ..InputResponse::handled()
+            }
+        });
         let caption = |words: String, color: super::theme::Oklch| {
             TextRole::Caption
                 .text(&theme, words)
