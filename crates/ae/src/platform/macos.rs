@@ -1,4 +1,5 @@
 use crate::paths::{self, LocateError};
+use crate::service::escaped;
 use crate::sys::{self, RemoveError, RunError, WriteError};
 use artisan_paths::{App, EnvPathError, RootError, launcher};
 use std::path::{Path, PathBuf};
@@ -241,11 +242,6 @@ pub(crate) fn remove_bundle() -> Result<(), RemoveBundleError> {
 }
 
 pub(super) fn info_plist(version: &str) -> String {
-    let escaped = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\

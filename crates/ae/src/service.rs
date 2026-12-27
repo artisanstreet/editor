@@ -449,12 +449,7 @@ fn unit_is_ours() -> Result<bool, UnitError> {
     }
     let unit = unit_path().map_err(UnitError::Config)?;
     match std::fs::read_to_string(&unit) {
-        Ok(text) => {
-            let name = App::Forge.binary_name();
-            let installed = paths::install_dir(App::Forge)?.join(&name);
-            let legacy = paths::legacy_dir(App::Forge)?.join(name);
-            Ok(unit_runs(&text, &installed) || unit_runs(&text, &legacy))
-        }
+        Ok(text) => Ok(our_forges()?.iter().any(|forge| unit_runs(&text, forge))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(UnitError::Read { path: unit, source }),
     }
