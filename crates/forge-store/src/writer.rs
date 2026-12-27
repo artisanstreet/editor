@@ -318,6 +318,7 @@ impl Writer {
         let mut tx = Tx {
             sql,
             seq,
+            settings_bytes: None,
             events: Vec::new(),
             attention: Vec::new(),
             clock: self.clock.clone(),
@@ -402,6 +403,7 @@ struct SavedRun {
 pub(crate) struct Tx<'c> {
     pub(crate) sql: Transaction<'c>,
     seq: Seq,
+    settings_bytes: Option<u64>,
     events: Vec<Envelope>,
     attention: Vec<crate::Attention>,
     clock: artisan_api::WallClock,
@@ -1168,23 +1170,30 @@ impl Tx<'_> {
         old_bytes: usize,
     ) -> Result<Seq, WriteFailure> {
         let body = to_body(&value)?;
-        if body.len() > old_bytes {
-            let stored: u64 = self
-                .prepare_cached(include_str!("sql/settings/bytes.sql"))
-                .at("settings/bytes.sql")?
-                .query_row([], |row| row.get(0))
-                .at("settings/bytes.sql")?;
+        let settings_bytes = if body.len() > old_bytes {
+            let stored = match self.settings_bytes {
+                Some(bytes) => bytes,
+                None => self
+                    .prepare_cached(include_str!("sql/settings/bytes.sql"))
+                    .at("settings/bytes.sql")?
+                    .query_row([], |row| row.get(0))
+                    .at("settings/bytes.sql")?,
+            };
             let bytes = (stored + body.len() as u64).saturating_sub(old_bytes as u64);
             if bytes > SETTINGS_BYTES {
                 return Err(WriteFailure::SettingsFull { key, bytes });
             }
-        }
+            (old_bytes == 0).then_some(bytes)
+        } else {
+            None
+        };
         let seq = self.next_seq();
         self.sql
             .prepare_cached(include_str!("sql/settings/save.sql"))
             .at("settings/save.sql")?
             .execute(params![key, seq, body])
             .at("settings/save.sql")?;
+        self.settings_bytes = settings_bytes;
         if value == serde_json::Value::Bool(false) {
             for continuation in [Continuation::Overloaded, Continuation::UsageLimit] {
                 if crate::park_setting(continuation) == Some(key.as_str()) {
