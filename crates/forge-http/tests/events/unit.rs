@@ -277,27 +277,13 @@ async fn expect_all_settled(receivers: &mut [mpsc::Receiver<Envelope>], expected
     }
 }
 
-#[tokio::test]
-async fn a_zero_settled_count_skips_unsettled_activity_and_tracks_restored_threads() {
-    use artisan_api::{CreateProject, ProjectId, UpdateThread};
-
-    let dir = tempfile::tempdir().unwrap();
-    let (app, store) = settled_test_app(dir.path());
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = new_thread(&store, project.id).await;
-    let (mut events, streaming) =
-        spawn_stream(&app, format!("/events?since={}&settled=true", store.head()));
-    assert_eq!(next_settled(&mut events).await, 0);
-    let refreshes = app.settled.refreshes();
+async fn send_activity_with_an_unchanged_count(
+    store: &forge_store::Store,
+    id: &ThreadId,
+    events: &mut mpsc::Receiver<Envelope>,
+) {
     for n in 1..=8 {
-        bump_activity(&store, thread.id.clone()).await;
+        bump_activity(store, id.clone()).await;
         let seq = store
             .set_setting("marker".to_owned(), n.into())
             .await
@@ -317,6 +303,28 @@ async fn a_zero_settled_count_skips_unsettled_activity_and_tracks_restored_threa
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn settled_counts_skip_unsettled_activity_and_children_but_track_restored_threads() {
+    use artisan_api::{CreateProject, ProjectId, UpdateThread};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = new_thread(&store, project.id).await;
+    let (mut events, streaming) =
+        spawn_stream(&app, format!("/events?since={}&settled=true", store.head()));
+    assert_eq!(next_settled(&mut events).await, 0);
+    let refreshes = app.settled.refreshes();
+    send_activity_with_an_unchanged_count(&store, &thread.id, &mut events).await;
     assert_eq!(app.settled.refreshes() - refreshes, 0);
     store.settle_thread(&thread.id, store.head()).await.unwrap();
     assert_eq!(next_settled(&mut events).await, 1);
@@ -333,6 +341,23 @@ async fn a_zero_settled_count_skips_unsettled_activity_and_tracks_restored_threa
             .unwrap();
         assert_eq!(next_settled(&mut events).await, expected);
     }
+    let refreshes = app.settled.refreshes();
+    let child = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: thread.project_id,
+            config: thread.config,
+            title: None,
+            parent_thread_id: Some(thread.id.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    store.settle_thread(&child.id, store.head()).await.unwrap();
+    send_activity_with_an_unchanged_count(&store, &child.id, &mut events).await;
+    assert_eq!(app.settled.refreshes() - refreshes, 0);
+    bump_activity(&store, thread.id).await;
+    assert_eq!(next_settled(&mut events).await, 0);
     streaming.abort();
 }
 

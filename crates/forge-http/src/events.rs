@@ -795,21 +795,23 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
     }
 
     fn needs_settled_count(&self, envelope: &Envelope) -> bool {
-        match (&self.settled, envelope.seq) {
-            (None, _) => false,
-            (Some((_, 0)), Some(_)) => matches!(
-                &envelope.event,
-                Event::Thread { thread }
-                    if !thread.archived
-                        && thread.parent_thread_id.is_none()
-                        && thread.settled_seq > 0
-                        && thread.settled_seq >= thread.activity_seq
-            ),
-            (Some(_), _) => matches!(
-                envelope.event,
-                Event::Thread { .. } | Event::ThreadRemoved { .. }
-            ),
+        let Some((_, count)) = &self.settled else {
+            return false;
+        };
+        if envelope.seq.is_some() {
+            if let Event::Thread { thread } = &envelope.event {
+                return thread.parent_thread_id.is_none()
+                    && (*count > 0
+                        || (!thread.archived
+                            && thread.settled_seq > 0
+                            && thread.settled_seq >= thread.activity_seq));
+            }
+            return *count > 0 && matches!(envelope.event, Event::ThreadRemoved { .. });
         }
+        matches!(
+            envelope.event,
+            Event::Thread { .. } | Event::ThreadRemoved { .. }
+        )
     }
 
     async fn deliver(&mut self, envelope: Outgoing) -> Result<Flow, ForwardError> {
