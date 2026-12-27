@@ -1,7 +1,10 @@
 use artisan_api::tls::{Identity, fingerprint};
 use editor_aqua::composer::draft_body::DraftBody;
-use editor_aqua::composer::persistence::DraftSessions;
 use editor_aqua::composer::persistence::{DraftHandle, DraftLease};
+use editor_aqua::composer::persistence::{
+    DraftSessions, ShutdownLimits, ShutdownOutcome, drain_pending,
+};
+use editor_aqua::composer::spool::{DraftSpool, LocalDisk};
 use editor_aqua::core::{Core, ForgeClient, HostConfig, HostId, HostKind};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -118,40 +121,27 @@ async fn respond_status(socket: &mut TlsStream<TcpStream>, status: &str, body: V
     socket.flush().await.unwrap();
 }
 
-fn preserved(id: &str) -> editor_aqua::composer::draft_session::Submission {
-    use artisan_api::{ItemId, SendMessage, ThreadId};
-    editor_aqua::composer::draft_session::Submission {
-        thread: ThreadId("thread".into()),
-        create: None,
-        message: SendMessage {
-            id: ItemId(id.into()),
-            text: "preserve this prompt".into(),
-            images: Vec::new(),
-            config: None,
-            draft: None,
-            steer: artisan_api::Steer::Queue,
-        },
-    }
-}
-
 #[test]
 fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         let mut changed = lease.subscribe();
         let draft = json!({"text": "preserve this prompt"});
         type_into(&lease, typed("preserve this prompt"));
         lease
-            .submit(preserved("original-message"), None, None)
+            .submit(
+                message(
+                    &artisan_api::ThreadId::from("thread"),
+                    "original-message",
+                    "preserve this prompt",
+                ),
+                None,
+                None,
+            )
             .unwrap();
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::sending));
         let (mut socket, route, _) = request(&listener, &acceptor).await;
@@ -174,7 +164,15 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::pending));
 
         lease
-            .submit(preserved("second-attempt"), None, None)
+            .submit(
+                message(
+                    &artisan_api::ThreadId::from("thread"),
+                    "second-attempt",
+                    "preserve this prompt",
+                ),
+                None,
+                None,
+            )
             .unwrap();
         let (mut socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "GET /drafts/new HTTP/1.1");
@@ -206,6 +204,45 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
         assert!(!lease.read(editor_aqua::composer::draft_session::DraftSession::sending));
         assert!(!lease.read(editor_aqua::composer::draft_session::DraftSession::pending));
     });
+}
+
+fn local_spool(root: &std::path::Path) -> DraftSpool {
+    DraftSpool::new(root, LocalDisk::shared())
+}
+
+fn open_new(
+    sessions: &mut DraftSessions,
+    core: &Core,
+    config: &HostConfig,
+    client: ForgeClient,
+) -> DraftLease {
+    let instance = core
+        .host(&config.id)
+        .expect("invariant: the draft host is connected")
+        .instance();
+    sessions.open(config.id.clone(), instance, "new".into(), client)
+}
+
+async fn expect_closed(socket: &mut TlsStream<TcpStream>) {
+    let mut bytes = [0; 1024];
+    loop {
+        match socket.read(&mut bytes).await {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                break;
+            }
+            Err(error) => panic!("failed to read the remaining draft data: {error}"),
+        }
+    }
 }
 
 async fn load(lease: &DraftLease, listener: &TcpListener, acceptor: &TlsAcceptor) {
@@ -288,12 +325,7 @@ fn dropping_lease_and_manager_flushes_a_loaded_dirty_draft() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         let handle = DraftHandle::clone(&lease);
         let mut changed = handle.subscribe();
@@ -326,35 +358,20 @@ fn dropping_lease_and_manager_flushes_a_loaded_dirty_draft() {
 
 #[test]
 fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
-    use artisan_api::{ItemId, SendMessage, ThreadId};
-    use editor_aqua::composer::draft_session::Submission;
-
     let (_directory, core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("send survives teardown"));
         lease
             .submit(
-                Submission {
-                    thread: ThreadId("thread".into()),
-                    create: None,
-                    message: SendMessage {
-                        id: ItemId("message".into()),
-                        text: "send survives teardown".into(),
-                        images: Vec::new(),
-                        config: None,
-                        draft: None,
-                        steer: artisan_api::Steer::Queue,
-                    },
-                },
+                message(
+                    &artisan_api::ThreadId::from("thread"),
+                    "message",
+                    "send survives teardown",
+                ),
                 None,
                 None,
             )
@@ -397,35 +414,20 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
 
 #[test]
 fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
-    use artisan_api::{ItemId, SendMessage, ThreadId};
-    use editor_aqua::composer::draft_session::Submission;
-
     let (_directory, mut core, config, _client) = fixture();
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("stale pairing"));
         lease
             .submit(
-                Submission {
-                    thread: ThreadId("thread".into()),
-                    create: None,
-                    message: SendMessage {
-                        id: ItemId("stale-message".into()),
-                        text: "stale pairing".into(),
-                        images: Vec::new(),
-                        config: None,
-                        draft: None,
-                        steer: artisan_api::Steer::Queue,
-                    },
-                },
+                message(
+                    &artisan_api::ThreadId::from("thread"),
+                    "stale-message",
+                    "stale pairing",
+                ),
                 None,
                 None,
             )
@@ -447,13 +449,7 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
             lease.read(|state| state.body().clone()),
             DraftBody::default()
         );
-        let mut bytes = [0; 1024];
-        loop {
-            match socket.read(&mut bytes).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
+        expect_closed(&mut socket).await;
         assert_eq!(accepted_body, json!({"text": "stale pairing"}));
         drop(lease);
         drop(sessions);
@@ -480,8 +476,6 @@ fn child_process(test: &str) -> bool {
 
 #[test]
 fn process_exit_waits_for_draft_write_acceptance() {
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-
     if !child_process("composer::persistence::process_exit_waits_for_draft_write_acceptance") {
         return;
     }
@@ -489,12 +483,7 @@ fn process_exit_waits_for_draft_write_acceptance() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("persist before process exit"));
         drop(lease);
@@ -521,8 +510,6 @@ fn process_exit_waits_for_draft_write_acceptance() {
 
 #[test]
 fn process_exit_reports_a_pending_draft_at_the_deadline() {
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-
     if !child_process("composer::persistence::process_exit_reports_a_pending_draft_at_the_deadline")
     {
         return;
@@ -531,12 +518,7 @@ fn process_exit_reports_a_pending_draft_at_the_deadline() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("server never acknowledges"));
         drop(lease);
@@ -545,32 +527,15 @@ fn process_exit_reports_a_pending_draft_at_the_deadline() {
         assert_eq!(route, "PUT /drafts/new HTTP/1.1");
 
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
-        let mut bytes = [0; 1024];
-        loop {
-            match socket.read(&mut bytes).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
+        expect_closed(&mut socket).await;
     });
 }
 
 #[test]
 fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-
     if !child_process(
         "composer::persistence::process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost",
     ) {
@@ -580,12 +545,7 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("server never acknowledges"));
         std::fs::write(spool.path().join("drafts"), b"not a folder").unwrap();
@@ -595,11 +555,7 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
         assert_eq!(route, "PUT /drafts/new HTTP/1.1");
 
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
+            drain_at_deadline().await,
             ShutdownOutcome::Incomplete {
                 failed: 0,
                 timed_out: 1,
@@ -608,20 +564,12 @@ fn process_exit_reports_a_draft_neither_forge_nor_this_device_kept_as_lost() {
             },
             "a draft Forge never saved and this device couldn't keep is reported lost"
         );
-        let mut bytes = [0; 1024];
-        loop {
-            match socket.read(&mut bytes).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
+        expect_closed(&mut socket).await;
     });
 }
 
 #[test]
 fn process_exit_reports_a_rejected_draft_write() {
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-
     if !child_process("composer::persistence::process_exit_reports_a_rejected_draft_write") {
         return;
     }
@@ -629,12 +577,7 @@ fn process_exit_reports_a_rejected_draft_write() {
     run(async {
         let (listener, acceptor, client) = server().await;
         let (_spool, mut sessions) = crate::composer::draft_sessions();
-        let lease = sessions.open(
-            config.id.clone(),
-            core.host(&config.id).unwrap().instance(),
-            "new".into(),
-            client,
-        );
+        let lease = open_new(&mut sessions, &core, &config, client);
         load(&lease, &listener, &acceptor).await;
         type_into(&lease, typed("local draft"));
         drop(lease);
@@ -667,19 +610,13 @@ fn process_exit_reports_a_rejected_draft_write() {
 
 #[test]
 fn closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it() {
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
-
     if !child_process(
         "composer::persistence::closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it",
     ) {
         return;
     }
     let (directory, core, config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
@@ -692,17 +629,8 @@ fn closing_offline_keeps_the_draft_on_this_device_until_forge_takes_it() {
         let (socket, route, _) = request(&listener, &acceptor).await;
         assert_eq!(route, "PUT /drafts/new HTTP/1.1");
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
         drop(socket);
 
@@ -799,8 +727,6 @@ fn connect_host(core: &mut Core, listener: &TcpListener, pin: &str, name: &str) 
 fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable",
@@ -808,10 +734,7 @@ fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "recovering");
@@ -824,10 +747,7 @@ fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
         let mut sessions = DraftSessions::with_spool(spool.clone());
         let mut composer = Composer::new(&core, &mut sessions, target.clone());
         recovered(composer.session.as_ref().unwrap()).await;
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
-        assert!(route.starts_with("GET /drafts/"), "{route}");
-        respond(&mut socket, json!({"revision": 0, "body": null})).await;
-        drop(socket);
+        answer_empty_draft(&listener, &acceptor, 0).await;
         wait_for_session(composer.session.as_ref().unwrap(), DraftSession::is_loaded).await;
         composer.sync(&core);
         composer
@@ -840,17 +760,8 @@ fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
         let (socket, route, _) = composer_request(&listener, &acceptor).await;
         assert!(route.starts_with("PUT /drafts/"), "{route}");
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
         drop(socket);
 
@@ -878,10 +789,7 @@ fn a_draft_kept_on_this_device_shows_while_forge_is_still_unreachable() {
         let typed = format!("{} and after reopening", composer.editor.borrow().text());
         composer.editor.borrow_mut().set_text(&typed);
         composer.edited();
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
-        assert!(route.starts_with("GET /drafts/"), "{route}");
-        respond(&mut socket, json!({"revision": 0, "body": null})).await;
-        drop(socket);
+        answer_empty_draft(&listener, &acceptor, 0).await;
         let (mut socket, route, body) = composer_request(&listener, &acceptor).await;
         assert!(route.starts_with("PUT /drafts/"), "{route}");
         assert_eq!(
@@ -915,9 +823,16 @@ async fn draft_or_blob_request(
     }
 }
 
-const fn kept_on_this_device_at_the_deadline() -> editor_aqua::composer::persistence::ShutdownOutcome
-{
-    editor_aqua::composer::persistence::ShutdownOutcome::Incomplete {
+async fn drain_at_deadline() -> ShutdownOutcome {
+    drain_pending(ShutdownLimits {
+        forge: Duration::ZERO,
+        device: Duration::from_secs(5),
+    })
+    .await
+}
+
+const fn kept_on_this_device_at_the_deadline() -> ShutdownOutcome {
+    ShutdownOutcome::Incomplete {
         failed: 0,
         timed_out: 1,
         kept_locally: 1,
@@ -943,8 +858,6 @@ fn paste_at(
 fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text",
@@ -952,10 +865,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "recovering-image");
@@ -966,10 +876,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
 
         let mut sessions = DraftSessions::with_spool(spool.clone());
         let mut composer = Composer::new(&core, &mut sessions, target.clone());
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
-        assert!(route.starts_with("GET /drafts/"), "{route}");
-        respond(&mut socket, json!({"revision": 0, "body": null})).await;
-        drop(socket);
+        answer_empty_draft(&listener, &acceptor, 0).await;
         wait_for_session(composer.session.as_ref().unwrap(), DraftSession::is_loaded).await;
         composer.sync(&core);
         paste_at(&mut composer, directory.path(), "written before closing", 8);
@@ -986,11 +893,7 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
         assert!(routes[0].starts_with("PUT /blobs"), "{routes:?}");
         assert!(routes[1].starts_with("PUT /drafts/"), "{routes:?}");
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
+            drain_at_deadline().await,
             kept_on_this_device_at_the_deadline()
         );
         drop(held);
@@ -1044,8 +947,6 @@ fn a_kept_image_that_uploads_before_the_composer_shows_its_draft_keeps_the_text(
 fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
     use editor_aqua::composer::attachment::{Attachments, Source};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft",
@@ -1053,10 +954,7 @@ fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
         return;
     }
     let (directory, core, config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
@@ -1086,17 +984,8 @@ fn a_dropped_image_whose_file_is_gone_by_closing_is_kept_with_the_draft() {
         drop(lease);
         drop(sessions);
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            },
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline(),
             "the draft is kept although the dropped file is gone"
         );
         drop(held);
@@ -1155,28 +1044,14 @@ fn an_image_forge_refuses_comes_back_as_a_failed_image_and_the_draft_keeps_savin
         let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(&core, &mut sessions, target);
         recovered(composer.session.as_ref().unwrap()).await;
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
-        assert!(route.starts_with("GET /drafts/"), "{route}");
-        respond(&mut socket, json!({"revision": 0, "body": null})).await;
-        drop(socket);
+        answer_empty_draft(&listener, &acceptor, 0).await;
         wait_for_session(composer.session.as_ref().unwrap(), DraftSession::is_loaded).await;
         composer.sync(&core);
 
         hand_over_pasted_image(composer.session.as_ref().unwrap(), client);
         let (mut socket, route, _) = draft_or_blob_request(&listener, &acceptor).await;
         assert_eq!(route, "PUT /blobs HTTP/1.1");
-        let failure = artisan_api::Failure::Resource(artisan_api::ResourceFailure::TooManyPixels {
-            width: 40_000,
-            height: 40_000,
-            limit: 100_000_000,
-        });
-        let message = failure.to_string();
-        respond_status(
-            &mut socket,
-            "400 Bad Request",
-            serde_json::to_value(artisan_api::ApiError::new(failure, message)).unwrap(),
-        )
-        .await;
+        respond_status(&mut socket, "400 Bad Request", too_many_pixels()).await;
         drop(socket);
         wait_for_session(composer.session.as_ref().unwrap(), |state| !state.pending()).await;
         let session = composer.session.as_ref().unwrap();
@@ -1219,13 +1094,14 @@ fn accepted_message(id: &str, text: &str) -> Value {
 
 fn message(
     thread: &artisan_api::ThreadId,
+    id: &str,
     text: &str,
 ) -> editor_aqua::composer::draft_session::Submission {
     editor_aqua::composer::draft_session::Submission {
         thread: thread.clone(),
         create: None,
         message: artisan_api::SendMessage {
-            id: artisan_api::ItemId::from("message"),
+            id: artisan_api::ItemId::from(id),
             text: text.into(),
             images: Vec::new(),
             config: None,
@@ -1240,8 +1116,6 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
     use artisan_api::ThreadId;
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_draft",
@@ -1249,10 +1123,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "sending");
@@ -1270,7 +1141,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         wait_for_session(&lease, DraftSession::is_loaded).await;
         type_into(&lease, typed("send me"));
         lease
-            .submit(message(&thread, "send me"), None, None)
+            .submit(message(&thread, "message", "send me"), None, None)
             .unwrap();
         let (mut socket, route, body) = composer_request(&listener, &acceptor).await;
         assert!(route.starts_with("PUT /drafts/"), "{route}");
@@ -1286,17 +1157,8 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         drop(lease);
         drop(sessions);
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
         drop(unanswered);
 
@@ -1342,8 +1204,6 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
 #[test]
 fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep",
@@ -1351,10 +1211,7 @@ fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
         return;
     }
     let (directory, core, config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
@@ -1377,17 +1234,8 @@ fn typing_offline_after_a_saved_edit_does_not_ask_which_draft_to_keep() {
         drop(lease);
         drop(sessions);
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
         drop(offline);
 
@@ -1488,8 +1336,6 @@ fn an_image_whose_upload_failed_after_leaving_the_draft_uploads_on_retry() {
 #[test]
 fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_takes_it() {
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_takes_it",
@@ -1497,10 +1343,7 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
         return;
     }
     let (directory, core, config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
         let (listener, acceptor, client) = server().await;
@@ -1513,17 +1356,8 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
         drop(lease);
         drop(sessions);
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
-            ShutdownOutcome::Incomplete {
-                failed: 0,
-                timed_out: 1,
-                kept_locally: 1,
-                lost: 0,
-            }
+            drain_at_deadline().await,
+            kept_on_this_device_at_the_deadline()
         );
         drop(socket);
 
@@ -1576,7 +1410,6 @@ fn closing_while_an_image_uploads_keeps_the_image_on_this_device_until_forge_tak
 
 #[test]
 fn an_image_still_uploading_when_leaving_the_draft_is_kept() {
-    use editor_aqua::composer::attachment::{Attachments, Source};
     use editor_aqua::composer::persistence::SessionEvent;
 
     let (_directory, core, config, _client) = fixture();
@@ -1586,18 +1419,7 @@ fn an_image_still_uploading_when_leaving_the_draft_is_kept() {
         let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut lease = sessions.open(config.id.clone(), instance, "new".into(), client.clone());
         load(&lease, &listener, &acceptor).await;
-        let mut png = Vec::new();
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 40, 40, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let mut attachments = Attachments::new(client);
-        assert!(attachments.add(Source::Bytes(png), "pasted.png".into()));
-        let uploads = attachments.take_unfinished();
-        assert_eq!(uploads.len(), 1);
-        drop(attachments);
-        for upload in uploads {
-            lease.adopt_image(upload);
-        }
+        hand_over_pasted_image(&lease, client);
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::pending));
         let (mut socket, route, webp) = request_bytes(&listener, &acceptor).await;
         assert_eq!(route, "PUT /blobs HTTP/1.1");
@@ -1631,20 +1453,7 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
     let (directory, mut core, _config, _client) = fixture();
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
-        let identity = Identity::generate("failed-send").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let host = HostId("failed-send".into());
-        test_support::editor::core::connect_client(
-            &mut core,
-            &HostConfig {
-                id: host.clone(),
-                name: "Forge".into(),
-                address: address.clone(),
-                fingerprint: pin.clone(),
-                kind: HostKind::Local,
-            },
-            ForgeClient::new(&address, &pin, &identity).unwrap(),
-        );
+        let host = connect_host(&mut core, &listener, &pin, "failed-send");
         let (_spool, mut sessions) = crate::composer::draft_sessions();
         let mut composer = Composer::new(
             &core,
@@ -1654,19 +1463,15 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
                 project: Some(artisan_api::ProjectId::from("project")),
             },
         );
-        let mut changed = composer.session.as_ref().unwrap().subscribe();
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
-        assert!(route.starts_with("GET /drafts/"), "{route}");
-        respond(&mut socket, json!({"revision": 0, "body": null})).await;
-        drop(socket);
-        while !composer
-            .session
-            .as_ref()
-            .unwrap()
-            .read(editor_aqua::composer::draft_session::DraftSession::is_loaded)
-        {
-            changed.changed().await.unwrap();
-        }
+        answer_empty_draft(&listener, &acceptor, 0).await;
+        wait_for_session(
+            composer
+                .session
+                .as_ref()
+                .expect("the composer has a session"),
+            editor_aqua::composer::draft_session::DraftSession::is_loaded,
+        )
+        .await;
         composer.sync(&core);
 
         let prompt = "p".repeat(128 * 1024);
@@ -1687,23 +1492,17 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
         )
         .await;
         drop(socket);
-        let (mut socket, route, _) = composer_request(&listener, &acceptor).await;
+        let (socket, route, _) = composer_request(&listener, &acceptor).await;
         assert_eq!(route, "POST /threads HTTP/1.1");
-        respond_status(
-            &mut socket,
-            "500 Internal Server Error",
-            json!({"error": {"code": "internal", "message": "send rejected"}}),
+        refuse(socket).await;
+        wait_for_session(
+            composer
+                .session
+                .as_ref()
+                .expect("the composer has a session"),
+            editor_aqua::composer::draft_session::DraftSession::send_failed,
         )
         .await;
-        drop(socket);
-        while !composer
-            .session
-            .as_ref()
-            .unwrap()
-            .read(editor_aqua::composer::draft_session::DraftSession::send_failed)
-        {
-            changed.changed().await.unwrap();
-        }
         composer.sync(&core);
 
         assert_eq!(
@@ -1726,8 +1525,6 @@ fn a_failed_send_keeps_both_a_long_prompt_and_the_follow_up_typed_meanwhile() {
 
 #[test]
 fn a_failed_image_upload_during_a_conflict_still_asks_which_draft_to_keep() {
-    use editor_aqua::composer::attachment::{Attachments, Source};
-
     let (_directory, core, config, _client) = fixture();
     let instance = core.host(&config.id).unwrap().instance();
     run(async {
@@ -1749,17 +1546,7 @@ fn a_failed_image_upload_during_a_conflict_still_asks_which_draft_to_keep() {
             changed.changed().await.unwrap();
         }
 
-        let mut png = Vec::new();
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([40, 200, 40, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let mut attachments = Attachments::new(client);
-        assert!(attachments.add(Source::Bytes(png), "pasted.png".into()));
-        let uploads = attachments.take_unfinished();
-        drop(attachments);
-        for upload in uploads {
-            lease.adopt_image(upload);
-        }
+        hand_over_pasted_image(&lease, client);
         changed.borrow_and_update();
         let (mut socket, route, _) = request_bytes(&listener, &acceptor).await;
         assert_eq!(route, "PUT /blobs HTTP/1.1");
@@ -2048,14 +1835,13 @@ fn a_paragraph_shows_on_return_although_the_image_handed_over_with_it_was_refuse
 )]
 async fn close_while_sending(
     core: &Core,
-    spool: &editor_aqua::composer::spool::DraftSpool,
+    spool: &DraftSpool,
     target: &editor_aqua::composer::controller::ComposerTarget,
     listener: &TcpListener,
     acceptor: &TlsAcceptor,
 ) -> (Value, Value) {
     use editor_aqua::composer::controller::Composer;
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
 
     let mut sessions = DraftSessions::with_spool(spool.clone());
     let mut composer = Composer::new(core, &mut sessions, target.clone());
@@ -2085,17 +1871,8 @@ async fn close_while_sending(
     drop(composer);
     drop(sessions);
     assert_eq!(
-        drain_pending(ShutdownLimits {
-            forge: Duration::ZERO,
-            device: Duration::from_secs(5),
-        })
-        .await,
-        ShutdownOutcome::Incomplete {
-            failed: 0,
-            timed_out: 1,
-            kept_locally: 1,
-            lost: 0,
-        }
+        drain_at_deadline().await,
+        kept_on_this_device_at_the_deadline()
     );
     drop(unanswered);
 
@@ -2106,7 +1883,6 @@ async fn close_while_sending(
 fn text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resend_failing() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resend_failing",
@@ -2114,10 +1890,7 @@ fn text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resen
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "resending");
@@ -2142,16 +1915,10 @@ fn text_typed_after_an_unanswered_send_shows_on_reopening_and_survives_the_resen
         assert!(route.starts_with("GET /drafts/"), "{route}");
         respond(&mut socket, json!({"revision": 1, "body": sent})).await;
         drop(socket);
-        let (mut socket, route, body) = composer_request(&listener, &acceptor).await;
+        let (socket, route, body) = composer_request(&listener, &acceptor).await;
         assert_eq!(route, "POST /threads HTTP/1.1");
         assert_eq!(body["id"], thread, "the unanswered send is finished");
-        respond_status(
-            &mut socket,
-            "500 Internal Server Error",
-            json!({"error": {"code": "internal", "message": "send rejected"}}),
-        )
-        .await;
-        drop(socket);
+        refuse(socket).await;
         wait_for_session(
             composer.session.as_ref().unwrap(),
             DraftSession::send_failed,
@@ -2523,18 +2290,7 @@ fn refused_image_says_to_remove_it(action: editor_aqua::composer::view::Composer
             .await;
         };
         assert_eq!(route, "PUT /blobs HTTP/1.1");
-        let failure = artisan_api::Failure::Resource(artisan_api::ResourceFailure::TooManyPixels {
-            width: 40_000,
-            height: 40_000,
-            limit: 100_000_000,
-        });
-        let message = failure.to_string();
-        respond_status(
-            &mut socket,
-            "400 Bad Request",
-            serde_json::to_value(artisan_api::ApiError::new(failure, message)).unwrap(),
-        )
-        .await;
+        respond_status(&mut socket, "400 Bad Request", too_many_pixels()).await;
         drop(socket);
         wait_for_session(&sending, |state| !state.pending()).await;
         owner.controller.borrow_mut().sync(&core);
@@ -2625,7 +2381,6 @@ fn trying_again_before_the_composer_catches_up_with_the_failure_sends_again() {
 fn a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_its_identity() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_its_identity",
@@ -2633,10 +2388,7 @@ fn a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_it
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "unshown");
@@ -2684,8 +2436,6 @@ fn a_send_that_fails_before_the_reopened_composer_first_shows_comes_back_with_it
 fn a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_identity() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::persistence::{ShutdownLimits, ShutdownOutcome, drain_pending};
-    use editor_aqua::composer::spool::DraftSpool;
 
     if !child_process(
         "composer::persistence::a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_identity",
@@ -2693,10 +2443,7 @@ fn a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_ide
         return;
     }
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "released");
@@ -2716,11 +2463,7 @@ fn a_send_that_failed_unseen_before_closing_comes_back_on_reopening_with_its_ide
         drop(sending);
         drop(sessions);
         assert_eq!(
-            drain_pending(ShutdownLimits {
-                forge: Duration::ZERO,
-                device: Duration::from_secs(5),
-            })
-            .await,
+            drain_at_deadline().await,
             ShutdownOutcome::Incomplete {
                 failed: 1,
                 timed_out: 0,
@@ -2806,13 +2549,9 @@ fn an_image_pasted_while_another_clients_draft_loads_stays_and_asks_which_to_kee
 #[test]
 fn the_notice_about_an_unreadable_kept_draft_shows_once() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
-    use editor_aqua::composer::spool::DraftSpool;
 
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, _acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "notice");
@@ -2859,14 +2598,10 @@ fn the_notice_about_an_unreadable_kept_draft_shows_once() {
 fn a_refused_send_clears_once_its_cause_is_fixed_and_leaves_the_recovery_notice_in_place() {
     use editor_aqua::composer::controller::{ComposerTarget, SendRefusal};
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::spool::DraftSpool;
     use editor_aqua::composer::view::ComposerAction;
 
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "notice");
@@ -2962,14 +2697,10 @@ fn kept_units(root: &std::path::Path, prefix: &str) -> Vec<std::path::PathBuf> {
 fn keeping_mine_over_a_draft_kept_beside_finishes_its_unanswered_send_then_removes_it() {
     use editor_aqua::composer::controller::ComposerTarget;
     use editor_aqua::composer::draft_session::DraftSession;
-    use editor_aqua::composer::spool::DraftSpool;
     use editor_aqua::composer::view::ComposerAction;
 
     let (directory, mut core, _config, _client) = fixture();
-    let spool = DraftSpool::new(
-        directory.path(),
-        editor_aqua::composer::spool::LocalDisk::shared(),
-    );
+    let spool = local_spool(directory.path());
     run(async {
         let (listener, acceptor, pin) = pinned_server().await;
         let host = connect_host(&mut core, &listener, &pin, "rivals");
