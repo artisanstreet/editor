@@ -790,7 +790,7 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
         whole: read.whole,
         output: read.include_output,
     };
-    let (items, older) = if let Some(id) = &read.item {
+    let (mut items, more) = if let Some(id) = &read.item {
         let item = store
             .item(&ItemId::from(id.as_str()))
             .await
@@ -800,22 +800,22 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
         let before = read.before.unwrap_or(5).min(50);
         let after = read.after.unwrap_or(5).min(50);
         let parent = item.parent_id.clone();
-        let earlier = if before == 0 {
-            Vec::new()
+        let earlier = store
+            .transcript_page(
+                thread,
+                parent.as_ref(),
+                ItemsQuery {
+                    before: Some(item.position),
+                    after: None,
+                    limit: Some(before.max(1)),
+                },
+            )
+            .await
+            .map_err(forge("read a page of the thread"))?;
+        let (mut items, more) = if before == 0 {
+            (Vec::new(), !earlier.items.is_empty())
         } else {
-            store
-                .transcript_page(
-                    thread,
-                    parent.as_ref(),
-                    ItemsQuery {
-                        before: Some(item.position),
-                        after: None,
-                        limit: Some(before),
-                    },
-                )
-                .await
-                .map_err(forge("read a page of the thread"))?
-                .items
+            (earlier.items, earlier.more)
         };
         let later = if after == 0 {
             Vec::new()
@@ -834,11 +834,9 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
                 .map_err(forge("read a page of the thread"))?
                 .items
         };
-        let older = earlier.first().map(|first| first.position);
-        let mut items = earlier;
         items.push(item);
         items.extend(later);
-        (items, older)
+        (items, more)
     } else {
         let page = store
             .transcript_page(
@@ -852,13 +850,8 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
             )
             .await
             .map_err(forge("read a page of the thread"))?;
-        let older = page
-            .more
-            .then(|| page.items.first().map(|item| item.position))
-            .flatten();
-        (page.items, older)
+        (page.items, page.more)
     };
-    let mut items = items;
     items.sort_by_key(|item| item.position);
     let mut out = format!("{}\n\n---\n\n", format::thread(hub, &found));
     out.push_str(
@@ -866,12 +859,28 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
             .await
             .map_err(CallToolError::Render)?,
     );
-    match older {
-        Some(cursor) => {
-            writeln!(out, "---\n\nOlder items: call again with cursor {cursor}.")
-                .expect(STRING_WRITE);
+    out.push_str("---\n\n");
+    match items.first() {
+        Some(first) if more && first.parent_id.is_some() => {
+            writeln!(
+                out,
+                "Older items: call again with item {} and before 50.",
+                first.id
+            )
+            .expect(STRING_WRITE);
         }
-        None => out.push_str("---\n\nThat is the start of the thread.\n"),
+        Some(first) if more => {
+            writeln!(
+                out,
+                "Older items: call again with cursor {}.",
+                first.position
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if first.parent_id.is_some() => {
+            out.push_str("That is the start of this agent's items.\n")
+        }
+        _ => out.push_str("That is the start of the thread.\n"),
     }
     Ok(out)
 }
