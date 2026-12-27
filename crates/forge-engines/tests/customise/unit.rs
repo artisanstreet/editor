@@ -83,11 +83,9 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
         }
         let mut launch = materialize(engine, &home, c.clone(), std::convert::identity).unwrap();
         for &behaviour in engine.behaviours() {
-            launch.apply_behaviour(
-                behaviour,
-                behaviour.declaration().switch(None).on(),
-                &directories,
-            );
+            launch.apply_behaviour(behaviour, behaviour.declaration().switch(None).on(), || {
+                directories.clone()
+            });
         }
         let files = paths.map(|paths| {
             (

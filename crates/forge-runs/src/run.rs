@@ -1438,11 +1438,10 @@ async fn apply_launch_settings(
                     },
                 })?
                 .flatten();
-            let directories = forge_engines::user_directories();
             for &behaviour in behaviours {
                 let setting = behaviour.declaration();
                 let enabled = setting.switch(settings.get(setting.key)).on();
-                launch.apply_behaviour(behaviour, enabled, &directories);
+                launch.apply_behaviour(behaviour, enabled, forge_engines::user_directories);
             }
 
             settings.remove(rules)
