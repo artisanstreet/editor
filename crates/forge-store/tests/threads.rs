@@ -606,6 +606,58 @@ async fn a_wait_keeps_the_task_or_child_when_the_other_disappears() {
 }
 
 #[tokio::test]
+async fn a_child_question_takes_priority_over_queued_input_until_answered() {
+    use artisan_api::{ItemId, ItemKind, Phase, Status};
+    use forge_store::{AgentSnapshot, AgentSnapshotTarget, ChildActivity, NewItem};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&app.id)).await.unwrap();
+    let child = spawn_bench_agent(&store, &parent.id, &app.id).await;
+    spawn_bench_agent(&store, &parent.id, &app.id).await;
+    let id = ItemId::new();
+    store
+        .upsert_item(NewItem {
+            id: id.clone(),
+            thread_id: child.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::AwaitingUser,
+            kind: ItemKind::AssistantMessage {
+                text: "Continue?".into(),
+                phase: Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+
+    for expected in [ChildActivity::WaitingForUser, ChildActivity::RunnableInput] {
+        let listed = store.parent_agents_snapshot(&parent.id).await.unwrap();
+        assert_eq!(listed.local[0].state.activity, expected);
+        assert_eq!(listed.local[1].state.activity, ChildActivity::RunnableInput);
+        let watched = store
+            .agent_snapshots(vec![AgentSnapshotTarget::Local {
+                item_id: ItemId::new(),
+                child: child.clone(),
+            }])
+            .await
+            .unwrap();
+        let [AgentSnapshot::Local(agent)] = watched.as_slice() else {
+            panic!("expected the child to remain visible without its task");
+        };
+        assert_eq!(agent.state.activity, expected);
+        if expected == ChildActivity::WaitingForUser {
+            store
+                .set_item_status(id.clone(), Status::Done)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_project_lists_its_own_delegated_tasks_alongside_local_agents() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

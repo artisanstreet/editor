@@ -530,7 +530,10 @@ pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> 
     scalar(
         conn,
         "items/awaits_user.sql",
-        include_str!("sql/items/awaits_user.sql"),
+        concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/items/awaits_user.sql")
+        ),
         [thread.as_str()],
     )
 }
@@ -544,17 +547,23 @@ pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<
     )
 }
 
-pub(crate) fn local_agents(conn: &Connection, parent: &ThreadId) -> Result<Vec<(Thread, Item)>> {
+pub(crate) fn local_agents(
+    conn: &Connection,
+    parent: &ThreadId,
+) -> Result<Vec<(Thread, Item, bool)>> {
     let step = "state/local_agents.sql";
     let mut statement = conn
-        .prepare_cached(include_str!("sql/state/local_agents.sql"))
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/local_agents.sql")
+        ))
         .at(step)?;
     let mut rows = statement.query([parent.as_str()]).at(step)?;
     let mut found = Vec::new();
     while let Some(row) = rows.next().at(step)? {
         let thread = row.get::<_, JsonBody<Thread>>(4).at(step)?.decode()?;
         if !matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
-            found.push((thread, item_row(row).at(step)?));
+            found.push((thread, item_row(row).at(step)?, row.get(5).at(step)?));
         }
     }
     Ok(found)
@@ -564,10 +573,13 @@ pub(crate) fn watched_agent(
     conn: &Connection,
     task: &ItemId,
     child: &ThreadId,
-) -> Result<(Option<Item>, Option<Thread>)> {
+) -> Result<(Option<Item>, Option<Thread>, bool)> {
     let step = "state/watched_agent.sql";
-    let (item, thread) = conn
-        .prepare_cached(include_str!("sql/state/watched_agent.sql"))
+    let (item, thread, waiting) = conn
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/watched_agent.sql")
+        ))
         .at(step)?
         .query_row([task.as_str(), child.as_str()], |row| {
             let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
@@ -575,10 +587,14 @@ pub(crate) fn watched_agent(
             } else {
                 Some(item_row(row)?)
             };
-            Ok((item, row.get::<_, Option<JsonBody<Thread>>>(4)?))
+            Ok((
+                item,
+                row.get::<_, Option<JsonBody<Thread>>>(4)?,
+                row.get(5)?,
+            ))
         })
         .at(step)?;
-    Ok((item, thread.map(JsonBody::decode).transpose()?))
+    Ok((item, thread.map(JsonBody::decode).transpose()?, waiting))
 }
 
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
@@ -663,9 +679,10 @@ pub(crate) fn child_activity(
 pub(crate) fn child_state_snapshot(
     conn: &Connection,
     child: &ThreadId,
+    waiting: bool,
 ) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
     use crate::ChildActivity;
-    let activity = if awaits_user(conn, child)? {
+    let activity = if waiting {
         ChildActivity::WaitingForUser
     } else {
         child_activity(conn, child, || Ok(continue_request(conn, child)?.is_some()))?

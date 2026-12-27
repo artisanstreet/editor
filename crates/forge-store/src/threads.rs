@@ -841,22 +841,24 @@ impl Store {
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut local = Vec::new();
-            let mut add_local = |thread: Thread, item: Item| -> Result<(), crate::ContentError> {
-                let state = read::child_state_snapshot(&tx, &thread.id)?;
-                let task = read::resolve_agent_task(&tx, &item)?;
-                local.push(LocalAgentSnapshot {
-                    thread,
-                    item,
-                    state,
-                    task,
-                });
-                Ok(())
-            };
-            for (thread, item) in read::local_agents(&tx, &parent)? {
-                add_local(thread, item)?;
+            let mut add_local =
+                |thread: Thread, item: Item, waiting: bool| -> Result<(), crate::ContentError> {
+                    let state = read::child_state_snapshot(&tx, &thread.id, waiting)?;
+                    let task = read::resolve_agent_task(&tx, &item)?;
+                    local.push(LocalAgentSnapshot {
+                        thread,
+                        item,
+                        state,
+                        task,
+                    });
+                    Ok(())
+                };
+            for (thread, item, waiting) in read::local_agents(&tx, &parent)? {
+                add_local(thread, item, waiting)?;
             }
             for (thread, item) in crate::daemon::delegated(&tx, &parent)? {
-                add_local(thread, item)?;
+                let waiting = read::awaits_user(&tx, &thread.id)?;
+                add_local(thread, item, waiting)?;
             }
             let mut remote = Vec::new();
             for item in read::remote_agents(&tx, &parent)? {
@@ -933,8 +935,8 @@ impl Store {
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread) = read::watched_agent(&tx, &item_id, &child)?;
-                        let state = read::child_state_snapshot(&tx, &child)?;
+                        let (item, thread, waiting) = read::watched_agent(&tx, &item_id, &child)?;
+                        let state = read::child_state_snapshot(&tx, &child, waiting)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
