@@ -829,6 +829,23 @@ pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32>
     )
 }
 
+pub(crate) fn prompt_snapshot(conn: &Connection) -> Result<crate::PromptSnapshot> {
+    let step = "settings/prompt.sql";
+    let (body, version): (Option<JsonBody<serde_json::Value>>, i64) = conn
+        .prepare_cached(include_str!("sql/settings/prompt.sql"))
+        .at(step)?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .at(step)?;
+    let text = match body.map(JsonBody::decode).transpose()? {
+        Some(serde_json::Value::String(text)) => Some(text),
+        Some(_) | None => None,
+    };
+    Ok(crate::PromptSnapshot {
+        text,
+        version: u64::try_from(version).unwrap_or(0),
+    })
+}
+
 pub(crate) fn prompt_version(conn: &Connection) -> Result<u64> {
     let version: i64 = scalar(
         conn,

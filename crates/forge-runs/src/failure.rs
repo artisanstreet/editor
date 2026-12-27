@@ -937,7 +937,7 @@ impl GlobalPromptError {
             Self::Read(_)
             | Self::ArtisanSystemPrompt(_)
             | Self::Candidates(_)
-            | Self::Version(_)
+            | Self::Snapshot(_)
             | Self::Engines(_) => Failure::Internal,
         }
     }
