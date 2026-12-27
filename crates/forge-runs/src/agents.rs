@@ -659,9 +659,7 @@ pub enum TrackRemoteAgentError {
     #[error("thread {parent} does not exist")]
     ParentNotFound { parent: ThreadId },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
-    #[error(transparent)]
-    LatestRun(#[from] forge_store::LatestRunError),
+    Parent(#[from] forge_store::ReadThreadWithRunError),
     #[error(transparent)]
     Save(#[from] forge_store::UpsertItemError),
 }
@@ -1869,12 +1867,14 @@ impl Hub {
         remote: RemoteAgent,
     ) -> Result<AgentInfo, TrackRemoteAgentError> {
         let store = self.store();
-        if store.thread(parent).await?.is_none() {
-            return Err(TrackRemoteAgentError::ParentNotFound {
+        let (_, latest) = store.thread_with_latest_run(parent).await?.ok_or_else(|| {
+            TrackRemoteAgentError::ParentNotFound {
                 parent: parent.clone(),
-            });
-        }
-        let run_id = self.running_run(parent).await?;
+            }
+        })?;
+        let run_id = latest
+            .filter(|run| run.status() == RunStatus::Running)
+            .map(|run| run.id);
         let agent = ItemId::new();
         let engine = remote.config.engine;
         store
