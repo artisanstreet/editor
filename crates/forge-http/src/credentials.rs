@@ -311,8 +311,8 @@ impl Sync<'_> {
 
 fn slots(engines: &Engines, engine: EngineId, entries: &[Entry]) -> Result<Vec<Slot>, InvalidSlot> {
     let mut selected = vec![Slot::primary(engine)];
-    for account in engines.status(engine).accounts {
-        selected.push(Slot::pooled(engine, account.id)?);
+    for account in engines.pooled_account_ids(engine) {
+        selected.push(Slot::pooled(engine, account)?);
     }
     for entry in entries.iter().filter(|entry| entry.slot.engine() == engine) {
         if !selected.contains(&entry.slot) {
@@ -489,17 +489,10 @@ struct Accounts {
 }
 
 fn accounts(engines: &Engines) -> [Accounts; EngineId::ALL.len()] {
-    EngineId::ALL.map(|engine| {
-        let current = engines.status(engine);
-        Accounts {
-            install: current.install,
-            primary: current.sign_in,
-            pooled: current
-                .accounts
-                .into_iter()
-                .map(|account| (account.id, account.sign_in))
-                .collect(),
-        }
+    EngineId::ALL.map(|engine| Accounts {
+        install: engines.install_state(engine),
+        primary: engines.sign_in_state(engine),
+        pooled: engines.pooled_sign_ins(engine),
     })
 }
 

@@ -107,6 +107,14 @@ impl Engines {
         lock(&self.slot(engine).pooled).clone()
     }
 
+    #[must_use]
+    pub fn pooled_account_ids(&self, engine: EngineId) -> Vec<AccountId> {
+        lock(&self.slot(engine).pooled)
+            .iter()
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
     pub(super) fn pooled_account(
         &self,
         engine: EngineId,
@@ -120,6 +128,17 @@ impl Engines {
                 engine,
                 account: account.clone(),
             })
+    }
+
+    #[must_use]
+    pub fn pooled_sign_ins(&self, engine: EngineId) -> Vec<(AccountId, SignInState)> {
+        self.pooled_accounts(engine)
+            .iter()
+            .map(|account| {
+                let sign_in = super::with_plan(account.sign_in.state(), account.usage.plan(engine));
+                (account.id.clone(), sign_in)
+            })
+            .collect()
     }
 
     pub(super) fn pooled_statuses(&self, engine: EngineId) -> Vec<AccountStatus> {

@@ -6,6 +6,50 @@ use std::sync::Arc;
 const NOW: Timestamp = 1_791_709_200_000;
 
 #[test]
+fn session_pace_uses_the_full_last_hour_of_the_same_reset() {
+    use artisan_api::{ForecastBasis, ForecastLatest};
+    use forecast::HOUR;
+
+    let home = tempfile::tempdir().unwrap();
+    let forecaster = Forecaster::open(&home.path().join("usage.sqlite3")).unwrap();
+    let reset = NOW + 2 * HOUR;
+    let sample = |offset, used_percent, resets_at| UsageLimits {
+        windows: vec![UsageWindow {
+            label: "Session".to_owned(),
+            cadence: UsageCadence::Session,
+            scope: None,
+            used_percent,
+            resets_at: Some(resets_at),
+            forecast: None,
+        }],
+        spend: None,
+        read_at: NOW + offset,
+    };
+    for prior in [
+        sample(-HOUR - 1, 0.0, reset),
+        sample(-HOUR, 20.0, reset),
+        sample(-HOUR / 3, 55.0, reset),
+        sample(-HOUR / 6, 10.0, reset + HOUR),
+        sample(HOUR / 6, 90.0, reset),
+    ] {
+        forecaster.forecast(EngineId::Claude, &prior, NOW).unwrap();
+    }
+    let predictions = forecaster
+        .forecast(EngineId::Claude, &sample(0, 60.0, reset), NOW)
+        .unwrap();
+
+    assert_eq!(
+        predictions,
+        [Some(UsageForecast::RunsOut {
+            basis: ForecastBasis::Pace,
+            likely: NOW + HOUR,
+            earliest: NOW + HOUR,
+            latest: ForecastLatest::RunsOut(NOW + HOUR),
+        })]
+    );
+}
+
+#[test]
 fn forecasts_share_general_activity_and_keep_other_models_separate_after_backfill() {
     use forecast::HOUR;
 
