@@ -1259,15 +1259,15 @@ impl Tx<'_> {
 
     pub(crate) fn recover_threads(
         &mut self,
-        threads: Option<Vec<ThreadId>>,
+        thread: Option<&ThreadId>,
     ) -> Result<(), WriteFailure> {
-        let scope = threads.map(|threads| to_body(&threads)).transpose()?;
+        let scope = thread.map(ThreadId::as_str);
         let ended_at = self.now();
         let runs: Vec<Run> = read::many(
             self,
             "recovery/runs.sql",
             include_str!("sql/recovery/runs.sql"),
-            [&scope],
+            [scope],
         )?;
         if scope.is_none() {
             self.sql
@@ -1280,7 +1280,7 @@ impl Tx<'_> {
             .sql
             .prepare_cached(include_str!("sql/recovery/background_work.sql"))
             .at("recovery/background_work.sql")?
-            .query_map([&scope], |row| row.get(0))
+            .query_map([scope], |row| row.get(0))
             .at("recovery/background_work.sql")?
             .collect::<rusqlite::Result<_>>()
             .at("recovery/background_work.sql")?;
@@ -1298,7 +1298,7 @@ impl Tx<'_> {
                 continued += 1;
             }
         }
-        let items = interrupted_items(self, scope.as_deref())?;
+        let items = interrupted_items(self, scope)?;
         let cancelled = items.len();
         for prior in items {
             let status = prior.item.status.advance(Status::Cancelled);
