@@ -25,6 +25,9 @@ const LIGHT_RIM: &[(f32, f32)] = &[
     (1.0, 0.16),
 ];
 
+const NEUTRAL_DENSITY: f32 = 1.0;
+const DESTRUCTIVE_DENSITY: f32 = 4.0;
+
 fn stops(color: Oklch, values: &[(f32, f32)]) -> Arc<[GradientStop]> {
     values
         .iter()
@@ -37,6 +40,8 @@ fn stops(color: Oklch, values: &[(f32, f32)]) -> Arc<[GradientStop]> {
 
 pub(super) struct Glass {
     ink: Oklch,
+    fill: Oklch,
+    density: f32,
     white: Oklch,
     dark: bool,
     contrast: Contrast,
@@ -45,14 +50,28 @@ pub(super) struct Glass {
 }
 
 impl Glass {
-    pub(super) fn new(theme: &ArtisanTheme) -> Self {
+    pub(super) fn neutral(theme: &ArtisanTheme) -> Self {
+        let ink = theme.colors.text;
         Self {
-            ink: theme.colors.text,
+            ink,
+            fill: ink,
+            density: NEUTRAL_DENSITY,
             white: theme.colors.white,
             dark: theme.colors.mode.is_dark(),
             contrast: theme.colors.contrast,
             line: theme.colors.line_strong,
             cache: RefCell::new(None),
+        }
+    }
+
+    pub(super) fn destructive(theme: &ArtisanTheme) -> Self {
+        let ink = theme.colors.destructive_text;
+        Self {
+            ink,
+            fill: theme.colors.destructive,
+            density: DESTRUCTIVE_DENSITY,
+            line: ink,
+            ..Self::neutral(theme)
         }
     }
 
@@ -87,7 +106,10 @@ impl Glass {
             Brush::Linear {
                 start: Point::ZERO,
                 end: Point::new(0.0, size.h),
-                stops: stops(self.ink, &[(0.0, top), (1.0, bottom)]),
+                stops: stops(
+                    self.fill,
+                    &[(0.0, top * self.density), (1.0, bottom * self.density)],
+                ),
             },
         );
         let reflection = self.reflection(size, corners);
@@ -106,7 +128,14 @@ impl Glass {
         let stretch = 0.69 * size.w / radius;
         let center = Point::new(0.49 * size.w / stretch, 1.12 * size.h);
         let light = if self.dark {
-            stops(self.ink, &[(0.0, 0.036), (0.65, 0.009), (1.0, 0.0)])
+            stops(
+                self.fill,
+                &[
+                    (0.0, 0.036 * self.density),
+                    (0.65, 0.009 * self.density),
+                    (1.0, 0.0),
+                ],
+            )
         } else {
             stops(self.white, &[(0.0, 0.355), (0.77, 0.057), (1.0, 0.0)])
         };

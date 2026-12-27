@@ -120,7 +120,11 @@ impl<V: Clone + 'static> ActionMenu<V> {
                         bottom: 7.0,
                     }),
             )
-            .child(live::layer(&theme, ITEM_RADIUS, false))
+            .child(if item.danger {
+                live::destructive_layer(&theme, ITEM_RADIUS, false)
+            } else {
+                live::layer(&theme, ITEM_RADIUS, false)
+            })
             .child(
                 LABEL
                     .text(&theme, ink, item.label.clone())

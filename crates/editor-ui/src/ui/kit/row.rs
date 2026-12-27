@@ -433,7 +433,12 @@ impl RowItem {
         }
         let lit = !self.disabled;
         if lit {
-            button = button.child(live::layer(&self.theme, self.radius, self.selected));
+            button = button.child(match self.ink {
+                Ink::Plain => live::layer(&self.theme, self.radius, self.selected),
+                Ink::Destructive => {
+                    live::destructive_layer(&self.theme, self.radius, self.selected)
+                }
+            });
         }
         if let Some(leading) = self.leading.take() {
             button = button.child(Self::leading_slot(leading));

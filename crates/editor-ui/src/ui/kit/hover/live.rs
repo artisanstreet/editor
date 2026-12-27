@@ -62,7 +62,15 @@ fn draw(glass: &Glass, bounds: Rect, corners: CornerRadii, pose: Pose) -> Vec<Di
 
 #[must_use]
 pub fn layer(theme: &ArtisanTheme, radius: f32, selected: bool) -> Element {
-    let glass = Glass::new(theme);
+    glass_layer(Glass::neutral(theme), radius, selected)
+}
+
+#[must_use]
+pub fn destructive_layer(theme: &ArtisanTheme, radius: f32, selected: bool) -> Element {
+    glass_layer(Glass::destructive(theme), radius, selected)
+}
+
+fn glass_layer(glass: Glass, radius: f32, selected: bool) -> Element {
     let visible = Rc::new(Cell::new(None));
     let observed = Rc::clone(&visible);
     Canvas::new()
