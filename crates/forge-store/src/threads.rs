@@ -352,19 +352,30 @@ impl Store {
             {
                 return Err(CreateProjectFailure::NameTooLong { bytes: name.len() });
             }
-            if read::project(tx, &request.id)?.is_none() {
-                let live: usize = tx
-                    .query_row(include_str!("sql/state/live_projects.sql"), [], |row| {
-                        row.get(0)
-                    })
-                    .at("state/live_projects.sql")?;
-                if live >= MAX_LIVE_PROJECTS {
-                    return Err(CreateProjectFailure::TooMany {
-                        limit: MAX_LIVE_PROJECTS,
-                    });
-                }
+            if let Some(existing) = read::project(tx, &request.id)? {
+                return Ok(existing);
             }
-            Ok(tx.create_project(request)?)
+            let live: usize = tx
+                .query_row(include_str!("sql/state/live_projects.sql"), [], |row| {
+                    row.get(0)
+                })
+                .at("state/live_projects.sql")?;
+            if live >= MAX_LIVE_PROJECTS {
+                return Err(CreateProjectFailure::TooMany {
+                    limit: MAX_LIVE_PROJECTS,
+                });
+            }
+            let name = request
+                .name
+                .unwrap_or_else(|| crate::project_name(&request.path));
+            Ok(tx.write_project(Project {
+                id: request.id,
+                path: request.path,
+                name,
+                seq: 0,
+                created_at: tx.created_at(),
+                removed: false,
+            })?)
         })
         .await
         .map_err(|cause| CreateProjectError {
@@ -387,7 +398,7 @@ impl Store {
                 return Ok(Some(project));
             }
             project.removed = true;
-            tx.save_project(project).map(Some)
+            tx.write_project(project).map(Some)
         })
         .await
         .map_err(|cause| RemoveProjectError {
