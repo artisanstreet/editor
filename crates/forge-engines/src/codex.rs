@@ -76,6 +76,8 @@ pub enum RunError {
     Reattach(#[source] AttachError),
     #[error("ChatGPT exited during {during}{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
     Exited { during: &'static str, ended: String },
+    #[error("{ended}")]
+    Unresponsive { ended: String },
     #[error("decode ChatGPT output")]
     Decode(#[source] DecodeError),
     #[error("write to ChatGPT")]
@@ -103,6 +105,19 @@ pub enum RunError {
     },
     #[error("{}; requested thread unload and retired the server. Underlying work may still be running.", if *interrupt_sent { "ChatGPT did not confirm the turn stopped after an interrupt" } else { "ChatGPT did not return the started turn ID before cancellation timed out" })]
     StopTimedOut { interrupt_sent: bool },
+}
+
+impl RunError {
+    fn of_end(during: &'static str, end: server::ServerEnd) -> Self {
+        match end {
+            server::ServerEnd::Unresponsive(ended) => Self::Unresponsive { ended },
+            server::ServerEnd::Running => Self::Exited {
+                during,
+                ended: String::new(),
+            },
+            server::ServerEnd::Exited(ended) => Self::Exited { during, ended },
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -184,7 +199,12 @@ impl Harness for CodexHarness {
             let outcome = run.run(&turn).await.unwrap_or_else(|failure| {
                 let error: &dyn std::error::Error = &failure;
                 tracing::warn!(%thread, session = ?turn.session_id, error, "ChatGPT run failed");
-                Outcome::failed(crate::rpc::told(&failure))
+                let told = crate::rpc::told(&failure);
+                if matches!(failure, RunError::Unresponsive { .. }) {
+                    Outcome::retryable(told, crate::Retry::Overloaded)
+                } else {
+                    Outcome::failed(told)
+                }
             });
             let events = run.decoder.finish();
             run.emit(events).await;
@@ -406,7 +426,7 @@ impl Run {
             };
             let Some(line) = line else {
                 return Err(RequestError::Exited {
-                    ended: self.conn.ended(),
+                    ended: self.conn.ended().to_string(),
                 });
             };
             let events = self.decoder.feed(&line).map_err(RequestError::Decode)?;
@@ -439,7 +459,7 @@ impl Run {
                 line = self.conn.next_line() => match line {
                     Some(line) => self.line(turn, &line).await?,
                     None if stopping => Step::End(Outcome::Cancelled),
-                    None => return Err(RunError::Exited { during: "the turn", ended: self.conn.ended() }),
+                    None => return Err(RunError::of_end("the turn", self.conn.ended())),
                 },
                 input = self.io.inbox.recv(), if inbox_open && !stopping => {
                     match input {

@@ -316,7 +316,7 @@ impl Fork<'_> {
     async fn next(&mut self) -> Result<Frame, SideQueryError> {
         let Some(line) = self.conn.next_line().await else {
             return Err(SideQueryError::Exited {
-                ended: self.conn.ended(),
+                ended: self.conn.ended().to_string(),
             });
         };
         serde_json::from_str::<Frame>(&line).map_err(SideQueryError::Decode)

@@ -388,3 +388,42 @@ async fn a_refused_turn_tells_the_user_why_but_keeps_codexs_words_out_of_the_log
         "{logged}"
     );
 }
+
+#[tokio::test]
+async fn a_codex_server_that_goes_silent_is_replaced_and_its_turn_is_tried_again() {
+    let fixture = Fixture::new();
+    let (_inputs, inbox) = mpsc::channel(8);
+    let (events, mut received) = mpsc::channel(1024);
+    let io = RunIo {
+        inbox,
+        events,
+        cancel: CancellationToken::new(),
+        residency: crate::Residency::channel().0,
+    };
+    let silent = tokio::spawn(crate::codex::CodexHarness.run(fixture.turn("mute", None), io));
+    tokio::spawn(async move { while received.recv().await.is_some() {} });
+    until_codex_read(&fixture, "\"text\":\"mute\"").await;
+
+    tokio::time::pause();
+    let outcome = silent.await.unwrap();
+    tokio::time::resume();
+
+    assert_eq!(
+        outcome.retry(),
+        Some(crate::Retry::Overloaded),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .error()
+            .is_some_and(|error| error.contains("stopped answering")),
+        "{outcome:?}"
+    );
+    let (outcome, _) = run(fixture.turn("hello", None)).await;
+    assert_eq!(
+        outcome.run_outcome().status(),
+        artisan_api::RunStatus::Done,
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.spawns(), 2);
+}

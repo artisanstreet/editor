@@ -651,8 +651,8 @@ async fn continue_prompt(
             anything that may already have finished."
             .to_owned(),
 
-        artisan_api::Continuation::Overloaded => "The provider was overloaded and this turn \
-            failed. It is available again: continue from where you left off; check the \
+        artisan_api::Continuation::Overloaded => "The provider was overloaded or stopped answering, \
+            so this turn failed. It is available again: continue from where you left off; check the \
             current state before repeating anything that may already have finished."
             .to_owned(),
         artisan_api::Continuation::UsageLimit if moved => "The usage limit stopped this turn, \
