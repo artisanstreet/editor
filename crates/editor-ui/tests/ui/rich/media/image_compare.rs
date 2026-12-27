@@ -169,7 +169,7 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
     });
     let actions = Rc::new(RefCell::new(Vec::new()));
     let mut app = mount_compare(&state, &model, &actions);
-    let said = test_support::editor::painted_texts(&app);
+    let said = test_support::editor::ui::painted_texts(&app);
     assert_eq!(
         said.iter()
             .filter(|text| *text == "Forge didn't answer")

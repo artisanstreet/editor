@@ -227,7 +227,7 @@ fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
         std::thread::yield_now();
     };
     let viewport = app.tree().sole_node_with_key(frame).unwrap();
-    test_support::editor::tab_to_viewport(&mut app, viewport);
+    test_support::editor::ui::tab_to_viewport(&mut app, viewport);
     let reset = |app: &aqua::UiApp| {
         app.tree()
             .emit_semantics()

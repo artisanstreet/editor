@@ -397,7 +397,7 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
         app.mount(|_| view).unwrap();
         app.set_viewport(800.0, 600.0, 1.0);
         app.build_frame().unwrap();
-        let said = test_support::editor::painted_texts(&app);
+        let said = test_support::editor::ui::painted_texts(&app);
         (app, said)
     };
     let actions = Rc::new(RefCell::new(Vec::new()));

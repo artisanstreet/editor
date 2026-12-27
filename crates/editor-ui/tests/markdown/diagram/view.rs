@@ -245,7 +245,7 @@ fn the_viewport_shows_a_focus_ring_when_tab_reaches_it() {
         .tree()
         .sole_node_with_key(hash_key(aqua_ui::element::Key::from("diagram-viewport")))
         .unwrap();
-    test_support::editor::tab_to_viewport(&mut app, viewport);
+    test_support::editor::ui::tab_to_viewport(&mut app, viewport);
 }
 
 fn painted(theme: &ArtisanTheme, diagram: &Arc<Drawing>) -> (Arc<str>, Rect, Rect) {
