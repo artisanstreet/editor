@@ -81,6 +81,7 @@ operation_error!(
 );
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
@@ -139,6 +140,13 @@ pub struct ChildStateSnapshot {
     pub latest_run: Option<Run>,
     pub continue_pending: bool,
     pub last_reply: Option<AgentReply>,
+}
+
+#[derive(Debug)]
+pub struct SettlingAgent {
+    pub item: Item,
+    pub config: artisan_api::EngineConfig,
+    pub awaits_user: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -874,6 +882,32 @@ impl Store {
         })
         .await
         .map_err(|cause| AgentSnapshotError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn settling_agent(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<Box<SettlingAgent>>, SettlingAgentError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            if let Some(child) = read::thread(conn, &id)?
+                && let Some(task) = child.spawned_by
+                && let Some(item) = read::item(conn, &task)?
+            {
+                Ok(Some(Box::new(SettlingAgent {
+                    item,
+                    config: child.config,
+                    awaits_user: read::awaits_user(conn, &id)?,
+                })))
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .map_err(|cause| SettlingAgentError {
+            thread: thread.clone(),
             cause: Box::new(cause),
         })
     }
