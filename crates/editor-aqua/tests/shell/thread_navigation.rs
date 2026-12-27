@@ -151,11 +151,13 @@ fn enter_jumps_to_the_turn_under_the_cursor() {
 }
 
 #[test]
-fn a_closed_outline_leaves_the_keys_alone() {
+fn the_closed_outline_ignores_keys_and_recentres_when_reopened() {
     let mut navigation = opened(vec![10, 20, 30], 1);
     navigation.close(Instant::now(), true);
     assert_eq!(navigation.interaction.steer(Step::Down), Steer::Ignored);
     assert!(!navigation.key(&press(NamedKey::Down, aqua_core::Modifiers::NONE)));
+    navigation.toggle(Instant::now(), true);
+    assert!(navigation.interaction.recentre);
 }
 
 #[test]
@@ -168,14 +170,6 @@ fn only_bare_navigation_keys_steer_the_outline() {
         None
     );
     assert_eq!(step(&press(NamedKey::Escape, bare)), None);
-}
-
-#[test]
-fn opening_puts_the_cursor_on_the_turn_being_read() {
-    let mut navigation = opened(vec![10, 20, 30], 2);
-    navigation.close(Instant::now(), true);
-    navigation.toggle(Instant::now(), true);
-    assert!(navigation.interaction.recentre);
 }
 
 #[test]
@@ -223,22 +217,18 @@ fn jump_to_latest_pops_in_slower_than_it_leaves() {
     let mut latest = LatestPresence::default();
     latest.show(true, now, false);
     test_support::assert_near!(latest.value(now), 0.0);
+    let before = latest.value(at(100));
+    latest.show(true, at(100), false);
+    test_support::assert_near!(latest.value(at(100)), before);
     assert!(latest.value(at(149)) < 1.0);
+    assert!(
+        !latest.shown.settle(now + POP_IN.duration).running(),
+        "rebuilding a visible button must not restart its glide"
+    );
     test_support::assert_near!(latest.value(at(250)), 1.0);
     latest.show(false, at(250), false);
     assert!(latest.value(at(300)) > 0.0);
     test_support::assert_near!(latest.value(at(400)), 0.0);
-}
-
-#[test]
-fn jump_to_latest_keeps_its_glide_while_visibility_holds() {
-    let now = Instant::now();
-    let mut latest = LatestPresence::default();
-    latest.show(true, now, false);
-    let midway = now + Duration::from_millis(100);
-    let before = latest.value(midway);
-    latest.show(true, midway, false);
-    test_support::assert_near!(latest.value(midway), before);
 }
 
 #[test]
