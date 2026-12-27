@@ -6,6 +6,8 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod fields;
+
 const MILLION: f64 = 1_000_000.0;
 const SCAN_BATCH: usize = 64;
 
@@ -232,7 +234,7 @@ pub(crate) fn claude_line(line: &str) -> LogLine {
     if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
         return LogLine::Other;
     }
-    let Ok(json) = serde_json::from_str::<Value>(line) else {
+    let Ok(json) = fields::claude(line) else {
         return LogLine::Other;
     };
     let message = &json["message"];

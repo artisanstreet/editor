@@ -51,6 +51,22 @@ fn claude_turns_weigh_tokens_by_model_price() {
 }
 
 #[test]
+fn claude_usage_ignores_nested_tool_fields_but_still_validates_the_entire_log_line() {
+    let line = SONNET_TURN.replace(
+        r#""id":"msg_1""#,
+        r#""id":"old","id":"msg_1","content":[{"type":"tool_use","input":{"id":"nested","model":"opus","usage":{"input_tokens":42},"args":[true,null,-3,0.25,"a\nb"]}}]"#,
+    );
+    assert_eq!(claude_line(&line), claude_line(SONNET_TURN));
+    for invalid in [
+        line.replace("0.25", "1e99999"),
+        line.replace(r"a\nb", r"\ud800"),
+        format!("{line}{{}}"),
+    ] {
+        assert_eq!(claude_line(&invalid), LogLine::Other);
+    }
+}
+
+#[test]
 fn codex_token_counts_carry_real_usage_readings() {
     let line = r#"{"timestamp":"2026-12-07T04:12:53.502Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":23654},"last_token_usage":{"input_tokens":23468,"cached_input_tokens":7296,"output_tokens":186}},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1796624362},"secondary":{"used_percent":79.0,"window_minutes":10080,"resets_at":1796951615}}}}"#;
     let LogLine::Turn { activity, readings } = codex_line(line) else {
