@@ -15,6 +15,7 @@ use editor_assets::AssetId;
 pub enum TriggerSize {
     Md,
     Sm,
+    Compact,
 }
 
 impl TriggerSize {
@@ -22,7 +23,7 @@ impl TriggerSize {
     const fn height(self) -> f32 {
         match self {
             Self::Md => 32.0,
-            Self::Sm => 28.0,
+            Self::Sm | Self::Compact => 28.0,
         }
     }
 }
@@ -162,8 +163,12 @@ impl Trigger {
         let mut button = if select {
             crate::ui::select::select_button(&theme, lead, words)
         } else {
-            let pad = Space::S8.px();
-            let mut button = bare_button().gap(Space::S8.px()).style(
+            let pad = match self.size {
+                TriggerSize::Compact => Space::S4,
+                TriggerSize::Sm | TriggerSize::Md => Space::S8,
+            }
+            .px();
+            let mut button = bare_button().gap(pad).style(
                 Style::new()
                     .height(Length::Px(self.size.height()))
                     .min_width(Length::Px(0.0))
@@ -183,13 +188,20 @@ impl Trigger {
                 self.open,
             ));
             if let Some(lead) = lead {
-                button = button.child(lead);
+                button = button.child(match self.size {
+                    TriggerSize::Compact => lead.style(Style::new().flex_shrink(0.0)),
+                    TriggerSize::Md | TriggerSize::Sm => lead,
+                });
             }
-            button.child(words).child(source_asset_glyph(
-                AssetId::TABLER_CHEVRON_DOWN,
-                IconSize::Sm.px(),
-                theme.colors.text_muted.to_reference_paint(),
-            ))
+            let labeled = button.child(words);
+            match self.size {
+                TriggerSize::Compact => labeled,
+                TriggerSize::Sm | TriggerSize::Md => labeled.child(source_asset_glyph(
+                    AssetId::TABLER_CHEVRON_DOWN,
+                    IconSize::Sm.px(),
+                    theme.colors.text_muted.to_reference_paint(),
+                )),
+            }
         };
         if let Some(handler) = self.on_activate {
             button = button.on_activate(handler);

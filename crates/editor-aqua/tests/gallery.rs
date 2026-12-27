@@ -583,6 +583,11 @@ fn assert_picker_resizes(
             .build_frame()
             .expect("paint the resized picker");
         let ui = app.ui.ui();
+        if menu_key == "composer-host-menu" {
+            for key in ["composer-model", "composer-project", "composer-host"] {
+                assert_picker_label(ui, key);
+            }
+        }
         let menu = ui
             .tree()
             .visual_rect(node_with_key(ui, menu_key))
@@ -604,6 +609,27 @@ fn assert_picker_resizes(
     }
 }
 
+fn assert_picker_label(ui: &aqua::UiApp, key: &str) {
+    let tree = ui.tree();
+    let picker = test_support::editor::ui::node_with_key(ui, key);
+    let text = tree
+        .traverse()
+        .into_iter()
+        .find(|&node| {
+            tree.is_within(node, picker)
+                && matches!(
+                    tree.get(node).map(|record| &record.kind),
+                    Some(aqua_ui::tree::NodeKind::Text(text)) if !text.text().is_empty()
+                )
+        })
+        .expect("a picker with a label");
+    let label = tree.visual_rect(text).expect("a visible picker label");
+    assert!(
+        label.w > label.h,
+        "{key} at {label:?} must show more than an ellipsis"
+    );
+}
+
 #[test]
 fn machine_choices_scroll_past_the_first_screen() {
     use editor_aqua::composer::picker::Menu;
@@ -613,6 +639,13 @@ fn machine_choices_scroll_past_the_first_screen() {
     let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
     let mut runtime = headless(opened.window("gallery"));
     let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
+    let engine = test_support::editor::forge::every_setting_engine();
+    app.shell
+        .core
+        .host_mut(&opened.host.id)
+        .unwrap()
+        .engines
+        .insert(engine.engine, engine);
     let forge = SilentListener::bind();
     for n in 1..=5 {
         let name = format!("machine-{n}");

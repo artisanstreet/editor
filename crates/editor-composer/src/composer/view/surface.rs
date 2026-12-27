@@ -15,7 +15,7 @@ use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
     form::Form,
-    kit::{Radius, Space, Spaced, TextRole, surface::Depth},
+    kit::{Radius, Space, Spaced, TextRole, TriggerSize, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
 };
@@ -321,14 +321,28 @@ impl ComposerOwner {
         }
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
-            let project =
-                match &controller.target {
-                    super::super::controller::ComposerTarget::NewThread { .. } => Some(
-                        project_tab(theme, &controller, host, Rc::clone(&self.dispatch)),
-                    ),
-                    super::super::controller::ComposerTarget::Thread { .. } => None,
-                };
-            let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
+            let place_size = if theme.form == Form::Narrow && hosts.len() > 1 {
+                TriggerSize::Compact
+            } else {
+                TriggerSize::Sm
+            };
+            let project = match &controller.target {
+                super::super::controller::ComposerTarget::NewThread { .. } => Some(project_tab(
+                    theme,
+                    &controller,
+                    host,
+                    place_size,
+                    Rc::clone(&self.dispatch),
+                )),
+                super::super::controller::ComposerTarget::Thread { .. } => None,
+            };
+            let machine = host_tab(
+                theme,
+                &controller,
+                hosts,
+                place_size,
+                Rc::clone(&self.dispatch),
+            );
             let model = self.model(theme, &controller, host);
             let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)
             {

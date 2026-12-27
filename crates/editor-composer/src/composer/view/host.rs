@@ -82,6 +82,7 @@ pub(crate) fn host_tab(
     theme: &ArtisanTheme,
     controller: &Composer,
     hosts: &[HostChoice],
+    size: TriggerSize,
     dispatch: Dispatch,
 ) -> Option<Element> {
     let ComposerTarget::NewThread { host, .. } = &controller.target else {
@@ -93,23 +94,17 @@ pub(crate) fn host_tab(
     let choice = hosts.iter().find(|choice| &choice.id == host)?;
     let name = choice.name.clone();
     let open = controller.picker.menu == Some(Menu::Host);
-    Some(
-        Container::new()
-            .style(
-                Style::new()
-                    .min_width(Length::Pct(0.0))
-                    .max_width(Length::Px(HOST_TAB_WIDTH)),
-            )
-            .child(
-                Trigger::new("composer-host", *theme, TriggerSize::Sm, name)
-                    .lead(Lead::Avatar(IconSize::Md.glyph(
-                        choice.glyph(),
-                        theme.colors.text_muted.to_reference_paint(),
-                    )))
-                    .open(open)
-                    .on_activate(move || dispatch(ComposerAction::ToggleHost))
-                    .build(),
-            )
+    Some(super::place_tab(
+        size,
+        HOST_TAB_WIDTH,
+        1.0,
+        Trigger::new("composer-host", *theme, size, name)
+            .lead(Lead::Avatar(IconSize::Md.glyph(
+                choice.glyph(),
+                theme.colors.text_muted.to_reference_paint(),
+            )))
+            .open(open)
+            .on_activate(move || dispatch(ComposerAction::ToggleHost))
             .build(),
-    )
+    ))
 }

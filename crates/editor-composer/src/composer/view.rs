@@ -255,6 +255,22 @@ fn frame(
     }
 }
 
+fn place_tab(size: TriggerSize, width: f32, shrink: f32, control: Element) -> Element {
+    let minimum = match size {
+        TriggerSize::Compact => Length::Px(74.0),
+        TriggerSize::Sm | TriggerSize::Md => Length::Pct(0.0),
+    };
+    Container::new()
+        .style(
+            Style::new()
+                .min_width(minimum)
+                .max_width(Length::Px(width))
+                .flex_shrink(shrink),
+        )
+        .child(control)
+        .build()
+}
+
 pub(crate) fn model_trigger(
     theme: &ArtisanTheme,
     config: Option<&artisan_api::EngineConfig>,

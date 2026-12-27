@@ -125,19 +125,9 @@ pub(crate) fn project_tab(
     theme: &ArtisanTheme,
     controller: &super::super::controller::Composer,
     host: &editor_core::HostData,
+    size: TriggerSize,
     dispatch: Dispatch,
 ) -> Element {
-    let fitted = |element: Element| {
-        Container::new()
-            .style(
-                Style::new()
-                    .min_width(Length::Pct(0.0))
-                    .flex_shrink(if theme.form == Form::Narrow { 3.0 } else { 1.0 })
-                    .max_width(Length::Px(PROJECT_TAB_WIDTH)),
-            )
-            .child(element)
-            .build()
-    };
     let project = controller
         .project(host)
         .filter(|id| host.projects.contains_key(id));
@@ -168,8 +158,11 @@ pub(crate) fn project_tab(
         },
     ));
     let open = controller.picker.menu == Some(super::super::picker::Menu::Project);
-    fitted(
-        Trigger::new("composer-project", *theme, TriggerSize::Sm, name)
+    super::place_tab(
+        size,
+        PROJECT_TAB_WIDTH,
+        if theme.form == Form::Narrow { 3.0 } else { 1.0 },
+        Trigger::new("composer-project", *theme, size, name)
             .lead(lead)
             .open(open)
             .on_activate(move || dispatch(ComposerAction::ToggleProject))
