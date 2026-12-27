@@ -305,7 +305,6 @@ impl RootViews {
             crate::conversation::scroll::enter_tail(ui);
         }
         self.sync_account_menu(shell, ui, ctx, window);
-        self.sync_sign_in(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);
         }

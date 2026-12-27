@@ -50,6 +50,7 @@ impl RootViews {
         window: AquaWindowId,
     ) {
         let lap_start = crate::shell::stopwatch::Stopwatch::start();
+        self.sync_sign_in(shell, ui, ctx, window);
         let early_reveals = {
             let _tm = crate::shell::application::Tm::new("fc.reveals");
             match (&self.transcript.rows, shell.entry.workspace_mut()) {

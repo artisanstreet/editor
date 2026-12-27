@@ -713,3 +713,74 @@ fn a_failed_save_stays_on_the_last_page_and_continue_tries_again() {
         entry.setup.page == Page::Workspace
     });
 }
+
+#[test]
+fn sign_in_measures_new_validation_text_before_clipping_its_last_line() {
+    use crate::frame::sign_in::{EMAIL_FEEDBACK, Event};
+    use crate::shell::application::{NotificationStart, ShellApplication};
+    use crate::shell::host::ShellResources;
+    use crate::shell::root::RootViews;
+    use test_support::editor::shell::{headless, window_id};
+
+    let directory = tempfile::tempdir().unwrap();
+    let resources = ShellResources::new(1.0).unwrap();
+    let mut app = ShellApplication::new(
+        crate::core::EditorFiles {
+            dir: directory.path().to_owned(),
+        },
+        resources,
+        RootViews::default(),
+    );
+    app.initial = None;
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell.entry.sync(&app.shell.core);
+    app.shell.entry.setup.page = Page::SignIn;
+    let mut size = aqua::prelude::WindowOptions::default().inner_size;
+    size.width = 1000.0;
+    size.height = 720.0;
+    let mut runtime = headless(aqua::prelude::ObservedWindowState::new(
+        window_id(),
+        "Editor".into(),
+        size,
+    ));
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui
+        .ui_mut()
+        .host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    app.ui.ui_mut().build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    let mut sequence = 1;
+    let mut submit = |email: &str| {
+        app.shell
+            .entry
+            .controller
+            .sign_in
+            .email
+            .borrow_mut()
+            .set_text(email);
+        app.shell.entry.sign_in.emit()(Event::SubmitEmail);
+        runtime.dispatch_wake(&mut app, window_id());
+        for _ in 0..4 {
+            sequence += 1;
+            app.ui.ui_mut().build_frame().unwrap();
+            runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        }
+        let ui = app.ui.ui();
+        let feedback = ui.find_debug_selector(EMAIL_FEEDBACK).unwrap();
+        let bounds = ui.tree().visual_rect(feedback).unwrap();
+        let clip = ui.tree().observe_clip(feedback);
+        assert!(
+            clip.y <= bounds.y && bounds.bottom() <= clip.bottom() + 0.5,
+            "Feedback {bounds:?} clipped to {clip:?}"
+        );
+        bounds.h
+    };
+    let missing = submit("");
+    let malformed = submit("invalid");
+    assert!(
+        malformed > missing,
+        "The second warning must wrap onto another line"
+    );
+}

@@ -239,8 +239,7 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let signing_in = shell.entry.setup.signing_in();
-        let signing =
-            (signing_in && shell.entry.sign_in.tick(now)) | std::mem::take(&mut self.sign_in_dirty);
+        let signing = signing_in && shell.entry.sign_in.tick(now);
         if signing_in && shell.entry.sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }

@@ -137,7 +137,6 @@ pub struct RootViews {
     rows_invalidated: Rc<Cell<bool>>,
     retained_rows: Option<u64>,
     ui_now: aqua::Instant,
-    sign_in_dirty: bool,
     work_clock: Option<web_time::Instant>,
     restart: crate::shell::restart_banner::Stack,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
