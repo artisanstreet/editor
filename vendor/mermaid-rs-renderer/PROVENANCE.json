@@ -32,7 +32,7 @@
     },
     {
       "file": "src/render.rs",
-      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme. Use the measured entity table for type labels and badges."
+      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme. Use the measured entity table for type labels and badges. Draw Sankey labels above the ribbons beside their own nodes."
     },
     {
       "file": "src/parser.rs",
@@ -56,7 +56,7 @@
     },
     {
       "file": "src/layout/sankey.rs",
-      "reason": "Fit all nodes in each rank and stack both ends of incoming and outgoing links."
+      "reason": "Fit all nodes in each rank, reserve space for labels on small flows and stack both ends of each link."
     },
     {
       "file": "src/layout/timeline.rs",
@@ -493,7 +493,7 @@
     {
       "path": "src/layout/sankey.rs",
       "upstream_sha256": "82e1bf2cd29b4f41e3a342ea5c482695b363cde456e6dc3656c0f458cc2f6c22",
-      "sha256": "d7b88501e625ce8bf66afba7f4f29f2f3f1946e3e47d41c296ee53615c87536c",
+      "sha256": "5cba5b971e42d8d9bccbf2c9e29e2106fda80e5969ea4ec0361db31a2ddd71ea",
       "modified": true
     },
     {
@@ -559,7 +559,7 @@
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "1bc51551681cd3343c1b9ae0613a83e4fdfb1862de61d564a3156116cfd9a653",
+      "sha256": "3dc74febf9f0a6f80151d847f53bc3512191a60e6e69242e15be053bbbe94edf",
       "modified": true
     },
     {

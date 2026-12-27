@@ -621,7 +621,18 @@ diff -ruN a/src/layout/routing.rs b/src/layout/routing.rs
 diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 --- a/src/layout/sankey.rs
 +++ b/src/layout/sankey.rs
-@@ -33,11 +33,6 @@
+@@ -10,6 +10,10 @@
+     resolve_node_style,
+ };
+
++impl SankeyLayout {
++    pub(crate) const LABEL_FONT_SIZE: f32 = 14.0;
++}
++
+ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &LayoutConfig) -> Layout {
+     const SANKEY_MIN_WIDTH: f32 = 560.0;
+     const SANKEY_MAX_WIDTH: f32 = 640.0;
+@@ -33,11 +37,6 @@
          id_to_idx.insert(id.clone(), idx);
      }
 
@@ -633,7 +644,7 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
      #[derive(Debug, Clone)]
      struct SankeyEdgeData {
          from_idx: usize,
-@@ -83,7 +78,7 @@
+@@ -83,7 +82,7 @@
      }
 
      let mut ranks = vec![0usize; node_count];
@@ -642,7 +653,7 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
      let mut queue: VecDeque<usize> = indegree_work
          .iter()
          .enumerate()
-@@ -126,101 +121,55 @@
+@@ -126,101 +125,64 @@
          let total = in_total[idx].max(out_total[idx]);
          totals[idx] = if total > 0.0 { total } else { 1.0 };
      }
@@ -656,8 +667,11 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 -        let rank = ranks[idx];
 -        node_x[idx] = rank as f32 * (SANKEY_NODE_WIDTH + gap_x);
 -        node_h[idx] = totals[idx] * scale;
--    }
--
++    let mut columns = vec![Vec::new(); num_ranks];
++    for (idx, rank) in ranks.iter().copied().enumerate() {
++        columns[rank].push(idx);
+     }
+
 -    let mut rank_nodes: Vec<Vec<usize>> = vec![Vec::new(); num_ranks];
 -    for idx in 0..node_count {
 -        rank_nodes[ranks[idx]].push(idx);
@@ -668,11 +682,8 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 -                .cmp(&node_order_idx[*b])
 -                .then_with(|| node_ids[*a].cmp(&node_ids[*b]))
 -        });
-+    let mut columns = vec![Vec::new(); num_ranks];
-+    for (idx, rank) in ranks.iter().copied().enumerate() {
-+        columns[rank].push(idx);
-     }
-
+-    }
+-
 -    let mut outbound_order = outgoing.clone();
 -    for edges in &mut outbound_order {
 -        edges.sort_by(|a, b| {
@@ -724,13 +735,22 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 +        .map(|&rank| rank as f32 * (SANKEY_NODE_WIDTH + gap_x))
 +        .collect();
 +    let node_h: Vec<_> = totals.iter().map(|total| total * scale).collect();
++    let row_height = |idx: usize| node_h[idx].max(SankeyLayout::LABEL_FONT_SIZE * 2.7);
++    let column_height = |column: &[usize]| {
++        column.iter().copied().map(row_height).sum::<f32>()
++            + gap_y(column.len()) * column.len().saturating_sub(1) as f32
++    };
++    let chart_height = columns
++        .iter()
++        .map(|column| column_height(column))
++        .fold(SANKEY_HEIGHT, f32::max);
 +    let mut node_y = vec![0.0f32; node_count];
 +    for column in &columns {
-+        let height: f32 = column.iter().map(|&idx| node_h[idx]).sum();
-+        let mut top = (space(column.len()) - height).max(0.0) / 2.0;
++        let mut top = (chart_height - column_height(column)) / 2.0;
 +        for &idx in column {
-+            node_y[idx] = top;
-+            top += node_h[idx] + gap_y(column.len());
++            let row = row_height(idx);
++            node_y[idx] = top + (row - node_h[idx]) / 2.0;
++            top += row + gap_y(column.len());
          }
      }
 
@@ -751,9 +771,6 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 -                    continue;
 -                }
 -                min_top = min_top.min(link_top[edge_idx]);
--            }
--            if !min_top.is_finite() {
--                continue;
 +    let endpoint_centers = |buckets: &mut [Vec<usize>], opposite: fn(&SankeyEdgeData) -> usize| {
 +        let mut centers = vec![0.0; edges_data.len()];
 +        for (idx, links) in buckets.iter_mut().enumerate() {
@@ -766,6 +783,9 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 +                centers[edge] = top + thickness / 2.0;
 +                top += thickness;
              }
+-            if !min_top.is_finite() {
+-                continue;
+-            }
 -            let max_y = (SANKEY_HEIGHT - node_h[node_idx]).max(0.0);
 -            node_y[node_idx] = min_top.clamp(0.0, max_y);
          }
@@ -785,7 +805,7 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 
      let mut node_colors = Vec::with_capacity(node_count);
      for idx in 0..node_count {
-@@ -285,15 +234,14 @@
+@@ -285,15 +247,14 @@
      for (edge_idx, edge) in edges_data.iter().enumerate() {
          let from_id = node_ids[edge.from_idx].clone();
          let to_id = node_ids[edge.to_idx].clone();
@@ -804,6 +824,19 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
          let (color_start, _) = &node_colors[edge.from_idx];
          let (color_end, _) = &node_colors[edge.to_idx];
          let gradient_id = format!("sankey-grad-{edge_idx}");
+@@ -342,10 +303,10 @@
+         edges,
+         subgraphs: Vec::new(),
+         width: sankey_width,
+-        height: SANKEY_HEIGHT,
++        height: chart_height,
+         diagram: DiagramData::Sankey(SankeyLayout {
+             width: sankey_width,
+-            height: SANKEY_HEIGHT,
++            height: chart_height,
+             node_width: SANKEY_NODE_WIDTH,
+             nodes: sankey_nodes,
+             links: sankey_links,
 diff -ruN a/src/layout/text.rs b/src/layout/text.rs
 --- a/src/layout/text.rs
 +++ b/src/layout/text.rs
@@ -1569,7 +1602,188 @@ diff -ruN a/src/render.rs b/src/render.rs
                  let label_color = subgraph
                      .style
                      .text_color
-@@ -3844,7 +3842,18 @@
+@@ -1981,7 +1979,7 @@
+ fn render_sankey(layout: &SankeyLayout, theme: &Theme, _config: &LayoutConfig) -> String {
+     let mut svg = String::new();
+     let max_rank = layout.nodes.iter().map(|node| node.rank).max().unwrap_or(0);
+-    let label_font_size = 14.0f32;
++    let label_font_size = SankeyLayout::LABEL_FONT_SIZE;
+
+     svg.push_str("<g class=\"nodes\">");
+     for (idx, node) in layout.nodes.iter().enumerate() {
+@@ -2000,26 +1998,41 @@
+     }
+     svg.push_str("</g>");
+
+-    let mut label_y: Vec<f32> = layout
+-        .nodes
+-        .iter()
+-        .map(|node| node.y + node.height / 2.0)
+-        .collect();
+-    let label_line_height = label_font_size * 1.2;
+-    let label_half_heights: Vec<f32> = layout
+-        .nodes
+-        .iter()
+-        .map(|node| {
+-            let text_lines = node
+-                .label
+-                .lines()
+-                .filter(|line| !line.trim().is_empty())
+-                .count()
+-                .max(1) as f32;
+-            // Node labels always render one additional value line below the title.
+-            (text_lines + 1.0) * label_line_height * 0.5
+-        })
+-        .collect();
++    svg.push_str("<g class=\"links\" fill=\"none\" stroke-opacity=\"0.5\">");
++    for link in &layout.links {
++        let mid_x = (link.start.0 + link.end.0) / 2.0;
++        let gradient_id = escape_xml(&link.gradient_id);
++        svg.push_str("<g class=\"link\" style=\"mix-blend-mode: multiply;\">");
++        svg.push_str(&format!(
++            "<linearGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" x2=\"{}\">",
++            gradient_id, link.start.0, link.end.0
++        ));
++        svg.push_str(&format!(
++            "<stop offset=\"0%\" stop-color=\"{}\"/>",
++            escape_xml(&link.color_start)
++        ));
++        svg.push_str(&format!(
++            "<stop offset=\"100%\" stop-color=\"{}\"/>",
++            escape_xml(&link.color_end)
++        ));
++        svg.push_str("</linearGradient>");
++        svg.push_str(&format!(
++            "<path d=\"M{:.3},{:.3}C{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}\" stroke=\"url(#{})\" stroke-width=\"{}\"/>",
++            link.start.0,
++            link.start.1,
++            mid_x,
++            link.start.1,
++            mid_x,
++            link.end.1,
++            link.end.0,
++            link.end.1,
++            gradient_id,
++            link.thickness
++        ));
++        svg.push_str("</g>");
++    }
++    svg.push_str("</g>");
++
+     let mut rank_min_x = vec![f32::INFINITY; max_rank + 1];
+     for node in &layout.nodes {
+         let slot = &mut rank_min_x[node.rank];
+@@ -2030,57 +2043,11 @@
+             *x = 0.0;
+         }
+     }
+-    let edge_margin = label_font_size * 0.3;
+-    let preferred_gap = label_font_size * 0.25;
+-    for rank in 0..=max_rank {
+-        let mut indices: Vec<usize> = layout
+-            .nodes
+-            .iter()
+-            .enumerate()
+-            .filter_map(|(idx, node)| (node.rank == rank).then_some(idx))
+-            .collect();
+-        if indices.len() < 2 {
+-            continue;
+-        }
+-        indices.sort_by(|a, b| {
+-            label_y[*a]
+-                .partial_cmp(&label_y[*b])
+-                .unwrap_or(std::cmp::Ordering::Equal)
+-        });
+-        let first_idx = indices[0];
+-        let last_idx = *indices.last().unwrap_or(&first_idx);
+-        let top = edge_margin + label_half_heights[first_idx];
+-        let bottom = (layout.height - edge_margin - label_half_heights[last_idx]).max(top);
+-
+-        if indices.len() == 1 {
+-            label_y[first_idx] = label_y[first_idx].clamp(top, bottom);
+-            continue;
+-        }
+-
+-        let mut half_pair_span = 0.0;
+-        for pair in indices.windows(2) {
+-            half_pair_span += label_half_heights[pair[0]] + label_half_heights[pair[1]];
+-        }
+-        let available_span = (bottom - top).max(0.0);
+-        let max_gap = (available_span - half_pair_span) / (indices.len() - 1) as f32;
+-        let gap = preferred_gap.min(max_gap.max(0.0));
+-        let required_span = half_pair_span + gap * (indices.len() - 1) as f32;
+-        let first_max = (bottom - required_span).max(top);
+-
+-        label_y[first_idx] = label_y[first_idx].clamp(top, first_max);
+-        for pair in indices.windows(2) {
+-            let prev_idx = pair[0];
+-            let cur_idx = pair[1];
+-            let min_gap = label_half_heights[prev_idx] + label_half_heights[cur_idx] + gap;
+-            label_y[cur_idx] = label_y[prev_idx] + min_gap;
+-        }
+-    }
+-
+     svg.push_str(&format!(
+         "<g class=\"node-labels\" font-size=\"{}\" fill=\"{}\">",
+         label_font_size, theme.primary_text_color
+     ));
+-    for (idx, node) in layout.nodes.iter().enumerate() {
++    for node in &layout.nodes {
+         let align_left_of_node = node.rank > 0;
+         let text_anchor = if align_left_of_node { "end" } else { "start" };
+         let x = if align_left_of_node {
+@@ -2094,7 +2061,7 @@
+         } else {
+             node.x + layout.node_width + 6.0
+         };
+-        let y = label_y[idx];
++        let y = node.y + node.height / 2.0;
+         let label = escape_xml(&node.label);
+         let value = format_sankey_value(node.total);
+         let first_y = y - label_font_size * 0.4;
+@@ -2104,41 +2071,6 @@
+     }
+     svg.push_str("</g>");
+
+-    svg.push_str("<g class=\"links\" fill=\"none\" stroke-opacity=\"0.5\">");
+-    for link in &layout.links {
+-        let mid_x = (link.start.0 + link.end.0) / 2.0;
+-        let gradient_id = escape_xml(&link.gradient_id);
+-        svg.push_str("<g class=\"link\" style=\"mix-blend-mode: multiply;\">");
+-        svg.push_str(&format!(
+-            "<linearGradient id=\"{}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" x2=\"{}\">",
+-            gradient_id, link.start.0, link.end.0
+-        ));
+-        svg.push_str(&format!(
+-            "<stop offset=\"0%\" stop-color=\"{}\"/>",
+-            escape_xml(&link.color_start)
+-        ));
+-        svg.push_str(&format!(
+-            "<stop offset=\"100%\" stop-color=\"{}\"/>",
+-            escape_xml(&link.color_end)
+-        ));
+-        svg.push_str("</linearGradient>");
+-        svg.push_str(&format!(
+-            "<path d=\"M{:.3},{:.3}C{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}\" stroke=\"url(#{})\" stroke-width=\"{}\"/>",
+-            link.start.0,
+-            link.start.1,
+-            mid_x,
+-            link.start.1,
+-            mid_x,
+-            link.end.1,
+-            link.end.0,
+-            link.end.1,
+-            gradient_id,
+-            link.thickness
+-        ));
+-        svg.push_str("</g>");
+-    }
+-    svg.push_str("</g>");
+-
+     svg
+ }
+
+@@ -3844,7 +3776,18 @@
          ));
      }
 
@@ -1589,7 +1803,7 @@ diff -ruN a/src/render.rs b/src/render.rs
      svg.push_str(&format!(
          "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
          layout.line_start_x,
-@@ -3854,14 +3863,7 @@
+@@ -3854,14 +3797,7 @@
          theme.primary_border_color
      ));
 
@@ -1605,7 +1819,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          let vertical = layout.direction == crate::ir::Direction::TopDown;
          let center_x = event.x + event.width / 2.0;
          let circle_x = if vertical {
-@@ -3901,7 +3903,7 @@
+@@ -3901,7 +3837,7 @@
          // Event box
          svg.push_str(&format!(
              "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" ry=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
@@ -1614,7 +1828,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          ));
 
          // Time label (bold, at top of box)
-@@ -5428,10 +5430,6 @@
+@@ -5428,10 +5364,6 @@
      text
  }
 
@@ -1625,7 +1839,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn divider_lines_svg(node: &crate::layout::NodeLayout, theme: &Theme, line_height: f32) -> String {
      if !node.label.lines.iter().any(|line| is_divider_line(line)) {
          return String::new();
-@@ -5462,76 +5460,6 @@
+@@ -5462,76 +5394,6 @@
      svg
  }
 
@@ -1702,7 +1916,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn er_badge_svg(
      x: f32,
      y: f32,
-@@ -5542,10 +5470,7 @@
+@@ -5542,10 +5404,7 @@
      font_family: &str,
  ) -> (String, f32) {
      let font_family = normalize_font_family(font_family);
@@ -1714,7 +1928,7 @@ diff -ruN a/src/render.rs b/src/render.rs
      let height = (font_size * 0.9).max(10.0);
      let rect_y = y - height / 2.0;
      let rx = (height / 2.0).max(4.0);
-@@ -5571,7 +5496,13 @@
+@@ -5571,7 +5430,13 @@
      theme: &Theme,
      config: &LayoutConfig,
  ) -> String {
@@ -1729,7 +1943,7 @@ diff -ruN a/src/render.rs b/src/render.rs
      let font_size = theme.font_size;
      let line_height = font_size * config.label_line_height;
      let header_height = if attrs.is_empty() {
-@@ -5645,60 +5576,7 @@
+@@ -5645,60 +5510,7 @@
          return svg;
      }
 
@@ -1791,7 +2005,7 @@ diff -ruN a/src/render.rs b/src/render.rs
 
      svg.push_str(&format!(
          "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.6\"/>",
-@@ -5709,7 +5587,7 @@
+@@ -5709,7 +5521,7 @@
          grid_color
      ));
 
@@ -1800,7 +2014,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          svg.push_str(&format!(
              "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.45\"/>",
              col_x,
-@@ -5778,7 +5656,7 @@
+@@ -5778,7 +5590,7 @@
              Some(name_text_color),
          ));
 
@@ -1809,7 +2023,7 @@ diff -ruN a/src/render.rs b/src/render.rs
              let type_label = TextBlock {
                  lines: vec![attr.data_type.clone()],
                  width: 0.0,
-@@ -5799,10 +5677,13 @@
+@@ -5799,10 +5611,13 @@
      svg
  }
 
@@ -1825,7 +2039,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          }
          None => {
              print!("{}", svg);
-@@ -5811,40 +5692,6 @@
+@@ -5811,40 +5626,6 @@
      Ok(())
  }
 
@@ -1866,7 +2080,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn escape_xml(input: &str) -> String {
      input
          .replace('&', "&amp;")
-@@ -5854,38 +5701,6 @@
+@@ -5854,38 +5635,6 @@
          .replace('\'', "&apos;")
  }
 
@@ -1905,7 +2119,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn link_attrs(link: &crate::ir::NodeLink) -> String {
      let url = escape_xml(&link.url);
      let mut attrs = format!("href=\"{}\" xlink:href=\"{}\"", url, url);
-@@ -5974,16 +5789,6 @@
+@@ -5974,16 +5723,6 @@
      )
  }
 
@@ -1922,7 +2136,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn shape_svg(node: &crate::layout::NodeLayout, theme: &Theme, config: &LayoutConfig) -> String {
      let stroke = node
          .style
-@@ -6607,35 +6412,4 @@
+@@ -6607,35 +6346,4 @@
          assert!(svg.contains("q0,-0.00 0.00,-0.00"));
          assert!(svg.contains("h120.00"));
      }
