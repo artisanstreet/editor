@@ -444,6 +444,35 @@ async fn a_reopened_agent_shows_the_work_it_did_since() {
         [&first_step.id, &second_step.id],
         "the reopened agent shows the step it took after the first open"
     );
+    assert_eq!(reopened.runs.len(), 1);
+    assert_eq!(reopened.runs[0].id, turn);
+
+    let tail = store
+        .transcript_items(
+            &thread,
+            Some(&agent.id),
+            ItemsQuery {
+                limit: Some(1),
+                ..TAIL
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(tail.items, [second_step]);
+    assert!(tail.more);
+    let earlier = store
+        .transcript_items(
+            &thread,
+            Some(&agent.id),
+            ItemsQuery {
+                before: Some(tail.items[0].position),
+                ..TAIL
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier.items, [first_step]);
+    assert!(!earlier.more);
 }
 
 #[tokio::test]
