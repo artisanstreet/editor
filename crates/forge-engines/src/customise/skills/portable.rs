@@ -78,12 +78,17 @@ fn relative(path: &Path) -> Option<String> {
         .map(|parts| parts.join("/"))
 }
 
+fn declares_name(bytes: &[u8], name: &str) -> bool {
+    skill_metadata(&String::from_utf8_lossy(bytes)).is_some_and(|(named, _)| named == name)
+}
+
 fn pack(folder: &Path, name: &str) -> Result<PortableSkill, PackSkillError> {
     let unreadable = |path: &Path| {
         let path = path.to_owned();
         move |source| PackSkillError::Read { path, source }
     };
     let mut files = BTreeMap::new();
+    let mut named = false;
     for entry in entries(folder).map_err(unreadable(folder))? {
         if !entry.file_type().is_file() {
             continue;
@@ -98,6 +103,9 @@ fn pack(folder: &Path, name: &str) -> Result<PortableSkill, PackSkillError> {
         let bytes = fs::read(path).map_err(unreadable(path))?;
         let metadata = fs::metadata(path).map_err(unreadable(path))?;
         let executable = executable(&metadata, &bytes);
+        if relative == "SKILL.md" {
+            named = declares_name(&bytes, name);
+        }
         let content = BASE64.encode(bytes);
         files.insert(
             relative,
@@ -107,9 +115,8 @@ fn pack(folder: &Path, name: &str) -> Result<PortableSkill, PackSkillError> {
             },
         );
     }
-    let skill = PortableSkill(files);
-    if skill.named(name) {
-        Ok(skill)
+    if named {
+        Ok(PortableSkill(files))
     } else {
         Err(PackSkillError::Renamed {
             folder: name.to_owned(),
@@ -170,14 +177,13 @@ impl PortableSkill {
     fn named(&self, name: &str) -> bool {
         self.0
             .get("SKILL.md")
-            .and_then(|file| match BASE64.decode(&file.content) {
-                Ok(bytes) => skill_metadata(&String::from_utf8_lossy(&bytes)),
+            .is_some_and(|file| match BASE64.decode(&file.content) {
+                Ok(bytes) => declares_name(&bytes, name),
                 Err(error) => {
                     tracing::warn!(skill = name, %error, "a shared SKILL.md isn't valid base64");
-                    None
+                    false
                 }
             })
-            .is_some_and(|(named, _)| named == name)
     }
 
     pub fn unpack(&self, name: &str, folder: &Path) -> Result<(), UnpackSkillError> {
