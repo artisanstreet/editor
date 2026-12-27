@@ -53,23 +53,15 @@ impl InstalledRule {
 }
 
 #[derive(Debug)]
-pub(crate) enum Opening {
+enum Opening {
     AlreadyOpen,
     Opened,
-    StillClosed {
-        missing: Vec<Rule>,
-        elevation: Option<sys::RunError>,
-    },
 }
 
 #[derive(Debug)]
-pub(crate) enum Closing {
+enum Closing {
     NothingOpen,
     Closed,
-    StillOpen {
-        left: Vec<InstalledRule>,
-        elevation: Option<sys::RunError>,
-    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,7 +225,7 @@ fn elevated(script: &str) -> String {
     )
 }
 
-pub(crate) fn open() -> Result<Opening, FirewallError> {
+fn open(run: impl FnOnce(&str) -> Result<String, sys::RunError>) -> Result<Opening, FirewallError> {
     let missing = missing()?;
     if missing.is_empty() {
         return Ok(Opening::AlreadyOpen);
@@ -243,12 +235,12 @@ pub(crate) fn open() -> Result<Opening, FirewallError> {
         .map(|rule| create(*rule))
         .collect::<Vec<_>>()
         .join("; ");
-    let elevation = sys::powershell(&elevated(&script)).err();
+    let elevation = run(&script).err();
     let left = self::missing()?;
     if left.is_empty() {
         Ok(Opening::Opened)
     } else {
-        Ok(Opening::StillClosed {
+        Err(FirewallError::StillClosed {
             missing: left,
             elevation,
         })
@@ -259,25 +251,10 @@ pub(crate) fn open_as_administrator() -> Result<(), FirewallError> {
     if !applies() {
         return Ok(());
     }
-    let missing = missing()?;
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let script = missing
-        .iter()
-        .map(|rule| create(*rule))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let elevation = sys::powershell(&script).err();
-    let missing = self::missing()?;
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(FirewallError::StillClosed { missing, elevation })
-    }
+    open(sys::powershell).map(|_| ())
 }
 
-pub(crate) fn close() -> Result<Closing, FirewallError> {
+fn close() -> Result<Closing, FirewallError> {
     let present = present()?;
     if present.is_empty() {
         return Ok(Closing::NothingOpen);
@@ -287,7 +264,7 @@ pub(crate) fn close() -> Result<Closing, FirewallError> {
     if left.is_empty() {
         Ok(Closing::Closed)
     } else {
-        Ok(Closing::StillOpen { left, elevation })
+        Err(FirewallError::StillOpen { left, elevation })
     }
 }
 
@@ -333,7 +310,6 @@ fn closed() -> Result<(), FirewallError> {
             );
             Ok(())
         }
-        Closing::StillOpen { left, elevation } => Err(FirewallError::StillOpen { left, elevation }),
     }
 }
 
@@ -363,22 +339,6 @@ pub(crate) fn run_after_uninstall() {
     );
     if let Err(error) = closed() {
         crate::ui::warning(diagnostics::chain(&error));
-    }
-}
-
-fn say(opening: Result<Opening, FirewallError>) -> Result<(), FirewallError> {
-    match opening? {
-        Opening::AlreadyOpen => {
-            crate::ui::info("Forge's direct ports are already open on private networks.");
-            Ok(())
-        }
-        Opening::Opened => {
-            crate::ui::success("Editors on your network can now reach Forge directly.");
-            Ok(())
-        }
-        Opening::StillClosed { missing, elevation } => {
-            Err(FirewallError::StillClosed { missing, elevation })
-        }
     }
 }
 
@@ -419,11 +379,17 @@ pub(crate) fn run_after_install() {
     crate::ui::step(
         "Allowing direct connections to Forge on private networks (Windows asks first)",
     );
-    if let Err(error) = say(open()) {
-        crate::ui::warning(format!(
+    match open(|script| sys::powershell(&elevated(script))) {
+        Ok(Opening::AlreadyOpen) => {
+            crate::ui::info("Forge's direct ports are already open on private networks.");
+        }
+        Ok(Opening::Opened) => {
+            crate::ui::success("Editors on your network can now reach Forge directly.");
+        }
+        Err(error) => crate::ui::warning(format!(
             "Other computers reach this Forge through ADR until its direct ports are open: {}. Run `ae services install` to try again.",
             diagnostics::chain(&error)
-        ));
+        )),
     }
 }
 
