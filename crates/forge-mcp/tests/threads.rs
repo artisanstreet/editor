@@ -199,6 +199,81 @@ impl Forge {
 }
 
 #[tokio::test]
+async fn reading_a_search_hit_stays_in_its_thread_and_parent_window() {
+    let forge = forge(Permissions::Auto).await;
+    let target = forge
+        .thread("Other conversation", EngineConfig::new(EngineId::Claude))
+        .await;
+    for (id, parent) in [
+        ("distant", Some("agent")),
+        ("previous", Some("agent")),
+        ("different", None),
+        ("anchor", Some("agent")),
+        ("next", Some("agent")),
+    ] {
+        forge
+            .store
+            .upsert_item(NewItem {
+                id: id.into(),
+                thread_id: target.clone(),
+                parent_id: parent.map(Into::into),
+                run_id: None,
+                native_id: None,
+                status: Status::Done,
+                kind: ItemKind::AssistantMessage {
+                    text: format!("entry-{id}").into(),
+                    phase: artisan_api::Phase::Final,
+                },
+            })
+            .await
+            .unwrap();
+    }
+    let result = forge
+        .call("read_thread", json!({"item":"anchor","before":1,"after":1}))
+        .await;
+    assert_eq!(result["isError"], false, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let (before, after) = text.split_once("entry-anchor").unwrap();
+    assert!(before.contains("entry-previous"));
+    assert!(after.contains("entry-next"));
+    assert!(!text.contains("entry-different"));
+    assert!(!text.contains("entry-distant"));
+
+    let only = forge
+        .call(
+            "read_thread",
+            json!({"item":"anchor","thread": target,"before":0,"after":0}),
+        )
+        .await;
+    let entry = only["content"][0]["text"].as_str().unwrap();
+    assert!(entry.contains("entry-anchor"));
+    assert!(!entry.contains("entry-previous"));
+    assert!(!entry.contains("entry-next"));
+
+    let wrong = forge
+        .call(
+            "read_thread",
+            json!({"thread":forge.caller,"item":"anchor"}),
+        )
+        .await;
+    assert_eq!(wrong["isError"], true, "{wrong}");
+    assert!(
+        wrong["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("has no item anchor")
+    );
+    let peer = forge_mcp::read_for_peer(
+        &forge.hub,
+        &forge.caller,
+        json!({"thread":target,"item":"anchor"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(peer.to_string().contains("has no item anchor"));
+}
+
+#[tokio::test]
 async fn list_requests_keeps_questions_and_approvals_in_waiting_order_across_threads() {
     let forge = forge(Permissions::Auto).await;
     let untitled = forge
