@@ -1,4 +1,4 @@
-use super::{Highlight, Hover, Material, glass::Glass, highlight::Pose};
+use super::{Highlight, glass::Glass, highlight::Pose};
 use crate::ui::kit::tokens::concentric;
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{CornerRadii, DisplayItem, NodeId, Rect};
@@ -47,46 +47,22 @@ fn concentric_corners(corners: CornerRadii) -> CornerRadii {
     }
 }
 
-enum Surface {
-    Glass(Glass),
-    Destructive(Material),
-}
-
-impl Surface {
-    fn draw(&self, bounds: Rect, corners: CornerRadii, pose: Pose) -> Vec<DisplayItem> {
-        let transform = pose.transform(bounds);
-        let corners = concentric_corners(corners.clamp_to(bounds));
-        let bounds = bounds.inflate(-RIM_INSET);
-        let mut items = Vec::with_capacity(6);
-        items.push(DisplayItem::PushTransform(transform));
-        items.push(DisplayItem::PushOpacity(pose.opacity));
-        match self {
-            Self::Glass(glass) => items.push(glass.draw(bounds, corners)),
-            Self::Destructive(material) => {
-                items.push(DisplayItem::BackgroundPaint {
-                    bounds,
-                    corners,
-                    background: material.fill(),
-                });
-                items.push(DisplayItem::HslaShadow {
-                    bounds,
-                    corners,
-                    layer: material.ring(),
-                });
-            }
-        }
-        items.push(DisplayItem::PopOpacity);
-        items.push(DisplayItem::PopTransform);
-        items
-    }
+fn draw(glass: &Glass, bounds: Rect, corners: CornerRadii, pose: Pose) -> Vec<DisplayItem> {
+    let transform = pose.transform(bounds);
+    let corners = concentric_corners(corners.clamp_to(bounds));
+    let bounds = bounds.inflate(-RIM_INSET);
+    vec![
+        DisplayItem::PushTransform(transform),
+        DisplayItem::PushOpacity(pose.opacity),
+        glass.draw(bounds, corners),
+        DisplayItem::PopOpacity,
+        DisplayItem::PopTransform,
+    ]
 }
 
 #[must_use]
-pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) -> Element {
-    let surface = match hover {
-        Hover::Neutral => Surface::Glass(Glass::new(theme)),
-        Hover::Destructive => Surface::Destructive(hover.material(theme)),
-    };
+pub fn layer(theme: &ArtisanTheme, radius: f32, selected: bool) -> Element {
+    let glass = Glass::new(theme);
     let visible = Rc::new(Cell::new(None));
     let observed = Rc::clone(&visible);
     Canvas::new()
@@ -116,7 +92,7 @@ pub fn layer(hover: Hover, theme: &ArtisanTheme, radius: f32, selected: bool) ->
             Some((pose, corners, radius)) if bounds.w.min(bounds.h) > 2.0 * RIM_INSET => {
                 let corners =
                     corners.unwrap_or_else(|| CornerRadii::uniform(radius.resolve(bounds.size())));
-                surface.draw(bounds, corners, pose)
+                draw(&glass, bounds, corners, pose)
             }
             _ => Vec::new(),
         })

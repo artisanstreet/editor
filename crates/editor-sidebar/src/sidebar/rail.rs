@@ -270,7 +270,7 @@ pub(crate) fn build(
     use aqua_core::Role;
     use aqua_ui::{AlignItems, JustifyContent};
     use editor_core::Screen;
-    use editor_ui::kit::{HitArea, Hover, IconButtonSize, Radius, Space, Spaced, live};
+    use editor_ui::kit::{HitArea, IconButtonSize, Radius, Space, Spaced, live};
 
     let items = destinations(core.workspace_screen());
     let edge = IconButtonSize::Md.edge();
@@ -303,12 +303,7 @@ pub(crate) fn build(
             ))
             .build();
         let button = HitArea::new(id, theme, Role::Button, label)
-            .child(live::layer(
-                Hover::Neutral,
-                theme,
-                Radius::Field.px(),
-                false,
-            ))
+            .child(live::layer(theme, Radius::Field.px(), false))
             .child(face)
             .on_activate(move || match glyph {
                 Glyph::Home | Glyph::Pen => action(ViewAction::NewThread(None)),

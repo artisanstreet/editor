@@ -4,7 +4,7 @@ use crate::ui::asset::source_asset_glyph;
 use crate::ui::chrome::card::{POLAR_INK, polar_face, soft};
 use crate::ui::kit::bare_button;
 use crate::ui::kit::control::{Activation, activatable, focus_ring, pressable};
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::surface::Surface;
 use crate::ui::kit::tokens::{Elevation, IconSize, Radius, Space, TextRole, concentric};
 use crate::ui::theme::{ArtisanTheme, Cast, Oklch};
@@ -74,7 +74,6 @@ pub struct Button {
     label: Label,
     radius: f32,
     disabled: bool,
-    hover: Hover,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
     debug_selector: Option<String>,
 }
@@ -105,7 +104,6 @@ impl Button {
             label,
             radius: Radius::Field.px(),
             disabled: false,
-            hover: Hover::Neutral,
             on_activate: None,
             debug_selector: None,
         }
@@ -251,7 +249,7 @@ impl Button {
         }
         let fills = matches!(self.tone, ButtonTone::Neutral | ButtonTone::Quiet) && !self.disabled;
         if fills {
-            root = root.child(live::layer(self.hover, &theme, self.radius, false));
+            root = root.child(live::layer(&theme, self.radius, false));
         }
         for child in self.content() {
             root = root.child(child);

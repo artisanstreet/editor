@@ -1,7 +1,7 @@
 use super::focus_ring;
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::tokens::{IconSize, Radius, Space, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::{CursorIcon, Insets, Role};
@@ -179,12 +179,7 @@ impl Trigger {
                     .radius(Length::Px(Radius::Field.px())),
             );
             if !self.disabled {
-                button = button.child(live::layer(
-                    Hover::Neutral,
-                    &theme,
-                    Radius::Field.px(),
-                    self.open,
-                ));
+                button = button.child(live::layer(&theme, Radius::Field.px(), self.open));
             }
             if let Some(lead) = lead {
                 button = button.child(lead);

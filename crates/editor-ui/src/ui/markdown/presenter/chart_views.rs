@@ -2,7 +2,7 @@ use super::{MarkdownPresenter, PresenterError, RichCall, enveloped};
 use crate::ui::kit::Face;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::{
-    Button, ButtonSize, ButtonTone, Hover, Label, Radius, Space, Spaced, TextRole, live,
+    Button, ButtonSize, ButtonTone, Label, Radius, Space, Spaced, TextRole, live,
 };
 use crate::ui::rich::charts::{self, heatmap::TextRole as HeatmapTextRole};
 use crate::ui::rich::{self, Prepared, RichFence};
@@ -36,12 +36,7 @@ fn legend_toggle(
                 .align(aqua_ui::AlignItems::CENTER)
                 .flex_shrink(0.0),
         )
-        .child(live::layer(
-            Hover::Neutral,
-            theme,
-            Radius::Field.px(),
-            false,
-        ))
+        .child(live::layer(theme, Radius::Field.px(), false))
         .child(swatch)
         .child(
             TextRole::Caption

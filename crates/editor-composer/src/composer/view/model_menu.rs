@@ -18,10 +18,7 @@ use editor_assets::{AssetId, Presentation};
 use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::lamp::Lamp,
-    kit::{
-        Hover, IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live,
-        surface::Depth,
-    },
+    kit::{IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live, surface::Depth},
     tab_card::TAB_CARD_PADDING_PX,
     theme::{self, ArtisanTheme, Opacity},
 };
@@ -548,7 +545,7 @@ fn model_list_pane(
                 let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
-                    .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, opened))
+                    .child(live::layer(theme, ROW_RADIUS, opened))
                     .child(glyph(icon, IconSize::Md.px(), palette.ink))
                     .child(
                         picker_text(theme, model.name.clone(), 14.0, 20.0, false, palette.ink)

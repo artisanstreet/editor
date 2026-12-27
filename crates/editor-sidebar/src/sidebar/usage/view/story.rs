@@ -12,7 +12,7 @@ use editor_core::Core;
 use editor_ui::{
     engine::{engine_color, engine_icon},
     form::Form,
-    kit::{Divider, HitArea, Hover, IconSize, Radius, Space, Spaced, TextRole, live},
+    kit::{Divider, HitArea, IconSize, Radius, Space, Spaced, TextRole, live},
     locale, progress,
     theme::{ArtisanTheme, Oklch, Opacity},
 };
@@ -426,12 +426,7 @@ fn legend(theme: &ArtisanTheme, report: &Report, emit: &Emit) -> Element {
             .build();
         row = row.child(live::track(
             HitArea::new(format!("usage-harness-{name}"), theme, Role::Button, name)
-                .child(live::layer(
-                    Hover::Neutral,
-                    theme,
-                    Radius::Field.px(),
-                    selected,
-                ))
+                .child(live::layer(theme, Radius::Field.px(), selected))
                 .child(content)
                 .on_activate(move || callback(Action::Harness(next)))
                 .build_inline()

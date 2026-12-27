@@ -488,12 +488,12 @@ struct HoverFixture {
 }
 
 fn hover_row(theme: &editor_aqua::ui::theme::ArtisanTheme, key: &str) -> Element {
-    use editor_aqua::ui::kit::{Hover, live};
+    use editor_aqua::ui::kit::live;
     live::track(
         Container::new()
             .width(200.0)
             .height(40.0)
-            .child(live::layer(Hover::Neutral, theme, 8.0, false))
+            .child(live::layer(theme, 8.0, false))
             .build()
             .with_key(key.to_owned()),
     )

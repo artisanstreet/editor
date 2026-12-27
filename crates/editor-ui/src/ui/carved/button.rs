@@ -9,7 +9,7 @@ use super::face::{Face, outline_layer};
 use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_SM, inner_shadow, tokens};
 use crate::ui::kit::control::{Activation, activatable, pressable};
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 pub(crate) use tokens::BUTTON_HEIGHT as HEIGHT;
 use tokens::{BUTTON_LABEL as LABEL, BUTTON_PAD_X as PAD_X, BUTTON_PRESS as PRESS};
@@ -231,7 +231,7 @@ impl CarvedButton {
         }
         let fills = self.tone == Tone::Quiet && !self.disabled;
         if fills {
-            root = root.child(live::layer(Hover::Neutral, &self.theme, self.radius, false));
+            root = root.child(live::layer(&self.theme, self.radius, false));
         }
         for child in self.children(&carve) {
             root = root.child(child);

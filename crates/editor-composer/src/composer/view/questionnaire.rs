@@ -8,8 +8,8 @@ use aqua_ui::{
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
-        Button, ButtonTone, Density, Finish, HitArea, Hover, IconButton, IconButtonSize, IconSize,
-        Radius, Row, RowItem, Space, Spaced, Surface, TextRole, live,
+        Button, ButtonTone, Density, Finish, HitArea, IconButton, IconButtonSize, IconSize, Radius,
+        Row, RowItem, Space, Spaced, Surface, TextRole, live,
     },
     theme::ArtisanTheme,
 };
@@ -208,12 +208,7 @@ fn question_card(
                 Role::Button,
                 option.label.clone(),
             )
-            .child(live::layer(
-                Hover::Neutral,
-                theme,
-                Radius::Field.px(),
-                selected && !sending,
-            ))
+            .child(live::layer(theme, Radius::Field.px(), selected && !sending))
             .child(body);
             if !sending {
                 row = row.on_activate(move || {
