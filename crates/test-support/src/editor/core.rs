@@ -456,7 +456,7 @@ mod thread {
     use artisan_api::ThreadId;
     use editor_conversation::controller::Conversation;
     use editor_conversation::presentation::PresentationScope;
-    use editor_core::{Clock, Core, HostConfig};
+    use editor_core::{Core, HostConfig};
     use tempfile::TempDir;
 
     pub struct OpenThread {
@@ -469,12 +469,8 @@ mod thread {
 
     impl OpenThread {
         pub fn new(host: &str, thread: &str) -> Self {
-            Self::with_clock(host, thread, Clock::system())
-        }
-
-        fn with_clock(host: &str, thread: &str, clock: Clock) -> Self {
             let directory = tempfile::tempdir().expect("create a test data folder");
-            let mut core = super::test_core_with_clock(directory.path(), clock);
+            let mut core = super::test_core(directory.path());
             let host = super::remote_host(host);
             super::connect(&mut core, &host);
             let thread = ThreadId::from(thread);

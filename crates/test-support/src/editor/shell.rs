@@ -25,14 +25,10 @@ pub struct ThreadShell {
 
 impl ThreadShell {
     pub fn open(host: &str, thread: &str, motion: Motion) -> Self {
-        Self::open_live(host, thread, motion, Clock::system())
+        Self::open_at(host, thread, motion, Clock::system())
     }
 
     pub fn open_at(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
-        Self::open_live(host, thread, motion, clock)
-    }
-
-    fn open_live(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
         let forge = editor_aqua::core::runtime::runtime().block_on(StubForge::serve(
             super::forge::empty_state(),
             axum::Router::new(),
