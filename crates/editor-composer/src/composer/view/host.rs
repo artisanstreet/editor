@@ -5,7 +5,7 @@ use crate::composer::{
     picker::Menu,
 };
 use aqua_ui::{
-    element::{Container, Element},
+    element::{Container, Element, Scroll},
     style::{Length, Style},
 };
 use editor_assets::AssetId;
@@ -16,14 +16,21 @@ use editor_ui::{
 };
 use std::rc::Rc;
 
+const HOST_SURFACE: Surface = Surface::Picker(Picker::Sheet);
+
+pub(super) fn minimum_height(theme: &ArtisanTheme) -> f32 {
+    2.0 * (Row::MenuItem.height(theme) + HOST_SURFACE.padding_px())
+}
+
 pub fn host_menu(
     theme: &ArtisanTheme,
     hosts: &[HostChoice],
     selected: &HostId,
     viewport: aqua_core::Size,
+    offset: aqua_core::Point,
     dispatch: &Dispatch,
 ) -> Element {
-    let surface = Surface::Picker(Picker::Sheet);
+    let surface = HOST_SURFACE;
     let muted = theme.colors.text_muted.to_reference_paint();
     let rows = hosts.iter().map(|host| {
         let chosen = &host.id == selected;
@@ -50,9 +57,17 @@ pub fn host_menu(
         .width(Length::Pct(100.0))
         .style(Style::new().min_width(Length::Pct(0.0)))
         .children(rows);
+    let height = super::visible_rows(theme, 2.0f32.mul_add(-surface.padding_px(), viewport.h));
+    let scroll = Scroll::new()
+        .layout("column")
+        .offset(offset)
+        .style(Style::new().max_height(Length::Px(height)))
+        .child(list.build())
+        .build()
+        .with_key(super::HOST_SCROLL);
     let width = HOST_MENU_WIDTH.min((viewport.w - MENU_VIEWPORT_MARGIN).max(0.0));
     surface
-        .build(theme, vec![list.build()])
+        .build(theme, vec![scroll])
         .style(
             Style::new()
                 .width(Length::Px(width))

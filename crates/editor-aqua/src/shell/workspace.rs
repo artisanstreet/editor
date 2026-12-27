@@ -1091,6 +1091,7 @@ impl Workspace {
                     &crate::composer::hosts::host_choices(core),
                     &host_id,
                     viewport,
+                    crate::shell::wheel::kept_offset(ui, view::HOST_SCROLL),
                     &emit,
                 ),
                 PopupKind::Mentions => {

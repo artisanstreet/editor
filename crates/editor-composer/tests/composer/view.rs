@@ -1844,6 +1844,7 @@ fn choosing_another_host_moves_the_new_thread_there() {
             &choices,
             &wsl,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
@@ -2025,8 +2026,16 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
             &dispatch,
         )
     });
-    let machine_menu =
-        Mounted::new(|dispatch| super::host_menu(&theme, &machines, &machine, viewport, &dispatch));
+    let machine_menu = Mounted::new(|dispatch| {
+        super::host_menu(
+            &theme,
+            &machines,
+            &machine,
+            viewport,
+            aqua_core::Point::ZERO,
+            &dispatch,
+        )
+    });
     let model_menu = Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &theme,

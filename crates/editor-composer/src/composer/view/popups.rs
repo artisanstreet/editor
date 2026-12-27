@@ -595,9 +595,7 @@ impl ComposerOwner {
                 popup.begin_open(app, now)?;
             }
             popup.refresh_content(app, content)?;
-            if matches!(kind, PopupKind::Model | PopupKind::Project) {
-                popup.remeasure(app, layout.placement)?;
-            }
+            popup.remeasure(app, layout.placement)?;
         }
         Ok(())
     }

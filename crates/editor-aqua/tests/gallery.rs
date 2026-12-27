@@ -567,12 +567,12 @@ fn assert_picker_resizes(
     let mut size = WindowOptions::default().inner_size;
     for (width, height) in [
         (720.0, 480.0),
-        (560.0, 280.0),
         (568.0, 320.0),
         (390.0, 640.0),
         (320.0, 550.0),
         (844.0, 390.0),
         (1440.0, 968.0),
+        (560.0, 280.0),
     ] {
         size.width = width;
         size.height = height;
@@ -602,6 +602,136 @@ fn assert_picker_resizes(
             "{width}×{height}: {menu:?} must clear {button:?} and {anchor:?}"
         );
     }
+}
+
+#[test]
+fn machine_choices_scroll_past_the_first_screen() {
+    use editor_aqua::composer::picker::Menu;
+    use test_support::editor::core::{connect_client, local_client};
+    use test_support::net::SilentListener;
+
+    let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
+    let mut runtime = headless(opened.window("gallery"));
+    let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
+    let forge = SilentListener::bind();
+    for n in 1..=5 {
+        let name = format!("machine-{n}");
+        let (config, client) = local_client(&name, &name, &name, &forge.address().to_string());
+        connect_client(&mut app.shell.core, &config, client);
+    }
+    app.shell.core.navigate(Screen::NewThread {
+        host: opened.host.id.clone(),
+        project: None,
+    });
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    let owner = app.shell.entry.workspace().unwrap().composer().unwrap();
+    let host = app.shell.core.host(&opened.host.id).unwrap();
+    owner.controller.borrow_mut().open_picker(Menu::Host, host);
+    let last = app.shell.core.hosts().last().unwrap().1.id.clone();
+    check_scrollable_picker(
+        &mut runtime,
+        &mut app,
+        "composer-host",
+        "composer-host-menu",
+        &format!("composer-host-{last}"),
+    );
+}
+
+#[test]
+fn mentioned_threads_scroll_past_the_first_screen() {
+    use test_support::editor::forge::{every_setting_engine, thread};
+
+    let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
+    let mut runtime = headless(opened.window("gallery"));
+    let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
+    app.shell.core.navigate(Screen::NewThread {
+        host: opened.host.id.clone(),
+        project: None,
+    });
+    let engine = every_setting_engine();
+    let host = app.shell.core.host_mut(&opened.host.id).unwrap();
+    host.engines.insert(engine.engine, engine);
+    for n in 1..=14 {
+        let chat = thread(&format!("chat{n:02}"), n, n);
+        host.threads.insert(chat.id.clone(), chat);
+    }
+    let workspace = app.shell.entry.workspace_mut().unwrap();
+    workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
+    let composer = workspace.composer().unwrap();
+    test_support::editor::shell::recovered(composer.controller.borrow().session.as_ref().unwrap());
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    {
+        let owner = app.shell.entry.workspace().unwrap().composer().unwrap();
+        let mut controller = owner.controller.borrow_mut();
+        controller.editor.borrow_mut().set_text("@chat");
+        controller.editor.borrow_mut().set_selection(5..5, false);
+        controller.mentions.sync("@chat", 5);
+        assert_eq!(controller.mentions.rows.len(), 14);
+    }
+    runtime.dispatch_input(&mut app, window_id(), &alt(Key::Char('2')));
+    runtime.dispatch_frame_completed(&mut app, window_id(), 0);
+    app.ui.ui_mut().build_frame().unwrap();
+    check_scrollable_picker(
+        &mut runtime,
+        &mut app,
+        "composer-tab-card-body",
+        "composer-mention-menu",
+        "composer-mention-row-13",
+    );
+}
+
+fn check_scrollable_picker(
+    runtime: &mut aqua::Aqua,
+    app: &mut ShellApplication<GalleryViews>,
+    anchor: &str,
+    menu: &str,
+    last: &str,
+) {
+    use test_support::editor::ui::node_with_key;
+
+    runtime.dispatch_input(
+        app,
+        window_id(),
+        &InputEvent::KeyDown(KeyEvent {
+            key: Key::Char('g'),
+            modifiers: Modifiers::CONTROL,
+            repeat: false,
+        }),
+    );
+    runtime.dispatch_frame_completed(app, window_id(), 1);
+    app.ui
+        .ui_mut()
+        .build_frame()
+        .expect("paint the open picker");
+    assert_picker_resizes(runtime, app, anchor, menu);
+    let ui = app.ui.ui_mut();
+    let bounds = ui
+        .tree()
+        .visual_rect(node_with_key(ui, menu))
+        .expect("the menu remains visible");
+    let choice = node_with_key(ui, last);
+    assert!(
+        ui.tree()
+            .visual_rect(choice)
+            .expect("the last option is laid out")
+            .bottom()
+            > bounds.bottom(),
+        "{last} starts outside the short menu"
+    );
+    ui.handle_input(&InputEvent::Scroll {
+        source: aqua_core::ScrollSource::Wheel,
+        phase: aqua_core::ScrollPhase::NotReported,
+        at: bounds.center(),
+        delta: aqua_core::ScrollDelta::Pixels { x: 0.0, y: 2000.0 },
+    });
+    ui.build_frame().expect("scroll the menu");
+    let row = ui.tree().visual_rect(choice).expect("a final option");
+    assert!(
+        row.y >= bounds.y && row.bottom() <= bounds.bottom(),
+        "{last} at {row:?} must be reachable in {bounds:?}"
+    );
 }
 
 #[test]

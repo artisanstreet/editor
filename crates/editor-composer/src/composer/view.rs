@@ -42,7 +42,7 @@ pub use self::questionnaire::questionnaire;
 
 const MODEL_TRIGGER_WIDTH: f32 = 360.0;
 const MENTION_DETAIL_WIDTH: f32 = 180.0;
-const MENTION_ROWS_SHOWN: f32 = 9.5;
+const MENTION_ROWS_SHOWN: f32 = 9.0;
 const PROJECT_MENU_WIDTH: f32 = 320.0;
 const PROJECT_TAB_WIDTH: f32 = 240.0;
 const PROJECT_ROWS_SHOWN: usize = 8;
@@ -1394,6 +1394,13 @@ pub fn attachments(
 
 pub const PROJECT_ACTIONS: &str = "composer-project-actions";
 pub const PROJECT_SCROLL: &str = "composer-project-scroll";
+pub const HOST_SCROLL: &str = "composer-host-scroll";
+
+fn visible_rows(theme: &ArtisanTheme, available: f32) -> f32 {
+    let row = editor_ui::kit::Row::MenuItem.height(theme);
+    (available / row).floor().max(1.0) * row
+}
+
 const PROMPT_SCROLL: &str = "composer-prompt-scroll";
 const PROMPT_EDGE_TOP: &str = "composer-prompt-edge-top";
 const PROMPT_EDGE_BOTTOM: &str = "composer-prompt-edge-bottom";
@@ -1433,7 +1440,8 @@ impl PopupKind {
         let minimum = match self {
             Self::Model => model_menu::preferred_minimum(theme),
             Self::Project => project::minimum_height(theme),
-            Self::Host | Self::Mentions => return (layout, area.size()),
+            Self::Host => host::minimum_height(theme),
+            Self::Mentions => mentions::minimum_height(theme),
         };
         let reserved = layout.placement.margin + layout.placement.gap;
         let above = (anchor.y - area.y - reserved).max(0.0);

@@ -92,8 +92,7 @@ pub fn project_menu(
     } else {
         let pad = sheet.padding_px();
         let top = pad + action_height + Space::S6.px();
-        let room = (viewport.h - top - pad).max(0.0);
-        let available = (room / row.height(theme)).floor().max(1.0) * row.height(theme);
+        let available = super::visible_rows(theme, viewport.h - top - pad);
         let height = super::rows(picker.projects.len().min(PROJECT_ROWS_SHOWN)) * row.height(theme);
         editor_ui::scroll_edge::InsetSection {
             edges: &picker.project_edges,
