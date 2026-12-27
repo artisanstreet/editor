@@ -340,7 +340,7 @@ impl Entry {
             Shown::Entry { item, .. } => Ok(item),
             Shown::OnlyInItems => {
                 let (item, _bytes) = full_item(conn, thread, self.position)?;
-                drawn(conn, &item).map(Box::new)
+                drawn(conn, &item).map(|shown| Box::new(shown.into_owned()))
             }
         }
     }
@@ -360,7 +360,7 @@ impl Foldable {
                 run: item.run_id,
                 category,
             }),
-            None => Link::Apart(Box::new(drawn(conn, &item)?)),
+            None => Link::Apart(Box::new(drawn(conn, &item)?.into_owned())),
         })
     }
 }
