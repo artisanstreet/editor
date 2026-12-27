@@ -194,6 +194,31 @@ pub fn actions() -> Container {
     )
 }
 
+pub(crate) fn filled_row() -> Container {
+    inline(8.0).width(Length::Pct(100.0))
+}
+
+pub(crate) fn heading_row(theme: &ArtisanTheme, heading: Element, actions: Element) -> Element {
+    if theme.form == Form::Narrow {
+        return stack_gap(14.0)
+            .width(Length::Pct(100.0))
+            .child(heading)
+            .child(actions)
+            .build();
+    }
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .gap(16.0)
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::SPACE_BETWEEN),
+        )
+        .child(heading.style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0))))
+        .child(actions)
+        .build()
+}
+
 pub(crate) fn fixed(child: Element) -> Element {
     fixed_to(CONTROL_WIDTH, child)
 }
@@ -533,7 +558,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
-pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str, name: &str) -> Element {
     const DIGIT: Type = Type::mono(20.0, 24.0, 500);
     let carve = Carve::of(theme);
     let width = if code.len() > 9 { 25.0 } else { 38.0 };
@@ -566,7 +591,7 @@ pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
         .style(Style::new().justify(JustifyContent::CENTER))
         .children(cells)
         .build()
-        .aria_label(format!("Pairing code {code}"))
+        .aria_label(format!("{name} {code}"))
 }
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {

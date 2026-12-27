@@ -148,6 +148,6 @@ fn code_block(theme: &ArtisanTheme, code: &BrowserPairCode) -> Element {
     };
     ui::stack_gap(14.0)
         .child(ui::desc(theme, instruction))
-        .child(ui::otp(theme, &pairing_code(code)))
+        .child(ui::otp(theme, &pairing_code(code), "Pairing code"))
         .build()
 }

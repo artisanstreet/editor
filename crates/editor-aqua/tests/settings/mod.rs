@@ -1212,6 +1212,61 @@ fn engine_sign_in_can_be_cancelled_while_busy_and_enter_submits_the_code() {
 }
 
 #[test]
+fn an_added_account_is_not_active_or_usable_until_its_sign_in_finishes() {
+    use artisan_api::{EngineId, EngineStatus};
+    use editor_aqua::core::{Screen, SettingsPage};
+    use editor_aqua::settings::{controller::SettingsController, view::ViewAction};
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(dir.path());
+    let (_silent, id) = silent_host(&mut core, "Desk");
+    let engine = EngineId::Claude;
+    let url = "https://claude.ai/oauth/authorize?state=abc";
+    let status: EngineStatus = serde_json::from_value(json!({
+        "engine": engine,
+        "install": {"state": "installed", "version": "1.0.0"},
+        "sign_in": {"state": "signed_in", "account": "sam@example.com"},
+        "accounts": [{
+            "id": "second",
+            "sign_in": {"state": "logging_in", "url": url, "accepts_code": true},
+        }],
+        "models": [],
+    }))
+    .unwrap();
+    core.host_mut(&id).unwrap().engines.insert(engine, status);
+    core.navigate(Screen::Settings(SettingsPage::Engine(engine)));
+    let mut settings = SettingsController::default();
+    settings.sync(&mut core);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let mut app = render_settings(
+        &settings,
+        &core,
+        Rc::new(move |action| sink.borrow_mut().push(action)),
+    );
+    let texts = test_support::editor::ui::painted_texts(&app);
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Active").count(),
+        1,
+        "{texts:?}"
+    );
+    assert!(app.focus_key(format!("settings-engine-pooling-{engine}").as_str()));
+    assert!(!app.focus_key(format!("settings-engine-pooling-{engine}-second").as_str()));
+    test_support::editor::ui::click(&mut app, &format!("settings-engine-copy-link-{engine}"));
+    test_support::editor::ui::click(&mut app, &format!("settings-engine-open-{engine}"));
+    let actions = actions.borrow();
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [ViewAction::CopyText(copied), ViewAction::OpenUrl(opened)]
+                if copied == url && opened == url
+        ),
+        "{actions:?}"
+    );
+}
+
+#[test]
 fn an_mcp_sign_in_that_is_still_opening_can_be_cancelled() {
     use editor_aqua::core::{Screen, SettingsPage};
     use editor_aqua::settings::{controller::SettingsController, view::dispatch};
