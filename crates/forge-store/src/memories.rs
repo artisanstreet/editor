@@ -57,11 +57,14 @@ impl MemoryKind {
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
+}
 
-    fn from_column(text: &str) -> Self {
-        Self::parse(text).unwrap_or_else(|| {
+impl rusqlite::types::FromSql for MemoryKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let text = value.as_str()?;
+        Ok(Self::parse(text).unwrap_or_else(|| {
             unreachable!("invariant: the memories table only holds known kinds, found {text:?}")
-        })
+        }))
     }
 }
 
@@ -249,7 +252,7 @@ fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     Ok(MemoryEntry {
         scope: MemoryScope::from_column(row.get(0)?),
         name: MemoryName(name),
-        kind: MemoryKind::from_column(&row.get::<_, String>(2)?),
+        kind: row.get(2)?,
         description: row.get(3)?,
     })
 }
@@ -472,7 +475,7 @@ impl Store {
                         entry: MemoryEntry {
                             scope: MemoryScope::from_column(row.get(0)?),
                             name: wanted.clone(),
-                            kind: MemoryKind::from_column(&row.get::<_, String>(1)?),
+                            kind: row.get(1)?,
                             description: row.get(2)?,
                         },
                         body: row.get(3)?,
@@ -566,7 +569,7 @@ impl Store {
                         entry: MemoryEntry {
                             scope: owned_scope.clone(),
                             name: wanted.clone(),
-                            kind: MemoryKind::from_column(&row.get::<_, String>(0)?),
+                            kind: row.get(0)?,
                             description: row.get(1)?,
                         },
                         body: row.get(2)?,
@@ -608,7 +611,7 @@ impl Store {
                             entry: MemoryEntry {
                                 scope: owned_scope.clone(),
                                 name: wanted.clone(),
-                                kind: MemoryKind::from_column(&row.get::<_, String>(0)?),
+                                kind: row.get(0)?,
                                 description: revision.description.clone(),
                             },
                             body: revision.body.clone(),
