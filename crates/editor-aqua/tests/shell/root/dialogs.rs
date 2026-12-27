@@ -160,9 +160,14 @@ fn arrowing_to_the_bottom_and_back_keeps_the_command_and_query_visible() {
                 .find(|node| node.selected && ui.tree().is_within(node.node, root))
                 .expect("a command is selected");
             let rect = ui.tree().visual_rect(selected.node).unwrap();
+            let results = node_with_key(ui, "command-palette-results");
+            let viewport = ui.tree().visual_rect(results).unwrap();
             assert!(
-                rect.y >= initial.bottom() && rect.bottom() < 480.0,
-                "{} is outside the palette at {rect:?}",
+                initial.bottom() <= viewport.y
+                    && viewport.bottom() < 480.0
+                    && rect.y >= viewport.y
+                    && rect.bottom() <= viewport.bottom(),
+                "{} is outside the results at {rect:?} in {viewport:?}",
                 selected.label
             );
             assert_eq!(ui.tree().visual_rect(query), Some(initial));

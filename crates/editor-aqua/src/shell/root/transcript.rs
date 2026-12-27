@@ -222,6 +222,9 @@ impl RootViews {
             }
             .advance(ui, reduced, now);
         }
+        if let Some(palette) = &self.dialogs.palette {
+            moving |= palette.results(&theme).advance(ui, reduced, now);
+        }
         if let Some(composer) = &workspace.composer {
             moving |= composer.advance_edges(ui, &theme, reduced, now);
         }

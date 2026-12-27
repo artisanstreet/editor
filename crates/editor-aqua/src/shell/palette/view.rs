@@ -18,6 +18,7 @@ use crate::{
         kit::{
             Button, ButtonSize, ButtonTone, Density, Row, RowItem, Space, Spaced, Surface, TextRole,
         },
+        scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges},
         text::{
             Editor, Mode,
             mount::{EditorController, EditorEvent},
@@ -63,6 +64,7 @@ pub struct Outcome {
 
 pub struct PaletteView {
     editor: EditorController,
+    edges: ScrollEdges,
     session: u64,
     active: Rc<Cell<bool>>,
 }
@@ -101,6 +103,7 @@ impl PaletteView {
         });
         Self {
             editor,
+            edges: ScrollEdges::default(),
             session,
             active,
         }
@@ -188,6 +191,19 @@ impl PaletteView {
         }
     }
 
+    pub(crate) fn results(&self, theme: &ArtisanTheme) -> EdgeSurface<'_> {
+        let color = crate::ui::chrome::card::Surfaces::of(theme).inner;
+        EdgeSurface {
+            edges: &self.edges,
+            scroller: "command-palette-results",
+            top: "command-palette-top",
+            bottom: "command-palette-bottom",
+            top_color: color,
+            bottom_color: color,
+            paint: EdgePaint::Gradient,
+        }
+    }
+
     pub(crate) fn content(
         &self,
         palette: &Palette,
@@ -263,11 +279,28 @@ impl PaletteView {
             );
         }
         let callback = guarded(self.session, &self.active, emit);
+        let results = self.results(theme);
+        let band = Style::new().height(Length::Px(Space::S12.px()));
         Container::column()
             .style(Style::new().min_height(Length::Px(0.0)))
             .spaced(Space::S4)
             .child(query.style(Style::new().flex_shrink(0.0)))
-            .child(content.build())
+            .child(
+                Container::column()
+                    .style(Style::new().min_height(Length::Px(0.0)))
+                    .child(content.build().with_key(results.scroller))
+                    .child(
+                        self.edges
+                            .band(results.top, Edge::Top, results.top_color)
+                            .style(band.clone()),
+                    )
+                    .child(
+                        self.edges
+                            .band(results.bottom, Edge::Bottom, results.bottom_color)
+                            .style(band),
+                    )
+                    .build(),
+            )
             .build()
             .on_input(InputKind::KeyDown, EventPhase::Capture, move |event| {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
