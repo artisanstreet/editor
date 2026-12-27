@@ -130,14 +130,24 @@ pub(crate) fn moved(
     if old == new {
         return Ok(());
     }
-    leave(conn, thread, position, old)?;
+    leave(conn, thread, position, old, new)?;
     enter(conn, thread, position, new)
 }
 
-fn leave(conn: &Connection, thread: NumberedThread<'_>, position: Seq, old: &Place) -> Result<()> {
+fn leave(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    old: &Place,
+    new: &Place,
+) -> Result<()> {
+    let close_gap = || match new {
+        Place::Outside => join_across(conn, thread, position),
+        Place::Breaker | Place::Member { .. } => Ok(()),
+    };
     match old {
         Place::Outside => Ok(()),
-        Place::Breaker => join_across(conn, thread, position),
+        Place::Breaker => close_gap(),
         Place::Member { .. } => {
             let span = reaching(conn, thread, position)?
                 .filter(|span| span.last >= position)
@@ -149,7 +159,7 @@ fn leave(conn: &Connection, thread: NumberedThread<'_>, position: Seq, old: &Pla
             };
             if kept.items == 0 {
                 delete(conn, thread.id, span.first)?;
-                return join_across(conn, thread, position);
+                return close_gap();
             }
             if position == span.first {
                 kept.first = neighbour(conn, thread, position, Side::After)?
