@@ -150,18 +150,44 @@ pub(crate) fn thread_with_latest_run(
     conn: &Connection,
     id: &ThreadId,
 ) -> Result<Option<(Thread, Option<Run>)>> {
-    let step = "state/thread_with_latest_run.sql";
-    conn.prepare_cached(include_str!("sql/state/thread_with_latest_run.sql"))
+    thread_with(
+        conn,
+        "state/thread_with_latest_run.sql",
+        include_str!("sql/state/thread_with_latest_run.sql"),
+        [id.as_str()],
+    )
+}
+
+pub(crate) fn thread_pair(
+    conn: &Connection,
+    caller: &ThreadId,
+    target: &ThreadId,
+) -> Result<Option<(Thread, Option<Thread>)>> {
+    thread_with(
+        conn,
+        "state/thread_pair.sql",
+        include_str!("sql/state/thread_pair.sql"),
+        [caller.as_str(), target.as_str()],
+    )
+}
+
+fn thread_with<T: DeserializeOwned>(
+    conn: &Connection,
+    step: &'static str,
+    sql: &str,
+    values: impl Params,
+) -> Result<Option<(Thread, Option<T>)>> {
+    conn.prepare_cached(sql)
         .at(step)?
-        .query_row([id.as_str()], |row| {
+        .query_row(values, |row| {
             Ok((
                 row.get::<_, JsonBody<Thread>>(0)?,
-                row.get::<_, Option<JsonBody<Run>>>(1)?,
+                row.get::<_, Option<JsonBody<T>>>(1)?,
             ))
         })
         .optional()
         .at(step)?
-        .map(|(thread, run)| Ok((thread.decode()?, run.map(JsonBody::decode).transpose()?)))
+        .map(|(thread, related)| Ok((thread.decode()?, related.map(JsonBody::decode).transpose()?)))
         .transpose()
 }
 
