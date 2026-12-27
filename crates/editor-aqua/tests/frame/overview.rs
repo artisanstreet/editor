@@ -9,6 +9,31 @@ use std::rc::Rc;
 use std::time::Instant;
 use test_support::editor::ui::node_with_key;
 
+fn empty_overview() -> Overview {
+    Overview {
+        project: None,
+        machine: None,
+        branch: None,
+        context: None,
+        goal: None,
+        plan: artisan_api::Collection::default(),
+        workflows: Vec::new(),
+        agents: Vec::new(),
+        shells: Vec::new(),
+    }
+}
+
+fn click_card(overview: &Overview, key: &str) -> Vec<InspectorAction> {
+    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let emit: Rc<dyn Fn(InspectorAction)> = {
+        let opened = Rc::clone(&opened);
+        Rc::new(move |action| opened.borrow_mut().push(action))
+    };
+    let mut app = mounted_card_emitting(overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
+    test_support::editor::ui::click(&mut app, key);
+    opened.take()
+}
+
 fn overview_of(count: usize) -> Overview {
     let agents = (0..count)
         .map(|index| {
@@ -72,24 +97,6 @@ fn mounted_card_emitting(
             .child(element)
             .build(),
     )
-}
-
-#[test]
-fn a_thread_with_dozens_of_agents_keeps_them_in_a_scrolling_list_inside_the_window() {
-    let overview = overview_of(30);
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    let list = node_with_key(&app, AGENTS_KEY);
-    let bounds = app.tree().rect(list).expect("the agent list is laid out");
-    assert!(
-        bounds.y + bounds.h <= 600.0,
-        "the agent list ends inside the window: {bounds:?}"
-    );
-    let texts = test_support::editor::ui::painted_texts(&app);
-    assert!(
-        texts.iter().any(|text| text == "Agent 29"),
-        "the last agent is in the list, reachable by scrolling"
-    );
 }
 
 fn shade(app: &aqua::UiApp, key: &str) -> f32 {
@@ -161,6 +168,24 @@ fn a_short_window_keeps_the_overview_inside_it_and_shades_the_agents_scrolled_ou
         "the top edge is shaded once agents are hidden above"
     );
     test_support::assert_near!(shade(&app, AGENTS_EDGE_BOTTOM), 0.0);
+    assert!(
+        viewport.bottom() <= height,
+        "the agent list ends inside the window"
+    );
+    let last = node_with_key(&app, "artisan-overview-agent-agent-29");
+    let bounds = app
+        .tree()
+        .visual_rect(last)
+        .expect("measure the last scrolled row");
+    assert!(
+        bounds.intersect(viewport).h > 0.0,
+        "the last agent must be reachable"
+    );
+    assert!(
+        test_support::editor::ui::painted_texts(&app)
+            .iter()
+            .any(|text| text == "Agent 29")
+    );
 }
 
 fn shell(id: &str, command: &str) -> BackgroundShell {
@@ -201,15 +226,8 @@ fn background_shells_list_under_the_agents_in_their_own_section() {
 #[test]
 fn a_thread_with_only_background_shells_still_shows_the_overview() {
     let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
-        goal: None,
-        plan: artisan_api::Collection::default(),
-        workflows: Vec::new(),
-        agents: Vec::new(),
         shells: vec![shell("shell-0", "pnpm dev")],
+        ..empty_overview()
     };
     let edges = ScrollEdges::default();
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
@@ -255,71 +273,24 @@ fn only_background_terminals_list_and_clicking_one_does_nothing() {
     );
 
     let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
-        goal: None,
-        plan: artisan_api::Collection::default(),
-        workflows: Vec::new(),
-        agents: Vec::new(),
         shells,
+        ..empty_overview()
     };
-    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let emit: Rc<dyn Fn(InspectorAction)> = {
-        let opened = Rc::clone(&opened);
-        Rc::new(move |action| opened.borrow_mut().push(action))
-    };
-    let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
-    test_support::editor::ui::click(&mut app, "artisan-overview-shell-shell-2");
     assert!(
-        opened.borrow().is_empty(),
+        click_card(&overview, "artisan-overview-shell-shell-2").is_empty(),
         "a background shell is listed for reading only"
-    );
-}
-
-#[test]
-fn an_active_goal_appears_between_the_facts_and_the_agents() {
-    let mut overview = overview_of(1);
-    overview.goal = Some(artisan_api::ThreadGoal {
-        objective: artisan_api::TextContent::Inline(
-            "Shrink app load and live SSE payloads below wire targets".into(),
-        ),
-        summary: "Shrink app load and live SSE payloads below wire targets".into(),
-        state: artisan_api::ThreadGoalState::Active,
-    });
-    let edges = ScrollEdges::default();
-    let app = mounted_card(&overview, &edges, 400.0, 600.0);
-    node_with_key(&app, "artisan-overview-goal-0");
-    let texts = test_support::editor::ui::painted_texts(&app);
-    let branch = position(&texts, "master");
-    let goal = position(
-        &texts,
-        "Shrink app load and live SSE payloads below wire targets",
-    );
-    let agent = position(&texts, "Agent 0");
-    assert!(
-        branch < goal && goal < agent,
-        "facts, then goal, then agents in order: {texts:?}"
     );
 }
 
 #[test]
 fn a_thread_with_only_a_goal_still_shows_the_overview() {
     let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
         goal: Some(artisan_api::ThreadGoal {
             objective: artisan_api::TextContent::Inline("Ship the goal row".into()),
             summary: "Ship the goal row".into(),
             state: artisan_api::ThreadGoalState::Active,
         }),
-        plan: artisan_api::Collection::default(),
-        workflows: Vec::new(),
-        agents: Vec::new(),
-        shells: Vec::new(),
+        ..empty_overview()
     };
     let edges = ScrollEdges::default();
     let app = mounted_card(&overview, &edges, 400.0, 600.0);
@@ -344,15 +315,7 @@ fn clicking_an_agent_opens_it_on_the_computer_that_runs_it() {
         let mut overview = overview_of(1);
         overview.agents[0].id = agent.id.clone();
         overview.agents[0].target = AgentTarget::of(&agent);
-        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let emit: Rc<dyn Fn(InspectorAction)> = {
-            let opened = Rc::clone(&opened);
-            Rc::new(move |action| opened.borrow_mut().push(action))
-        };
-        let mut app =
-            mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
-        test_support::editor::ui::click(&mut app, "artisan-overview-agent-agent");
-        opened.take()
+        click_card(&overview, "artisan-overview-agent-agent")
     };
     let thread = artisan_api::ThreadId::from("thread-b");
     assert_eq!(
@@ -409,6 +372,7 @@ fn goal_checklist_and_workflow_each_get_a_heading_with_their_steps_under_it_befo
         ]},
     }))];
     let app = mounted_card(&overview, &ScrollEdges::default(), 400.0, 900.0);
+    node_with_key(&app, "artisan-overview-goal-0");
     let texts = test_support::editor::ui::painted_texts(&app);
     let order = [
         "master",
@@ -434,25 +398,14 @@ fn goal_checklist_and_workflow_each_get_a_heading_with_their_steps_under_it_befo
 #[test]
 fn a_stored_checklist_step_opens_the_checklist() {
     let overview = Overview {
-        project: None,
-        machine: None,
-        branch: None,
-        context: None,
-        goal: None,
         plan: artisan_api::Collection::Stored(artisan_api::CollectionRef {
             source: artisan_api::ContentRef::from_text("forty steps"),
             count: 40,
         }),
-        workflows: Vec::new(),
-        agents: Vec::new(),
-        shells: Vec::new(),
+        ..empty_overview()
     };
-    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let emit: Rc<dyn Fn(InspectorAction)> = {
-        let opened = Rc::clone(&opened);
-        Rc::new(move |action| opened.borrow_mut().push(action))
-    };
-    let mut app = mounted_card_emitting(&overview, &ScrollEdges::default(), 400.0, 600.0, &emit);
-    test_support::editor::ui::click(&mut app, "artisan-overview-checklist-0");
-    assert_eq!(*opened.borrow(), vec![InspectorAction::OpenPlan]);
+    assert_eq!(
+        click_card(&overview, "artisan-overview-checklist-0"),
+        [InspectorAction::OpenPlan]
+    );
 }
