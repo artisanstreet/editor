@@ -8,20 +8,20 @@ async fn active() -> Fixture {
     store
         .set_setting(ENABLED.to_owned(), true.into())
         .await
-        .unwrap();
+        .expect("enable daemon");
     for index in [0, 2] {
         let id = store
             .thread(&fixture.threads[index])
             .await
-            .unwrap()
-            .unwrap()
+            .expect("load thread")
+            .expect("thread exists")
             .project_id
             .conversation();
         test_support::wait::while_progressing(
             "the project's conversation",
             test_support::wait::LIVENESS,
             || store.head(),
-            || async { store.thread(&id).await.unwrap() },
+            || async { store.thread(&id).await.expect("read daemon conversation") },
         )
         .await;
         fixture.threads.push(id);
@@ -30,7 +30,7 @@ async fn active() -> Fixture {
 }
 
 async fn tool(fixture: &Fixture, index: usize, name: &str, args: Value) -> Value {
-    serde_json::from_str(&fixture.ok(index, name, args).await).unwrap()
+    serde_json::from_str(&fixture.ok(index, name, args).await).expect("parse tool result")
 }
 
 #[tokio::test]
@@ -150,8 +150,16 @@ async fn with_worker() -> (
     use forge_store::NewItem;
     let mut fixture = active().await;
     let store = fixture.hub.store();
-    let own = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
-    let outside = store.thread(&fixture.threads[2]).await.unwrap().unwrap();
+    let own = store
+        .thread(&fixture.threads[0])
+        .await
+        .expect("load own thread")
+        .expect("own thread exists");
+    let outside = store
+        .thread(&fixture.threads[2])
+        .await
+        .expect("load unrelated thread")
+        .expect("unrelated thread exists");
     let private = store
         .upsert_item(NewItem {
             id: ItemId::new(),
@@ -169,7 +177,7 @@ async fn with_worker() -> (
             },
         })
         .await
-        .unwrap();
+        .expect("store private message");
     let id = ThreadId::new();
     let agent = store
         .upsert_item(NewItem {
@@ -195,7 +203,7 @@ async fn with_worker() -> (
             },
         })
         .await
-        .unwrap();
+        .expect("store agent");
     let worker = store
         .create_thread(CreateThread {
             id,
@@ -206,7 +214,7 @@ async fn with_worker() -> (
             spawned_by: Some(agent.id),
         })
         .await
-        .unwrap();
+        .expect("create worker");
     fixture
         .threads
         .extend([worker.id, ProjectId::scratch().conversation()]);

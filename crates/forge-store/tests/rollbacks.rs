@@ -245,7 +245,7 @@ async fn a_damaged_backup_is_reported_and_does_not_keep_unused_images_forever() 
         .path()
         .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
     std::fs::write(&backup, "a disk lost this backup".repeat(400)).expect("damage a backup");
-    let hash = put_unused(&store, 9).await;
+    put_unused(&store, 9).await;
 
     store
         .list_kept_images()

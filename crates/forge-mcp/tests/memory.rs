@@ -22,8 +22,8 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(&directory.path().join("store")).unwrap();
+        let directory = tempfile::tempdir().expect("create test directory");
+        let store = Store::open(&directory.path().join("store")).expect("open store");
         let (editor, game) = (ProjectId::new(), ProjectId::new());
         for (project, path) in [(&editor, "/editor"), (&game, "/game")] {
             store
@@ -33,7 +33,7 @@ impl Fixture {
                     name: None,
                 })
                 .await
-                .unwrap();
+                .expect("create project");
         }
         let mut threads = Vec::new();
         for (project, engine) in [
@@ -52,7 +52,7 @@ impl Fixture {
                     spawned_by: None,
                 })
                 .await
-                .unwrap();
+                .expect("create thread");
             threads.push(id);
         }
         let hub = Hub::new(
@@ -78,10 +78,18 @@ impl Fixture {
             },
         };
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
-        let result = server::handle(&self.mcp, &caller, request).await.unwrap()["result"].clone();
+        let result = server::handle(&self.mcp, &caller, request)
+            .await
+            .expect("handle tool request")["result"]
+            .clone();
         (
-            result["isError"].as_bool().unwrap(),
-            result["content"][0]["text"].as_str().unwrap().to_owned(),
+            result["isError"]
+                .as_bool()
+                .expect("result includes error flag"),
+            result["content"][0]["text"]
+                .as_str()
+                .expect("tool returns text")
+                .to_owned(),
         )
     }
 
