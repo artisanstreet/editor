@@ -328,16 +328,18 @@ enum Intake {
 }
 
 #[derive(Debug)]
-struct Starting {
-    request: u64,
-    acknowledges: Vec<ItemId>,
+enum Start {
+    Requested {
+        request: u64,
+        acknowledges: Vec<ItemId>,
+    },
+    AwaitingTurn,
 }
 
 #[derive(Debug)]
 enum Phase {
     Idle,
-    Starting(Starting),
-    Compacting(Starting),
+    Starting(Start),
     Active {
         turn: String,
     },
@@ -348,7 +350,7 @@ enum Phase {
     Stopping {
         deadline: Instant,
         interrupt_sent: bool,
-        starting: Option<Starting>,
+        starting: Option<Start>,
     },
 }
 
@@ -448,7 +450,6 @@ impl Run {
                 Phase::Stopping { deadline, .. } => Some(*deadline),
                 Phase::Idle
                 | Phase::Starting(_)
-                | Phase::Compacting(_)
                 | Phase::Active { .. }
                 | Phase::Finished { .. } => None,
             };
@@ -498,10 +499,10 @@ impl Run {
             if matches!(self.phase, Phase::Stopping { .. }) {
                 return Ok(Step::End(Outcome::Cancelled));
             }
-            if let Phase::Starting(starting) | Phase::Compacting(starting) =
+            if let Phase::Starting(Start::Requested { acknowledges, .. }) =
                 std::mem::replace(&mut self.phase, Phase::Idle)
             {
-                self.acknowledge(starting.acknowledges).await;
+                self.acknowledge(acknowledges).await;
             }
             let nudge = self.decoder.take_stranded();
             if nudge {
@@ -562,23 +563,13 @@ impl Run {
             return;
         };
         match &mut self.phase {
-            Phase::Idle | Phase::Finished { .. } => {
-                self.phase = Phase::Active {
-                    turn: running.to_owned(),
-                };
-            }
-            Phase::Compacting(starting)
-                if starting.acknowledges.is_empty() && starting.request == 0 =>
-            {
+            Phase::Idle | Phase::Finished { .. } | Phase::Starting(Start::AwaitingTurn) => {
                 self.phase = Phase::Active {
                     turn: running.to_owned(),
                 };
             }
             Phase::Active { turn } if turn != running => running.clone_into(turn),
-            Phase::Active { .. }
-            | Phase::Starting(_)
-            | Phase::Compacting(_)
-            | Phase::Stopping { .. } => {}
+            Phase::Active { .. } | Phase::Starting(_) | Phase::Stopping { .. } => {}
         }
     }
 
@@ -586,7 +577,7 @@ impl Run {
         let deadline = Instant::now() + INTERRUPT_GRACE;
         let interrupt_sent = self.interrupt()?;
         let starting = match std::mem::replace(&mut self.phase, Phase::Idle) {
-            Phase::Starting(starting) | Phase::Compacting(starting) => Some(starting),
+            Phase::Starting(starting) => Some(starting),
             Phase::Idle
             | Phase::Active { .. }
             | Phase::Finished { .. }
@@ -684,7 +675,7 @@ impl Run {
 
     async fn pump(&mut self, turn: &Turn) -> Result<(), RunError> {
         let nudge = match &self.phase {
-            Phase::Starting(_) | Phase::Compacting(_) | Phase::Stopping { .. } => return Ok(()),
+            Phase::Starting(_) | Phase::Stopping { .. } => return Ok(()),
             Phase::Finished { nudge, .. } => *nudge,
             Phase::Idle | Phase::Active { .. } => false,
         };
@@ -702,7 +693,7 @@ impl Run {
                 self.flush_holding(std::slice::from_ref(&queued.reserved))?;
                 self.steering.insert(id, queued);
             }
-            self.flush()
+            Ok(())
         } else if self.steering.is_empty() {
             if let Some(acknowledges) = take_compaction(&mut self.queued) {
                 if let Some(event) = self.decoder.start_compaction() {
@@ -711,7 +702,7 @@ impl Run {
                 let request = self
                     .decoder
                     .request("thread/compact/start", json!({ "threadId": thread }));
-                self.phase = Phase::Compacting(Starting {
+                self.phase = Phase::Starting(Start::Requested {
                     request,
                     acknowledges,
                 });
@@ -736,13 +727,13 @@ impl Run {
                 .filter(|queued| queued.acknowledge)
                 .map(|queued| queued.input.id)
                 .collect();
-            self.phase = Phase::Starting(Starting {
+            self.phase = Phase::Starting(Start::Requested {
                 request,
                 acknowledges,
             });
             self.flush_holding(&held)
         } else {
-            self.flush()
+            Ok(())
         }
     }
 
@@ -752,29 +743,33 @@ impl Run {
         }
     }
 
-    async fn compact_started(&mut self, response: decoder::Response) -> Result<(), RunError> {
-        let compacting = match &mut self.phase {
-            Phase::Compacting(starting) if starting.request == response.id => {
-                starting.request = 0;
-                Some(std::mem::take(&mut starting.acknowledges))
-            }
-            Phase::Stopping {
-                starting: starting @ Some(_),
-                ..
-            } if starting
-                .as_ref()
-                .is_some_and(|starting| starting.request == response.id) =>
-            {
-                starting.take().map(|starting| starting.acknowledges)
-            }
-            Phase::Idle
-            | Phase::Starting(_)
-            | Phase::Compacting(_)
-            | Phase::Active { .. }
-            | Phase::Finished { .. }
-            | Phase::Stopping { .. } => None,
+    fn take_start_acknowledgements(&mut self, id: u64) -> Option<Vec<ItemId>> {
+        let start = match &mut self.phase {
+            Phase::Starting(start) => start,
+            Phase::Stopping { starting, .. } => starting.as_mut()?,
+            Phase::Idle | Phase::Active { .. } | Phase::Finished { .. } => return None,
         };
-        let Some(acknowledges) = compacting else {
+        let Start::Requested {
+            request,
+            acknowledges,
+        } = start
+        else {
+            return None;
+        };
+        if *request != id {
+            return None;
+        }
+        let items = std::mem::take(acknowledges);
+        if let Phase::Stopping { starting, .. } = &mut self.phase {
+            *starting = None;
+        } else {
+            self.phase = Phase::Starting(Start::AwaitingTurn);
+        }
+        Some(items)
+    }
+
+    async fn compact_started(&mut self, response: decoder::Response) -> Result<(), RunError> {
+        let Some(acknowledges) = self.take_start_acknowledgements(response.id) else {
             return Ok(());
         };
         if let Err(source) = response.result {
@@ -783,7 +778,7 @@ impl Run {
             }
             return Err(RunError::CompactStart(source));
         }
-        if matches!(self.phase, Phase::Compacting(_))
+        if matches!(self.phase, Phase::Starting(Start::AwaitingTurn))
             && let Some(turn) = self.decoder.active_turn()
         {
             self.phase = Phase::Active {
@@ -797,27 +792,7 @@ impl Run {
     async fn responded(&mut self, response: decoder::Response) -> Result<(), RunError> {
         match response.method.as_str() {
             "turn/start" => {
-                let starting = match &mut self.phase {
-                    Phase::Starting(starting) if starting.request == response.id => {
-                        Some(std::mem::take(&mut starting.acknowledges))
-                    }
-                    Phase::Stopping {
-                        starting: starting @ Some(_),
-                        ..
-                    } if starting
-                        .as_ref()
-                        .is_some_and(|starting| starting.request == response.id) =>
-                    {
-                        starting.take().map(|starting| starting.acknowledges)
-                    }
-                    Phase::Idle
-                    | Phase::Starting(_)
-                    | Phase::Compacting(_)
-                    | Phase::Active { .. }
-                    | Phase::Finished { .. }
-                    | Phase::Stopping { .. } => None,
-                };
-                let Some(acknowledges) = starting else {
+                let Some(acknowledges) = self.take_start_acknowledgements(response.id) else {
                     return Ok(());
                 };
                 response.result.map_err(RunError::TurnStart)?;
