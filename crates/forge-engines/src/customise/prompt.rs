@@ -1,6 +1,7 @@
 use super::{paths, write_if_changed};
 use artisan_api::EngineId;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,20 @@ pub enum PromptApplied {
 
 #[must_use]
 pub fn normalize_prompt(text: &str) -> String {
-    text.replace("\r\n", "\n").trim().to_owned()
+    normalized(text).into_owned()
+}
+
+fn normalized(text: &str) -> Cow<'_, str> {
+    let text = text.trim();
+    if text.as_bytes().contains(&b'\r') {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn same_prompt(on_disk: &str, canonical: &str) -> bool {
+    on_disk == canonical || normalized(on_disk) == normalized(canonical)
 }
 
 #[must_use]
@@ -97,10 +111,7 @@ pub fn inspect_prompt(engine: EngineId, home: &Path, canonical: &str) -> Option<
     let (read, overrides, _) = source(engine, home)?;
     Some(
         match read_text(home, &read).map(Option::unwrap_or_default) {
-            Ok(text)
-                if overrides.is_empty()
-                    && normalize_prompt(&text) == normalize_prompt(canonical) =>
-            {
+            Ok(text) if overrides.is_empty() && same_prompt(&text, canonical) => {
                 PromptApplied::Synced
             }
             Ok(text) => PromptApplied::Drifted(text),
@@ -227,7 +238,7 @@ pub(super) fn reconcile(
             })?
             .unwrap_or_default();
         let record_file = record_path(home);
-        if normalize_prompt(&on_disk) == normalize_prompt(canonical) && overrides.is_empty() {
+        if overrides.is_empty() && same_prompt(&on_disk, canonical) {
             if let Err(error) = write_if_changed(&record_file, prompt_digest(&on_disk).as_bytes()) {
                 tracing::warn!(%engine, file = %record_file.display(), "couldn't record the global prompt: {error}");
             }
@@ -241,7 +252,7 @@ pub(super) fn reconcile(
         }
         let backups = crate::home::forge_records(home).join(BACKUPS);
         let stamp = artisan_api::now();
-        if (first_takeover || force) && !normalize_prompt(&on_disk).is_empty() {
+        if (first_takeover || force) && !on_disk.trim().is_empty() {
             back_up(&read, on_disk.as_bytes(), &backups, stamp).map_err(|source| {
                 ApplyPromptError::Write {
                     engine,
@@ -278,7 +289,7 @@ pub(super) fn reconcile(
             crate::home::remove_config(engine, home, in_home(home, path))
                 .map_err(configuring(path))?;
         }
-        let recorded = if normalize_prompt(canonical).is_empty() {
+        let recorded = if canonical.trim().is_empty() {
             crate::home::remove_config(engine, home, in_home(home, &prompt))
                 .map_err(configuring(&prompt))?;
             prompt_digest("")
