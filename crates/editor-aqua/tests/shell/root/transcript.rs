@@ -30,7 +30,7 @@ pub(super) struct Reader {
     clock: std::sync::Arc<ManualClock>,
     pub(super) forge: StubForge,
     frame: u64,
-    pub(super) directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]
@@ -66,6 +66,23 @@ impl Screen {
 }
 
 impl Reader {
+    fn publish_finish(&self) {
+        self.forge.publish(Event::Run {
+            run: turn(RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: 1_700_000_000_000,
+            }),
+        });
+    }
+
+    fn wait_for_closing_animation(&mut self) {
+        self.publish_finish();
+        wait_until("the turn to finish", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            self.conversation().disclosures.active()
+        });
+    }
     pub(super) fn open(page: ItemsPage, motion: Motion) -> Self {
         Self::at_scale(page, motion, 1.0)
     }
@@ -123,7 +140,7 @@ impl Reader {
             clock,
             forge,
             frame: 0,
-            directory: opened.directory,
+            _directory: opened.directory,
         };
         for _ in 0..12 {
             reader.draw(Duration::from_millis(120));
@@ -323,13 +340,7 @@ impl Reader {
     }
 
     fn finish_turn(&mut self) {
-        self.forge.publish(Event::Run {
-            run: turn(RunState::Finished {
-                outcome: RunOutcome::Done,
-                error: None,
-                ended_at: 1_700_000_000_000,
-            }),
-        });
+        self.publish_finish();
         wait_until("the finished work to fold away", LIVENESS, || {
             self.runtime.dispatch_wake(&mut self.app, window_id());
             let conversation = self.conversation();
@@ -1395,17 +1406,7 @@ fn a_finished_turn_glides_its_steps_closed_before_the_reply() {
     page.runs = vec![turn(RunState::Running)];
     let mut reader = Reader::open(page, Motion::Full);
     let before = turn_heights(&mut reader, 30)[29];
-    reader.forge.publish(Event::Run {
-        run: turn(RunState::Finished {
-            outcome: RunOutcome::Done,
-            error: None,
-            ended_at: 1_700_000_000_000,
-        }),
-    });
-    wait_until("the turn to finish", LIVENESS, || {
-        reader.runtime.dispatch_wake(&mut reader.app, window_id());
-        reader.conversation().disclosures.active()
-    });
+    reader.wait_for_closing_animation();
     let closing = turn_heights(&mut reader, 40);
     assert_glides(before, &closing);
     assert!(follows_the_end(&mut reader));
@@ -1466,17 +1467,7 @@ fn the_status_leaves_gradually_below_a_reply_at_the_end() {
             .y
     };
     let before = top(&reader.screen());
-    reader.forge.publish(Event::Run {
-        run: turn(RunState::Finished {
-            outcome: RunOutcome::Done,
-            error: None,
-            ended_at: 1_700_000_000_000,
-        }),
-    });
-    wait_until("the turn to finish", LIVENESS, || {
-        reader.runtime.dispatch_wake(&mut reader.app, window_id());
-        reader.conversation().disclosures.active()
-    });
+    reader.wait_for_closing_animation();
     let settling: Vec<_> = reader.animate(40).iter().map(top).collect();
     assert_glides(before, &settling);
     assert!(follows_the_end(&mut reader));

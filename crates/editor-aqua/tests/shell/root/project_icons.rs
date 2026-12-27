@@ -23,22 +23,9 @@ fn beside_a_project() -> Reader {
             removed: false,
         },
     });
-    reader.forge.publish(Event::Thread {
-        thread: serde_json::from_value(serde_json::json!({
-            "id": "thread",
-            "project_id": "project",
-            "title": "Open",
-            "config": {"engine": "claude"},
-            "activity_seq": 201,
-            "activity_at": 1_699_999_999_000_i64,
-            "read_seq": 201,
-            "seq": 201,
-            "created_at": 0,
-            "updated_at": 0,
-            "archived": false,
-        }))
-        .expect("a thread"),
-    });
+    reader
+        .forge
+        .publish(super::refreshes::listed("thread", "Open", 201));
     reader
 }
 
