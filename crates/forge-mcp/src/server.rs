@@ -11,7 +11,7 @@ const ENDED_CODE: i64 = -32001;
 
 const ENDED: &str = "This MCP address is no longer valid: the run it was issued to has ended.";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tool {
     pub name: &'static str,
     pub description: &'static str,
