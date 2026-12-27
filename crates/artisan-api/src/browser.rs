@@ -78,7 +78,8 @@ impl Serialize for BrowserIcon {
 impl<'de> Deserialize<'de> for BrowserIcon {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let encoded = String::deserialize(deserializer)?;
+        let encoded = crate::wire::Text::deserialize(deserializer)?;
+        let encoded = encoded.as_ref();
         if encoded.len() != Self::BYTES.div_ceil(3) * 4 {
             return Err(D::Error::custom("unexpected browser icon length"));
         }
