@@ -253,6 +253,8 @@ enum ApplyError {
     #[error(transparent)]
     Address(#[from] forge_store::AgentByAddressError),
     #[error(transparent)]
+    Targets(#[from] forge_store::AgentTargetsError),
+    #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
@@ -2124,10 +2126,10 @@ async fn apply_item(
     } = &mut kind
         && targets.is_empty()
     {
-        for address in addresses.iter() {
-            if let Some(agent) = store.agent_by_address(&thread_id, address).await? {
-                targets.push(agent);
-            }
+        if let [address] = addresses.as_slice() {
+            targets.extend(store.agent_by_address(&thread_id, address).await?);
+        } else {
+            *targets = store.agent_targets(&thread_id, addresses).await?;
         }
     }
     if let ItemKind::Tool {

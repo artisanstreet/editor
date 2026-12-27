@@ -202,6 +202,7 @@ operation_error!(ResolveCollectionsError(ContentError), "resolve the collections
 operation_error!(ReadItemError(StorageError), "read item {item}", item: ItemId);
 operation_error!(AgentLabelsError(StorageError), "read agent labels for items {items:?}", items: Vec<ItemId>);
 operation_error!(NativeIdError(StorageError), "read the engine id of item {item}", item: ItemId);
+operation_error!(AgentTargetsError(StorageError), "resolve {count} agent addresses in thread {thread}", thread: ThreadId, count: usize);
 operation_error!(AgentByAddressError(StorageError), "find the agent thread {thread}'s engine calls {address}", thread: ThreadId, address: String);
 operation_error!(ItemByNativeError(StorageError), "find item {native:?} of thread {thread}", thread: ThreadId, native: String);
 operation_error!(ItemsPageError(StorageError), "page the items of thread {thread}", thread: ThreadId);
@@ -1006,6 +1007,50 @@ impl Store {
             item,
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn agent_targets(
+        &self,
+        thread: &ThreadId,
+        addresses: &[String],
+    ) -> Result<Vec<ItemId>, AgentTargetsError> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let failure = |cause| AgentTargetsError {
+            thread: thread.clone(),
+            count: addresses.len(),
+            cause: Box::new(cause),
+        };
+        let id = thread.clone();
+        let wanted = addresses.iter().collect::<std::collections::HashSet<_>>();
+        let count = wanted.len();
+        let requested = read::to_body(&wanted).map_err(failure)?;
+        let found = self
+            .read(move |conn| {
+                let step = "items/agent_targets.sql";
+                let mut query = conn
+                    .prepare_cached(include_str!("sql/items/agent_targets.sql"))
+                    .at(step)?;
+                let mut rows = query.query([id.as_str(), &requested]).at(step)?;
+                let mut found = HashMap::new();
+                while let Some(row) = rows.next().at(step)? {
+                    let address: String = row.get(1).at(step)?;
+                    if let std::collections::hash_map::Entry::Vacant(entry) = found.entry(address) {
+                        entry.insert(ItemId(row.get(0).at(step)?));
+                        if found.len() == count {
+                            break;
+                        }
+                    }
+                }
+                Ok(found)
+            })
+            .await
+            .map_err(failure)?;
+        Ok(addresses
+            .iter()
+            .filter_map(|address| found.get(address).cloned())
+            .collect())
     }
 
     pub async fn agent_by_address(

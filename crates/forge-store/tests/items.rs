@@ -203,6 +203,33 @@ async fn a_new_engine_key_replaces_the_previous_lookup_without_replaying_the_ite
     );
 }
 
+#[tokio::test]
+async fn multiple_agent_addresses_keep_order_and_resolve_the_latest_in_this_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let other = thread_in(&store).await;
+    for (owner, key, address) in [
+        (&thread, "old", "review"),
+        (&thread, "check", "test"),
+        (&thread, "new", "review"),
+        (&other, "foreign", "review"),
+    ] {
+        let mut task = agent(owner, key, Status::Done, None);
+        let ItemKind::Agent { agent_id, .. } = &mut task.kind else {
+            panic!("expected an agent task");
+        };
+        *agent_id = Some(address.into());
+        store.upsert_item(task).await.unwrap();
+    }
+    let before = store.read_count();
+    assert!(store.agent_targets(&thread, &[]).await.unwrap().is_empty());
+    let requested = ["test", "missing", "review", "test"].map(String::from);
+    let targets = store.agent_targets(&thread, &requested).await.unwrap();
+    assert_eq!(targets, ["check", "new", "check"].map(ItemId::from));
+    assert_eq!(store.read_count() - before, 1);
+}
+
 fn agent(thread: &ThreadId, id: &str, status: Status, label: Option<String>) -> NewItem {
     NewItem {
         id: ItemId::from(id),

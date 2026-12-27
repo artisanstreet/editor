@@ -75,13 +75,13 @@ pub use environment::{Connections, Environment};
 pub use error::StorageError;
 pub use feed::{Change, Follower, Published, Subscription};
 pub use items::{
-    AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AnswerFailure,
-    AnswerQuestionError, AwaitingItemsError, BeginRunError, CancelInputsError, CancelledItemsError,
-    CarriedItemsError, ContinuationChainError, ContinuePendingError, InsertMessageError,
-    ItemByNativeError, ItemsPageError, NativeIdError, NextParkedError, PendingInputsError,
-    PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn, PendingTurnError,
-    ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError, RequestKind,
-    ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
+    AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentTargetsError,
+    AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError, CancelInputsError,
+    CancelledItemsError, CarriedItemsError, ContinuationChainError, ContinuePendingError,
+    InsertMessageError, ItemByNativeError, ItemsPageError, NativeIdError, NextParkedError,
+    PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn,
+    PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
+    RequestKind, ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
     SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
     TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
