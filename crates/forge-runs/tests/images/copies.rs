@@ -334,6 +334,52 @@ async fn removing_a_thread_removes_its_image_copies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn late_session_preparation_cannot_recreate_a_removed_threads_image_folder() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let blob = fixture.hub.store().put_image(png(7)).await.unwrap();
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, with_image("keep this", &blob.hash))
+        .await
+        .unwrap();
+    let run = fixture.settled().await.pop().unwrap();
+    fixture.quiescent().await;
+    let folder = image_folder(&fixture, &fixture.thread_id);
+    assert!(folder.is_dir());
+    let mut removed = fixture
+        .hub
+        .store()
+        .remove_inactive_threads(
+            artisan_api::now() + 60_000,
+            std::collections::HashSet::new(),
+            8,
+        )
+        .await
+        .unwrap();
+    let thread = removed.pop().unwrap();
+    fixture.hub.forget_removed_thread(thread.clone()).await;
+    assert!(!folder.exists());
+    let lease = fixture.hub.engines().lease(thread.config.engine).unwrap();
+    let launch = launch::LaunchSession::current(thread.config.engine, Some(&run));
+    let late = run::prepare(
+        &fixture.hub,
+        &thread,
+        images::FolderMode::Existing,
+        &launch,
+        forge_engines::UserInput::default(),
+        Some(lease.path().to_path_buf()),
+        &run.seat,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !folder.exists(),
+        "the late launch recreated a removed folder"
+    );
+    assert!(!late.turn.launch.readable.contains(&folder));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_exclusive_sweep_removes_only_the_image_folders_of_removed_threads() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let kept = image_folder(&fixture, &fixture.thread_id);
