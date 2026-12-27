@@ -324,6 +324,20 @@ async fn a_combining_mark_can_disqualify_the_first_ascii_match() {
 }
 
 #[tokio::test]
+async fn offsets_follow_expansions_across_multibyte_spans() {
+    let messages = ["Éß東京 \u{212a} ﬁ", "αİß東京の", "ÅS東京"];
+    assert_eq!(
+        matches(&messages, "ss東京").await,
+        hits([(0, "ß東京"), (1, "ß東京")])
+    );
+    assert_eq!(matches(&messages, "s東京").await, hits([(2, "S東京")]));
+    assert_eq!(
+        matches(&messages, "京 k fi").await,
+        hits([(0, "京 \u{212a} ﬁ")])
+    );
+}
+
+#[tokio::test]
 async fn a_failed_search_keeps_the_query_out_of_its_error() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).expect("open the store");
