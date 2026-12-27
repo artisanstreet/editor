@@ -105,7 +105,7 @@ pub fn panel(
 
 #[must_use]
 pub fn panel_height(theme: &ArtisanTheme, available: f32) -> f32 {
-    let inset = Inset::Edge.px() + PANEL.padding_px() * 2.0;
+    let inset = PANEL.padding_px().mul_add(2.0, Inset::Edge.px());
     let pitch = PANEL_ROW.height(theme);
     let rows = ((available - inset) / pitch).floor().max(1.0);
     pitch.mul_add(rows, inset).min(available)
