@@ -64,17 +64,40 @@ fn base(held: Option<&HeldSetting>) -> Base<'_> {
     }
 }
 
-fn newest(held: Option<&HeldSetting>, incoming: Option<Incoming>) -> Option<Incoming> {
-    let waiting = held.and_then(|held| match &held.standing {
-        Standing::Waiting { entry, .. } => Some(Incoming {
-            revision: held.revision,
-            entry: entry.clone(),
-        }),
-        Standing::Applied(_) | Standing::Removed => None,
-    });
-    incoming
-        .filter(|incoming| held.is_none_or(|held| incoming.revision > held.revision))
-        .or(waiting)
+enum Update {
+    StillWaiting,
+    Check(Option<Incoming>),
+}
+
+fn newest(
+    local: &Local,
+    held: Option<&HeldSetting>,
+    incoming: Option<Incoming>,
+    has_local: bool,
+) -> Update {
+    if let Some(fresh) =
+        incoming.filter(|next| held.is_none_or(|prior| next.revision > prior.revision))
+    {
+        return Update::Check(Some(fresh));
+    }
+    let Some(HeldSetting {
+        revision,
+        standing: Standing::Waiting { entry, .. },
+    }) = held
+    else {
+        return Update::Check(None);
+    };
+    if !has_local
+        && let Some(text) = entry
+        && let Ok(shared) = serde_json::from_str::<Entry<Item, serde::de::IgnoredAny>>(text)
+        && local.withholds(&shared.item)
+    {
+        return Update::StillWaiting;
+    }
+    Update::Check(Some(Incoming {
+        revision: *revision,
+        entry: entry.clone(),
+    }))
 }
 
 impl Work {
@@ -95,11 +118,14 @@ impl Work {
         let Subject {
             key,
             held,
-            incoming,
             local: here,
+            incoming,
         } = subject;
+        let change = match newest(local, held, incoming, here.is_some()) {
+            Update::StillWaiting => return,
+            Update::Check(change) => change,
+        };
         let known = applied(held);
-        let change = newest(held, incoming);
         let decoded = change
             .as_ref()
             .and_then(|change| change.entry.as_deref())
