@@ -38,8 +38,7 @@ fn turn_ends() -> String {
     json!({"type": "result", "subtype": "success", "usage": {}}).to_string()
 }
 
-fn reply_shown(frames: &[String]) -> Vec<String> {
-    let mut decoder = ClaudeDecoder::default();
+fn messages(decoder: &mut ClaudeDecoder, frames: &[String]) -> Vec<(String, String, Phase)> {
     let mut said: Vec<(String, String, Phase)> = Vec::new();
     for frame in frames {
         for event in decoder.feed(frame).unwrap() {
@@ -58,7 +57,12 @@ fn reply_shown(frames: &[String]) -> Vec<String> {
             }
         }
     }
-    said.into_iter()
+    said
+}
+
+fn reply_shown(frames: &[String]) -> Vec<String> {
+    messages(&mut ClaudeDecoder::default(), frames)
+        .into_iter()
         .filter(|(_, text, phase)| *phase == Phase::Final && !text.is_empty())
         .map(|(_, text, _)| text)
         .collect()
@@ -190,24 +194,7 @@ fn messages_per_run(runs: &[&[String]]) -> Vec<Vec<(String, String, Phase)>> {
     let mut decoder = ClaudeDecoder::default();
     runs.iter()
         .map(|frames| {
-            let mut said: Vec<(String, String, Phase)> = Vec::new();
-            for frame in *frames {
-                for event in decoder.feed(frame).unwrap() {
-                    let EngineEvent::Item {
-                        key,
-                        kind: ItemKind::AssistantMessage { text, phase },
-                        ..
-                    } = event
-                    else {
-                        continue;
-                    };
-                    let text = text.inline().unwrap_or_default().to_owned();
-                    match said.iter_mut().find(|(known, ..)| *known == key) {
-                        Some(entry) => *entry = (key, text, phase),
-                        None => said.push((key, text, phase)),
-                    }
-                }
-            }
+            let said = messages(&mut decoder, frames);
             decoder
                 .take_outcome()
                 .expect("every run ends at its turn's result");

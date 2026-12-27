@@ -62,12 +62,7 @@ impl Fixture {
     }
 
     async fn release_slow_once_read(&self, needle: &str) {
-        test_support::wait::eventually(
-            &format!("ChatGPT to read {needle}"),
-            test_support::wait::LIVENESS,
-            || std::future::ready(self.input().contains(needle)),
-        )
-        .await;
+        actor::until_codex_read(self, needle).await;
         self.release_slow();
     }
 
@@ -320,17 +315,7 @@ async fn retired_server_releases_a_thread_while_another_run_continues() {
     let (_, events) = run(fixture.turn("hello", None)).await;
     let thread = session(&events);
     let other = tokio::spawn(run(fixture.turn("slow", None)));
-    test_support::wait::eventually(
-        "the other turn to start before its server retires",
-        test_support::wait::LIVENESS,
-        || async {
-            fixture
-                .input()
-                .lines()
-                .any(|line| line.contains("\"text\":\"slow\""))
-        },
-    )
-    .await;
+    actor::until_codex_read(&fixture, "\"text\":\"slow\"").await;
     let config = fixture.root.join("home/.codex/config.toml");
     std::fs::write(&config, "# changed launch\n").unwrap();
     let (outcome, events) = run(fixture.turn("again", Some(&thread))).await;

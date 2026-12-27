@@ -114,14 +114,7 @@ async fn woke(running: &mut super::scenario::Running, turn: &crate::Turn) {
     );
 }
 
-fn traces(dir: &std::path::Path) -> String {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
-        .collect()
-}
+use super::scenario::traces;
 
 #[tokio::test]
 async fn a_background_agent_parks_the_session_and_its_report_wakes_a_new_run() {
@@ -593,6 +586,19 @@ fn extreme_cache_counts_cannot_wrap_the_current_context() {
     assert!(updates.iter().any(|event|matches!(event,crate::EngineEvent::Usage(usage) if usage.context_used==Some(u64::MAX))));
 }
 
+fn cache_usage(events: &[crate::EngineEvent]) -> &artisan_api::Usage {
+    events
+        .iter()
+        .find_map(|event| {
+            if let crate::EngineEvent::Usage(usage) = event {
+                Some(usage)
+            } else {
+                None
+            }
+        })
+        .expect("result emits usage")
+}
+
 #[test]
 fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
     let mut five_min = ClaudeDecoder::default();
@@ -602,16 +608,7 @@ fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
     let events = five_min
         .feed(r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":500,"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":0}}}"#)
         .unwrap();
-    let usage = events
-        .iter()
-        .find_map(|event| {
-            if let crate::EngineEvent::Usage(usage) = event {
-                Some(usage)
-            } else {
-                None
-            }
-        })
-        .expect("result emits usage");
+    let usage = cache_usage(&events);
     assert_eq!(usage.cache_ttl_seconds, Some(300));
 
     let mut one_hour = ClaudeDecoder::default();
@@ -624,16 +621,7 @@ fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
     let events = one_hour
         .feed(r#"{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":20,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":666,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":466}}}"#)
         .unwrap();
-    let usage = events
-        .iter()
-        .find_map(|event| {
-            if let crate::EngineEvent::Usage(usage) = event {
-                Some(usage)
-            } else {
-                None
-            }
-        })
-        .expect("result emits usage");
+    let usage = cache_usage(&events);
     assert_eq!(usage.cache_ttl_seconds, Some(3_600));
 }
 

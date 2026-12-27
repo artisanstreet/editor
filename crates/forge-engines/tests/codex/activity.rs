@@ -3,14 +3,7 @@ use crate::EngineEvent;
 use artisan_api::{ItemKind, Status};
 use serde_json::{Value, json};
 
-fn root() -> Decoder {
-    let mut decoder = Decoder::default();
-    let id = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({"id": id, "result": {"thread": {"id": "root"}}}).to_string())
-        .unwrap();
-    decoder
-}
+use super::tests::root;
 
 fn activity(decoder: &mut Decoder, kind: &str, id: &str) -> Vec<EngineEvent> {
     feed(

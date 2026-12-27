@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-async fn run_steering(turn: Turn, steers: &[&str]) -> (crate::Outcome, Vec<EngineEvent>) {
+async fn run_steering(turn: Turn, steers: &[&str]) -> crate::Outcome {
     let (inputs, inbox) = mpsc::channel(8);
     let (events, mut received) = mpsc::channel(1024);
     let io = RunIo {
@@ -11,7 +11,6 @@ async fn run_steering(turn: Turn, steers: &[&str]) -> (crate::Outcome, Vec<Engin
         residency: crate::Residency::channel().0,
     };
     let mut steers = steers.iter();
-    let mut out = Vec::new();
     let driven = async {
         let harness = crate::codex::CodexHarness.run(turn, io);
         tokio::pin!(harness);
@@ -25,18 +24,16 @@ async fn run_steering(turn: Turn, steers: &[&str]) -> (crate::Outcome, Vec<Engin
                             inputs.send(Input::Steer(steer)).await.unwrap();
                         }
                     }
-                    out.push(event);
                 }
             }
         }
     };
-    let outcome = tokio::time::timeout(Duration::from_secs(20), driven)
+    tokio::time::timeout(Duration::from_secs(20), driven)
         .await
-        .expect("the run ends");
-    (outcome, out)
+        .expect("the run ends")
 }
 
-async fn until_codex_read(fixture: &Fixture, needle: &str) {
+pub(super) async fn until_codex_read(fixture: &Fixture, needle: &str) {
     test_support::wait::eventually(
         &format!("ChatGPT to read {needle}"),
         test_support::wait::LIVENESS,
@@ -270,7 +267,7 @@ async fn image_steers_while_codex_reads_nothing_stay_within_the_budget_and_the_r
 #[tokio::test]
 async fn rejected_steers_start_the_next_turn_in_the_order_they_were_sent() {
     let fixture = Fixture::new();
-    let ((outcome, _), ()) = tokio::join!(
+    let (outcome, ()) = tokio::join!(
         run_steering(fixture.turn("slow", None), &["first steer", "second steer"]),
         fixture.release_slow_once_read("second steer"),
     );
@@ -373,7 +370,7 @@ async fn a_refused_turn_tells_the_user_why_but_keeps_codexs_words_out_of_the_log
     let fixture = Fixture::new();
     let (logs, _capturing) = test_support::logs::capture();
 
-    let (outcome, _) = run_steering(fixture.turn("refuse with a secret", None), &[]).await;
+    let outcome = run_steering(fixture.turn("refuse with a secret", None), &[]).await;
 
     let failure = outcome.failure().map(|failure| failure.message.clone());
     assert!(

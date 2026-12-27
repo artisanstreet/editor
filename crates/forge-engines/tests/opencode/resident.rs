@@ -88,29 +88,11 @@ fn a_finished_turn_with_a_background_shell_parks_unless_a_subagent_or_inbox_is_a
     let mut decoder = Decoder::new(Some(session.to_owned()));
 
     feed(&mut decoder, 0, "session.execution.started", &root);
-    feed(
-        &mut decoder,
-        1,
-        "session.tool.input.started",
-        &json!({ "sessionID": session, "id": "call_srv", "name": "shell" }),
-    );
-    feed(
-        &mut decoder,
-        2,
-        "session.tool.called",
-        &json!({ "sessionID": session, "id": "call_srv", "input": { "command": "editor-web 8790", "background": true } }),
-    );
-    feed(
-        &mut decoder,
-        3,
-        "session.tool.success",
-        &json!({
-            "sessionID": session,
-            "id": "call_srv",
-            "metadata": { "status": "running", "shellID": "sh_srv", "truncated": false },
-            "content": [{ "type": "text", "text": "Command moved to the background (shell ID: sh_srv)" }]
-        }),
-    );
+    for (id, kind, data) in
+        super::background_tests::start_shell(session, "call_srv", "editor-web 8790", "sh_srv", 1)
+    {
+        feed(&mut decoder, id, kind, &data);
+    }
     assert!(
         !decoder.should_park(),
         "an open turn must not park before finishing"

@@ -95,21 +95,37 @@ fn replay(case: &str) -> Vec<Step> {
             .into_iter()
             .map(|event| Step::Event(Box::new(event))),
     );
-    merge_live(steps)
+    steps.dedup_by(|step, last| match (step, last) {
+        (Step::Event(event), Step::Event(previous)) => {
+            crate::transcript_tests::merge_live(previous.as_mut(), event.as_ref())
+        }
+        _ => false,
+    });
+    steps
 }
 
-fn merge_live(steps: Vec<Step>) -> Vec<Step> {
-    let mut merged: Vec<Step> = Vec::new();
-    for step in steps {
-        if let Step::Event(event) = &step
-            && let Some(Step::Event(last)) = merged.last_mut()
-            && crate::transcript_tests::merge_live(last.as_mut(), event.as_ref())
-        {
-            continue;
-        }
-        merged.push(step);
+pub(super) fn root() -> Decoder {
+    let mut decoder = Decoder::default();
+    let request = decoder.request("thread/start", json!({}));
+    decoder
+        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
+        .expect("thread/start result");
+    decoder
+}
+
+fn inactive_turn(config: artisan_api::EngineConfig) -> crate::Turn {
+    crate::Turn {
+        thread_id: artisan_api::ThreadId::new(),
+        engine: artisan_api::EngineId::Codex,
+        binary: "codex".into(),
+        home: "/home".into(),
+        cwd: "/work".into(),
+        config,
+        session_id: None,
+        input: crate::UserInput::default(),
+        launch: crate::Launch::default(),
+        trace_dir: None,
     }
-    merged
 }
 
 #[test]
@@ -229,18 +245,7 @@ fn thread_start_and_resume_apply_the_current_limits_and_speed_tier() {
     config
         .options
         .insert("context_window".to_owned(), json!(1_000_000));
-    let mut turn = crate::Turn {
-        thread_id: artisan_api::ThreadId::new(),
-        engine: artisan_api::EngineId::Codex,
-        binary: "codex".into(),
-        home: "/home".into(),
-        cwd: "/work".into(),
-        config,
-        session_id: None,
-        input: crate::UserInput::default(),
-        launch: crate::Launch::default(),
-        trace_dir: None,
-    };
+    let mut turn = inactive_turn(config);
     turn.launch.subagent_limit = std::num::NonZeroU32::new(3);
     let (_, params) = super::thread_params(&turn);
     assert_eq!(params["config"]["agents.max_threads"], 3);
@@ -270,18 +275,7 @@ fn thread_start_and_resume_apply_the_current_limits_and_speed_tier() {
 
 #[test]
 fn permissions_pick_the_reviewed_sandbox_or_full_access() {
-    let mut turn = crate::Turn {
-        thread_id: artisan_api::ThreadId::new(),
-        engine: artisan_api::EngineId::Codex,
-        binary: "codex".into(),
-        home: "/home".into(),
-        cwd: "/work".into(),
-        config: artisan_api::EngineConfig::new(artisan_api::EngineId::Codex),
-        session_id: None,
-        input: crate::UserInput::default(),
-        launch: crate::Launch::default(),
-        trace_dir: None,
-    };
+    let mut turn = inactive_turn(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
     let (_, params) = super::thread_params(&turn);
     assert_eq!(
         (
@@ -407,11 +401,7 @@ fn a_turn_completed_that_is_not_terminal_fails_instead_of_finishing() {
 
 #[test]
 fn reversed_child_arrival_keeps_explicit_spawn_ownership() {
-    let mut decoder = Decoder::default();
-    let request = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
-        .unwrap();
+    let mut decoder = root();
     for spawn in ["spawn-a", "spawn-b"] {
         decoder.feed(&json!({ "method": "item/started", "params": { "threadId": "root", "item": { "id": spawn, "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "inProgress", "agentsStates": {}, "prompt": spawn, "receiverThreadIds": [] } } }).to_string()).unwrap();
     }
@@ -452,11 +442,7 @@ fn opaque_web_actions_do_not_invent_execution_errors_or_fail_the_turn() {
 #[test]
 fn waits_and_sleeps_become_rows() {
     use artisan_api::{AgentAction, ItemKind, ToolKind};
-    let mut decoder = Decoder::default();
-    let request = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
-        .unwrap();
+    let mut decoder = root();
     let wait = decoder.feed(&json!({ "method": "item/completed", "params": { "threadId": "root", "item": { "id": "wait-1", "type": "collabAgentToolCall", "tool": "wait", "status": "completed", "receiverThreadIds": [], "agentsStates": { "child-b": { "message": null }, "child-a": { "message": null } } } } }).to_string()).unwrap();
     assert!(wait.iter().any(|event| matches!(event,
         EngineEvent::Item { key, status: artisan_api::Status::Done, kind: ItemKind::Tool {
@@ -507,11 +493,7 @@ fn secret_questions_reject_the_whole_request_before_any_prompt_enters_chat() {
 #[test]
 fn a_question_without_options_is_asked_in_own_words() {
     use artisan_api::ItemKind;
-    let mut decoder = Decoder::default();
-    let request = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
-        .unwrap();
+    let mut decoder = root();
     let events = decoder
         .feed(
             &json!({ "method": "item/completed", "params": { "threadId": "root", "item": {
@@ -537,11 +519,7 @@ fn a_question_without_options_is_asked_in_own_words() {
 #[test]
 fn a_reply_codex_drops_for_a_steer_ends_empty_when_the_next_starts() {
     use artisan_api::{ItemKind, Status};
-    let mut decoder = Decoder::default();
-    let request = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
-        .unwrap();
+    let mut decoder = root();
     let message = |method: &str, id: &str, text: &str| {
         json!({ "method": method, "params": { "threadId": "root", "item": {
             "id": id, "type": "agentMessage", "text": text, "phase": "final_answer",

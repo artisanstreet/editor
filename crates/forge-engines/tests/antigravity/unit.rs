@@ -121,14 +121,7 @@ fn answered(
 
 fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
     let transcript = crate::transcript_tests::read("antigravity", case);
-    let lines: Vec<&str> = transcript
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let parsed: Vec<Value> = lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
+    let (lines, parsed) = crate::transcript_tests::parse(&transcript);
     let mut decoder = Decoder::default();
     let mut sent = Sent::default();
     let mut steps = Vec::new();
@@ -218,21 +211,13 @@ fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
             .into_iter()
             .map(|event| Step::Event(Box::new(event))),
     );
-    merge_live(steps)
-}
-
-fn merge_live(steps: Vec<Step>) -> Vec<Step> {
-    let mut merged: Vec<Step> = Vec::new();
-    for step in steps {
-        if let Step::Event(event) = &step
-            && let Some(Step::Event(last)) = merged.last_mut()
-            && crate::transcript_tests::merge_live(last.as_mut(), event.as_ref())
-        {
-            continue;
+    steps.dedup_by(|step, last| match (step, last) {
+        (Step::Event(event), Step::Event(previous)) => {
+            crate::transcript_tests::merge_live(previous.as_mut(), event.as_ref())
         }
-        merged.push(step);
-    }
-    merged
+        _ => false,
+    });
+    steps
 }
 
 #[test]
@@ -622,16 +607,7 @@ async fn a_command_left_running_holds_the_run_until_the_woken_reply_is_the_answe
     }
     let (_outcome, rest) = replayed.finish().await;
     events.extend(rest);
-    let mut items: Vec<(String, Status, ItemKind)> = Vec::new();
-    for event in &events {
-        if let EngineEvent::Item {
-            key, status, kind, ..
-        } = event
-        {
-            items.retain(|(seen, ..)| seen != key);
-            items.push((key.clone(), *status, kind.clone()));
-        }
-    }
+    let items = latest_items(&events);
     let messages: Vec<(String, Phase)> = items
         .iter()
         .filter_map(|(_, _, kind)| {
@@ -1114,11 +1090,7 @@ impl Brain {
     }
 
     fn generated(&self) -> std::path::PathBuf {
-        self.dir
-            .path()
-            .join("antigravity-cli/brain")
-            .join(SESSION)
-            .join(".system_generated")
+        self.conversation(SESSION)
     }
 
     fn message(&self, id: &str, priority: &str) -> &Self {
@@ -1740,21 +1712,23 @@ fn latest_items(
     items
 }
 
+fn tool_item(event: EngineEvent) -> Option<(Option<String>, artisan_api::ToolKind)> {
+    if let EngineEvent::Item {
+        kind: artisan_api::ItemKind::Tool { title, tool, .. },
+        ..
+    } = event
+    {
+        Some((title, tool))
+    } else {
+        None
+    }
+}
+
 fn tool_row(update: Value) -> (Option<String>, artisan_api::ToolKind) {
     Decoder::default()
         .update(change(update), Instant::now())
         .into_iter()
-        .find_map(|event| {
-            if let EngineEvent::Item {
-                kind: artisan_api::ItemKind::Tool { title, tool, .. },
-                ..
-            } = event
-            {
-                Some((title, tool))
-            } else {
-                None
-            }
-        })
+        .find_map(tool_item)
         .expect("the call became a tool row")
 }
 
@@ -1798,17 +1772,7 @@ fn mcp_rows(servers: &[&str], updates: Vec<Value>) -> Vec<(Option<String>, artis
     updates
         .into_iter()
         .flat_map(|update| decoder.update(change(update), Instant::now()))
-        .filter_map(|event| {
-            if let EngineEvent::Item {
-                kind: artisan_api::ItemKind::Tool { title, tool, .. },
-                ..
-            } = event
-            {
-                Some((title, tool))
-            } else {
-                None
-            }
-        })
+        .filter_map(tool_item)
         .collect()
 }
 

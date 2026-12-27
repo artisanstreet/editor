@@ -1,5 +1,5 @@
-use super::decoder::Decoder;
 use super::protocol::{Notification, Request};
+use super::tests::root;
 use crate::EngineEvent;
 use artisan_api::ItemKind;
 use serde_json::{Map, Value, json};
@@ -205,15 +205,6 @@ fn messages(source: &str) -> Vec<(String, Value)> {
     messages
 }
 
-fn started() -> Decoder {
-    let mut decoder = Decoder::default();
-    let request = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({ "id": request, "result": { "thread": { "id": "root" } } }).to_string())
-        .expect("thread/start result");
-    decoder
-}
-
 fn complaints(events: &[EngineEvent]) -> Vec<String> {
     events
         .iter()
@@ -262,7 +253,7 @@ fn check(
     } else {
         json!({ "method": method, "params": params })
     };
-    match started().feed(&frame.to_string()) {
+    match root().feed(&frame.to_string()) {
         Err(error) => failures.push(format!(
             "{kind} {method} fails the run: {error:#}\n  {params}"
         )),

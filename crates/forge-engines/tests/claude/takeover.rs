@@ -15,14 +15,7 @@ fn with_another_server(mut turn: Turn) -> Turn {
     turn
 }
 
-fn traces(dir: &Path) -> String {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
-        .collect()
-}
+use super::scenario::traces;
 
 async fn traced(dir: &Path, note: &str) {
     eventually(note, LIVENESS, || {

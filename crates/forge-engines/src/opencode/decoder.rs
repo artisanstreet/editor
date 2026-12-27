@@ -243,11 +243,6 @@ impl Decoder {
         decoder
     }
 
-    #[cfg(test)]
-    pub(super) const fn has_root(&self) -> bool {
-        self.root.is_some()
-    }
-
     pub(super) fn follow_root(&mut self, session: String) {
         self.sessions.insert(session.clone(), None);
         self.root = Some(session);
