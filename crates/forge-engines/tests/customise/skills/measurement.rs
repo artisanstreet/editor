@@ -1,4 +1,34 @@
 use super::*;
+
+#[test]
+fn browsing_skills_picks_up_an_edit_with_the_same_length_and_timestamp() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("ship");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("SKILL.md");
+    let settings = Customisation {
+        skills_dir: root.path().to_owned(),
+        ..Customisation::default()
+    };
+    let browse = || skill_catalog(&[], &settings).unwrap();
+    fs::write(&file, "---\ndescription: Open\n---\n").unwrap();
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let first = browse();
+    assert_eq!(first[0].name, "ship");
+    assert_eq!(first[0].description, "Open");
+    assert_eq!(browse(), first);
+    fs::write(&file, "---\ndescription: Send\n---\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(browse()[0].description, "Send");
+    fs::write(&file, "---\nname: [broken]\n---\n").unwrap();
+    assert!(browse().is_empty());
+}
+
 #[test]
 fn invalid_native_metadata_is_never_adoptable() {
     let directory = tempfile::tempdir().unwrap();

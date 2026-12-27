@@ -246,8 +246,11 @@ pub(super) fn reconcile(
         }
         let record = read_record(engine, home)?;
         let first_takeover = record.is_none();
-        let unchanged = record.as_deref() == Some(prompt_digest(&on_disk).as_str());
-        if !(first_takeover || unchanged || force) {
+        if !force
+            && record
+                .as_deref()
+                .is_some_and(|recorded| recorded != prompt_digest(&on_disk))
+        {
             return Ok((Reconciled::Drifted, on_disk));
         }
         let configuring = |path: &Path| {

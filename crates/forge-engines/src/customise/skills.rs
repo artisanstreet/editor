@@ -5,6 +5,7 @@ use artisan_api::{CatalogSkill, EngineId, SkillEngineState, SkillEngineStatus, S
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,7 @@ pub use portable::{
 };
 
 const MAX_CATALOG_RECORDS: usize = 4096;
+const MAX_CACHED_SKILLS: usize = 128;
 const MAX_CATALOG_METADATA_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct CatalogBudget {
@@ -427,11 +429,55 @@ fn place_first_party(
     })
 }
 
-fn managed(c: &Customisation, install: bool) -> Result<Vec<Managed>, ReadSkillsError> {
+struct ParsedHeader {
+    text: Box<str>,
+    fallback: Option<String>,
+    fields: (String, String),
+}
+
+fn catalog_fields(folder: &Path, text: String, fallback: Option<&str>) -> Option<(String, String)> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, ParsedHeader>>> =
+        std::sync::OnceLock::new();
+    const MAX_BYTES: usize = 8192;
+    let inputs = folder.as_os_str().len() + text.len() + fallback.map_or(0, str::len);
+    if inputs > MAX_BYTES {
+        return skill_metadata_in(&text, fallback);
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    {
+        let cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cached.get(folder)
+            && entry.text.as_ref() == text
+            && entry.fallback.as_deref() == fallback
+        {
+            return Some(entry.fields.clone());
+        }
+    }
+    let fields = skill_metadata_in(&text, fallback)?;
+    if inputs + fields.0.len() + fields.1.len() <= MAX_BYTES {
+        let mut cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache_skill(
+            &mut cached,
+            folder,
+            ParsedHeader {
+                text: text.into_boxed_str(),
+                fallback: fallback.map(str::to_owned),
+                fields: fields.clone(),
+            },
+        );
+    }
+    Some(fields)
+}
+
+fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSkillsError> {
     let mut skills = Vec::new();
     let mut budget = CatalogBudget::default();
     if c.first_party {
-        let placed = place_first_party(&c.skills_dir, install)?;
+        let placed = place_first_party(&c.skills_dir, materialize)?;
         for (folder_name, folder) in placed {
             let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
@@ -450,10 +496,11 @@ fn managed(c: &Customisation, install: bool) -> Result<Vec<Managed>, ReadSkillsE
                     });
                 }
             };
-            let (name, description) =
-                skill_metadata(&text).ok_or_else(|| ReadSkillsError::FirstPartyMetadata {
+            let (name, description) = catalog_fields(&folder, text, None).ok_or_else(|| {
+                ReadSkillsError::FirstPartyMetadata {
                     folder: folder_name.clone(),
-                })?;
+                }
+            })?;
             budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = first_party_id(&folder_name);
             skills.push(Managed {
@@ -481,28 +528,33 @@ fn managed(c: &Customisation, install: bool) -> Result<Vec<Managed>, ReadSkillsE
         for entry in entries {
             let entry = entry.map_err(read_managed)?;
             let folder_name = entry.file_name().to_string_lossy().into_owned();
-            if folder_name.starts_with('.') || !entry.path().is_dir() {
+            if folder_name.starts_with('.') {
                 continue;
             }
-            let text = match read_skill_header(&entry.path().join("SKILL.md")) {
+            let folder = entry.path();
+            if !folder.is_dir() {
+                continue;
+            }
+            let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    tracing::warn!(folder = %entry.path().display(), %error, "skipped a skill whose SKILL.md can't be read");
+                    tracing::warn!(folder = %folder.display(), %error, "skipped a skill whose SKILL.md can't be read");
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&text, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&folder, text, Some(&folder_name))
+            else {
                 continue;
             };
-            budget.admit(name.len() + description.len() + entry.path().as_os_str().len())?;
+            budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = user_id(&folder_name);
             users.push(Managed {
                 id: id.clone(),
                 name,
                 description,
                 origin: SkillOrigin::User,
-                folder: entry.path(),
+                folder,
                 enabled: !c.disabled_skills.contains(&id),
                 shadowed: skills
                     .iter()
@@ -604,7 +656,8 @@ fn discovered(
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&header, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&path, header, Some(&folder_name))
+            else {
                 tracing::warn!(folder = %path.display(), "invalid native skill metadata");
                 continue;
             };
@@ -708,6 +761,21 @@ struct CachedMeasure {
     value: (String, u32, u64),
 }
 
+fn cache_skill<T>(cached: &mut BTreeMap<PathBuf, T>, folder: &Path, value: T) {
+    if cached.len() >= MAX_CACHED_SKILLS && !cached.contains_key(folder) {
+        let sample = RandomState::new().hash_one(folder);
+        let slot = usize::try_from(sample % MAX_CACHED_SKILLS as u64)
+            .expect("invariant: the sampled slot fits the skill cache");
+        let victim = cached
+            .keys()
+            .nth(slot)
+            .expect("invariant: a full skill cache contains the sampled slot")
+            .clone();
+        cached.remove(&victim);
+    }
+    cached.insert(folder.to_owned(), value);
+}
+
 fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedMeasure>>> =
         std::sync::OnceLock::new();
@@ -793,11 +861,9 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
         let mut cached = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cached.len() >= 128 && !cached.contains_key(folder) {
-            cached.clear();
-        }
-        cached.insert(
-            folder.to_owned(),
+        cache_skill(
+            &mut cached,
+            folder,
             CachedMeasure {
                 generation,
                 value: value.clone(),
@@ -814,7 +880,7 @@ pub fn skill_catalog(
     let managed = managed(c, false)?;
     let owned = owned_roots(&c.skills_dir);
     let mut catalog: Vec<CatalogSkill> = managed
-        .iter()
+        .into_iter()
         .map(|skill| -> Result<CatalogSkill, ReadSkillsError> {
             let (file_count, byte_count) = if skill.origin == SkillOrigin::FirstParty
                 && fs::symlink_metadata(&skill.folder)
@@ -848,18 +914,19 @@ pub fn skill_catalog(
                     source,
                 })?
             };
+            let engines = homes
+                .iter()
+                .map(|(engine, home)| managed_state(&skill, *engine, home.as_deref(), &owned))
+                .collect();
             Ok(CatalogSkill {
-                id: skill.id.clone(),
-                name: skill.name.clone(),
-                description: skill.description.clone(),
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
                 origin: skill.origin,
                 enabled: skill.enabled,
                 file_count,
                 byte_count,
-                engines: homes
-                    .iter()
-                    .map(|(engine, home)| managed_state(skill, *engine, home.as_deref(), &owned))
-                    .collect(),
+                engines,
             })
         })
         .collect::<Result<_, _>>()?;

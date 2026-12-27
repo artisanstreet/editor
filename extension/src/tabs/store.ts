@@ -1,7 +1,17 @@
 import { Array, Effect, Equal, HashMap, HashSet, Match, Option, Ref, Schedule, Schema, pipe } from "effect";
 import { message_of } from "../cdp/send.ts";
 import { call_error } from "../protocol/call-error.ts";
-import { Badge, Registry, StoredRegistry, badge_of, empty_registry, from_stored, to_stored } from "./registry.ts";
+import {
+  Badge,
+  Registry,
+  StoredRegistry,
+  activity,
+  badge_of,
+  empty_registry,
+  from_stored,
+  get,
+  to_stored,
+} from "./registry.ts";
 
 const storage_key = "registry";
 
@@ -52,7 +62,12 @@ const sync_badges = (before: Registry, after: Registry) =>
   pipe(
     HashSet.union(HashSet.fromIterable(HashMap.keys(before.entries)), HashSet.fromIterable(HashMap.keys(after.entries))),
     Array.fromIterable,
-    Array.filter((tab) => !Equal.equals(badge_of(before, tab), badge_of(after, tab))),
+    Array.filter(
+      (tab) =>
+        (activity(before, tab) !== activity(after, tab) ||
+          !Equal.equals(get(before, tab), get(after, tab))) &&
+        !Equal.equals(badge_of(before, tab), badge_of(after, tab)),
+    ),
     Effect.forEach((tab) => apply_badge(tab, badge_of(after, tab)), { discard: true }),
   );
 
@@ -69,13 +84,19 @@ const persist_current = pipe(
 
 export const read_registry = Ref.get(registry);
 
-const save_change = (before: Registry, after: Registry) =>
-  Effect.as(
+const save_change = (before: Registry, after: Registry) => {
+  const same_entries = Equal.equals(before.entries, after.entries);
+  const unchanged = same_entries && Equal.equals(before.activity, after.activity);
+  return Effect.as(
     saving.withPermits(1)(
-      Effect.zipRight(sync_badges(before, after), Equal.equals(before.entries, after.entries) ? Effect.void : persist_current),
+      Effect.zipRight(
+        unchanged ? Effect.void : sync_badges(before, after),
+        same_entries ? Effect.void : persist_current,
+      ),
     ),
     after,
   );
+};
 
 export const change_registry = (change: (current: Registry) => Registry) =>
   Effect.map(

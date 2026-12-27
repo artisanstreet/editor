@@ -11,6 +11,7 @@ use forge_engines::{Customisation, PromptApplied};
 use forge_store::{
     BumpRevisionError, ReadPromptError, ReadSettingError, SavePromptError, SetSettingError, Store,
 };
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -645,7 +646,7 @@ impl Hub {
                 .map_err(CustomisationError::McpServers)?;
         servers.retain(|server| !server.disabled);
         Ok(Customisation {
-            prompt: prompt.map(|text| system.compose(&text)),
+            prompt: prompt.map(|text| system.compose(Cow::Owned(text))),
             mcp_servers: self.mcp().with_tokens(servers).await,
             skills_dir: self.extensions().skills_dir(),
             first_party: true,
@@ -1146,7 +1147,7 @@ impl Extensions {
         }
         let text = prompt.text.unwrap_or_default();
         let version = prompt.version;
-        let canonical = system.compose(&text);
+        let canonical = system.compose(Cow::Borrowed(&text));
         let engines = self
             .on_homes(move || {
                 homes
@@ -1331,11 +1332,11 @@ impl SystemPrompt {
         }
     }
 
-    fn compose(self, prompt: &str) -> String {
+    fn compose(self, prompt: Cow<'_, str>) -> String {
         match self {
-            Self::Off => prompt.to_owned(),
+            Self::Off => prompt.into_owned(),
             Self::On(system) if prompt.trim().is_empty() => system.to_owned(),
-            Self::On(system) => format!("{system}\n\n{prompt}"),
+            Self::On(system) => [system, "\n\n", prompt.as_ref()].concat(),
         }
     }
 
@@ -1343,9 +1344,10 @@ impl SystemPrompt {
         let text = forge_engines::normalize_prompt(text);
         match self {
             Self::Off => text,
-            Self::On(system) => text
-                .strip_prefix(&forge_engines::normalize_prompt(system))
-                .map_or_else(|| text.clone(), |rest| rest.trim_start().to_owned()),
+            Self::On(system) => match text.strip_prefix(&forge_engines::normalize_prompt(system)) {
+                Some(rest) => rest.trim_start().to_owned(),
+                None => text,
+            },
         }
     }
 }
