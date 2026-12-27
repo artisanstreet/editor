@@ -20,6 +20,12 @@ pub(crate) const TRANSCRIPT_UNCHANGED: &str = concat!(
     include_str!("sql/state/transcript_unchanged.sql")
 );
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemStatus {
+    pub status: Status,
+    pub is_agent: bool,
+}
+
 #[derive(Debug)]
 pub enum TranscriptRefresh {
     Unchanged,
@@ -529,17 +535,16 @@ impl Store {
         &self,
         id: ItemId,
         status: Status,
-    ) -> Result<Option<Item>, SetItemStatusError> {
+    ) -> Result<Option<ItemStatus>, SetItemStatusError> {
         let item = id.clone();
         self.write(move |tx| {
             let Some(old) = read::item(tx, &id)? else {
                 return Ok(None);
             };
-            let item = Item {
-                status: old.next_status(status),
-                ..old.clone()
-            };
-            tx.save_item(item, Some(old)).map(Some)
+            let status = old.next_status(status);
+            let is_agent = matches!(old.kind, ItemKind::Agent { .. });
+            tx.save_status(Prior::unplaced(old), status)?;
+            Ok(Some(ItemStatus { status, is_agent }))
         })
         .await
         .map_err(|cause| SetItemStatusError {
