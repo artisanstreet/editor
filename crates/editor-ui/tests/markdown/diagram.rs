@@ -398,6 +398,12 @@ fn continued_timeline_events_stay_under_their_own_section_and_period() {
 }
 
 #[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "the bounded test surface has positive integer dimensions within f32 precision"
+)]
 fn timeline_text_stands_out_against_the_card_in_both_color_modes() {
     let parsed = parse_mermaid_strict("timeline\n2026 : Milestone").unwrap();
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
