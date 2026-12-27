@@ -524,7 +524,7 @@ impl Decoder {
         questions: Option<Value>,
         out: &mut Vec<EngineEvent>,
     ) {
-        let Some(questions) = questions.filter(|value| !value.is_null()) else {
+        let Some(questions) = questions else {
             return;
         };
         let native: Vec<AsyncQuestion> = match serde_json::from_value(questions) {
@@ -595,7 +595,7 @@ impl Decoder {
 }
 
 fn user_questions(questions: Vec<UserQuestion>) -> Option<Vec<Question>> {
-    let questions = questions
+    questions
         .into_iter()
         .map(|question| {
             let options = question
@@ -625,8 +625,7 @@ fn user_questions(questions: Vec<UserQuestion>) -> Option<Vec<Question>> {
                 options: options.into(),
             })
         })
-        .collect::<Option<Vec<_>>>()?;
-    (!questions.is_empty()).then_some(questions)
+        .collect()
 }
 
 fn strip_nulls(value: &Value) -> Value {

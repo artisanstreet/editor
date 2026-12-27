@@ -5,7 +5,7 @@ use crate::process::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -208,8 +208,7 @@ async fn attach_current(key: u64, window: Option<u64>) -> Option<Result<Attachme
     servers.retain(|server| !server.commands.is_closed());
     let current = servers
         .iter()
-        .find(|server| server.key == key && !server.retired())
-        .cloned()?;
+        .find(|server| server.key == key && !server.retired())?;
     let attached = current.take_run(window);
     drop(servers);
     Some(attached)
@@ -311,7 +310,7 @@ impl Server {
             writes: outgoing,
             writer,
             commands: receiver,
-            runs: HashMap::new(),
+            runs: BTreeMap::new(),
             owners: HashMap::new(),
             agents: AgentPaths::default(),
             pending: HashMap::new(),
@@ -321,7 +320,6 @@ impl Server {
             unclaimed: HashMap::new(),
             unclaimed_order: VecDeque::new(),
             unclaimed_bytes: 0,
-            outbox: Vec::new(),
             reading: Reading::Codex,
         };
         tokio::spawn(actor.run());
@@ -561,7 +559,7 @@ struct Actor {
     writes: mpsc::UnboundedSender<Outgoing>,
     writer: tokio_util::task::AbortOnDropHandle<Result<(), WriteError>>,
     commands: mpsc::UnboundedReceiver<Command>,
-    runs: HashMap<u64, AttachedRun>,
+    runs: BTreeMap<u64, AttachedRun>,
     owners: HashMap<String, u64>,
     agents: AgentPaths,
     pending: HashMap<u64, (u64, Value)>,
@@ -571,7 +569,6 @@ struct Actor {
     unclaimed: HashMap<String, Vec<String>>,
     unclaimed_order: VecDeque<String>,
     unclaimed_bytes: usize,
-    outbox: Vec<Value>,
     reading: Reading,
 }
 
@@ -633,7 +630,6 @@ impl Actor {
                 line = self.process.next_line(), if behind.is_none() => match line {
                     Ok(Some(line)) => {
                         self.route(line);
-                        self.flush();
                     }
                     Ok(None) => break "ChatGPT app-server exited".to_owned(),
                     Err(error) => break format!("reading the ChatGPT app-server: {}", diagnostics::chain(&error)),
@@ -832,12 +828,6 @@ impl Actor {
         }
     }
 
-    fn flush(&mut self) {
-        for message in std::mem::take(&mut self.outbox) {
-            self.write(message);
-        }
-    }
-
     fn response(&mut self, id: Option<&Value>, result: Option<ResultHead>, line: &str) {
         let Some((run, theirs)) = id
             .and_then(Value::as_u64)
@@ -892,7 +882,6 @@ impl Actor {
     fn frame(&mut self, method: &str, id: Option<Value>, params: Params, line: String) {
         let thread = params
             .thread_id
-            .clone()
             .or_else(|| params.thread.as_ref().map(|thread| thread.id.clone()));
         let Some(thread) = thread else {
             self.unthreaded(method, id, line);
@@ -961,12 +950,12 @@ impl Actor {
         Some(child.clone())
     }
 
-    fn unthreaded(&mut self, method: &str, id: Option<Value>, line: String) {
+    fn unthreaded(&self, method: &str, id: Option<Value>, line: String) {
         let Some(id) = id else {
             self.deliver_all(&line);
             return;
         };
-        if let Some(run) = self.runs.keys().min().copied() {
+        if let Some(run) = self.runs.keys().next().copied() {
             self.deliver(run, line);
         } else {
             tracing::debug!(
@@ -974,7 +963,7 @@ impl Actor {
                 "declining a ChatGPT request made with no run attached"
             );
             let message = format!("no Artisan run is attached to answer {method}");
-            self.outbox.push(json!({ "id": id, "error": { "code": crate::rpc::METHOD_NOT_FOUND, "message": message } }));
+            self.write(json!({ "id": id, "error": { "code": crate::rpc::METHOD_NOT_FOUND, "message": message } }));
         }
     }
 
@@ -1011,8 +1000,7 @@ impl Actor {
     }
 
     fn deliver_all(&self, line: &str) {
-        let runs: Vec<u64> = self.runs.keys().copied().collect();
-        for run in runs {
+        for &run in self.runs.keys() {
             self.deliver(run, line.to_owned());
         }
     }
