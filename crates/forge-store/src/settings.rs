@@ -4,6 +4,7 @@ use crate::writer::WriteFailure;
 use crate::{Store, read};
 use artisan_api::{EngineId, Seq};
 use rusqlite::params;
+use serde::Deserialize as _;
 use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
@@ -223,15 +224,14 @@ impl Store {
         permissions: artisan_api::Permissions,
     ) -> Result<artisan_api::EngineConfig, SetDefaultAccessError> {
         self.write(move |tx| {
-            let current = read::setting(tx, "default_engine_config")?
-                .map(read::from_value::<artisan_api::EngineConfig>)
-                .transpose()?
-                .filter(|config| config.engine == engine);
-            let previous = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
-                .and_then(|configs| configs.get(engine.as_str()).cloned())
-                .map(read::from_value::<artisan_api::EngineConfig>)
-                .transpose()?
-                .filter(|config| config.engine == engine);
+            let default = read::setting(tx, "default_engine_config")?;
+            let current = engine_config(engine, default.as_ref())?;
+            let previous = engine_config(
+                engine,
+                read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
+                    .as_ref()
+                    .and_then(|configs| configs.get(engine.as_str())),
+            )?;
             let mut config = current
                 .or(previous)
                 .unwrap_or_else(|| artisan_api::EngineConfig::new(engine));
@@ -242,7 +242,11 @@ impl Store {
                 config.clone_from(saved);
             }
             config.permissions = permissions;
-            tx.save_setting("default_engine_config".into(), read::to_value(&config)?)?;
+            tx.save_setting_over(
+                "default_engine_config".into(),
+                read::to_value(&config)?,
+                default.as_ref(),
+            )?;
             tx.remember_model_config(&config)?;
             Ok(config)
         })
@@ -262,15 +266,17 @@ impl Store {
         self.write(move |tx| {
             let remembered = tx.remembered_model_configs()?;
             let saved = artisan_api::saved_model_config(&remembered, engine, &model.id).cloned();
+            let default = read::setting(tx, "default_engine_config")?;
             let mut config = match saved {
                 Some(config) => config,
-                None => read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
-                    .and_then(|configs| configs.get(engine.as_str()).cloned())
-                    .or(read::setting(tx, "default_engine_config")?)
-                    .map(read::from_value::<artisan_api::EngineConfig>)
-                    .transpose()?
-                    .filter(|config| config.engine == engine)
-                    .unwrap_or_else(|| artisan_api::EngineConfig::new(engine)),
+                None => engine_config(
+                    engine,
+                    read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
+                        .as_ref()
+                        .and_then(|configs| configs.get(engine.as_str()))
+                        .or(default.as_ref()),
+                )?
+                .unwrap_or_else(|| artisan_api::EngineConfig::new(engine)),
             };
             config.model = Some(model.id.clone());
             let customizations = read::setting(tx, artisan_api::MODEL_CUSTOMIZATIONS_KEY)?
@@ -280,7 +286,11 @@ impl Store {
                 .map_err(SettingFailure::Customizations)?
                 .unwrap_or_default();
             config = model.resolve_config(&config, &customizations).effective;
-            tx.save_setting("default_engine_config".into(), read::to_value(&config)?)?;
+            tx.save_setting_over(
+                "default_engine_config".into(),
+                read::to_value(&config)?,
+                default.as_ref(),
+            )?;
             tx.remember_model_config(&config)?;
             Ok(config)
         })
@@ -680,6 +690,17 @@ fn forget_mcp_secrets(tx: &crate::writer::Tx<'_>, server: &str) -> Result<(), St
         ])
         .at("mcp/forget.sql")?;
     Ok(())
+}
+
+fn engine_config(
+    engine: EngineId,
+    stored: Option<&serde_json::Value>,
+) -> Result<Option<artisan_api::EngineConfig>, StorageError> {
+    let config = stored
+        .map(artisan_api::EngineConfig::deserialize)
+        .transpose()
+        .map_err(StorageError::decode::<artisan_api::EngineConfig>)?;
+    Ok(config.filter(|config| config.engine == engine))
 }
 
 fn setting_list<T: serde::de::DeserializeOwned + Default>(

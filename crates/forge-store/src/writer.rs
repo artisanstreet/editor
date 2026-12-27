@@ -14,6 +14,7 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use serde::Deserialize as _;
 use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -786,7 +787,13 @@ impl Tx<'_> {
             })?;
         }
         let existing = read::item(self, &new.id)?;
-        self.admit_input(new, existing, blob_dir)
+        let (item, created) = self.admit_input(new, existing, blob_dir)?;
+        if created {
+            let thread = self.activity_thread(&item.thread_id)?;
+            self.answered_daemon(&thread, &item)?;
+            self.advance_activity(thread, item.seq)?;
+        }
+        Ok((item, created))
     }
 
     pub(crate) fn admit_input(
@@ -822,18 +829,6 @@ impl Tx<'_> {
             crate::blobs::input_images(blob_dir, images)?;
         }
         let item = self.save_item(crate::fresh_item(new, self.now()), None)?;
-        if item.thread_id.is_daemon()
-            && matches!(
-                item.kind,
-                ItemKind::UserMessage {
-                    from_agent: None,
-                    sender: None,
-                    ..
-                }
-            )
-        {
-            self.answered_daemon(&item)?;
-        }
         Ok((item, true))
     }
 
@@ -861,10 +856,12 @@ impl Tx<'_> {
         Ok(())
     }
 
+    fn activity_thread(&self, id: &ThreadId) -> Result<Thread, WriteFailure> {
+        read::thread(self, id)?.ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })
+    }
+
     pub(crate) fn mark_activity(&mut self, id: &ThreadId, seq: Seq) -> Result<(), WriteFailure> {
-        let thread = read::thread(self, id)?
-            .ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })?;
-        self.advance_activity(thread, seq)
+        self.advance_activity(self.activity_thread(id)?, seq)
     }
 
     pub(crate) fn advance_activity(
@@ -1025,7 +1022,7 @@ impl Tx<'_> {
         self.edit_object_setting(artisan_api::MODEL_CONFIGS_KEY, |configs| {
             let key = artisan_api::model_config_key(config.engine, model);
             if let Some(kept) = configs.get(&key)
-                && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
+                && let Err(error) = artisan_api::EngineConfig::deserialize(kept)
             {
                 tracing::warn!(
                     key,
@@ -1035,7 +1032,12 @@ impl Tx<'_> {
                 return Ok(());
             }
             configs.retain(|_, value| {
-                match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
+                if value.is_object()
+                    && value.get("model").and_then(serde_json::Value::as_str) != Some(model.as_str())
+                {
+                    return true;
+                }
+                match artisan_api::EngineConfig::deserialize(&*value) {
                     Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
                     Err(_kept_unread) => true,
                 }
