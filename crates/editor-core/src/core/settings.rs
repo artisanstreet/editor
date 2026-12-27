@@ -194,17 +194,10 @@ impl EditorPreferences {
             ),
             reduced_motion: system_switch("reduced_motion"),
             high_contrast: switch("high_contrast"),
-            zoom_percent: match declared(artisan_api::ZOOM_KEY) {
-                Value::Number(percent) => percent
-                    .as_u64()
-                    .and_then(|percent| u32::try_from(percent).ok())
-                    .unwrap_or_else(|| accepted(artisan_api::ZOOM_KEY)),
-                Value::Null
-                | Value::Bool(_)
-                | Value::String(_)
-                | Value::Array(_)
-                | Value::Object(_) => accepted(artisan_api::ZOOM_KEY),
-            },
+            zoom_percent: declared(artisan_api::ZOOM_KEY)
+                .as_u64()
+                .and_then(|percent| u32::try_from(percent).ok())
+                .unwrap_or_else(|| accepted(artisan_api::ZOOM_KEY)),
             fonts: match text("font_set").as_str() {
                 "spline" => Fonts::Spline,
                 "system" => Fonts::System,
