@@ -97,6 +97,14 @@ pub(crate) fn save(
             if previous.can_touch(item, &shown) && touch(conn, key, item)? {
                 return Ok(());
             }
+            if previous.moved
+                && item.parent_id.is_none()
+                && matches!(item.kind, ItemKind::UserMessage { .. })
+                && item.kind == previous.item.kind
+                && assign_run(conn, key, item, previous.item.seq)?
+            {
+                return Ok(());
+            }
             return update(conn, key, item, &Projection::of(item, &shown.kind)?);
         }
         delete(conn, thread.key(previous.lane, item.position), &item.id)?;
@@ -116,6 +124,28 @@ fn touch(conn: &Connection, key: EntryKey, item: &Item) -> Result<bool> {
         ])
         .at("entries/touch.sql")
         .map(|touched| touched == 1)
+}
+
+fn assign_run(
+    conn: &Connection,
+    key: EntryKey,
+    item: &Item,
+    previous: artisan_api::Seq,
+) -> Result<bool> {
+    conn.prepare_cached(include_str!("sql/entries/assign_run.sql"))
+        .at("entries/assign_run.sql")?
+        .execute(params![
+            key.value(),
+            VERSION,
+            item.id.as_str(),
+            previous,
+            item.run_id.as_ref().map(RunId::as_str),
+            item.seq,
+            tag(&item.status),
+            item.updated_at,
+        ])
+        .at("entries/assign_run.sql")
+        .map(|updated| updated == 1)
 }
 
 fn message_target(kind: &ItemKind) -> Option<&str> {

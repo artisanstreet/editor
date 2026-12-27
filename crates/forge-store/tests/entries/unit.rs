@@ -624,6 +624,60 @@ async fn full_pages_of_an_agent_and_of_the_top_level_carry_whole_items() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn delivering_messages_keeps_their_text_and_rebuilds_an_outdated_entry() {
+    let world = World::new(1).await;
+    let thread = &world.threads[0];
+    let mut queued = Vec::new();
+    for (id, text) in [("a", "First\nsecond line"), ("b", "Follow up")] {
+        queued.push(
+            world
+                .store
+                .upsert_item(saved(thread, id, Status::Running, message(text)))
+                .await
+                .unwrap(),
+        );
+    }
+    let conn = world.connection();
+    let number = super::numbered(&conn, thread).unwrap().unwrap();
+    let outdated = number.key(Lane::Visible, queued[1].position);
+    conn.execute(include_str!("write_elsewhere.sql"), [outdated.value()])
+        .unwrap();
+
+    let run = RunId::from("live");
+    world
+        .store
+        .accept_inputs(
+            thread.clone(),
+            run.clone(),
+            queued.iter().map(|item| item.id.clone()).collect(),
+            crate::Delivered::Initial,
+        )
+        .await
+        .unwrap();
+
+    let page = world
+        .store
+        .transcript_page(
+            thread,
+            None,
+            ItemsQuery {
+                before: None,
+                after: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), queued.len());
+    for (before, after) in queued.iter().zip(&page.items) {
+        assert_eq!(before.kind, after.kind);
+        assert_eq!(after.run_id.as_ref(), Some(&run));
+        assert_eq!(after.status, Status::Done);
+    }
+    assert_entries_match_items(&conn, "after delivery");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_of_status_alone_reads_back_like_the_item_it_belongs_to() {
     let world = World::new(1).await;
     let thread = &world.threads[0];
