@@ -262,7 +262,7 @@ async fn a_check_that_changes_no_status_writes_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_records_a_changed_status_once() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let store = fixture.hub.store();
     store
         .set_setting(
@@ -272,6 +272,13 @@ async fn a_check_records_a_changed_status_once() {
         .await
         .unwrap();
     let head = store.head();
+    let before = store.read_count();
+    assert!(fixture.hub.mcp().issues(&[], &[]).await.is_empty());
+    assert_eq!(
+        store.read_count(),
+        before,
+        "no configured servers on launch"
+    );
     fixture.hub.mcp().check_auth().await;
     assert_eq!(store.head(), head + 1);
     assert!(fixture.hub.mcp().auth().await.unwrap().is_empty());
