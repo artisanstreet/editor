@@ -74,6 +74,8 @@ pub enum ForgeError {
     #[error(transparent)]
     TranscriptPage(#[from] forge_store::TranscriptPageError),
     #[error(transparent)]
+    ItemContext(#[from] forge_store::ItemContextError),
+    #[error(transparent)]
     CreateProject(#[from] forge_store::CreateProjectError),
     #[error(transparent)]
     MarkUnread(#[from] forge_store::MarkUnreadError),
@@ -151,6 +153,7 @@ impl ForgeError {
             | Self::ReadItem(_)
             | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
+            | Self::ItemContext(_)
             | Self::PendingRequests(_)
             | Self::ReadSetting(_)
             | Self::ReadSettings(_)

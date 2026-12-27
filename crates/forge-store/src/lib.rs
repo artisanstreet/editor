@@ -78,13 +78,14 @@ pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentTargetsError,
     AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError, CancelInputsError,
     CancelledItemsError, CarriedItemsError, ContinuationChainError, ContinuePendingError,
-    InsertMessageError, ItemByNativeError, ItemsPageError, NativeIdError, NextParkedError,
-    PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn,
-    PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError, RequestContinueError,
-    RequestKind, ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
-    SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
-    SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRowsError,
-    TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError, WorkPageError,
+    InsertMessageError, ItemByNativeError, ItemContextError, ItemsPageError, NativeIdError,
+    NextParkedError, PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError,
+    PendingTurn, PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError,
+    RequestContinueError, RequestKind, ResolveCollectionsError, RestoreInputsError,
+    RunnableInputError, SendMessageError, SetItemStatusError, SettleAgentError, SettleCarriedError,
+    SettleRunError, SpawnAgentError, SpawnFailure, StreamSeedError, TakeContinueError,
+    TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError,
+    ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,
@@ -92,7 +93,8 @@ pub use pairing::{
 };
 pub use progress::Progress;
 pub use read::{
-    Carried, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, TranscriptItems, WAITING_ITEMS,
+    Carried, ItemContext, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure, TranscriptItems,
+    WAITING_ITEMS,
 };
 pub use recall::{
     GrepCursor, GrepCursorError, GrepFailure, GrepField, GrepMatch, GrepPage, GrepQuery, Pacing,

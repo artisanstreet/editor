@@ -1194,8 +1194,11 @@ fn page_runs(conn: &Connection, items: &[Item]) -> Result<Vec<Run>> {
     )
 }
 
+mod context;
 mod rows;
 mod transcript;
+pub use context::ItemContext;
+pub(crate) use context::item_context;
 pub(crate) use rows::{RowsOf, rows_page};
 pub(crate) use transcript::transcript_page;
 
