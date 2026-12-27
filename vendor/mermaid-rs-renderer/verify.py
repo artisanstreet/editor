@@ -9,6 +9,8 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 provenance = json.loads((root / 'PROVENANCE.json').read_text())
 records = {entry['path']: entry for entry in provenance['retained_files']}
+fixtures = {entry['path']: entry for entry in provenance['vcs_test_inputs']}
+inventory = records | fixtures
 own = {'PROVENANCE.json', 'fork.patch', 'verify.py'}
 present = {
     str(path.relative_to(root))
@@ -21,11 +23,11 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-failures = sorted(f'File inventory mismatch: {name}' for name in present ^ records.keys())
+failures = sorted(f'File inventory mismatch: {name}' for name in present ^ inventory.keys())
 failures += sorted(
     f'Checksum mismatch: {name}'
-    for name in present & records.keys()
-    if digest(root / name) != records[name]['sha256']
+    for name in present & inventory.keys()
+    if digest(root / name) != inventory[name]['sha256']
 )
 with tempfile.TemporaryDirectory() as scratch:
     for name in records.keys() & present:
@@ -40,10 +42,10 @@ with tempfile.TemporaryDirectory() as scratch:
     failures += sorted(
         f'Upstream checksum mismatch after reverting fork.patch: {name}'
         for name in records.keys() & present
-        if (Path(scratch) / name).exists()
-        and digest(Path(scratch) / name) != records[name]['upstream_sha256']
+        if not (Path(scratch) / name).is_file()
+        or digest(Path(scratch) / name) != records[name]['upstream_sha256']
     )
 if failures:
     print('\n'.join(failures))
     raise SystemExit(1)
-print(f'Verified {len(records)} vendored Mermaid files against upstream through fork.patch.')
+print(f'Verified {len(records)} vendored Mermaid files against upstream through fork.patch and {len(fixtures)} test inputs.')
