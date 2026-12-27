@@ -365,6 +365,7 @@ impl Tx<'_> {
     pub(crate) fn create_thread(
         &mut self,
         request: CreateThread,
+        saved: Option<&Item>,
     ) -> Result<Thread, CreateThreadError> {
         let storage = |source| CreateThreadError::Storage {
             thread: request.id.clone(),
@@ -403,7 +404,7 @@ impl Tx<'_> {
                 project: request.project_id,
             });
         }
-        self.check_lineage(&request)?;
+        self.check_lineage(&request, saved)?;
         let created_at = self.created_at();
         let thread = request.id.clone();
         let created = Thread {
@@ -429,7 +430,11 @@ impl Tx<'_> {
             .map_err(|source| CreateThreadError::Storage { thread, source })
     }
 
-    fn check_lineage(&self, request: &CreateThread) -> Result<(), CreateThreadError> {
+    fn check_lineage(
+        &self,
+        request: &CreateThread,
+        saved: Option<&Item>,
+    ) -> Result<(), CreateThreadError> {
         let thread = &request.id;
         let storage = |source| CreateThreadError::Storage {
             thread: thread.clone(),
@@ -453,13 +458,18 @@ impl Tx<'_> {
         let Some(agent) = &request.spawned_by else {
             return Ok(());
         };
-        let runs_this_thread = read::item(self, agent)
-            .map_err(storage)?
-            .is_some_and(|item| {
-                item.thread_id == *parent
-                    && matches!(&item.kind, ItemKind::Agent { thread: runs, .. }
+        let owns_child = |item: &Item| {
+            item.thread_id == *parent
+                && matches!(&item.kind, ItemKind::Agent { thread: runs, .. }
                     if runs.as_ref().is_none_or(|runs| runs == thread))
-            });
+        };
+        let runs_this_thread = match saved.filter(|item| item.id == *agent) {
+            Some(item) => owns_child(item),
+            None => read::item(self, agent)
+                .map_err(storage)?
+                .as_ref()
+                .is_some_and(owns_child),
+        };
         if runs_this_thread {
             Ok(())
         } else {

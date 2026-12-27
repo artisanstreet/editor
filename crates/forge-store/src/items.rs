@@ -447,7 +447,7 @@ impl Store {
             } else {
                 tx.upsert_item(agent)?
             };
-            let child = tx.create_thread(child)?;
+            let child = tx.create_thread(child, Some(&agent))?;
             let (prompt, _, _) =
                 tx.send_message(child.id.clone(), prompt, acceptance, &blob_dir)?;
             Ok((agent, child, prompt))
