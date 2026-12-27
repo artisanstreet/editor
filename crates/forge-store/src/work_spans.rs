@@ -289,10 +289,61 @@ fn split_around(conn: &Connection, thread: NumberedThread<'_>, position: Seq) ->
     let Some(span) = reaching(conn, thread, position)?.filter(|span| span.last > position) else {
         return Ok(());
     };
-    let left = members(conn, thread, span.first, position - 1, span.run.clone())?
-        .expect("invariant: a span split inside keeps its first row");
-    let right = members(conn, thread, position + 1, span.last, span.run.clone())?
-        .expect("invariant: a span split inside keeps its last row");
+    let first = thread.key(Lane::Work, span.first).value();
+    let at = thread.key(Lane::Work, position).value();
+    let last = thread.key(Lane::Work, span.last).value();
+    let count_left = at - first <= last - at;
+    let (low, high) = if count_left {
+        (first, at - 1)
+    } else {
+        (at + 1, last)
+    };
+    let step = "work_spans/split.sql";
+    let (items, worked, left_end, right_start) = conn
+        .prepare_cached(include_str!("sql/work_spans/split.sql"))
+        .at(step)?
+        .query_row(params![first, at, last, low, high], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .at(step)?;
+    let (Some(left_end), Some(right_start)) = (left_end, right_start) else {
+        unreachable!(
+            "invariant: splitting work in thread {} at {position} leaves a row on each side",
+            thread.id
+        );
+    };
+    assert!(
+        items > 0
+            && items < span.items
+            && worked <= span.worked
+            && span.worked - worked <= span.items - items,
+        "invariant: work counts in thread {} partition at {position}",
+        thread.id
+    );
+    let (left_items, left_worked) = if count_left {
+        (items, worked)
+    } else {
+        (span.items - items, span.worked - worked)
+    };
+    let left = Span {
+        first: span.first,
+        last: EntryKey::stored(left_end).position(),
+        run: span.run.clone(),
+        items: left_items,
+        worked: left_worked,
+    };
+    let right = Span {
+        first: EntryKey::stored(right_start).position(),
+        last: span.last,
+        run: span.run,
+        items: span.items - left_items,
+        worked: span.worked - left_worked,
+    };
     delete(conn, thread.id, span.first)?;
     insert(conn, thread.id, &left)?;
     insert(conn, thread.id, &right)
