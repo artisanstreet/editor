@@ -75,7 +75,8 @@ async fn a_damaged_value_only_breaks_reads_that_need_it_and_names_the_key() {
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let half = serde_json::Value::String("s".repeat(usize::try_from(SETTINGS_BYTES / 2).unwrap()));
+    let bytes = usize::try_from(SETTINGS_BYTES / 2).unwrap();
+    let half = serde_json::Value::String("🧵".repeat(bytes / "🧵".len()));
     store
         .set_setting("first".into(), half.clone())
         .await
