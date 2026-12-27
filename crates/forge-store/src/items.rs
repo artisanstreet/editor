@@ -1,6 +1,7 @@
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use crate::item_row::Prior;
 use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem};
 use crate::{
     AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
@@ -474,7 +475,7 @@ impl Store {
                         }
                         item.run_id = Some(run.clone());
                         item.status = Status::Done;
-                        tx.save_item(item, Some(old))?;
+                        tx.save_revision(item, Prior::unplaced(old))?;
                     }
                 }
             }
@@ -748,7 +749,7 @@ impl Store {
             if read::continue_request(tx, &thread)? != Some(artisan_api::Continuation::Requested) {
                 return Ok(0);
             }
-            let inputs = crate::item_row::Prior::batch(
+            let inputs = Prior::batch(
                 tx,
                 "pending/undelivered_inputs.sql",
                 include_str!("sql/pending/undelivered_inputs.sql"),
@@ -846,7 +847,7 @@ impl Store {
                         },
                         ..old.clone()
                     };
-                    tx.save_item(item, Some(old))?;
+                    tx.save_revision(item, Prior::unplaced(old))?;
                 }
             }
             let current = tx.settle_thread(&run, background_work, park, &attempted)?;
@@ -873,7 +874,7 @@ impl Store {
                             status: undelivered,
                             ..old.clone()
                         };
-                        tx.save_item(input, Some(old))?;
+                        tx.save_revision(input, Prior::unplaced(old))?;
                     }
                 }
             }

@@ -14,6 +14,7 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -682,15 +683,31 @@ impl Tx<'_> {
             status,
             ..prior.item.clone()
         };
-        Ok(self.save_native_item(item, Some(prior), None)?.seq)
+        self.save_revision(item, prior)
+    }
+
+    pub(crate) fn save_revision(&mut self, item: Item, prior: Prior) -> Result<Seq, WriteFailure> {
+        self.record_item(item, Some(prior), None, |saved| saved.seq)
     }
 
     pub(crate) fn save_native_item(
         &mut self,
-        mut item: Item,
+        item: Item,
         old: Option<Prior>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
+        self.record_item(item, old, native_id, |saved: Cow<'_, Item>| {
+            saved.into_owned()
+        })
+    }
+
+    fn record_item<T>(
+        &mut self,
+        mut item: Item,
+        old: Option<Prior>,
+        native_id: Option<&str>,
+        result: impl FnOnce(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         crate::content::normalize(
             &self.stamped(),
             &mut item,
@@ -706,7 +723,7 @@ impl Tx<'_> {
             item.seq = old.item.seq;
             item.updated_at = old.item.updated_at;
             if item == old.item {
-                return Ok(old.item);
+                return Ok(result(Cow::Owned(old.item)));
             }
             let (stored, number) = old.load(self)?;
             (
@@ -766,10 +783,11 @@ impl Tx<'_> {
             .events
             .last()
             .filter(|_| placement.preserves_edits(previous.as_ref()));
-        let change = read::item_change(self, item.clone(), unchanged)?;
+        let saved = result(Cow::Borrowed(&item));
+        let change = read::item_change(self, item, unchanged)?;
         self.events.push(change);
 
-        Ok(item)
+        Ok(saved)
     }
 
     pub(crate) fn insert_input(
@@ -1168,7 +1186,7 @@ impl Tx<'_> {
             }
             let old = item.clone();
             item.status = item.status.advance(Status::Cancelled);
-            self.save_item(item, Some(old))?;
+            self.save_revision(item, Prior::unplaced(old))?;
             cancelled += 1;
         }
         if interrupted + cancelled > 0 {
@@ -1292,7 +1310,7 @@ impl Tx<'_> {
                         status: Status::Running,
                         ..old.clone()
                     };
-                    self.save_item(input, Some(old))?;
+                    self.save_revision(input, Prior::unplaced(old))?;
                 }
             }
         } else if !self.may_carry_on(run, Some(thread))? {
