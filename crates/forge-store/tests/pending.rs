@@ -213,6 +213,32 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
 }
 
 #[tokio::test]
+async fn a_large_message_retry_must_match_the_original_text_and_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let send = |input| store.send_message(thread.clone(), input, Acceptance::default());
+    let original = message("ä".repeat(16_384), Vec::new());
+    let (saved, created, _) = send(original.clone()).await.unwrap();
+    assert!(created);
+    let head = store.head();
+    let mut changed = original.clone();
+    changed.text.replace_range(..2, "ö");
+    let mut attached = original.clone();
+    attached.images.push(BlobHash("a".repeat(64)));
+    for input in [changed, attached] {
+        let error = send(input).await.unwrap_err();
+        assert!(
+            matches!(*error.cause, InputFailure::Rejected(SendRejected::IdConflict(id)) if id==original.id)
+        );
+    }
+    let (replayed, created, _) = send(original).await.unwrap();
+    assert!(!created);
+    assert_eq!(replayed, saved);
+    assert_eq!(store.head(), head);
+}
+
+#[tokio::test]
 async fn initial_batch_image_metadata_budget_applies_across_messages() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

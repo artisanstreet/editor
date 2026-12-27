@@ -778,31 +778,30 @@ impl Tx<'_> {
         mut new: crate::NewItem,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool), InputFailure> {
-        let inline = if let ItemKind::UserMessage {
-            text: text @ artisan_api::TextContent::Inline(_),
-            ..
-        } = &mut new.kind
-            && text.byte_len() <= crate::content::MAX_SOURCE_BYTES
-        {
-            Some(text)
-        } else {
+        let inline = matches!(&new.kind, ItemKind::UserMessage {
+                text: text @ artisan_api::TextContent::Inline(_), ..
+            } if text.byte_len() <= crate::content::MAX_SOURCE_BYTES);
+        if !inline {
             new.kind.try_visit_texts_mut(|text| {
                 crate::content::normalize_text(&self.stamped(), text)
             })?;
-            None
-        };
+        }
         if let Some(existing) = read::item(self, &new.id)? {
-            if let Some(text) = inline {
-                crate::content::normalize_text(&self.stamped(), text)?;
+            if existing.thread_id == new.thread_id
+                && let (
+                    ItemKind::UserMessage {
+                        text: previous,
+                        images: attached,
+                        ..
+                    },
+                    ItemKind::UserMessage { text, images, .. },
+                ) = (&existing.kind, &new.kind)
+                && attached == images
+                && crate::content::replay_input_text(&self.stamped(), previous, text)?
+            {
+                return Ok((existing, false));
             }
-            let same = existing.thread_id == new.thread_id
-                && matches!((&existing.kind, &new.kind),
-                (ItemKind::UserMessage { text: a, images: ai, .. },
-                 ItemKind::UserMessage { text: b, images: bi, .. }) if a == b && ai == bi);
-            if !same {
-                return Err(SendRejected::IdConflict(new.id).into());
-            }
-            return Ok((existing, false));
+            return Err(SendRejected::IdConflict(new.id).into());
         }
         if let ItemKind::UserMessage { text, images, .. } = &new.kind {
             if text.byte_len() > MAX_MESSAGE_TEXT_BYTES {

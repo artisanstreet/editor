@@ -747,6 +747,26 @@ pub(crate) fn migrate(conn: &Stamped<'_>, collections: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn replay_input_text(
+    conn: &Stamped<'_>,
+    previous: &TextContent,
+    text: &TextContent,
+) -> Result<bool> {
+    if let TextContent::Inline(value) = text
+        && value.len() > artisan_api::INLINE_TEXT_BYTES
+    {
+        let TextContent::Stored(source) = previous else {
+            return Ok(false);
+        };
+        if source.bytes != value.len() as u64 || *source != ContentRef::from_text(value) {
+            return Ok(false);
+        }
+        ensure_source(conn, source, value)?;
+        return Ok(true);
+    }
+    Ok(previous == text)
+}
+
 fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
     if value.len() as u64 > MAX_SOURCE_BYTES {
         return Err(ContentError::TextTooLarge {
@@ -754,7 +774,12 @@ fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
         });
     }
     let source = ContentRef::from_text(value);
-    if let Some(mut chunks) = begin_source(conn, &source)? {
+    ensure_source(conn, &source, value)?;
+    Ok(source)
+}
+
+fn ensure_source(conn: &Stamped<'_>, source: &ContentRef, value: &str) -> Result<()> {
+    if let Some(mut chunks) = begin_source(conn, source)? {
         let mut remaining = value;
         while !remaining.is_empty() {
             let end = remaining.floor_char_boundary(CHUNK_BYTES);
@@ -763,7 +788,7 @@ fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
             remaining = rest;
         }
     }
-    Ok(source)
+    Ok(())
 }
 
 pub(crate) struct SourceChunks<'a> {
