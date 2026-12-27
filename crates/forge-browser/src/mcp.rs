@@ -196,17 +196,9 @@ impl BrowserMcp {
         );
         tokio::pin!(asked);
         let handing = self.answer(caller, tool, title, command);
-        let handoff_failed = |source| BrowserError::Handoff {
-            thread: caller.clone(),
-            source: Box::new(source),
-        };
-        tokio::select! {
+        let (editor, browser) = tokio::select! {
             biased;
-            answered = &mut asked => match answered {
-                Ok(()) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                Err(ApprovalError::Declined { .. }) => Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())]),
-                Err(source) => Err(handoff_failed(source)),
-            },
+            answered = &mut asked => (answered,None),
             reply = handing => {
                 let decision = match &reply {
                     Ok(reply) if reply.handed_back() => Decision::AllowOnce,
@@ -215,23 +207,23 @@ impl BrowserMcp {
                 if settle.send(decision).is_err() {
                     tracing::debug!(thread = %caller, "the Editor card was answered while the browser answered too");
                 }
-                let handed_back = reply.as_ref().is_ok_and(Reply::handed_back);
-                let editor = asked.await;
-                if handed_back {
-                    if let Err(error) = &editor {
-                        tracing::debug!(thread = %caller, "the Editor card settled after the page handed back: {}", diagnostics::chain(error));
-                    }
-                    return Ok(reply?.into_contents());
-                }
-                match editor {
-                    Ok(()) if !handed_back => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                    Err(ApprovalError::Declined { .. }) => {
-                        Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
-                    }
-                    Ok(()) | Err(ApprovalError::Unanswered { .. }) => Ok(reply?.into_contents()),
-                    Err(source) => Err(handoff_failed(source)),
-                }
+                (asked.await, Some(reply))
             }
+        };
+        match (editor, browser) {
+            (Err(ApprovalError::Declined { .. }), _) => {
+                Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
+            }
+            (Ok(()), Some(Ok(reply))) if reply.handed_back() => Ok(reply.into_contents()),
+            (Ok(()), _) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
+            (Err(ApprovalError::Unanswered { .. }), Some(Ok(reply))) if !reply.handed_back() => {
+                Ok(reply.into_contents())
+            }
+            (Err(ApprovalError::Unanswered { .. }), Some(Err(error))) => Err(error),
+            (Err(source), _) => Err(BrowserError::Handoff {
+                thread: caller.clone(),
+                source: Box::new(source),
+            }),
         }
     }
 

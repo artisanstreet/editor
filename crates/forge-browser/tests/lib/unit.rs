@@ -877,6 +877,48 @@ async fn a_handoff_finished_in_the_editor_takes_the_card_down() {
 }
 
 #[tokio::test]
+async fn a_declined_editor_handoff_stays_declined_when_the_page_also_continues() {
+    let forge = forge().await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    let handing = forge.set.call(
+        &forge.thread,
+        "handoff",
+        json!({"tab":"t1","message":"Review this page."}),
+    );
+    tokio::pin!(handing);
+    let (call, card) = tokio::select! {
+        _ = &mut handing => panic!("handoff ended before either decision"),
+        pair = async { tokio::join!(hear(&mut socket),card_waiting(&forge)) } => pair,
+    };
+    forge
+        .hub
+        .answer(
+            &card.id,
+            artisan_api::Answer::Approval {
+                decision: artisan_api::Decision::DenyOnce,
+            },
+        )
+        .await
+        .unwrap();
+    say(&mut socket, json!({"type":"result","id":call["id"],"ok":{"tab":"t1","url":"u","title":"t","outcome":"continued"}})).await;
+    socket.ws.close(None).await.unwrap();
+    until(&forge, |browsers| {
+        matches!(
+            browsers.paired()[0].connection,
+            BrowserConnection::Offline { .. }
+        )
+    })
+    .await;
+    let reply = tokio::time::timeout(WITHIN, handing)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = forge.hub.store().item(&card.id).await.unwrap().unwrap();
+    assert_eq!(stored.status, artisan_api::Status::Declined);
+    assert!(text(&reply).contains("declined"), "{}", text(&reply));
+}
+
+#[tokio::test]
 async fn a_handoff_continued_in_the_page_settles_the_editor_card() {
     let forge = forge().await;
     let (mut socket, _browser, _device) = paired(&forge).await;
