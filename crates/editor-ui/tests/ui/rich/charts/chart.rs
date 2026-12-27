@@ -129,3 +129,46 @@ fn sparse_stacks_normalize_visible_contributions_without_filling_missing_columns
     assert_eq!(hidden[0][0], (0.0, Some((0.0, 100.0))));
     assert!(hidden[1].is_empty());
 }
+
+#[test]
+fn signed_normalized_bars_stay_in_view_and_explicit_bounds_win() {
+    let (mut style, model) = prepare(&serde_json::json!({
+        "mark":"bar","normalize":true,"series":[{"values":[3]},{"values":[-1]}]
+    }))
+    .unwrap();
+    for visible in [[true, true], [false, true], [true, false]] {
+        let tracks = model.tracks(&visible, style.stacks(), style.normalize);
+        let axis = super::plot::effective_axis(&style, &tracks);
+        let ticks = super::model::y_ticks(
+            &tracks,
+            model.x_domain(style.mark),
+            style.mark,
+            style.stacks(),
+            &axis,
+        );
+        for (start, end) in tracks.iter().flatten().filter_map(|(_, extent)| *extent) {
+            let y = |value| ticks.domain.fraction_down(value).clamp(0.0, 1.0);
+            assert!((y(end) - y(start)).abs() > 0.1, "{visible:?}");
+        }
+    }
+    style.y.min = Some(-10.0);
+    let tracks = model.tracks(&[], true, true);
+    assert_eq!(
+        super::plot::effective_axis(&style, &tracks).min,
+        Some(-10.0)
+    );
+}
+
+#[test]
+fn percentage_thresholds_count_each_visible_contribution_in_display_units() {
+    for values in [[3, 1], [300, 100]] {
+        let (_, model) = prepare(&serde_json::json!({"normalize":true,
+            "series":[{"values":[values[0]]},{"values":[values[1]]}]}))
+        .unwrap();
+        let count =
+            |visible: &[bool]| super::model::at_or_above(&model.tracks(visible, true, true), 50.0);
+        assert_eq!(count(&[]), (1, 2));
+        assert_eq!(count(&[false, true]), (1, 1));
+        assert_eq!(count(&[false, false]), (0, 0));
+    }
+}

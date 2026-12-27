@@ -309,7 +309,7 @@ pub(crate) fn view(
     root = root.child(framed);
     for (index, threshold) in entry.sliders.into_iter().enumerate() {
         root = root.child(threshold_slider(
-            &theme, spec, model, &visible, scope, index, threshold,
+            &theme, spec, &geometry, scope, index, threshold,
         ));
     }
     root.build()
@@ -636,23 +636,26 @@ fn chart_header(
 fn threshold_slider(
     theme: &ArtisanTheme,
     spec: &ChartStyle,
-    model: &Model,
-    visible: &[bool],
+    geometry: &Geometry,
     scope: ChartScope<'_>,
     index: usize,
     (label, slider): (String, Rc<RefCell<SliderState>>),
 ) -> Element {
     let value = slider.borrow().value();
-    let (above, all) = model.at_or_above(visible, value);
+    let (above, all) = super::model::at_or_above(&geometry.tracks, value);
     let share = if all == 0 {
         "–".to_owned()
     } else {
         percent(f64_of(above) / f64_of(all))
     };
-    let unit = plot::effective_axis(spec).unit;
+    let unit = if spec.normalize {
+        Some("%")
+    } else {
+        spec.y.unit.as_deref()
+    };
     let readout = format!(
         "{} · {share} of points at or above ({above} of {all})",
-        reading(value, unit.as_deref())
+        reading(value, unit)
     );
     let refresh = Rc::clone(scope.invalidate);
     Slider::new(

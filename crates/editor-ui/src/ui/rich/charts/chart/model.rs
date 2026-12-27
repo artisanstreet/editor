@@ -325,18 +325,16 @@ impl Model {
         }
         tracks
     }
+}
 
-    pub(crate) fn at_or_above(&self, visible: &[bool], threshold: f64) -> (usize, usize) {
-        let values = self
-            .series
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| visible.get(*index).copied().unwrap_or(true))
-            .flat_map(|(_, series)| series.points.iter().filter_map(|(_, y)| *y));
-        values.fold((0, 0), |(above, all), value| {
-            (above + usize::from(value >= threshold), all + 1)
+pub(super) fn at_or_above(tracks: &[Track], threshold: f64) -> (usize, usize) {
+    tracks
+        .iter()
+        .flatten()
+        .filter_map(|(_, extent)| *extent)
+        .fold((0, 0), |(above, all), (start, end)| {
+            (above + usize::from(end - start >= threshold), all + 1)
         })
-    }
 }
 
 pub(crate) fn y_ticks(

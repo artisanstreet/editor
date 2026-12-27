@@ -132,7 +132,7 @@ impl Snapshot<'_> {
 
 pub(super) struct Geometry {
     pub(super) shapes: Rc<[Shape]>,
-    tracks: Vec<Track>,
+    pub(super) tracks: Vec<Track>,
     y: Domain,
     pub(super) x_ticks: Vec<Tick>,
     pub(super) y_ticks: Vec<Tick>,
@@ -141,11 +141,19 @@ pub(super) struct Geometry {
     pub(super) view: Domain,
 }
 
-pub(super) fn effective_axis(spec: &ChartStyle) -> Axis {
+pub(super) fn effective_axis(spec: &ChartStyle, tracks: &[Track]) -> Axis {
     let mut axis = spec.y.clone();
     if spec.normalize {
-        axis.min = axis.min.or(Some(0.0));
-        axis.max = axis.max.or(Some(100.0));
+        let (negative, positive) = tracks
+            .iter()
+            .flatten()
+            .filter_map(|(_, extent)| *extent)
+            .fold((false, false), |(negative, positive), (_, end)| {
+                (negative || end < 0.0, positive || end > 0.0)
+            });
+        axis.min.get_or_insert(if negative { -100.0 } else { 0.0 });
+        axis.max
+            .get_or_insert(if positive || !negative { 100.0 } else { 0.0 });
         axis.unit = Some("%".to_owned());
     }
     axis
@@ -161,7 +169,7 @@ pub(super) fn layout(
     let view = snapshot.zoom.unwrap_or(full);
     let visible = snapshot.visible(model.series.len());
     let tracks = model.tracks(&visible, spec.stacks(), spec.normalize);
-    let axis = effective_axis(spec);
+    let axis = effective_axis(spec, &tracks);
     let y = y_ticks(&tracks, view, spec.mark, spec.stacks(), &axis);
     let tick_unit = spec.normalize.then_some("%");
     let y_labels = number_ticks(&y, tick_unit, true);
