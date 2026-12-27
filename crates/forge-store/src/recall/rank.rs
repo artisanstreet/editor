@@ -134,14 +134,21 @@ fn varints(mut bytes: &[u8]) -> impl Iterator<Item = u64> {
     })
 }
 
-fn fold(text: &str, folded: &mut String) {
+enum Fold {
+    Ascii,
+    Unicode,
+}
+
+fn fold(text: &str, folded: &mut String) -> Fold {
     folded.clear();
     if text.is_ascii() {
         folded.push_str(text);
         folded.make_ascii_lowercase();
+        Fold::Ascii
     } else {
         let cases = CaseMapper::new();
         folded.extend(text.chars().map(|letter| cases.simple_fold(letter)));
+        Fold::Unicode
     }
 }
 
@@ -206,11 +213,16 @@ impl Ranking {
     }
 
     fn position(&mut self, row: i64, candidate: &Candidate<'_>) -> Position {
-        fold(candidate.text, &mut self.text);
+        let lowercase = match fold(candidate.text, &mut self.text) {
+            Fold::Ascii => &self.text,
+            Fold::Unicode => {
+                self.lowered.clear();
+                self.lowered.push_str(candidate.text);
+                self.lowered.make_ascii_lowercase();
+                &self.lowered
+            }
+        };
         fold(candidate.paths, &mut self.paths);
-        self.lowered.clear();
-        self.lowered.push_str(candidate.text);
-        self.lowered.make_ascii_lowercase();
         let length = number(candidate.tokens) / self.average_tokens;
         let damping = SATURATION * LENGTH_WEIGHT.mul_add(length, 1.0 - LENGTH_WEIGHT);
         let relevance: f64 = self
@@ -236,7 +248,7 @@ impl Ranking {
             | RecallKind::Error => 1.0,
         };
         Position {
-            whole_query: self.lowered.contains(&self.query),
+            whole_query: lowercase.contains(&self.query),
             score: -relevance * weight,
             row,
         }
