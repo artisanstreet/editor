@@ -27,7 +27,7 @@ mod table;
 mod table_view;
 mod worker;
 pub use crate::ui::rich::kit::GlyphFactory;
-pub use inline::bare_url_ranges;
+pub use inline::{bare_url_ranges, find_folded};
 pub use language::SpokenLanguages;
 pub use projected::content_width;
 pub use shape::ShapedSource;

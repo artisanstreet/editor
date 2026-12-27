@@ -1529,3 +1529,63 @@ fn a_card_keeps_its_words_in_place_once_it_has_arrived() {
         );
     }
 }
+
+#[test]
+fn opening_a_search_hit_selects_the_full_query_across_soft_wrapping() {
+    use artisan_api::{ProjectId, SearchCoverage, TextHit, TextSearchPage};
+    use editor_aqua::sidebar::view::ViewAction;
+    let path = "store/inventory/stock/report/cafe\u{301}/details";
+    let shown = "The stock total includes transfers between warehouses. See the latest inventory report under ";
+    let query = format!("{shown}{path}");
+    let message = format!("Check the search result for {query} here.");
+    let reply = item("message", "thread", 1, assistant_reply(&message));
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![reply.clone()],
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Reduced,
+    );
+    let shell = &mut reader.app.shell;
+    let mut sidebar = editor_aqua::sidebar::controller::Sidebar::new();
+    sidebar.sync(&shell.core, 0);
+    sidebar.search.borrow_mut().set_text(&query);
+    sidebar.search_text(&shell.core);
+    let start = u32::try_from(message.find(&query).unwrap()).unwrap();
+    reader
+        .forge
+        .take("GET", "/search/text")
+        .respond(TextSearchPage {
+            hits: vec![TextHit {
+                thread_id: reply.thread_id,
+                thread_title: Some("Inventory".into()),
+                project_id: ProjectId::from("store"),
+                item_id: reply.id,
+                position: 1,
+                created_at: 0,
+                snippet: format!("{shown}…"),
+                matched: (0, u32::try_from(shown.len()).unwrap()),
+                offset: (start, start + u32::try_from(query.len()).unwrap()),
+                length: u32::try_from(message.len()).unwrap(),
+            }],
+            coverage: SearchCoverage::Complete,
+        });
+    wait_until("the search hit reaches the sidebar", LIVENESS, || {
+        sidebar.drain(&mut shell.core, 0);
+        !sidebar.lists.hits.is_empty()
+    });
+    let owner = sidebar.host_data(&shell.core).unwrap();
+    let action = ViewAction::OpenHit {
+        host: owner.id.clone(),
+        instance: owner.instance(),
+        hit: sidebar.lists.hits[0].clone(),
+    };
+    shell.entry.workspace_mut().unwrap().sidebar_emit()(action);
+    reader.animate(36);
+    assert_eq!(
+        reader.app.ui.ui().selected_text().as_deref(),
+        Some(query.as_str())
+    );
+}

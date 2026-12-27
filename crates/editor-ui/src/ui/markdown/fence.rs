@@ -12,7 +12,7 @@ use aqua_ui::element::{Element, ui};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 
-use super::inline::SWATCH_SLOT;
+use super::inline::{SWATCH_SLOT, WRAP, wrap_offsets, wrapped};
 use super::worker::{Late, Services};
 use super::{CodeFence, CodeToken, CodeTokenKind, highlight};
 use crate::ui::media::color;
@@ -29,8 +29,6 @@ struct Swatch {
 
 type Token = (Range<usize>, CodeTokenKind);
 
-const WRAP: &str = "\u{200b}";
-
 struct Line {
     shown: Range<usize>,
     text: Arc<str>,
@@ -45,11 +43,6 @@ impl Line {
             start..start + WRAP.len()
         })
     }
-}
-
-fn wrapped(wraps: &[usize], range: Range<usize>) -> Range<usize> {
-    range.start + wraps.partition_point(|at| *at <= range.start) * WRAP.len()
-        ..range.end + wraps.partition_point(|at| *at < range.end) * WRAP.len()
 }
 
 struct FenceText {
@@ -113,11 +106,7 @@ impl FenceText {
                 let mut text = String::new();
                 let mut breaks = Vec::new();
                 super::inline::wrap_tokens(slice(&shown, range.clone()), &mut text, &mut breaks);
-                let wraps: Vec<usize> = breaks
-                    .iter()
-                    .enumerate()
-                    .map(|(passed, at)| at.start - passed * WRAP.len())
-                    .collect();
+                let wraps = wrap_offsets(breaks.iter().map(|at| at.start));
                 let mut colors = Vec::new();
                 while let Some(color) = swatches.next_if(|color| color.range.end <= range.end) {
                     if color.range.start >= range.start {

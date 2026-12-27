@@ -49,7 +49,7 @@ enum Completion {
 }
 
 struct TextHits {
-    query: String,
+    query: std::rc::Rc<str>,
     rows: std::rc::Rc<[HitRow]>,
     gap: Option<SearchGap>,
 }
@@ -547,7 +547,9 @@ impl Sidebar {
             Unsynced::Any | Unsynced::Unreported => self.lists.reconcile(&hosts, scene),
         };
         let found = self.lists.show_hits(match &self.text_results {
-            TextResults::Found(hits) if hits.query == scene.query.trim() => Some(&hits.rows),
+            TextResults::Found(hits) if hits.query.as_ref() == scene.query.trim() => {
+                Some(&hits.rows)
+            }
             TextResults::Idle
             | TextResults::Searching(_)
             | TextResults::Found(_)
@@ -575,9 +577,14 @@ impl Sidebar {
     ) {
         match result {
             Ok(page) => {
+                let query: std::rc::Rc<str> = query.into();
                 self.text_results = TextResults::Found(TextHits {
+                    rows: page
+                        .hits
+                        .iter()
+                        .filter_map(|hit| HitRow::of(hit, std::rc::Rc::clone(&query)))
+                        .collect(),
                     query,
-                    rows: page.hits.iter().filter_map(HitRow::of).collect(),
                     gap: match page.coverage {
                         artisan_api::SearchCoverage::Complete => None,
                         artisan_api::SearchCoverage::Indexing => Some(SearchGap::Indexing),
@@ -1177,7 +1184,7 @@ impl Sidebar {
         let search = self.search.borrow();
         let query = search.text().trim();
         match &self.text_results {
-            TextResults::Found(found) if found.query == query => found.gap,
+            TextResults::Found(found) if found.query.as_ref() == query => found.gap,
             TextResults::Idle
             | TextResults::Searching(_)
             | TextResults::Found(_)

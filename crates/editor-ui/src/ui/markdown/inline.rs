@@ -35,6 +35,34 @@ pub(crate) struct FlatInline {
     pub(crate) colors: Vec<InlineColor>,
 }
 
+pub(super) const WRAP: &str = "\u{200b}";
+
+pub(super) fn wrap_offsets(starts: impl Iterator<Item = usize>) -> Vec<usize> {
+    starts
+        .enumerate()
+        .map(|(passed, start)| start - passed * WRAP.len())
+        .collect()
+}
+
+pub(super) fn wrapped(wraps: &[usize], range: Range<usize>) -> Range<usize> {
+    range.start + wraps.partition_point(|at| *at <= range.start) * WRAP.len()
+        ..range.end + wraps.partition_point(|at| *at < range.end) * WRAP.len()
+}
+
+#[must_use]
+pub fn find_folded(text: &str, needle: &str) -> Option<Range<usize>> {
+    use artisan_api::folded::Folded;
+    if needle.is_empty() {
+        return None;
+    }
+    if !text.contains(WRAP) || needle.contains(WRAP) {
+        return Folded::new(text).find(needle);
+    }
+    let found = Folded::new(&text.replace(WRAP, "")).find(needle)?;
+    let offsets = wrap_offsets(text.match_indices(WRAP).map(|(start, _)| start));
+    Some(wrapped(&offsets, found))
+}
+
 pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Range<usize>>) {
     use unicode_segmentation::UnicodeSegmentation;
     for word in source.split_inclusive(char::is_whitespace) {
@@ -45,7 +73,7 @@ pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Ra
         for (index, cluster) in word.graphemes(true).enumerate() {
             if index > 0 && index % 6 == 0 && !cluster.starts_with(char::is_whitespace) {
                 let start = output.len();
-                output.push('\u{200b}');
+                output.push_str(WRAP);
                 breaks.push(start..output.len());
             }
             output.push_str(cluster);

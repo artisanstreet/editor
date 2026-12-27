@@ -6,7 +6,8 @@ use crate::sidebar::list::HitRow;
 use aqua::UiApp;
 use aqua_core::NodeId;
 use aqua_ui::tree::NodeKind;
-use artisan_api::folded::{Folded, needle as fold};
+use artisan_api::folded::needle as fold;
+use editor_ui::markdown::find_folded;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -38,7 +39,7 @@ pub(super) struct Reveal {
 
 impl Reveal {
     pub(super) fn new(hit: HitRow, now: Instant) -> Self {
-        let needle = fold(&hit.needle);
+        let needle = fold(&hit.query);
         Self {
             hit,
             needle,
@@ -50,13 +51,6 @@ impl Reveal {
 
 pub fn find_ignoring_case(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     find_folded(text, &fold(needle))
-}
-
-fn find_folded(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
-    if needle.is_empty() {
-        return None;
-    }
-    Folded::new(text).find(needle)
 }
 
 pub fn estimated_row(rows: &[usize], depth: (u32, u32)) -> Option<usize> {
