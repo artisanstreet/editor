@@ -1,4 +1,4 @@
-use crate::content::{ContentError, Damage, to_usize};
+use crate::content::{ContentError, Damage, damaged, to_usize};
 use crate::error::AtStep as _;
 use artisan_api::{CollectionQuery, CollectionRange, CollectionRef, ContentId, ContentRef};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -29,13 +29,6 @@ pub enum AnswerRefused {
     NotWaiting,
     #[error("Item {item} is not a question.")]
     NotAQuestion { item: artisan_api::ItemId },
-}
-
-fn damaged(content: &ContentId, damage: Damage) -> ContentError {
-    ContentError::Damaged {
-        content: content.clone(),
-        damage,
-    }
 }
 
 fn missing(content: &ContentId) -> ContentError {
@@ -153,7 +146,7 @@ fn store<T: Serialize>(
 ) -> Result<CollectionRef> {
     let reference = forge_content::collection_ref(records)
         .map_err(crate::error::StorageError::encode::<[T]>)?;
-    let source = reference.source;
+    let source = &reference.source;
     let bytes = source
         .bytes
         .saturating_add(authored_bytes)
@@ -246,10 +239,7 @@ fn store<T: Serialize>(
         check_record_count(conn, &source.id, records.len() as u64)?;
     }
     record_dependencies(conn, &source.id, dependencies)?;
-    Ok(CollectionRef {
-        source,
-        count: records.len() as u64,
-    })
+    Ok(reference)
 }
 
 pub(crate) fn range<T: DeserializeOwned>(
@@ -385,22 +375,19 @@ fn validate_answer(
     question: &artisan_api::Question,
     answer: Option<&artisan_api::QuestionAnswer>,
 ) -> Result<()> {
+    let artisan_api::Collection::Stored(reference) = &question.options else {
+        question
+            .validate_answer(answer)
+            .map_err(AnswerRefused::Invalid)?;
+        return Ok(());
+    };
     question
         .validate_answer_structure(answer)
         .map_err(AnswerRefused::Invalid)?;
     if let Some(artisan_api::QuestionAnswer::Choices { ids }) = answer {
         let ids = ids.inline().ok_or(AnswerRefused::StoredChoices)?;
-        match &question.options {
-            artisan_api::Collection::Inline(_) => {
-                question
-                    .validate_answer(answer)
-                    .map_err(AnswerRefused::Invalid)?;
-            }
-            artisan_api::Collection::Stored(reference) => {
-                metrics(conn, reference)?;
-                validate_choices(conn, &reference.source.id, ids)?;
-            }
-        }
+        metrics(conn, reference)?;
+        validate_choices(conn, &reference.source.id, ids)?;
     }
     Ok(())
 }
