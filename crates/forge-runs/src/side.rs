@@ -614,22 +614,11 @@ impl Hub {
             note,
             title,
         };
-        let original = if title {
-            match self.store().thread(&thread_id).await {
-                Ok(thread) => thread,
-                Err(error) => {
-                    tracing::warn!(thread = %thread_id, run = %run_id, "read the thread to title it: {}", diagnostics::chain(&error));
-                    None
-                }
-            }
-        } else {
-            None
-        };
         match self.ask(&thread_id, parts, cancel.clone()).await {
             Ok(None) => {}
-            Ok(Some(answer)) => {
-                if let Some(original) = original
-                    && let Some(name) = answer.title.clone()
+            Ok(Some((answer, original))) => {
+                if title
+                    && let Some(name) = answer.title
                     && let Err(error) = self.save_generated_title(&original, name).await
                 {
                     tracing::warn!(thread = %thread_id, run = %run_id, "storing a generated title: {}", diagnostics::chain(&error));
@@ -686,7 +675,7 @@ impl Hub {
         thread_id: &ThreadId,
         parts: Parts,
         cancel: CancellationToken,
-    ) -> Result<Option<Answer>, AskError> {
+    ) -> Result<Option<(Answer, artisan_api::Thread)>, AskError> {
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -754,7 +743,7 @@ impl Hub {
             })?;
         log_usage(thread_id, engine, &reply);
         drop(lease);
-        Ok(Some(Answer::parse(&reply.text)))
+        Ok(Some((Answer::parse(&reply.text), thread)))
     }
 
     async fn store_note(
