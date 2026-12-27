@@ -1945,9 +1945,7 @@ impl Core {
     }
 }
 #[cfg(target_os = "ios")]
-fn device_name() -> String {
-    aqua::platform::device::name()
-}
+use aqua::platform::device::name as device_name;
 
 #[cfg(not(target_os = "ios"))]
 fn device_name() -> String {

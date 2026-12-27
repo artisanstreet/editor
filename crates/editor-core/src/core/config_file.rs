@@ -270,9 +270,7 @@ fn put_in_place(
 }
 
 #[cfg(windows)]
-pub fn move_folder_through(from: &Path, to: &Path) -> std::io::Result<()> {
-    write_through::move_folder(from, to)
-}
+pub use write_through::move_folder as move_folder_through;
 
 #[cfg(unix)]
 #[cfg(not(target_arch = "wasm32"))]
