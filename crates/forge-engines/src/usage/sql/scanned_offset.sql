@@ -1,1 +1,1 @@
-SELECT offset FROM scanned WHERE path = ?1
+SELECT 0 AS key, offset FROM scanned WHERE path = ?1
