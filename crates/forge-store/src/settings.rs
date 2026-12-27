@@ -116,6 +116,10 @@ operation_error!(
     "read the global prompt and its version"
 );
 operation_error!(
+    ReadPromptSwitchError(StorageError),
+    "read the global prompt with switch {key}", key: &'static str,
+);
+operation_error!(
     PromptVersionError(StorageError),
     "read the global prompt's version"
 );
@@ -587,6 +591,18 @@ impl Store {
         self.read(read::prompt_snapshot)
             .await
             .map_err(|cause| ReadPromptError {
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn prompt_with_switch(
+        &self,
+        key: &'static str,
+    ) -> Result<(PromptSnapshot, artisan_api::Switch), ReadPromptSwitchError> {
+        self.read(move |conn| read::prompt_with_switch(conn, key))
+            .await
+            .map_err(|cause| ReadPromptSwitchError {
+                key,
                 cause: Box::new(cause),
             })
     }
