@@ -27,6 +27,12 @@ pub(crate) struct Window {
     pub(crate) span: i64,
 }
 
+impl Window {
+    pub(crate) fn spent_or_past(self, now: Timestamp) -> bool {
+        self.resets_at <= now || self.used_percent >= 100.0
+    }
+}
+
 pub(crate) type HourlyActivity = BTreeMap<i64, f64>;
 
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +48,7 @@ pub(crate) fn forecast(
     activity: &HourlyActivity,
     now: Timestamp,
 ) -> Option<UsageForecast> {
-    if window.resets_at <= now || window.used_percent >= 100.0 {
+    if window.spent_or_past(now) {
         return None;
     }
     let remaining = 100.0 - window.used_percent;
