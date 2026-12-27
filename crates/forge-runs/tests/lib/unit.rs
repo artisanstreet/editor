@@ -5906,7 +5906,9 @@ impl Harness for BackgroundTitle {
                 turn.session_id.is_none(),
                 "early titles must not fork or prompt the active session"
             );
-            assert!(turn.input.text.contains("repair the sidebar"));
+            let input: String =
+                serde_json::from_str(turn.input.text.lines().last().unwrap()).unwrap();
+            assert!(input.contains("repair the sidebar"));
             started.notify_one();
             tokio::select! {
                 () = release.notified() => Ok(forge_engines::SideReply {
@@ -6100,7 +6102,10 @@ async fn titling_fixture() -> (Fixture, Arc<BackgroundTitle>) {
         fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
     fixture
         .hub
-        .send_message(&fixture.thread_id, message("repair the sidebar"))
+        .send_message(
+            &fixture.thread_id,
+            message("repair the sidebar\nkeep the \"🔎\" label"),
+        )
         .await
         .unwrap();
     tokio::time::timeout(
