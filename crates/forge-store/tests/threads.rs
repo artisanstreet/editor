@@ -53,15 +53,14 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
         shipped <= STATE_BYTES,
         "the starting state ships {shipped} bytes of threads"
     );
-    let mut seen: HashSet<ThreadId> = state
-        .threads
-        .iter()
-        .map(|thread| thread.id.clone())
-        .collect();
-    assert!(
-        seen.len() < created.len(),
-        "some threads are left for paging"
-    );
+    for thread in state.threads {
+        assert!(
+            created.remove(&thread.id),
+            "duplicate or unexpected thread {}",
+            thread.id
+        );
+    }
+    assert!(!created.is_empty(), "some threads are left for paging");
 
     let mut cursor = state
         .threads_next
@@ -74,13 +73,23 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
             })
             .await
             .unwrap();
-        seen.extend(page.threads.iter().map(|thread| thread.id.clone()));
+        assert!(
+            !page.threads.is_empty(),
+            "a continuation page must make progress"
+        );
+        for thread in page.threads {
+            assert!(
+                created.remove(&thread.id),
+                "duplicate or unexpected thread {}",
+                thread.id
+            );
+        }
         let Some(next) = page.next else { break };
         cursor = next;
     }
-    assert_eq!(
-        seen, created,
-        "paging on from the state reaches every thread"
+    assert!(
+        created.is_empty(),
+        "threads missing after paging: {created:?}"
     );
 }
 
@@ -620,33 +629,27 @@ async fn agent_threads_and_agent_tree_use_parent_agent_index() {
     let _store = Store::open(dir.path()).unwrap();
     let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
 
-    let threads_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_threads.sql"));
-    assert!(
-        threads_plan
-            .iter()
-            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
-        "agent_threads.sql must use threads_parent_agent index, got: {threads_plan:?}"
-    );
-    assert!(
-        !threads_plan
-            .iter()
-            .any(|detail| detail.contains("SCAN threads")),
-        "agent_threads.sql must not scan threads, got: {threads_plan:?}"
-    );
-
-    let tree_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_tree.sql"));
-    assert!(
-        tree_plan
-            .iter()
-            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
-        "agent_tree.sql must use threads_parent_agent index, got: {tree_plan:?}"
-    );
-    assert!(
-        !tree_plan
-            .iter()
-            .any(|detail| detail.contains("SCAN threads")),
-        "agent_tree.sql must not scan threads, got: {tree_plan:?}"
-    );
+    for (name, query) in [
+        (
+            "agent_threads",
+            include_str!("../src/sql/state/agent_threads.sql"),
+        ),
+        (
+            "agent_tree",
+            include_str!("../src/sql/state/agent_tree.sql"),
+        ),
+    ] {
+        let plan = explain_plan(&conn, query);
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("SEARCH threads USING INDEX threads_parent_agent")),
+            "{name} should use the parent index, got {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("SCAN threads")),
+            "{name} scanned threads: {plan:?}"
+        );
+    }
 }
 
 #[tokio::test]
