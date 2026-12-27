@@ -7,6 +7,37 @@ use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
 use editor_aqua::ui::{dialog::DialogHost, theme::ArtisanTheme};
 use std::rc::Rc;
 
+pub(super) fn mount_dialog(
+    app: &mut aqua::UiApp,
+    viewport: Size,
+    scale: f32,
+    build: impl FnOnce() -> editor_aqua::ui::dialog::Dialog,
+) -> DialogHost {
+    app.set_viewport(viewport.w, viewport.h, scale);
+    app.mount(|_| {
+        Container::new()
+            .width(viewport.w)
+            .height(viewport.h)
+            .build()
+    })
+    .expect("mount settings owner");
+    app.build_frame().expect("draw the dialog owner");
+    let owner = app.tree().root().expect("the root owns settings");
+    let host = DialogHost::open(app, owner, build()).expect("open settings");
+    app.build_frame().expect("draw the settings dialog");
+    host
+}
+
+fn mount_general(app: &mut aqua::UiApp, viewport: Size, scale: f32) -> DialogHost {
+    mount_dialog(app, viewport, scale, || {
+        general_dialog(
+            viewport,
+            &ArtisanTheme::resolved(),
+            &SettingsController::default(),
+        )
+    })
+}
+
 fn general_dialog(
     viewport: Size,
     theme: &ArtisanTheme,
@@ -15,15 +46,33 @@ fn general_dialog(
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
     core.navigate(Screen::Settings(SettingsPage::General));
-    let page = view::build(
+    dialog_for(viewport, theme, controller, &core)
+}
+
+pub(super) fn page(
+    viewport: Size,
+    theme: &ArtisanTheme,
+    controller: &SettingsController,
+    core: &editor_aqua::core::Core,
+) -> aqua_ui::element::Element {
+    view::build(
         controller,
-        &core,
+        core,
         theme,
         &BuildInfo::default(),
         viewport,
         true,
         Rc::new(|_| {}),
-    );
+    )
+}
+
+pub(super) fn dialog_for(
+    viewport: Size,
+    theme: &ArtisanTheme,
+    controller: &SettingsController,
+    core: &editor_aqua::core::Core,
+) -> editor_aqua::ui::dialog::Dialog {
+    let page = page(viewport, theme, controller, core);
     editor_aqua::shell::settings_frame::settings_dialog(
         theme,
         editor_aqua::shell::layout::Size {
@@ -39,23 +88,7 @@ fn general_dialog(
 fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
-    app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.mount(|_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .build()
-    })
-    .unwrap();
-    app.build_frame().unwrap();
-    let owner = app.tree().root().unwrap();
-    let dialog = general_dialog(
-        viewport,
-        &ArtisanTheme::resolved(),
-        &SettingsController::default(),
-    );
-    let _host = DialogHost::open(app, owner, dialog).unwrap();
-    app.build_frame().unwrap();
+    let _host = mount_general(app, viewport, 1.0);
     let panel = keyed_node(app, "settings-dialog").unwrap();
     app.tree().visual_rect(panel).unwrap()
 }
@@ -74,23 +107,7 @@ fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
     .unwrap();
     let mut resources = ShellResources::for_runtime(&runtime, SCALE).unwrap();
     let app = &mut resources.ui;
-    app.set_viewport(viewport.w, viewport.h, SCALE);
-    app.mount(|_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .build()
-    })
-    .unwrap();
-    app.build_frame().unwrap();
-    let owner = app.tree().root().unwrap();
-    let dialog = general_dialog(
-        viewport,
-        &ArtisanTheme::resolved(),
-        &SettingsController::default(),
-    );
-    let _host = DialogHost::open(app, owner, dialog).unwrap();
-    app.build_frame().unwrap();
+    let _host = mount_general(app, viewport, SCALE);
     let mut planner = DamagePlanner::new();
     let runs = runtime.runs().clone();
     planner.plan(app.scene(), &runs, viewport, SCALE, LastLowering::SETTLED);

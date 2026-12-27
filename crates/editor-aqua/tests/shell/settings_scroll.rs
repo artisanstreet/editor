@@ -1,7 +1,7 @@
 use aqua_core::{InputEvent, Point, ScrollDelta, Size};
 use aqua_ui::element::Container;
 use editor_aqua::core::{Screen, SettingsPage};
-use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view};
+use editor_aqua::settings::controller::SettingsController;
 use editor_aqua::shell::{host::ShellResources, wheel::keyed_node};
 use editor_aqua::ui::{dialog::DialogHost, theme::ArtisanTheme};
 use std::rc::Rc;
@@ -15,46 +15,30 @@ fn wheel_notch(at: Point) -> InputEvent {
     }
 }
 
+fn mount_settings(
+    app: &mut aqua::UiApp,
+    viewport: Size,
+    scale: f32,
+    controller: &SettingsController,
+    core: &editor_aqua::core::Core,
+) -> DialogHost {
+    super::settings_frame::mount_dialog(app, viewport, scale, || {
+        super::settings_frame::dialog_for(viewport, &ArtisanTheme::resolved(), controller, core)
+    })
+}
+
 fn settings_scroll(viewport: Size, scale: f32) {
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
     core.navigate(Screen::Settings(SettingsPage::General));
     let controller = SettingsController::default();
-    let build = BuildInfo::default();
     let mut resources = ShellResources::new(scale).unwrap();
     let app = &mut resources.ui;
     let dimensions = editor_aqua::shell::layout::Size {
         width: viewport.w,
         height: viewport.h,
     };
-    app.set_viewport(viewport.w, viewport.h, scale);
-    app.mount(|_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .build()
-    })
-    .unwrap();
-    app.build_frame().unwrap();
-    let owner = app.tree().root().unwrap();
-    let page = view::build(
-        &controller,
-        &core,
-        &ArtisanTheme::resolved(),
-        &build,
-        viewport,
-        true,
-        Rc::new(|_| {}),
-    );
-    let dialog = editor_aqua::shell::settings_frame::settings_dialog(
-        &ArtisanTheme::resolved(),
-        dimensions,
-        Container::new().build(),
-        page,
-        Rc::new(|| {}),
-    );
-    let host = DialogHost::open(app, owner, dialog).unwrap();
-    app.build_frame().unwrap();
+    let host = mount_settings(app, viewport, scale, &controller, &core);
     let scroller = keyed_node(app, "settings-main-scroll").unwrap();
     let bounds = app.tree().visual_rect(scroller).unwrap();
     let content = app.tree().content_size(scroller).unwrap();
@@ -77,15 +61,7 @@ fn settings_scroll(viewport: Size, scale: f32) {
     );
     assert_eq!(app.tree().visual_rect(close).unwrap(), header);
     let offset = app.tree().scroll_offset(scroller).unwrap();
-    let page = view::build(
-        &controller,
-        &core,
-        &ArtisanTheme::resolved(),
-        &build,
-        viewport,
-        true,
-        Rc::new(|_| {}),
-    );
+    let page = super::settings_frame::page(viewport, &ArtisanTheme::resolved(), &controller, &core);
     let dismiss: Rc<dyn Fn()> = Rc::new(|| {});
     host.refresh_content(
         app,
@@ -130,37 +106,7 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
     let controller = SettingsController::default();
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
-    app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.mount(|_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .build()
-    })
-    .unwrap();
-    app.build_frame().unwrap();
-    let owner = app.tree().root().unwrap();
-    let page = view::build(
-        &controller,
-        &core,
-        &ArtisanTheme::resolved(),
-        &BuildInfo::default(),
-        viewport,
-        true,
-        Rc::new(|_| {}),
-    );
-    let dialog = editor_aqua::shell::settings_frame::settings_dialog(
-        &ArtisanTheme::resolved(),
-        editor_aqua::shell::layout::Size {
-            width: viewport.w,
-            height: viewport.h,
-        },
-        Container::new().build(),
-        page,
-        Rc::new(|| {}),
-    );
-    let _host = DialogHost::open(app, owner, dialog).unwrap();
-    app.build_frame().unwrap();
+    let _host = mount_settings(app, viewport, 1.0, &controller, &core);
     let scroller = keyed_node(app, "settings-main-scroll").unwrap();
     let bounds = app.tree().visual_rect(scroller).unwrap();
     let mut glides = WheelGlides::default();
@@ -235,37 +181,7 @@ fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
     controller.sync(&mut core);
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
-    app.set_viewport(viewport.w, viewport.h, 1.0);
-    app.mount(|_| {
-        Container::new()
-            .width(viewport.w)
-            .height(viewport.h)
-            .build()
-    })
-    .unwrap();
-    app.build_frame().unwrap();
-    let owner = app.tree().root().unwrap();
-    let page = view::build(
-        &controller,
-        &core,
-        &ArtisanTheme::resolved(),
-        &BuildInfo::default(),
-        viewport,
-        true,
-        Rc::new(|_| {}),
-    );
-    let dialog = editor_aqua::shell::settings_frame::settings_dialog(
-        &ArtisanTheme::resolved(),
-        editor_aqua::shell::layout::Size {
-            width: viewport.w,
-            height: viewport.h,
-        },
-        Container::new().build(),
-        page,
-        Rc::new(|| {}),
-    );
-    let _host = DialogHost::open(app, owner, dialog).unwrap();
-    app.build_frame().unwrap();
+    let _host = mount_settings(app, viewport, 1.0, &controller, &core);
     let scroller = keyed_node(app, "settings-main-scroll").unwrap();
     let editor = keyed_node(app, "settings-global-prompt-editor").unwrap();
     let save = keyed_node(app, "settings-global-prompt-save").unwrap();
