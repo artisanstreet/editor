@@ -374,7 +374,8 @@ fn web_url(remote: &str) -> Option<String> {
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    (!host.is_empty() && !path.is_empty()).then(|| format!("https://{host}/{path}"))
+    (!host.is_empty() && !path.is_empty())
+        .then(|| format!("https://{}/{path}", host.to_ascii_lowercase()))
 }
 
 async fn owner_avatar(
@@ -736,8 +737,7 @@ fn host_kind(web_url: &str) -> &'static str {
         .trim_start_matches("https://")
         .split('/')
         .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .expect("invariant: splitting the repository URL yields a host segment");
     let is = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     if is("github.com") {
         "github"
