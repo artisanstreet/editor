@@ -72,7 +72,10 @@ impl Window {
         let app = &mut self.app;
         app.views.prepare_palette(&app.shell, app.ui.ui_mut());
         app.views.mount_palette(&app.shell, app.ui.ui_mut());
-        app.ui.ui_mut().build_frame().unwrap();
+        app.ui
+            .ui_mut()
+            .build_frame()
+            .expect("draw the command palette");
     }
 
     fn shows(&self, title: &str) -> bool {
