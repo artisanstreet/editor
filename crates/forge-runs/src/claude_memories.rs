@@ -104,23 +104,21 @@ fn parse(scope: MemoryScope, stem: &str, text: &str) -> Result<NewMemory, ParseM
     Ok(NewMemory::new(scope, &name, kind, &description, body)?)
 }
 
-fn claude_folder(path: &str) -> String {
-    path.chars()
-        .map(|char| {
-            if char.is_ascii_alphanumeric() {
-                char
-            } else {
-                '-'
-            }
-        })
-        .collect()
+fn claude_folder(path: &str) -> impl Iterator<Item = char> {
+    path.chars().map(|char| {
+        if char.is_ascii_alphanumeric() {
+            char
+        } else {
+            '-'
+        }
+    })
 }
 
 fn scope_for(folder: &str, projects: &[Project]) -> MemoryScope {
     projects
         .iter()
         .filter(|project| !project.removed && !project.id.is_scratch())
-        .find(|project| claude_folder(&project.path) == folder)
+        .find(|project| claude_folder(&project.path).eq(folder.chars()))
         .map_or(MemoryScope::Global, |project| {
             MemoryScope::Project(project.id.clone())
         })

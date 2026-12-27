@@ -61,12 +61,21 @@ fn claude_memory_files_parse_in_both_front_matter_layouts() {
 fn only_a_live_project_with_the_same_folder_keeps_its_memories_scoped() {
     let projects = [
         project("editor", "/home/u/projects/editor", false),
+        project("docs", "/home/u/résumé.v2", false),
         project("old", "/home/u/old.app", true),
         project("scratch", "/home/u/.local/share/forge/scratch", false),
     ];
     assert_eq!(
         scope_for("-home-u-projects-editor", &projects),
         MemoryScope::Project(ProjectId::from("editor"))
+    );
+    assert_eq!(
+        scope_for("-home-u-r-sum--v2", &projects),
+        MemoryScope::Project(ProjectId::from("docs"))
+    );
+    assert_eq!(
+        scope_for("-home-u-r-sum--v", &projects),
+        MemoryScope::Global
     );
     assert_eq!(scope_for("-home-u-old-app", &projects), MemoryScope::Global);
     assert_eq!(
