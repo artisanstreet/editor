@@ -1390,45 +1390,63 @@ async fn materialize(
 }
 
 async fn apply_launch_settings(
-    hub: &Hub,
+    store: &forge_store::Store,
     engine: EngineId,
-    launch: &mut forge_engines::Launch,
-) -> Result<(), PrepareError> {
+    launch: Option<&mut forge_engines::Launch>,
+    model: Option<&artisan_api::Model>,
+) -> Result<Vec<artisan_api::ModelCustomization>, PrepareError> {
     let behaviours = engine.behaviours();
-    if behaviours.is_empty() {
-        launch.subagent_limit = hub.store().subagent_limit().await?;
-        return Ok(());
+    let rules = artisan_api::MODEL_CUSTOMIZATIONS_KEY;
+    let value = match launch {
+        Some(launch) if !behaviours.is_empty() => {
+            let limit = artisan_api::SUBAGENT_LIMIT_KEY;
+            let keys: Vec<_> = behaviours
+                .iter()
+                .map(|behaviour| behaviour.declaration().key)
+                .chain([limit])
+                .chain(model.map(|_| rules))
+                .collect();
+            let mut settings = store
+                .settings(&keys)
+                .await
+                .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+            launch.subagent_limit = settings
+                .remove(limit)
+                .map(serde_json::from_value::<artisan_api::SubagentLimit>)
+                .transpose()
+                .map_err(|source| PrepareError::LaunchSettings {
+                    engine,
+                    source: forge_store::ReadSettingsError::Decode {
+                        key: limit.to_owned(),
+                        source,
+                    },
+                })?
+                .flatten();
+            let directories = forge_engines::user_directories();
+            for &behaviour in behaviours {
+                let setting = behaviour.declaration();
+                let enabled = setting.switch(settings.get(setting.key)).on();
+                launch.apply_behaviour(behaviour, enabled, &directories);
+            }
+
+            settings.remove(rules)
+        }
+        isolated_or_plain => {
+            if let Some(launch) = isolated_or_plain {
+                launch.subagent_limit = store.subagent_limit().await?;
+            }
+            if model.is_some() {
+                store.setting(rules).await?
+            } else {
+                None
+            }
+        }
+    };
+    match value {
+        Some(value) => artisan_api::model_customizations(&value)
+            .map_err(|source| PrepareError::Customizations { engine, source }),
+        None => Ok(Vec::new()),
     }
-    let limit = artisan_api::SUBAGENT_LIMIT_KEY;
-    let keys: Vec<_> = behaviours
-        .iter()
-        .map(|behaviour| behaviour.declaration().key)
-        .chain([limit])
-        .collect();
-    let mut settings = hub
-        .store()
-        .settings(&keys)
-        .await
-        .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
-    launch.subagent_limit = settings
-        .remove(limit)
-        .map(serde_json::from_value::<artisan_api::SubagentLimit>)
-        .transpose()
-        .map_err(|source| PrepareError::LaunchSettings {
-            engine,
-            source: forge_store::ReadSettingsError::Decode {
-                key: limit.to_owned(),
-                source,
-            },
-        })?
-        .flatten();
-    let directories = forge_engines::user_directories();
-    for &behaviour in behaviours {
-        let setting = behaviour.declaration();
-        let enabled = setting.switch(settings.get(setting.key)).on();
-        launch.apply_behaviour(behaviour, enabled, &directories);
-    }
-    Ok(())
 }
 
 pub(crate) async fn prepare(
@@ -1450,7 +1468,8 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = working_folder(hub, thread, &input.text).await?;
-    let (mut launch, mcp_issues, gateway) = if thread.is_automatic_repair() {
+    let isolated = thread.is_automatic_repair();
+    let (mut launch, mcp_issues, gateway) = if isolated {
         (
             forge_engines::Launch {
                 env: forge_engines::Engines::launch_env(engine, &binary, &home),
@@ -1478,12 +1497,31 @@ pub(crate) async fn prepare(
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
         }
-        apply_launch_settings(hub, engine, &mut launch).await?;
+        (launch, mcp_issues, gateway)
+    };
+    let listing = thread
+        .config
+        .model
+        .as_ref()
+        .map(|_| engines.cached_listing(engine));
+    let model = thread
+        .config
+        .model
+        .as_ref()
+        .zip(listing.as_ref())
+        .and_then(|(id, listing)| listing.models.iter().find(|model| &model.id == id));
+    let customizations = apply_launch_settings(
+        hub.store(),
+        engine,
+        (!isolated).then_some(&mut launch),
+        model,
+    )
+    .await?;
+    if !isolated {
         launch
             .readable
             .extend(image_folder(hub, &thread.id, folder).await?);
-        (launch, mcp_issues, gateway)
-    };
+    }
     launch.session_title = thread.daemon_role().map(|_| {
         thread
             .title
@@ -1492,24 +1530,12 @@ pub(crate) async fn prepare(
     });
     let mut config = thread.config.clone();
     config.options.remove("transport");
-    if let Some(id) = config.model.as_deref() {
-        let listing = engines.cached_listing(engine);
-        if let Some(model) = listing.models.iter().find(|model| model.id == id) {
-            let customizations = hub
-                .store()
-                .setting(artisan_api::MODEL_CUSTOMIZATIONS_KEY)
-                .await?
-                .as_ref()
-                .map(artisan_api::model_customizations)
-                .transpose()
-                .map_err(|source| PrepareError::Customizations { engine, source })?
-                .unwrap_or_default();
-            let resolution = model.resolve_config(&config, &customizations);
-            for change in &resolution.changes {
-                tracing::warn!(model = %model.id, requested = %change.requested, reason = %change.reason, "model configuration resolved");
-            }
-            config = resolution.effective;
+    if let Some(model) = model {
+        let resolution = model.resolve_config(&config, &customizations);
+        for change in &resolution.changes {
+            tracing::warn!(model = %model.id, requested = %change.requested, reason = %change.reason, "model configuration resolved");
         }
+        config = resolution.effective;
     }
     Ok(Prepared {
         turn: Turn {
@@ -2403,6 +2429,10 @@ fn new_item(
         kind,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/run/launch.rs"]
+mod launch_tests;
 
 #[cfg(test)]
 #[path = "../tests/run/ending.rs"]
