@@ -482,6 +482,36 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
 }
 
 #[tokio::test]
+async fn a_peer_wait_ends_on_shutdown_even_when_the_thread_stays_idle() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let watch = hub.watch_thread(
+        &fixture.thread_id,
+        artisan_api::PeerWatch {
+            after: Some(AgentState::Cancelled),
+            wait_seconds: 20,
+        },
+    );
+    let stop = async {
+        test_support::wait::eventually(
+            "the peer to subscribe to the idle thread",
+            test_support::wait::LIVENESS,
+            || async { hub.inner.agents.scoped_channel_count() == 1 },
+        )
+        .await;
+        hub.shutdown();
+    };
+    let (seen, ()) = test_support::wait::within(
+        "the peer to receive the idle state during shutdown",
+        Duration::from_secs(5),
+        async { tokio::join!(watch, stop) },
+    )
+    .await;
+    assert_eq!(seen.unwrap().state, AgentState::Cancelled);
+    assert_eq!(hub.inner.agents.scoped_channel_count(), 0);
+}
+
+#[tokio::test]
 async fn a_peer_waiting_for_an_ordinary_thread_sees_it_start_before_the_turn_ends() {
     let fixture = fixture(Arc::new(|_, io| {
         Box::pin(async move {
