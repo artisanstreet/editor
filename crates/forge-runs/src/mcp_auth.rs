@@ -681,6 +681,9 @@ impl Mcp {
         configured: &[McpServer],
         answering: &[McpServer],
     ) -> Vec<artisan_api::McpServerIssue> {
+        if configured.is_empty() {
+            return Vec::new();
+        }
         let statuses = match self.auth().await {
             Ok(statuses) => statuses,
             Err(error) => {
