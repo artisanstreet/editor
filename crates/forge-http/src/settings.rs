@@ -176,12 +176,7 @@ impl Sync {
         Ok(())
     }
 
-    async fn reconcile(&mut self) -> Result<Round, SyncError> {
-        let snapshot = self.snapshot().await?;
-        self.reconcile_from(snapshot).await
-    }
-
-    async fn reconcile_from(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
+    async fn reconcile(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
         for attempt in 1..=MAX_ROUNDS {
             match self.round(snapshot).await? {
                 round @ (Round::Agreed | Round::Waiting) => return Ok(round),
@@ -409,13 +404,10 @@ async fn synchronize(
     let through = sync.hub.store().head();
     let snapshot = sync.snapshot().await?;
     let checked_fleet = snapshot.cursor.is_none();
-    let result = if checked_fleet {
+    if checked_fleet {
         crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
-        sync.reconcile().await
-    } else {
-        sync.reconcile_from(snapshot).await
-    };
-    match result {
+    }
+    match sync.reconcile(snapshot).await {
         Ok(Round::Agreed) => Ok(Some(through)),
         Ok(Round::Waiting | Round::Conflicted) => Ok(None),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
