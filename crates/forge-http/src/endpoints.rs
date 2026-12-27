@@ -232,7 +232,7 @@ async fn detect_network(machine: &str) -> Network {
 }
 
 impl Publisher {
-    pub(crate) async fn run(self, shutdown: tokio_util::sync::CancellationToken) {
+    pub(crate) async fn run(&self) -> ! {
         let listener = Listener {
             stack: self.stack,
             network: detect_network(&self.machine).await,
@@ -243,10 +243,7 @@ impl Publisher {
         let mut ticks = tokio::time::interval(SCAN_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                _ = ticks.tick() => {},
-            }
+            ticks.tick().await;
             match self.turn(listener, published.as_deref()).await {
                 Ok(Some(endpoints)) => {
                     tracing::info!(

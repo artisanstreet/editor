@@ -243,24 +243,6 @@ async fn spawn_direct(
             return;
         }
     };
-    let DirectListener {
-        listener,
-        stack,
-        selection,
-    } = direct;
-    let port = selection.number();
-    direct_port.send_modify(|active| *active = Some(selection));
-    tracing::info!(machine = %identity.machine_id, port, ?stack, "listening for direct connections");
-    tasks.spawn(
-        crate::endpoints::Publisher {
-            core: core.clone(),
-            machine: identity.machine_id.clone(),
-            secret: identity.secret,
-            stack,
-            port,
-        }
-        .run(shutdown.clone()),
-    );
     let peer = crate::relay::Peer {
         machine_secret: identity.secret,
         account: identity.account_id.clone(),
@@ -269,14 +251,44 @@ async fn spawn_direct(
         app: app.clone(),
         stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
     };
-    let machine = identity.machine_id.clone();
-    let shutdown = shutdown.clone();
-    tasks.spawn(async move {
-        if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
-            tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
-        }
-        direct_port.send_modify(|active| *active = None);
-    });
+    direct.start(peer, shutdown, tasks, direct_port);
+}
+
+impl DirectListener {
+    fn start(
+        self,
+        peer: crate::relay::Peer,
+        shutdown: &tokio_util::sync::CancellationToken,
+        tasks: &tokio_util::task::TaskTracker,
+        direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
+    ) {
+        let DirectListener {
+            listener,
+            stack,
+            selection,
+        } = self;
+        let port = selection.number();
+        direct_port.send_modify(|active| *active = Some(selection));
+        tracing::info!(machine = %peer.machine, port, ?stack, "listening for direct connections");
+        let publisher = crate::endpoints::Publisher {
+            core: peer.core.clone(),
+            machine: peer.machine.clone(),
+            secret: peer.machine_secret,
+            stack,
+            port,
+        };
+        let shutdown = shutdown.clone();
+        tasks.spawn(async move {
+            let result = tokio::select! {
+                result = crate::relay::serve_direct(listener, peer, shutdown) => result,
+                never = publisher.run() => never,
+            };
+            if let Err(error) = result {
+                tracing::warn!(machine = %publisher.machine, error = diagnostics::chain(&error), "direct connections stopped");
+            }
+            direct_port.send_modify(|active| *active = None);
+        });
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
