@@ -350,22 +350,39 @@ async fn provision(hub: &Hub, mut synced: watch::Receiver<u64>) {
 }
 
 async fn install_engines(hub: &Hub) {
+    let keys = EngineId::ALL.map(EngineId::enabled_setting);
+    let mut settings = match hub.store().settings(&keys).await {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            tracing::debug!(
+                error = diagnostics::chain(&error),
+                "reading engine settings individually"
+            );
+            None
+        }
+    };
     for engine in EngineId::ALL {
-        let wanted = match hub.store().setting(engine.enabled_setting()).await {
-            Ok(value) => value == Some(Value::Bool(true)),
-            Err(error) => {
-                tracing::warn!(%engine, error = diagnostics::chain(&error), "couldn't read whether an engine is on");
-                false
-            }
+        let key = engine.enabled_setting();
+        let wanted = match &settings {
+            Some(values) => values.get(key) == Some(&Value::Bool(true)),
+            None => match hub.store().setting(key).await {
+                Ok(value) => value == Some(Value::Bool(true)),
+                Err(error) => {
+                    tracing::warn!(%engine, error = diagnostics::chain(&error), "couldn't read whether an engine is on");
+                    false
+                }
+            },
         };
         if wanted
             && matches!(
                 hub.engines().install_state(engine),
                 InstallState::Absent | InstallState::Failed { .. }
             )
-            && let Err(error) = hub.engines().install(engine).await
         {
-            tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
+            settings = None;
+            if let Err(error) = hub.engines().install(engine).await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
+            }
         }
     }
 }
