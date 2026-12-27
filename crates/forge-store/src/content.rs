@@ -141,9 +141,7 @@ pub(crate) fn normalize(
     let mut bytes = 0u64;
     item.kind.try_visit_texts_mut(|text| {
         bytes = bytes.saturating_add(text.byte_len());
-        if bytes > MAX_SOURCE_BYTES {
-            return Err(ContentError::TextTooLarge { bytes });
-        }
+        check_source_bytes(bytes)?;
         normalize_text(conn, text)
     })?;
     let checked = crate::collection::normalize_item(conn, &mut item.kind)?;
@@ -488,11 +486,7 @@ pub(crate) fn read_range(
 }
 
 fn validate_reference(source: &ContentRef) -> Result<()> {
-    if source.bytes > MAX_SOURCE_BYTES {
-        return Err(ContentError::TextTooLarge {
-            bytes: source.bytes,
-        });
-    }
+    check_source_bytes(source.bytes)?;
     let id = &source.id;
     if !id.is_valid() {
         return Err(ContentError::InvalidIdentity {
@@ -767,12 +761,15 @@ pub(crate) fn replay_input_text(
     Ok(previous == text)
 }
 
-fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
-    if value.len() as u64 > MAX_SOURCE_BYTES {
-        return Err(ContentError::TextTooLarge {
-            bytes: value.len() as u64,
-        });
+pub(crate) fn check_source_bytes(bytes: u64) -> Result<()> {
+    if bytes > MAX_SOURCE_BYTES {
+        return Err(ContentError::TextTooLarge { bytes });
     }
+    Ok(())
+}
+
+fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
+    check_source_bytes(value.len() as u64)?;
     let source = ContentRef::from_text(value);
     ensure_source(conn, &source, value)?;
     Ok(source)

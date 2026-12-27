@@ -239,6 +239,31 @@ async fn a_large_message_retry_must_match_the_original_text_and_images() {
 }
 
 #[tokio::test]
+async fn message_ids_are_global_but_a_missing_destination_is_reported_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = thread(&store).await;
+    let other = thread(&store).await;
+    let missing = ThreadId::new();
+    let input = message("same text".into(), Vec::new());
+    let send = |destination| store.send_message(destination, input.clone(), Acceptance::default());
+    let (saved, _, _) = send(first).await.unwrap();
+    let head = store.head();
+    let conflict = send(other).await.unwrap_err();
+    assert!(matches!(
+        *conflict.cause,
+        InputFailure::Rejected(SendRejected::IdConflict(id)) if id == input.id
+    ));
+    let absent = send(missing.clone()).await.unwrap_err();
+    assert!(matches!(
+        *absent.cause,
+        InputFailure::Rejected(SendRejected::ThreadNotFound(id)) if id == missing
+    ));
+    assert_eq!(store.item(&input.id).await.unwrap(), Some(saved));
+    assert_eq!(store.head(), head);
+}
+
+#[tokio::test]
 async fn initial_batch_image_metadata_budget_applies_across_messages() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
