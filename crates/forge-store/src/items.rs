@@ -492,26 +492,27 @@ impl Store {
         let (accepting, into) = (thread.clone(), run.clone());
         self.write(move |tx| {
             for id in ids {
-                if let Some(old) = read::item(tx, &id)? {
+                let prior = Prior::for_revision(tx, &id, |old| {
                     if old.thread_id != thread {
                         return Err(WriteFailure::ItemMoved {
-                            item: id,
-                            stored: old.thread_id,
-                            requested: thread,
+                            item: id.clone(),
+                            stored: old.thread_id.clone(),
+                            requested: thread.clone(),
                         });
                     }
                     if !matches!(old.kind, ItemKind::UserMessage { .. }) {
-                        return Err(WriteFailure::NotAnInput { item: id });
+                        return Err(WriteFailure::NotAnInput { item: id.clone() });
                     }
-                    if matches!(old.status, Status::Running | Status::Cancelled) {
-                        let mut item = old.clone();
-                        if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
-                            *steer = delivered == crate::Delivered::Steer;
-                        }
-                        item.run_id = Some(run.clone());
-                        item.status = Status::Done;
-                        tx.save_revision(item, Prior::unplaced(old))?;
+                    Ok(matches!(old.status, Status::Running | Status::Cancelled))
+                })?;
+                if let Some(prior) = prior {
+                    let mut item = prior.item.clone();
+                    if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
+                        *steer = delivered == crate::Delivered::Steer;
                     }
+                    item.run_id = Some(run.clone());
+                    item.status = Status::Done;
+                    tx.save_revision(item, prior)?;
                 }
             }
             Ok(())
