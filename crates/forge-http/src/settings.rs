@@ -7,7 +7,9 @@ mod work;
 use artisan_account::{CoreMachineClient, MachineCredential};
 use artisan_api::{EngineId, Event, InstallState, Seq};
 use forge_runs::Hub;
-use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
+use forge_store::{
+    AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription, SyncProjects,
+};
 use item::{Item, Upload, fingerprint};
 use local::{Local, Remotes};
 use protocol::{Client, Outcome, RequestError};
@@ -78,6 +80,32 @@ pub(crate) struct Sync {
     failing: BTreeMap<String, u32>,
 }
 
+fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled) -> SyncProjects {
+    #[derive(serde::Deserialize)]
+    struct SavedName {
+        project: Option<serde::de::IgnoredAny>,
+    }
+
+    let incoming = pulled.entries.iter().any(|(key, change)| {
+        held.get(key)
+            .is_none_or(|prior| change.revision > prior.revision)
+    });
+    if incoming
+        || held.values().any(|setting| match &setting.standing {
+            Standing::Waiting { .. } => true,
+            Standing::Applied(applied) => !matches!(
+                serde_json::from_str::<SavedName>(&applied.name),
+                Ok(SavedName { project: None })
+            ),
+            Standing::Removed => false,
+        })
+    {
+        SyncProjects::All
+    } else {
+        SyncProjects::WithMemories
+    }
+}
+
 impl Sync {
     pub(crate) fn new(
         identity: crate::sync::MachineIdentity,
@@ -136,7 +164,8 @@ impl Sync {
     async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
         let AccountSettings { cursor, held } = snapshot;
         let pulled = self.client.pull(cursor.unwrap_or(0)).await?;
-        let mut local = Local::read(&self.hub, &mut self.remotes).await?;
+        let scope = project_scope(&held, &pulled);
+        let local = Local::read(&self.hub, &mut self.remotes, scope).await?;
         let cipher = self.client.cipher().await?;
         let here: BTreeMap<String, (&Item, &Value)> = local
             .values
@@ -153,9 +182,17 @@ impl Sync {
             pushes,
         } = work;
         let mut round = Round::Agreed;
-        if !wanted.is_empty() {
+        let refreshed;
+        let pushes = if wanted.is_empty() {
+            pushes
+        } else {
             let applied = self.apply(&local, wanted).await;
-            local = Local::read(&self.hub, &mut self.remotes).await?;
+            refreshed = Local::read(&self.hub, &mut self.remotes, SyncProjects::All).await?;
+            let pushes = pushes
+                .into_iter()
+                .map(|push| push.refresh(&refreshed.values))
+                .collect();
+            drop(local);
             for Applied {
                 key,
                 revision,
@@ -163,7 +200,7 @@ impl Sync {
                 result,
             } in applied
             {
-                let standing = match (result, local.values.get(&item)) {
+                let standing = match (result, refreshed.values.get(&item)) {
                     (ApplyResult::Removed, _) => Standing::Removed,
                     (ApplyResult::Waiting(standing), _) => standing,
                     (ApplyResult::Written { .. }, Some(value)) => {
@@ -182,12 +219,13 @@ impl Sync {
                 }
                 settled.insert(key, HeldSetting { revision, standing });
             }
-        }
+            pushes
+        };
         settled.retain(|key, setting| held.get(key) != Some(setting));
         if !settled.is_empty() || cursor != Some(pulled.reached) {
             self.hold(settled, Some(pulled.reached)).await?;
         }
-        self.push(&local, pushes, round).await
+        self.push(pushes, round).await
     }
 
     async fn apply(&mut self, local: &Local, mut wanted: Vec<Wanted>) -> Vec<Applied> {
@@ -248,8 +286,7 @@ impl Sync {
 
     async fn push(
         &mut self,
-        local: &Local,
-        outgoing: Vec<Outgoing>,
+        outgoing: Vec<Outgoing<'_>>,
         mut round: Round,
     ) -> Result<Round, SyncError> {
         let cipher = self.client.cipher().await?;
@@ -259,19 +296,17 @@ impl Sync {
             previous,
             item,
             key,
+            upload,
         } in outgoing
         {
-            let (standing, value) = match local.values.get(&item) {
-                Some(value) => {
-                    let (fingerprint, payload) = item::measure(value);
-                    (
-                        Standing::Applied(AppliedSetting {
-                            name: item.name(),
-                            fingerprint,
-                        }),
-                        Some(payload),
-                    )
-                }
+            let (standing, value) = match upload {
+                Some((fingerprint, payload)) => (
+                    Standing::Applied(AppliedSetting {
+                        name: item.name(),
+                        fingerprint,
+                    }),
+                    Some(payload),
+                ),
                 None => (Standing::Removed, None),
             };
             let print = match &standing {

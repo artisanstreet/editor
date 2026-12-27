@@ -453,7 +453,10 @@ async fn sync_reads_only_selected_settings_and_active_repositories() {
         .await
         .unwrap();
     let snapshot = store
-        .sync_settings(&["subagent_limit", "global_prompt"])
+        .sync_settings(
+            &["subagent_limit", "global_prompt"],
+            forge_store::SyncProjects::All,
+        )
         .await
         .unwrap();
     assert_eq!(snapshot.projects, active);
@@ -461,4 +464,22 @@ async fn sync_reads_only_selected_settings_and_active_repositories() {
         snapshot.values,
         std::collections::BTreeMap::from([("subagent_limit".to_owned(), serde_json::Value::Null)])
     );
+
+    for name in ["build", "deploy"] {
+        let memory = forge_store::memories::NewMemory::new(
+            forge_store::memories::MemoryScope::Project(active[1].id.clone()),
+            name,
+            forge_store::memories::MemoryKind::Project,
+            "project instruction",
+            "ask first",
+        )
+        .unwrap();
+        store.remember(memory).await.unwrap();
+    }
+    let scoped = store
+        .sync_settings(&["subagent_limit"], forge_store::SyncProjects::WithMemories)
+        .await
+        .unwrap();
+    assert_eq!(scoped.projects, active[1..]);
+    assert_eq!(scoped.values, snapshot.values);
 }

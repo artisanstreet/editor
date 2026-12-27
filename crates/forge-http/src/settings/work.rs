@@ -1,4 +1,4 @@
-use super::item::{Entry, Item, fingerprint};
+use super::item::{Entry, Item, Payload, fingerprint, measure};
 use super::local::Local;
 use super::plan::{Base, Change, Step, plan};
 use super::protocol::Incoming;
@@ -16,17 +16,30 @@ pub(super) struct Wanted {
     pub applied: Option<AppliedSetting>,
 }
 
-pub(super) struct Outgoing {
+pub(super) struct Outgoing<'a> {
     pub previous: u32,
     pub item: Item,
     pub key: String,
+    pub upload: Option<(String, Payload<'a>)>,
+}
+
+impl Outgoing<'_> {
+    pub(super) fn refresh(self, values: &BTreeMap<Item, Value>) -> Outgoing<'_> {
+        let upload = values.get(&self.item).map(measure);
+        Outgoing {
+            previous: self.previous,
+            item: self.item,
+            key: self.key,
+            upload,
+        }
+    }
 }
 
 #[derive(Default)]
-pub(super) struct Work {
+pub(super) struct Work<'a> {
     pub held: BTreeMap<String, HeldSetting>,
     pub wanted: Vec<Wanted>,
-    pub pushes: Vec<Outgoing>,
+    pub pushes: Vec<Outgoing<'a>>,
 }
 
 pub(super) struct Subject<'a> {
@@ -133,7 +146,7 @@ fn newest(
     }))
 }
 
-impl Work {
+impl<'a> Work<'a> {
     fn wait(&mut self, key: String, incoming: Incoming, applied: Option<AppliedSetting>) {
         self.held.insert(
             key,
@@ -147,7 +160,7 @@ impl Work {
         );
     }
 
-    pub(super) fn consider(&mut self, local: &Local, subject: Subject<'_>) {
+    pub(super) fn consider(&mut self, local: &Local, subject: Subject<'a>) {
         let Subject {
             key,
             held,
@@ -177,12 +190,9 @@ impl Work {
             .map(|(item, _)| Cow::Borrowed(item))
             .or_else(|| shared.as_ref().map(|entry| Cow::Borrowed(&entry.item)))
             .or_else(|| {
-                known.map(|known| {
-                    Cow::Owned(
-                        Item::parse(&known.name)
-                            .expect("invariant: held settings were named by this store"),
-                    )
-                })
+                let item = Item::parse(&known?.name)
+                    .expect("invariant: held settings were named by this store");
+                Some(Cow::Owned(item))
             })
         else {
             if let Some(Incoming { revision, .. }) = change {
@@ -198,27 +208,27 @@ impl Work {
             return;
         }
         let shared_print = shared.as_ref().map(|entry| fingerprint(&entry.value));
-        let local_print = here.map(|(_, value)| fingerprint(value));
+        let upload = here.map(|(_, value)| measure(value));
+        let remote = change.as_ref().map(|entry| {
+            let revision = entry.revision;
+            match shared_print.as_deref() {
+                Some(fingerprint) => Change::Set {
+                    revision,
+                    fingerprint,
+                },
+                None => Change::Removed { revision },
+            }
+        });
         let step = plan(
             base(held),
-            change.as_ref().map(|change| {
-                shared_print.as_deref().map_or(
-                    Change::Removed {
-                        revision: change.revision,
-                    },
-                    |fingerprint| Change::Set {
-                        revision: change.revision,
-                        fingerprint,
-                    },
-                )
-            }),
-            local_print.as_deref(),
+            remote,
+            upload.as_ref().map(|(print, _)| print.as_str()),
         );
         match step {
             Step::Keep => {}
             Step::Settle { revision } => {
-                let fingerprint =
-                    local_print.expect("invariant: settling compares a local setting");
+                let (fingerprint, _) =
+                    upload.expect("invariant: settling compares a local setting");
                 let name = item.name();
                 let standing = Standing::Applied(AppliedSetting { name, fingerprint });
                 self.held.insert(key, HeldSetting { revision, standing });
@@ -245,6 +255,7 @@ impl Work {
                     previous,
                     item: item.into_owned(),
                     key,
+                    upload,
                 });
             }
         }
