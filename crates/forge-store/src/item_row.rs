@@ -82,25 +82,75 @@ impl StoredRow {
     pub(crate) fn read(conn: &Connection, item: &ItemId) -> Result<(Self, Option<i64>)> {
         conn.prepare_cached(include_str!("sql/items/placement.sql"))
             .at("items/placement.sql")?
-            .query_row([item.as_str()], |row| {
-                let stored = Self {
-                    rowid: row.get(9)?,
-                    status: row.get(0)?,
-                    placement: Placement {
-                        run_id: row.get(1)?,
-                        parent_id: row.get(2)?,
-                        work: row.get(3)?,
-                        kind_type: row.get(4)?,
-                        outline: row.get(5)?,
-                        edits: row
-                            .get::<_, Option<u64>>(6)?
-                            .zip(row.get::<_, Option<u64>>(7)?)
-                            .map(|(added, removed)| EditTotals { added, removed }),
-                    },
-                };
-                Ok((stored, row.get(8)?))
-            })
+            .query_row([item.as_str()], |row| Self::columns(row, 0))
             .at("items/placement.sql")
+    }
+
+    fn columns(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<(Self, Option<i64>)> {
+        let stored = Self {
+            rowid: row.get(at + 9)?,
+            status: row.get(at)?,
+            placement: Placement {
+                run_id: row.get(at + 1)?,
+                parent_id: row.get(at + 2)?,
+                work: row.get(at + 3)?,
+                kind_type: row.get(at + 4)?,
+                outline: row.get(at + 5)?,
+                edits: row
+                    .get::<_, Option<u64>>(at + 6)?
+                    .zip(row.get::<_, Option<u64>>(at + 7)?)
+                    .map(|(added, removed)| EditTotals { added, removed }),
+            },
+        };
+        Ok((stored, row.get(at + 8)?))
+    }
+}
+
+pub(crate) struct Prior {
+    pub(crate) item: Item,
+    placed: Option<(StoredRow, i64)>,
+}
+
+impl Prior {
+    pub(crate) fn unplaced(item: Item) -> Self {
+        Self { item, placed: None }
+    }
+
+    pub(crate) fn batch(
+        conn: &Connection,
+        step: &'static str,
+        sql: &'static str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<Self>> {
+        conn.prepare_cached(sql)
+            .at(step)?
+            .query_map(params, Self::from_row)
+            .at(step)?
+            .collect::<rusqlite::Result<_>>()
+            .at(step)
+    }
+
+    pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let item = crate::read::item_row(row)?;
+        let (stored, number) = StoredRow::columns(row, 4)?;
+        Ok(Self {
+            item,
+            placed: number.map(|number| (stored, number)),
+        })
+    }
+
+    pub(crate) fn load(self, conn: &Connection) -> Result<(Stored, Option<i64>)> {
+        let (row, number) = match self.placed {
+            Some((row, number)) => (row, Some(number)),
+            None => StoredRow::read(conn, &self.item.id)?,
+        };
+        Ok((
+            Stored {
+                item: self.item,
+                row,
+            },
+            number,
+        ))
     }
 }
 

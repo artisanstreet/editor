@@ -2,7 +2,7 @@ use crate::changes::{Publisher, Publishing};
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
-use crate::item_row::{self, Placement, StoredRow};
+use crate::item_row::{self, Placement, Prior};
 use crate::read::{self, tag, to_body, to_value};
 use crate::{
     CONTINUE_AFTER_RESTART_KEY, CreateThreadError, MAX_RESTART_CONTINUATIONS, RunMoved,
@@ -670,31 +670,47 @@ impl Tx<'_> {
         item: Item,
         old: Option<Item>,
     ) -> Result<Item, WriteFailure> {
-        self.save_native_item(item, old, None)
+        self.save_native_item(item, old.map(Prior::unplaced), None)
+    }
+
+    pub(crate) fn save_status(
+        &mut self,
+        prior: Prior,
+        status: Status,
+    ) -> Result<Seq, WriteFailure> {
+        let item = Item {
+            status,
+            ..prior.item.clone()
+        };
+        Ok(self.save_native_item(item, Some(prior), None)?.seq)
     }
 
     pub(crate) fn save_native_item(
         &mut self,
         mut item: Item,
-        old: Option<Item>,
+        old: Option<Prior>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
-        crate::content::normalize(&self.stamped(), &mut item, old.as_ref())?;
+        crate::content::normalize(
+            &self.stamped(),
+            &mut item,
+            old.as_ref().map(|old| &old.item),
+        )?;
         let question = item.status == Status::AwaitingUser
             && old
                 .as_ref()
-                .is_none_or(|prior| prior.status != Status::AwaitingUser);
+                .is_none_or(|prior| prior.item.status != Status::AwaitingUser);
         let (previous, thread) = if let Some(old) = old {
-            item.thread_id = old.thread_id.clone();
-            item.position = old.position;
-            item.seq = old.seq;
-            item.updated_at = old.updated_at;
-            if item == old {
-                return Ok(old);
+            item.thread_id = old.item.thread_id.clone();
+            item.position = old.item.position;
+            item.seq = old.item.seq;
+            item.updated_at = old.item.updated_at;
+            if item == old.item {
+                return Ok(old.item);
             }
-            let (row, number) = StoredRow::read(self, &old.id)?;
+            let (stored, number) = old.load(self)?;
             (
-                Some(item_row::Stored { item: old, row }),
+                Some(stored),
                 crate::entries::number(self, &item.thread_id, number)?,
             )
         } else {
@@ -1422,7 +1438,7 @@ impl Tx<'_> {
         thread: &ThreadId,
         through: Seq,
     ) -> Result<Option<Seq>, WriteFailure> {
-        let inputs: Vec<Item> = read::items(
+        let inputs = Prior::batch(
             self,
             "items/pending_inputs_through.sql",
             include_str!("sql/items/pending_inputs_through.sql"),
@@ -1430,11 +1446,7 @@ impl Tx<'_> {
         )?;
         let mut activity = None;
         for old in inputs {
-            let input = Item {
-                status: Status::Cancelled,
-                ..old.clone()
-            };
-            activity = Some(self.save_item(input, Some(old))?.seq);
+            activity = Some(self.save_status(old, Status::Cancelled)?);
         }
         Ok(activity)
     }
