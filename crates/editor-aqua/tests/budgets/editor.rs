@@ -330,7 +330,10 @@ impl Editor {
             }
             assert!(
                 Instant::now() < limit,
-                "the Editor never settled after {what}: {observed:#?}"
+                "the Editor never settled after {what}, ready={done}, caught_up={caught_up}, pending={}, forge_moved={forge_moved}, quiet={quiet}, frames={}, last={:?}",
+                self.app.shell.core.pending_work(),
+                span.frames.len(),
+                span.frames.last()
             );
             std::thread::yield_now();
         }
