@@ -360,7 +360,7 @@ async fn dispatch<T: ToolSet>(
                 tracing::error!(thread = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
                 (-32603, "Forge couldn't list the tools for this conversation.".to_owned())
             })?;
-            Ok(json!({ "tools": list(&tools) }))
+            Ok(Value::from_iter([("tools", Value::Array(list(&tools)))]))
         }
         "tools/call" => call(set, caller, params).await,
         _ => Err((-32601, format!("Unknown method {method}"))),
