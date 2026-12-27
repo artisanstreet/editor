@@ -1,4 +1,5 @@
 use editor_aqua::core::client::SettingAck::Revision;
+use editor_aqua::settings::preferences::{SettingKey, SettingRequest, SettingWrites};
 use test_support::editor::core::{connect_live, stub_forge};
 mod browser_view;
 mod display;
@@ -653,11 +654,35 @@ fn add_host(core: &mut editor_aqua::core::Core, id: &str) -> editor_aqua::core::
     config.id
 }
 
-fn retention_target(
+fn queued_retention(
     core: &mut editor_aqua::core::Core,
-) -> editor_aqua::settings::preferences::SettingKey {
+) -> (
+    &mut editor_aqua::core::HostData,
+    SettingKey,
+    SettingWrites,
+    SettingRequest,
+) {
+    use serde_json::json;
+    let target = retention_target(core);
+    let key = target.key;
+    let host = core.host_mut(&target.host).expect("the host is configured");
+    host.settings
+        .replace(serde_json::Map::from_iter([(key.to_owned(), json!(90))]), 1);
+    let mut writes = SettingWrites::default();
+    let seven = writes
+        .begin(host, target.clone(), json!(7))
+        .expect("the first choice is sent");
+    assert!(
+        writes.begin(host, target.clone(), json!(14)).is_none(),
+        "a second choice waits for the first to finish"
+    );
+
+    (host, target, writes, seven)
+}
+
+fn retention_target(core: &mut editor_aqua::core::Core) -> SettingKey {
     let id = add_host(core, "writes-host");
-    editor_aqua::settings::preferences::SettingKey {
+    SettingKey {
         instance: core
             .host(&id)
             .expect("the test host is configured")
@@ -668,7 +693,7 @@ fn retention_target(
 }
 
 fn offline(
-    target: &editor_aqua::settings::preferences::SettingKey,
+    target: &SettingKey,
 ) -> Result<
     editor_aqua::core::client::SettingAck,
     editor_aqua::settings::preferences::SaveSettingError,
@@ -685,24 +710,12 @@ fn offline(
 
 #[test]
 fn an_older_failed_setting_never_rolls_back_a_newer_choice() {
-    use editor_aqua::settings::preferences::SettingWrites;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
-    let target = retention_target(&mut core);
+    let (host, target, mut writes, seven) = queued_retention(&mut core);
     let key = target.key;
-    let host = core.host_mut(&target.host).unwrap();
-    host.settings
-        .replace(serde_json::Map::from_iter([(key.to_owned(), json!(90))]), 1);
-    let mut writes = SettingWrites::default();
 
-    let seven = writes
-        .begin(host, target.clone(), json!(7))
-        .expect("the first choice is sent");
-    assert!(
-        writes.begin(host, target.clone(), json!(14)).is_none(),
-        "a second choice waits for the first to finish"
-    );
     let fourteen = writes
         .complete(Some(host), &seven, offline(&target))
         .expect("the newer choice is sent after the older one finishes");
@@ -743,20 +756,11 @@ fn an_older_failed_setting_never_rolls_back_a_newer_choice() {
 
 #[test]
 fn a_refused_last_choice_falls_back_to_the_earlier_choice_forge_accepted() {
-    use editor_aqua::settings::preferences::SettingWrites;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
-    let target = retention_target(&mut core);
+    let (host, target, mut writes, seven) = queued_retention(&mut core);
     let key = target.key;
-    let host = core.host_mut(&target.host).unwrap();
-    host.settings
-        .replace(serde_json::Map::from_iter([(key.to_owned(), json!(90))]), 1);
-    let mut writes = SettingWrites::default();
-    let seven = writes
-        .begin(host, target.clone(), json!(7))
-        .expect("the first choice is sent");
-    assert!(writes.begin(host, target.clone(), json!(14)).is_none());
     let fourteen = writes
         .complete(Some(host), &seven, Ok(Revision(3)))
         .expect("the newer choice is sent once the first is saved");
@@ -775,20 +779,11 @@ fn a_refused_last_choice_falls_back_to_the_earlier_choice_forge_accepted() {
 
 #[test]
 fn a_save_answered_after_a_newer_change_elsewhere_never_hides_that_change() {
-    use editor_aqua::settings::preferences::SettingWrites;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
-    let target = retention_target(&mut core);
+    let (host, target, mut writes, seven) = queued_retention(&mut core);
     let key = target.key;
-    let host = core.host_mut(&target.host).unwrap();
-    host.settings
-        .replace(serde_json::Map::from_iter([(key.to_owned(), json!(90))]), 1);
-    let mut writes = SettingWrites::default();
-    let seven = writes
-        .begin(host, target.clone(), json!(7))
-        .expect("the first choice is sent");
-    assert!(writes.begin(host, target.clone(), json!(14)).is_none());
     host.settings.replace(
         serde_json::Map::from_iter([(key.to_owned(), json!(30))]),
         11,
