@@ -389,6 +389,15 @@ pub(crate) fn pending_threads(
         .at("pending/threads.sql")
 }
 
+pub(crate) fn continue_pending(conn: &Connection, thread: &ThreadId) -> Result<bool> {
+    scalar(
+        conn,
+        "continues/pending.sql",
+        include_str!("sql/continues/pending.sql"),
+        [thread.as_str()],
+    )
+}
+
 pub(crate) fn continue_request(
     conn: &Connection,
     thread: &ThreadId,
@@ -625,59 +634,52 @@ pub(crate) fn last_reply(
     }))
 }
 
+pub(crate) fn child_activity(
+    conn: &Connection,
+    child: &ThreadId,
+    continuing: impl FnOnce() -> Result<bool>,
+) -> Result<crate::ChildActivity> {
+    use crate::ChildActivity;
+    use artisan_api::RunStatus;
+    if has_runnable_input(conn, child)? {
+        return Ok(ChildActivity::RunnableInput);
+    }
+    let Some(run) = latest_run(conn, child)? else {
+        return Ok(ChildActivity::Cancelled);
+    };
+    if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
+        return Ok(ChildActivity::Working);
+    }
+    Ok(match run.status() {
+        RunStatus::Running => ChildActivity::Working,
+        RunStatus::Done => ChildActivity::Done,
+        RunStatus::Cancelled => ChildActivity::Cancelled,
+        RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
+            ChildActivity::Failed(run.error().map(str::to_owned))
+        }
+    })
+}
+
 pub(crate) fn child_state_snapshot(
     conn: &Connection,
     child: &ThreadId,
 ) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
-    let awaits = awaits_user(conn, child)?;
-    if awaits {
-        return Ok(crate::threads::ChildStateSnapshot {
-            awaits_user: true,
-            has_runnable_input: false,
-            latest_run: None,
-            continue_pending: false,
-            last_reply: None,
-        });
-    }
-    let has_input = has_runnable_input(conn, child)?;
-    if has_input {
-        return Ok(crate::threads::ChildStateSnapshot {
-            awaits_user: false,
-            has_runnable_input: true,
-            latest_run: None,
-            continue_pending: false,
-            last_reply: None,
-        });
-    }
-    let latest = latest_run(conn, child)?;
-    let continue_pending = match latest.as_ref().map(Run::status) {
-        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
-            continue_request(conn, child)?.is_some()
-        }
-        _ => false,
-    };
-    let settled = match latest.as_ref().map(Run::status) {
-        None
-        | Some(
-            artisan_api::RunStatus::Done
-            | artisan_api::RunStatus::Cancelled
-            | artisan_api::RunStatus::Refused,
-        ) => true,
-        Some(artisan_api::RunStatus::Running) => false,
-        Some(artisan_api::RunStatus::Interrupted | artisan_api::RunStatus::Failed) => {
-            !continue_pending
-        }
-    };
-    let reply = if settled {
-        last_reply(conn, child)?
+    use crate::ChildActivity;
+    let activity = if awaits_user(conn, child)? {
+        ChildActivity::WaitingForUser
     } else {
-        None
+        child_activity(conn, child, || Ok(continue_request(conn, child)?.is_some()))?
+    };
+    let reply = match activity {
+        ChildActivity::WaitingForUser | ChildActivity::RunnableInput | ChildActivity::Working => {
+            None
+        }
+        ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
+            last_reply(conn, child)?
+        }
     };
     Ok(crate::threads::ChildStateSnapshot {
-        awaits_user: false,
-        has_runnable_input: false,
-        latest_run: latest,
-        continue_pending,
+        activity,
         last_reply: reply,
     })
 }
