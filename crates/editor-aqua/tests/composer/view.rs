@@ -1,8 +1,7 @@
 use aqua_text::{SharedFonts, SharedRuns};
-use artisan_api::tls::{Identity, fingerprint};
 use editor_aqua::composer::controller::ComposerTarget;
 use editor_aqua::composer::view::ComposerOwner;
-use editor_aqua::core::{Core, ForgeClient, HostConfig, HostId, HostKind};
+use editor_aqua::core::{Core, HostId};
 use editor_aqua::ui::theme::ArtisanTheme;
 
 const SENT: &str = "Work is his work skill: do the entire feature request, not one step and not half of it.\n\nAnd review spawns two reviewers that look for footguns and bad state handling.";
@@ -25,29 +24,11 @@ fn card(owner: &ComposerOwner, core: &Core, host: &HostId) -> aqua_ui::element::
 }
 
 fn connect(core: &mut Core, name: &str) -> (test_support::net::SilentListener, HostId) {
-    let identity = Identity::generate(name).expect("create the composer identity");
-    let print = fingerprint(
-        identity
-            .certificate_der()
-            .expect("read the certificate")
-            .as_ref(),
-    );
     let forge = test_support::net::SilentListener::bind();
-    let address = forge.address().to_string();
-    let client = ForgeClient::new(&address, &print, &identity).expect("connect the composer");
-    let host = HostId(name.into());
-    test_support::editor::core::connect_client(
-        core,
-        &HostConfig {
-            id: host.clone(),
-            name: "Forge".into(),
-            address,
-            fingerprint: print,
-            kind: HostKind::Local,
-        },
-        client,
-    );
-    (forge, host)
+    let (config, client) =
+        test_support::editor::core::local_client(name, name, "Forge", &forge.address().to_string());
+    test_support::editor::core::connect_client(core, &config, client);
+    (forge, config.id)
 }
 
 fn new_thread(

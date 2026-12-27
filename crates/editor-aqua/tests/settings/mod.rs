@@ -1,3 +1,4 @@
+use editor_aqua::core::client::SettingAck::Revision;
 use test_support::editor::core::{connect_live, stub_forge};
 mod browser_view;
 mod display;
@@ -264,6 +265,17 @@ fn delayed_setting_failure_does_not_rollback_replaced_host() {
     );
 }
 
+fn wait_for_save(
+    settings: &mut editor_aqua::settings::controller::SettingsController,
+    core: &mut editor_aqua::core::Core,
+    what: &str,
+) {
+    test_support::wait::wait_until(what, std::time::Duration::from_secs(10), || {
+        core.drain_with(|_, _| {});
+        settings.drain(core)
+    });
+}
+
 fn drain_settings(
     settings: &mut editor_aqua::settings::controller::SettingsController,
     core: &mut editor_aqua::core::Core,
@@ -424,33 +436,17 @@ fn every_settings_page_shows_content_without_a_host() {
 fn page_texts(element: aqua_ui::element::Element) -> Vec<String> {
     use aqua::UiApp;
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::tree::NodeKind;
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    let mut element = Some(element);
-    app.mount(move |_| element.take().expect("the element mounts once"))
-        .expect("the test view mounts");
+    app.mount(|_| element).expect("mount the test view");
     app.set_viewport(900.0, 700.0, 1.0);
     app.build_frame().expect("the test frame builds");
-    let tree = app.tree();
-    let mut pending = vec![tree.root().expect("the mounted tree has a root")];
-    let mut texts = Vec::new();
-    while let Some(id) = pending.pop() {
-        let Some(node) = tree.get(id) else { continue };
-        if let NodeKind::Text(content) = &node.kind {
-            texts.push(content.text().to_owned());
-        }
-        pending.extend(node.children.iter().copied());
-    }
-    texts
+    test_support::editor::ui::painted_texts(&app)
 }
 
 #[test]
 fn host_bound_pages_show_their_content_once_a_host_is_connected() {
     use artisan_api::EngineId;
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_aqua::core::{
-        Core, ForgeClient, HostConfig, HostId, HostKind, Screen, SettingsPage,
-    };
+    use editor_aqua::core::{Core, Screen, SettingsPage};
     use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view::build};
     use editor_aqua::ui::theme::ArtisanTheme;
     use std::rc::Rc;
@@ -458,16 +454,12 @@ fn host_bound_pages_show_their_content_once_a_host_is_connected() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
     let controller = SettingsController::default();
-    let identity = Identity::generate("settings-with-host").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = HostConfig {
-        id: HostId("with-host".into()),
-        name: "Desk Forge".into(),
-        address: "127.0.0.1:1".into(),
-        fingerprint: fingerprint.clone(),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity).unwrap();
+    let (config, client) = test_support::editor::core::local_client(
+        "settings-with-host",
+        "with-host",
+        "Desk Forge",
+        "127.0.0.1:1",
+    );
     let render = |core: &mut Core, page: SettingsPage| {
         core.navigate(Screen::Settings(page));
         page_texts(build(
@@ -540,7 +532,7 @@ fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
     core.navigate(Screen::Settings(SettingsPage::Extensions));
     controller.sync(&mut core);
     controller.open_mcp(None);
-    let mut page = Some(build(
+    let page = build(
         &controller,
         &core,
         &ArtisanTheme::resolved(),
@@ -548,11 +540,11 @@ fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
         aqua_core::Size::new(900.0, 700.0),
         true,
         std::rc::Rc::new(|_| {}),
-    ));
+    );
     let fonts = SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
-    app.mount(move |_| page.take().unwrap()).unwrap();
+    app.mount(|_| page).expect("mount the test view");
     app.set_viewport(900.0, 700.0, 1.0);
     app.build_frame().unwrap();
     let mut pending = vec![app.tree().root().unwrap()];
@@ -585,9 +577,7 @@ fn logical_rects(element: aqua_ui::element::Element, scale: f32) -> Vec<(String,
     let fonts = SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = UiApp::new(fonts, SharedRuns::new());
-    let mut element = Some(element);
-    app.mount(move |_| element.take().expect("the element mounts once"))
-        .expect("the test view mounts");
+    app.mount(|_| element).expect("mount the test view");
     app.tree_mut().set_layout_pixel_scale(Some(scale));
     app.set_viewport(900.0, 700.0, scale);
     app.build_frame().expect("the test frame builds");
@@ -657,24 +647,8 @@ fn settings_pages_keep_their_layout_at_fractional_and_double_scale() {
 }
 
 fn add_host(core: &mut editor_aqua::core::Core, id: &str) -> editor_aqua::core::HostId {
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind};
-    let identity = Identity::generate("settings-host").expect("a test identity generates");
-    let fingerprint = fingerprint(
-        identity
-            .certificate_der()
-            .expect("the test identity encodes its certificate")
-            .as_ref(),
-    );
-    let config = HostConfig {
-        id: HostId(id.into()),
-        name: id.into(),
-        address: "127.0.0.1:1".into(),
-        fingerprint: fingerprint.clone(),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity)
-        .expect("the test Forge client builds");
+    let (config, client) =
+        test_support::editor::core::local_client("settings-host", id, id, "127.0.0.1:1");
     test_support::editor::core::connect_client(core, &config, client);
     config.id
 }
@@ -709,10 +683,6 @@ fn offline(
     })
 }
 
-const fn saved(revision: u64) -> editor_aqua::core::client::SettingAck {
-    editor_aqua::core::client::SettingAck::Revision(revision)
-}
-
 #[test]
 fn an_older_failed_setting_never_rolls_back_a_newer_choice() {
     use editor_aqua::settings::preferences::SettingWrites;
@@ -739,7 +709,7 @@ fn an_older_failed_setting_never_rolls_back_a_newer_choice() {
     assert_eq!(host.setting(key), Some(&json!(14)));
     assert!(
         writes
-            .complete(Some(host), &fourteen, Ok(saved(3)))
+            .complete(Some(host), &fourteen, Ok(Revision(3)))
             .is_none()
     );
     assert_eq!(host.setting(key), Some(&json!(14)));
@@ -788,7 +758,7 @@ fn a_refused_last_choice_falls_back_to_the_earlier_choice_forge_accepted() {
         .expect("the first choice is sent");
     assert!(writes.begin(host, target.clone(), json!(14)).is_none());
     let fourteen = writes
-        .complete(Some(host), &seven, Ok(saved(3)))
+        .complete(Some(host), &seven, Ok(Revision(3)))
         .expect("the newer choice is sent once the first is saved");
     assert_eq!(host.setting(key), Some(&json!(14)));
     assert!(
@@ -824,7 +794,7 @@ fn a_save_answered_after_a_newer_change_elsewhere_never_hides_that_change() {
         11,
     );
     let fourteen = writes
-        .complete(Some(host), &seven, Ok(saved(10)))
+        .complete(Some(host), &seven, Ok(Revision(10)))
         .expect("the newer choice is sent once the first is saved");
     assert!(
         writes
@@ -972,28 +942,13 @@ fn silent_host(
     core: &mut editor_aqua::core::Core,
     id: &str,
 ) -> (std::net::TcpListener, editor_aqua::core::HostId) {
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind};
     let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("the test listener binds");
-    let identity = Identity::generate("settings-silent-host").expect("a test identity generates");
-    let fingerprint = fingerprint(
-        identity
-            .certificate_der()
-            .expect("the test identity encodes its certificate")
-            .as_ref(),
-    );
-    let config = HostConfig {
-        id: HostId(id.into()),
-        name: id.into(),
-        address: silent
-            .local_addr()
-            .expect("the test listener has an address")
-            .to_string(),
-        fingerprint: fingerprint.clone(),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &fingerprint, &identity)
-        .expect("the test Forge client builds");
+    let address = silent
+        .local_addr()
+        .expect("the test listener has an address")
+        .to_string();
+    let (config, client) =
+        test_support::editor::core::local_client("settings-silent-host", id, id, &address);
     test_support::editor::core::connect_client(core, &config, client);
     (silent, config.id)
 }
@@ -1284,7 +1239,7 @@ fn settings_pages_expose_their_title_and_sections_as_headings() {
     let controller = SettingsController::default();
     let mut headings = |page: SettingsPage| {
         core.navigate(Screen::Settings(page));
-        let mut element = Some(build(
+        let element = build(
             &controller,
             &core,
             &ArtisanTheme::resolved(),
@@ -1292,10 +1247,9 @@ fn settings_pages_expose_their_title_and_sections_as_headings() {
             aqua_core::Size::new(900.0, 2000.0),
             true,
             Rc::new(|_| {}),
-        ));
+        );
         let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-        app.mount(move |_| element.take().expect("the page mounts once"))
-            .expect("the settings page mounts");
+        app.mount(|_| element).expect("mount the test view");
         app.set_viewport(900.0, 2000.0, 1.0);
         app.build_frame().expect("the settings page lays out");
         app.tree()
@@ -1406,14 +1360,7 @@ fn a_forge_that_answers_a_save_without_a_revision_still_keeps_the_saved_value() 
     stubbed
         .take("PUT", &format!("/settings/{key}"))
         .no_content();
-    test_support::wait::wait_until(
-        "the save to be answered",
-        std::time::Duration::from_secs(10),
-        || {
-            stubbed.core.drain_with(|_, _| {});
-            settings.drain(&mut stubbed.core)
-        },
-    );
+    wait_for_save(&mut settings, &mut stubbed.core, "the save to be answered");
     assert!(
         !suggestions(&stubbed),
         "an older Forge's empty answer reads as a save, not as a failure"
@@ -1465,14 +1412,7 @@ fn an_older_forge_answering_late_never_hides_a_change_made_elsewhere() {
         "the choice being saved shows until Forge answers"
     );
     request.no_content();
-    test_support::wait::wait_until(
-        "the save to be answered",
-        std::time::Duration::from_secs(10),
-        || {
-            stubbed.core.drain_with(|_, _| {});
-            settings.drain(&mut stubbed.core)
-        },
-    );
+    wait_for_save(&mut settings, &mut stubbed.core, "the save to be answered");
     assert!(
         suggestions(&stubbed),
         "another Editor's change streamed before the older Forge's empty answer stays on screen"
@@ -1530,14 +1470,7 @@ fn an_older_setting_echo_never_undoes_a_newer_toggle() {
 
     let on_saved = stubbed.forge.head() + 1;
     on.respond(artisan_api::SettingSaved { revision: on_saved });
-    test_support::wait::wait_until(
-        "the second toggle saves",
-        std::time::Duration::from_secs(10),
-        || {
-            stubbed.core.drain_with(|_, _| {});
-            settings.drain(&mut stubbed.core)
-        },
-    );
+    wait_for_save(&mut settings, &mut stubbed.core, "the second toggle saves");
     assert!(
         suggestions(&stubbed),
         "the saved toggle shows before Forge's echo of it arrives"
@@ -1594,13 +1527,10 @@ fn an_older_forge_answering_both_toggles_before_either_echo_keeps_the_last_choic
         },
     )
     .no_content();
-    test_support::wait::wait_until(
+    wait_for_save(
+        &mut settings,
+        &mut stubbed.core,
         "the second toggle to be answered",
-        std::time::Duration::from_secs(10),
-        || {
-            stubbed.core.drain_with(|_, _| {});
-            settings.drain(&mut stubbed.core)
-        },
     );
     assert!(
         suggestions(&stubbed),
@@ -1709,7 +1639,9 @@ fn a_second_writer_staging_the_same_setting_hands_over_instead_of_crashing() {
         "the newest choice shows although another writer staged the setting in between"
     );
     assert!(
-        first.complete(Some(host), &seven, Ok(saved(3))).is_some(),
+        first
+            .complete(Some(host), &seven, Ok(Revision(3)))
+            .is_some(),
         "the first writer sends its newest choice next"
     );
     assert_eq!(host.setting(key), Some(&json!(30)));

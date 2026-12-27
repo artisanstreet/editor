@@ -155,6 +155,26 @@ fn sign_in(files: &EditorFiles) -> (String, Vec<HostId>) {
     )
 }
 
+pub fn local_client(label: &str, id: &str, name: &str, address: &str) -> (HostConfig, ForgeClient) {
+    use artisan_api::tls::{Identity, fingerprint};
+    let identity = Identity::generate(label).expect("create a local Forge identity");
+    let pin = fingerprint(
+        identity
+            .certificate_der()
+            .expect("read the test certificate")
+            .as_ref(),
+    );
+    let client = ForgeClient::new(address, &pin, &identity).expect("create the local Forge client");
+    let host = HostConfig {
+        id: HostId(id.into()),
+        name: name.into(),
+        address: address.into(),
+        fingerprint: pin,
+        kind: HostKind::Local,
+    };
+    (host, client)
+}
+
 pub fn remote_host(id: &str) -> HostConfig {
     HostConfig {
         id: HostId(id.into()),

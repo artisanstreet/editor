@@ -204,24 +204,14 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
 
 #[test]
 fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind};
     use editor_aqua::shell::wheel::{Surface, WheelGlides};
     use std::sync::Arc;
 
     let viewport = Size::new(1100.0, 760.0);
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
-    let identity = Identity::generate("settings-host").unwrap();
-    let fp = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let config = HostConfig {
-        id: HostId("local".into()),
-        name: "local".into(),
-        address: "127.0.0.1:1".into(),
-        fingerprint: fp.clone(),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &fp, &identity).unwrap();
+    let (config, client) =
+        test_support::editor::core::local_client("settings-host", "local", "local", "127.0.0.1:1");
     test_support::editor::core::connect_client(&mut core, &config, client);
     let host_id = config.id;
     let external = (0..60)

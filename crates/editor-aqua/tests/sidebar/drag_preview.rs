@@ -5,35 +5,19 @@ use aqua_ui::{
     element::Container,
     input::{DragPayload, DragSnapshot},
 };
-use artisan_api::{
-    ThreadId,
-    tls::{Identity, fingerprint},
-};
+use artisan_api::ThreadId;
 use editor_aqua::{
-    core::{DraggedThread, ForgeClient, HostConfig, HostId, HostKind},
-    sidebar::drag_preview::DragPreviewHost,
-    ui::theme::ArtisanTheme,
+    core::DraggedThread, sidebar::drag_preview::DragPreviewHost, ui::theme::ArtisanTheme,
 };
 
 #[test]
 fn preview_tracks_offset_without_blocking_hit_testing_and_closes_on_drag_end() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(&dir.path().join("editor"));
-    let identity = Identity::generate("drag-preview").unwrap();
-    let fingerprint = fingerprint(identity.certificate_der().unwrap().as_ref());
-    let client = ForgeClient::new("127.0.0.1:1", &fingerprint, &identity).unwrap();
-    let id = HostId("host".into());
-    test_support::editor::core::connect_client(
-        &mut core,
-        &HostConfig {
-            id: id.clone(),
-            name: "Forge".into(),
-            address: "127.0.0.1:1".into(),
-            fingerprint,
-            kind: HostKind::Local,
-        },
-        client,
-    );
+    let (config, client) =
+        test_support::editor::core::local_client("drag-preview", "host", "Forge", "127.0.0.1:1");
+    test_support::editor::core::connect_client(&mut core, &config, client);
+    let id = config.id;
     let instance = core.host(&id).unwrap().instance();
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
