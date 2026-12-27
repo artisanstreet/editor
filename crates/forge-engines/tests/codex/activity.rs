@@ -124,6 +124,51 @@ fn messages_to_parent_and_peers_do_not_create_workers() {
 }
 
 #[test]
+fn waits_keep_receiver_order_and_append_only_unlisted_states_in_key_order() {
+    for count in [2, 32] {
+        let mut decoder = root();
+        let mut receivers: Vec<_> = (0..count).rev().map(|id| format!("worker-{id}")).collect();
+        receivers.push("worker-0".into());
+        let mut states = serde_json::Map::new();
+        for address in receivers
+            .iter()
+            .map(String::as_str)
+            .chain(["extra-b", "extra-a"])
+        {
+            states.insert(address.into(), json!({ "message": null }));
+        }
+        let events = feed(
+            &mut decoder,
+            &json!({"method": "item/completed", "params": {"threadId": "root", "item": {
+                "type": "collabAgentToolCall", "id": "wait", "tool": "wait", "status": "completed",
+                "receiverThreadIds": receivers, "agentsStates": states
+            }}}),
+        );
+        receivers.extend(["extra-a".to_owned(), "extra-b".to_owned()]);
+        assert!(matches!(&events[..], [EngineEvent::Item {
+            kind: ItemKind::Tool { tool: artisan_api::ToolKind::Agents { addresses, .. }, .. }, ..
+        }] if addresses == &receivers));
+    }
+}
+
+#[test]
+fn a_message_prefers_the_first_receiver_then_the_first_state() {
+    for (receivers, expected) in [(vec!["z", "y"], "z"), (vec![], "a")] {
+        let mut decoder = root();
+        let events = feed(
+            &mut decoder,
+            &json!({"method": "item/completed", "params": {"threadId": "root", "item": {
+                "type": "collabAgentToolCall", "id": "message", "tool": "sendInput", "status": "completed",
+                "receiverThreadIds": receivers, "agentsStates": {"b": {}, "a": {}}
+            }}}),
+        );
+        assert!(matches!(&events[..], [EngineEvent::Item {
+            kind: ItemKind::Tool { tool: artisan_api::ToolKind::AgentMessage { recipient, text, .. }, .. }, ..
+        }] if recipient == expected && text.inline() == Some("")));
+    }
+}
+
+#[test]
 fn legacy_collaboration_messages_keep_the_actual_message_body() {
     for tool in ["sendMessage", "followupTask", "sendInput"] {
         let mut decoder = root();

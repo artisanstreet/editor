@@ -1140,30 +1140,26 @@ impl Decoder {
                     Status::Running
                 }
             };
-            let mut waited: Vec<String> = call
-                .agents_states
-                .keys()
-                .filter(|thread| !call.receiver_thread_ids.contains(thread))
-                .cloned()
-                .collect();
-            waited.sort();
-            let mut addresses = call.receiver_thread_ids.clone();
-            addresses.extend(waited);
             let tool = match call.tool {
                 CollabTool::Wait => Some(ToolKind::Agents {
                     action: AgentAction::Wait,
-                    addresses,
+                    addresses: wait_addresses(call.receiver_thread_ids, call.agents_states.keys()),
                     targets: Vec::new(),
                 }),
-                CollabTool::SendInput | CollabTool::SendMessage | CollabTool::FollowupTask => {
-                    addresses.first().map(|to| ToolKind::AgentMessage {
-                        recipient: to.clone(),
+                CollabTool::SendInput | CollabTool::SendMessage | CollabTool::FollowupTask => call
+                    .receiver_thread_ids
+                    .into_iter()
+                    .next()
+                    .or_else(|| call.agents_states.keys().next().cloned())
+                    .map(|recipient| ToolKind::AgentMessage {
+                        recipient,
                         target: None,
                         summary: None,
-                        text: call.prompt.clone().unwrap_or_default().into(),
+                        text: call
+                            .prompt
+                            .map_or_else(TextContent::default, TextContent::from),
                         direction: MessageDirection::Sent,
-                    })
-                }
+                    }),
                 CollabTool::SpawnAgent | CollabTool::Other => None,
             };
             if let Some(tool) = tool.filter(|_| !self.retired.contains(&key)) {
@@ -1440,6 +1436,24 @@ const fn live(target: LiveKind, text: String) -> EngineEvent {
         text,
         append: true,
     }
+}
+
+fn wait_addresses<'a>(
+    mut addresses: Vec<String>,
+    states: impl ExactSizeIterator<Item = &'a String>,
+) -> Vec<String> {
+    const LINEAR_LIMIT: usize = 24;
+    let waited: Vec<_> = if addresses.len().min(states.len()) <= LINEAR_LIMIT {
+        states
+            .filter(|id| !addresses.contains(id))
+            .cloned()
+            .collect()
+    } else {
+        let listed = addresses.iter().collect::<HashSet<_>>();
+        states.filter(|id| !listed.contains(id)).cloned().collect()
+    };
+    addresses.extend(waited);
+    addresses
 }
 
 fn goal_key(scope: Option<&String>) -> String {
