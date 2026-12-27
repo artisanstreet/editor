@@ -678,6 +678,72 @@ fn a_page_arriving_during_a_glide_preserves_every_frame_including_a_reversal() {
 }
 
 #[test]
+fn a_page_measured_between_wheel_events_only_moves_the_text_by_the_input() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut reader = Reader::open(messages(41), motion);
+        let before = reader.near_start();
+        reader.wheel(-43.0);
+        reader.deliver(messages(1));
+        reader.app.ui.ui_mut().layout().unwrap();
+        reader.wheel(-23.0);
+        let after = reader.scroll(-7.0);
+        before.moved_by(&after, -73.0);
+        after.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+    }
+}
+
+#[test]
+fn a_screen_reader_scroll_after_history_reflow_keeps_the_same_line() {
+    let mut reader = Reader::open(messages(41), Motion::Full);
+    let before = reader.near_start();
+    reader.deliver(messages(1));
+    reader.app.ui.ui_mut().layout().unwrap();
+    let offset = reader.screen().offset;
+    reader.access_scroll(f64::from(offset) - 72.0);
+    before.moved_by(&reader.draw(Duration::from_millis(16)), -72.0);
+}
+
+#[test]
+fn the_first_scroll_at_the_old_top_can_enter_newly_loaded_history() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        for measured in [false, true] {
+            let mut reader = Reader::open(messages(41), motion);
+            reader.near_start();
+            let before = reader.scroll(-3001.0);
+            assert!(before.offset < 0.1);
+            reader.deliver(messages(1));
+            if measured {
+                reader.app.ui.ui_mut().layout().unwrap();
+            }
+            before.moved_by(&reader.scroll(-119.0), -119.0);
+        }
+    }
+}
+
+#[test]
+fn scrolling_while_a_live_reply_trims_old_history_moves_only_by_the_wheel_distance() {
+    for motion in [Motion::Full, Motion::Reduced] {
+        let mut page = messages(1);
+        for first in [41, 81, 121] {
+            page.items.extend(messages(first).items);
+        }
+        let mut reader = Reader::open(page, motion);
+        reader.scroll(-220.0);
+        let before = reader.scroll(-214.0);
+        reader.publish(item(
+            "incoming",
+            "thread",
+            161,
+            assistant_reply("New reply"),
+        ));
+        reader.app.ui.ui_mut().layout().unwrap();
+        let after = reader.scroll(-31.0);
+        before.moved_by(&after, -31.0);
+        after.moved_by(&reader.draw(Duration::from_millis(16)), 0.0);
+    }
+}
+
+#[test]
 fn paging_and_scrolling_on_the_same_frame_apply_the_input_once() {
     for motion in [Motion::Full, Motion::Reduced] {
         let mut reader = Reader::open(messages(41), motion);
