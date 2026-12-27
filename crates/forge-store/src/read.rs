@@ -545,12 +545,7 @@ pub(crate) fn run(conn: &Connection, id: &RunId) -> Result<Option<Run>> {
 }
 
 pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Option<Run>> {
-    one(
-        conn,
-        "runs/latest.sql",
-        include_str!("sql/runs/latest.sql"),
-        [thread_id.as_str()],
-    )
+    ChildStates::new(conn).latest_run(thread_id)
 }
 
 pub(crate) fn unattended_run(conn: &Connection, thread: &Thread) -> Result<Option<Run>> {
@@ -668,37 +663,27 @@ pub(crate) fn last_reply(
     conn: &Connection,
     thread: &ThreadId,
 ) -> Result<Option<crate::AgentReply>, ContentError> {
-    let step = "state/last_reply.sql";
-    let item = conn
-        .prepare_cached(include_str!("sql/state/last_reply.sql"))
-        .at(step)?
-        .query_row([thread.as_str()], item_body)
-        .optional()
-        .at(step)?;
-    let Some(artisan_api::ItemKind::AssistantMessage { text, .. }) = item.map(|item| item.kind)
-    else {
-        return Ok(None);
-    };
-    Ok(Some(match text {
-        artisan_api::TextContent::Inline(value) => crate::AgentReply::Inline(value),
-        artisan_api::TextContent::Stored(ref source) => {
-            let value = crate::content::resolve(conn, &text)?;
-            if value.len() <= artisan_api::INLINE_TEXT_BYTES {
-                crate::AgentReply::Inline(value)
-            } else {
-                crate::AgentReply::Stored {
-                    source: source.clone(),
-                    text: value,
-                }
-            }
-        }
-    }))
+    ChildStates::new(conn).last_reply(thread)
+}
+
+fn statement<'a, 'conn>(
+    conn: &'conn Connection,
+    slot: &'a mut Option<rusqlite::CachedStatement<'conn>>,
+    step: &'static str,
+    sql: &'static str,
+) -> Result<&'a mut rusqlite::CachedStatement<'conn>> {
+    match slot {
+        Some(query) => Ok(query),
+        None => Ok(slot.insert(conn.prepare_cached(sql).at(step)?)),
+    }
 }
 
 pub(crate) struct ChildStates<'a> {
     conn: &'a Connection,
     watched: Option<rusqlite::CachedStatement<'a>>,
     runnable: Option<rusqlite::CachedStatement<'a>>,
+    latest: Option<rusqlite::CachedStatement<'a>>,
+    reply: Option<rusqlite::CachedStatement<'a>>,
 }
 
 impl<'a> ChildStates<'a> {
@@ -707,7 +692,55 @@ impl<'a> ChildStates<'a> {
             conn,
             watched: None,
             runnable: None,
+            latest: None,
+            reply: None,
         }
+    }
+
+    fn latest_run(&mut self, thread: &ThreadId) -> Result<Option<Run>> {
+        let step = "runs/latest.sql";
+        statement(
+            self.conn,
+            &mut self.latest,
+            step,
+            include_str!("sql/runs/latest.sql"),
+        )?
+        .query_row([thread.as_str()], |row| row.get::<_, JsonBody<Run>>(0))
+        .optional()
+        .at(step)?
+        .map(JsonBody::decode)
+        .transpose()
+    }
+
+    fn last_reply(&mut self, thread: &ThreadId) -> Result<Option<crate::AgentReply>, ContentError> {
+        let step = "state/last_reply.sql";
+        let item = statement(
+            self.conn,
+            &mut self.reply,
+            step,
+            include_str!("sql/state/last_reply.sql"),
+        )?
+        .query_row([thread.as_str()], item_body)
+        .optional()
+        .at(step)?;
+        let Some(artisan_api::ItemKind::AssistantMessage { text, .. }) = item.map(|item| item.kind)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match text {
+            artisan_api::TextContent::Inline(value) => crate::AgentReply::Inline(value),
+            artisan_api::TextContent::Stored(ref source) => {
+                let value = crate::content::resolve(self.conn, &text)?;
+                if value.len() <= artisan_api::INLINE_TEXT_BYTES {
+                    crate::AgentReply::Inline(value)
+                } else {
+                    crate::AgentReply::Stored {
+                        source: source.clone(),
+                        text: value,
+                    }
+                }
+            }
+        }))
     }
 
     pub(crate) fn watched_agent(
@@ -716,17 +749,15 @@ impl<'a> ChildStates<'a> {
         child: &ThreadId,
     ) -> Result<(Option<Item>, Option<Thread>, bool)> {
         let step = "state/watched_agent.sql";
-        let query = match &mut self.watched {
-            Some(query) => query,
-            None => self.watched.insert(
-                self.conn
-                    .prepare_cached(concat!(
-                        include_str!("sql/items/waiting.sql"),
-                        include_str!("sql/state/watched_agent.sql")
-                    ))
-                    .at(step)?,
+        let query = statement(
+            self.conn,
+            &mut self.watched,
+            step,
+            concat!(
+                include_str!("sql/items/waiting.sql"),
+                include_str!("sql/state/watched_agent.sql")
             ),
-        };
+        )?;
         let (item, thread, waiting) = query
             .query_row([task.as_str(), child.as_str()], |row| {
                 let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
@@ -746,18 +777,16 @@ impl<'a> ChildStates<'a> {
 
     pub(crate) fn has_runnable_input(&mut self, thread: &ThreadId) -> Result<bool> {
         let step = "pending/thread_has_input.sql";
-        let query = match &mut self.runnable {
-            Some(query) => query,
-            None => self.runnable.insert(
-                self.conn
-                    .prepare_cached(concat!(
-                        include_str!("sql/pending/ready_inputs.sql"),
-                        include_str!("sql/pending/runnable_inputs.sql"),
-                        include_str!("sql/pending/thread_has_input.sql")
-                    ))
-                    .at(step)?,
+        let query = statement(
+            self.conn,
+            &mut self.runnable,
+            step,
+            concat!(
+                include_str!("sql/pending/ready_inputs.sql"),
+                include_str!("sql/pending/runnable_inputs.sql"),
+                include_str!("sql/pending/thread_has_input.sql")
             ),
-        };
+        )?;
         query
             .query_row([thread.as_str()], |row| row.get(0))
             .at(step)
@@ -773,7 +802,7 @@ impl<'a> ChildStates<'a> {
         if self.has_runnable_input(child)? {
             return Ok(ChildActivity::RunnableInput);
         }
-        let Some(run) = latest_run(self.conn, child)? else {
+        let Some(run) = self.latest_run(child)? else {
             return Ok(ChildActivity::Cancelled);
         };
         if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
@@ -806,7 +835,7 @@ impl<'a> ChildStates<'a> {
             | ChildActivity::RunnableInput
             | ChildActivity::Working => None,
             ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
-                last_reply(self.conn, child)?
+                self.last_reply(child)?
             }
         };
         Ok(crate::threads::ChildStateSnapshot {
