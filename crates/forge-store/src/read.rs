@@ -294,7 +294,7 @@ pub(crate) fn settling_task(
     conn: &Connection,
     task: &ItemId,
     child: &ThreadId,
-) -> Result<Option<(Item, bool)>> {
+) -> Result<Option<(Item, bool, bool)>> {
     let step = "items/settling_agent.sql";
     conn.prepare_cached(concat!(
         include_str!("sql/items/waiting.sql"),
@@ -302,7 +302,7 @@ pub(crate) fn settling_task(
     ))
     .at(step)?
     .query_row([task.as_str(), child.as_str()], |row| {
-        Ok((item_row(row)?, row.get(4)?))
+        Ok((item_row(row)?, row.get(4)?, row.get(5)?))
     })
     .optional()
     .at(step)
@@ -666,6 +666,57 @@ pub(crate) fn child_context(conn: &Connection, child: &ThreadId) -> Result<crate
             .map(|thread| thread.config),
         awaits_user,
     })
+}
+
+pub(crate) fn child_requests(
+    conn: &Connection,
+    child: &ThreadId,
+) -> Result<crate::ChildRequests, ContentError> {
+    let mut requests = crate::ChildRequests::default();
+    for item in items(
+        conn,
+        "items/child_requests.sql",
+        include_str!("sql/items/child_requests.sql"),
+        [child.as_str()],
+    )? {
+        match open_question(conn, item)? {
+            Some(question) => requests.questions.push(question),
+            None => requests.approval = true,
+        }
+    }
+    Ok(requests)
+}
+
+pub(crate) fn open_questions(conn: &Connection, child: &ThreadId) -> Result<Vec<Item>> {
+    items(
+        conn,
+        "items/open_questions.sql",
+        include_str!("sql/items/open_questions.sql"),
+        [child.as_str()],
+    )
+}
+
+pub(crate) fn open_question(
+    conn: &Connection,
+    mut item: Item,
+) -> Result<Option<artisan_api::AgentQuestion>, ContentError> {
+    crate::collection::hydrate_item(conn, &mut item.kind)?;
+    let artisan_api::ItemKind::Question {
+        blocking,
+        questions: artisan_api::Collection::Inline(mut questions),
+        ..
+    } = item.kind
+    else {
+        return Ok(None);
+    };
+    for question in &mut questions {
+        question.text = crate::content::resolve(conn, &question.text)?.into();
+    }
+    Ok(Some(artisan_api::AgentQuestion {
+        id: item.id,
+        blocking,
+        questions,
+    }))
 }
 
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {

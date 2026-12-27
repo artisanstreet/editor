@@ -4,8 +4,8 @@ use crate::error::{StorageError, operation_error};
 use crate::item_row::Prior;
 use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem, saved_item};
 use crate::{
-    AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
-    content, fresh_item, read,
+    AnswerRefused, CreateThreadError, NewItem, ParentAsked, PendingInputs, SendRejected, Store,
+    collection, content, fresh_item, read,
 };
 use artisan_api::{
     CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, ProjectId, RowsPage,
@@ -205,6 +205,9 @@ operation_error!(ReopenAgentError(WriteFailure), "reopen agent {item} in run {ru
 operation_error!(InsertMessageError(InputFailure), "insert message {item} into thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(SendMessageError(InputFailure), "send message {item} to thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(SettleAgentError(InputFailure), "report an agent's end to thread {thread}", thread: ThreadId);
+operation_error!(AskParentError(InputFailure), "bring an agent's question to thread {thread}", thread: ThreadId);
+operation_error!(OpenQuestionsError(ContentError), "read the open questions of thread {thread}", thread: ThreadId);
+operation_error!(CloseQuestionsError(WriteFailure), "close the questions thread {thread} left open", thread: ThreadId);
 operation_error!(SpawnAgentError(SpawnFailure), "spawn agent {agent} of thread {thread}", agent: ItemId, thread: ThreadId);
 operation_error!(AcceptInputsError(WriteFailure), "accept the inputs of thread {thread} into run {run}", thread: ThreadId, run: RunId);
 operation_error!(SetItemStatusError(WriteFailure), "set the status of item {item}", item: ItemId);
@@ -452,6 +455,79 @@ impl Store {
         .await
         .map_err(|cause| SettleAgentError {
             thread: parent,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn ask_parent(
+        &self,
+        report: crate::AgentReport,
+    ) -> Result<ParentAsked, AskParentError> {
+        let blob_dir = self.inner.blob_dir.clone();
+        let parent = report.thread.clone();
+        let bytes = crate::encoded::len(&report.message);
+        self.write_carrying(bytes, move |tx| {
+            if read::thread(tx, &report.thread)?.is_none_or(|parent| parent.archived) {
+                return Ok(ParentAsked::Archived);
+            }
+            let crate::AgentReport {
+                thread,
+                message,
+                acceptance,
+            } = report;
+            let known = read::item(tx, &message.id)?.is_some();
+            if known {
+                return Ok(ParentAsked::Before);
+            }
+            let (item, _, engine) = tx.send_message(thread, message, acceptance, &blob_dir)?;
+            Ok(ParentAsked::Now(Box::new(item), engine))
+        })
+        .await
+        .map_err(|cause| AskParentError {
+            thread: parent,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn open_questions(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Vec<artisan_api::AgentQuestion>, OpenQuestionsError> {
+        let child = thread.clone();
+        self.read(move |conn| {
+            let mut open = Vec::new();
+            for item in read::open_questions(conn, &child)? {
+                open.extend(read::open_question(conn, item)?);
+            }
+            Ok(open)
+        })
+        .await
+        .map_err(|cause| OpenQuestionsError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn close_questions(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Vec<artisan_api::AgentQuestion>, CloseQuestionsError> {
+        let child = thread.clone();
+        self.write(move |tx| {
+            let mut closed = Vec::new();
+            for old in read::open_questions(tx, &child)? {
+                closed.extend(read::open_question(tx, old.clone())?);
+                let item = Item {
+                    status: Status::Cancelled,
+                    ..old.clone()
+                };
+                tx.save_item(item, Some(old))?;
+            }
+            Ok(closed)
+        })
+        .await
+        .map_err(|cause| CloseQuestionsError {
+            thread: thread.clone(),
             cause: Box::new(cause),
         })
     }

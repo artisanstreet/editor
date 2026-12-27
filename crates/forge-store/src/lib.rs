@@ -76,12 +76,13 @@ pub use error::StorageError;
 pub use feed::{Change, Follower, Published, Subscription};
 pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentPageError,
-    AgentTargetsError, AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError,
-    CancelInputsError, CancelledItemsError, CarriedItemsError, ContinuationChainError,
-    ContinuePendingError, InsertMessageError, ItemByNativeError, ItemContextError, ItemStatus,
-    ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingRequest,
-    PendingRequestsError, PendingThreadsError, PendingTurn, PendingTurnError, ReadContinueError,
-    ReadItemError, ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
+    AgentTargetsError, AnswerFailure, AnswerQuestionError, AskParentError, AwaitingItemsError,
+    BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError, CloseQuestionsError,
+    ContinuationChainError, ContinuePendingError, InsertMessageError, ItemByNativeError,
+    ItemContextError, ItemStatus, ItemsPageError, NativeIdError, NextParkedError,
+    OpenQuestionsError, PendingInputsError, PendingRequest, PendingRequestsError,
+    PendingThreadsError, PendingTurn, PendingTurnError, ReadContinueError, ReadItemError,
+    ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
     SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRefresh,
@@ -131,18 +132,18 @@ pub use text_search::TextSearchError;
 pub use threads::{
     ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
     AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildActivity, ChildActivityError,
-    ChildContext, ChildContextError, ChildLaunchRunError, ChildStateSnapshot, CreateProjectError,
-    CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LaunchInputs,
-    LaunchInputsError, LaunchRun, LocalAgentSnapshot, LookupAgentItemError, LookupAgentItemsError,
-    MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError,
-    ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError, ReadThreadError,
-    ReadThreadPairError, ReadThreadWithGoalError, ReadThreadWithRunError, ReadsGetThroughError,
-    RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError, ReplaceTitleError,
-    ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError, SettlingAgent,
-    SettlingAgentError, StateError, StreamReplayError, ThreadIdsError, ThreadTitlesError,
-    ThreadsPageError, TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedAgent,
-    WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery,
-    WorkspaceSnapshot,
+    ChildContext, ChildContextError, ChildLaunchRunError, ChildRequests, ChildRequestsError,
+    ChildStateSnapshot, CreateProjectError, CreateProjectFailure, InspectorError, LastReplyError,
+    LatestRunError, LaunchInputs, LaunchInputsError, LaunchRun, LocalAgentSnapshot,
+    LookupAgentItemError, LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES,
+    MAX_PROJECT_PATH_BYTES, MarkUnreadError, ParentAgentsSnapshot, ReadProjectError,
+    ReadProjectsError, ReadRunError, ReadThreadError, ReadThreadPairError, ReadThreadWithGoalError,
+    ReadThreadWithRunError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
+    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
+    SettledThreadsError, SettlingAgent, SettlingAgentError, StateError, StreamReplayError,
+    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
+    UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
+    WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
@@ -203,6 +204,13 @@ pub struct AgentReport {
     pub thread: ThreadId,
     pub message: artisan_api::SendMessage,
     pub acceptance: Acceptance,
+}
+
+#[derive(Clone, Debug)]
+pub enum ParentAsked {
+    Now(Box<Item>, artisan_api::EngineId),
+    Before,
+    Archived,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

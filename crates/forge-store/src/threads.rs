@@ -99,6 +99,7 @@ operation_error!(LookupAgentItemError(StorageError), "look up agent by task or t
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
 operation_error!(ChildContextError(StorageError), "read configuration and waiting state for child thread {thread}", thread: ThreadId);
+operation_error!(ChildRequestsError(crate::ContentError), "read what child thread {thread} asks for", thread: ThreadId);
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
@@ -201,6 +202,13 @@ pub struct SettlingAgent {
     pub item: Item,
     pub config: artisan_api::EngineConfig,
     pub awaits_user: bool,
+    pub open_questions: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildRequests {
+    pub questions: Vec<artisan_api::AgentQuestion>,
+    pub approval: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1196,6 +1204,19 @@ impl Store {
             })
     }
 
+    pub async fn child_requests(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildRequests, ChildRequestsError> {
+        let id = thread.clone();
+        self.read(move |conn| read::child_requests(conn, &id))
+            .await
+            .map_err(|cause| ChildRequestsError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn child_run_activity(
         &self,
         thread: &ThreadId,
@@ -1219,12 +1240,14 @@ impl Store {
         self.read(move |conn| {
             if let Some(child) = read::thread(conn, &id)?
                 && let Some(task) = child.spawned_by
-                && let Some((item, awaits_user)) = read::settling_task(conn, &task, &id)?
+                && let Some((item, awaits_user, open_questions)) =
+                    read::settling_task(conn, &task, &id)?
             {
                 Ok(Some(Box::new(SettlingAgent {
                     item,
                     config: child.config,
                     awaits_user,
+                    open_questions,
                 })))
             } else {
                 Ok(None)

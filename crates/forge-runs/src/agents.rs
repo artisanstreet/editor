@@ -1,13 +1,16 @@
+mod questions;
+
 use crate::error::{self, ErrorClass, Refused};
 use crate::{CancelError, Hub, InputError, SendError};
 pub use artisan_api::AgentState;
 use artisan_api::{
-    BlobHash, CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind,
-    PeerAgent, PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status,
-    Thread, ThreadId,
+    AgentQuestion, BlobHash, CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId,
+    ItemKind, PeerAgent, PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine,
+    SignInState, Status, Thread, ThreadId,
 };
 use forge_store::NewItem;
 pub use forge_store::WatchedAgent;
+pub use questions::{AnswerAgentError, GivenAnswer, chosen_answers, describe_question};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -149,6 +152,8 @@ pub struct AgentInfo {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AgentQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<SenderMachine>,
 }
@@ -506,6 +511,8 @@ pub enum AgentViewError {
     #[error(transparent)]
     Activity(#[from] forge_store::ChildActivityError),
     #[error(transparent)]
+    Requests(#[from] forge_store::ChildRequestsError),
+    #[error(transparent)]
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
     Context(#[from] forge_store::ChildContextError),
@@ -722,6 +729,10 @@ pub enum SettleAgentError {
     #[error(transparent)]
     Report(#[from] forge_store::SettleAgentError),
     #[error(transparent)]
+    Ask(#[from] forge_store::AskParentError),
+    #[error(transparent)]
+    Close(#[from] forge_store::CloseQuestionsError),
+    #[error(transparent)]
     Repair(#[from] forge_store::daemon::RepairReportError),
     #[error(transparent)]
     Evidence(#[from] crate::daemon::RepairEvidenceError),
@@ -732,6 +743,12 @@ pub enum SettleAgentError {
         #[source]
         source: Box<InputError>,
     },
+}
+
+struct ChildView {
+    state: AgentState,
+    error: Option<String>,
+    questions: Vec<AgentQuestion>,
 }
 
 struct Assignment {
@@ -981,6 +998,7 @@ impl Hub {
             result: None,
             error: None,
             warnings,
+            questions: Vec::new(),
             machine: None,
         })
     }
@@ -1313,6 +1331,13 @@ impl Hub {
             result,
             error: self.inner.agents.remote_errors().get(&item.id).cloned(),
             warnings: Vec::new(),
+            questions: self
+                .inner
+                .agents
+                .remote_questions()
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_default(),
             machine: Some(machine.clone()),
         })
     }
@@ -1327,6 +1352,30 @@ impl Hub {
             .await
     }
 
+    async fn requests_of(
+        &self,
+        child: &ThreadId,
+        (state, error): (AgentState, Option<String>),
+    ) -> Result<ChildView, AgentViewError> {
+        if state != AgentState::WaitingForUser {
+            return Ok(ChildView {
+                state,
+                error,
+                questions: Vec::new(),
+            });
+        }
+        let requests = self.store().child_requests(child).await?;
+        Ok(ChildView {
+            state: if requests.approval {
+                AgentState::WaitingForUser
+            } else {
+                AgentState::Working
+            },
+            error,
+            questions: requests.questions,
+        })
+    }
+
     async fn agent_view_from_snapshot(
         &self,
         item: &Item,
@@ -1335,20 +1384,21 @@ impl Hub {
         snapshot: forge_store::ChildStateSnapshot,
         resolved_task: Option<String>,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let (state, error) = if snapshot.activity != forge_store::ChildActivity::WaitingForUser
+        let observed = if snapshot.activity != forge_store::ChildActivity::WaitingForUser
             && self.is_live(child)
         {
             (AgentState::Working, None)
         } else {
             Self::agent_progress(snapshot.activity)
         };
-        let result = if state.is_settled() {
+        let view = self.requests_of(child, observed).await?;
+        let result = if view.state.is_settled() {
             snapshot.last_reply
         } else {
             None
         };
         let config = thread.map(|thread| thread.config);
-        self.describe_local_agent(item, child, config, (state, error), result, resolved_task)
+        self.describe_local_agent(item, child, config, view, result, resolved_task)
             .await
     }
 
@@ -1357,14 +1407,15 @@ impl Hub {
         item: &Item,
         child: &ThreadId,
         config: Option<EngineConfig>,
-        (state, error): (AgentState, Option<String>),
+        observed: (AgentState, Option<String>),
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let result = if state.is_settled() {
+        let view = self.requests_of(child, observed).await?;
+        let result = if view.state.is_settled() {
             self.store().agent_reply(child).await?
         } else {
             None
         };
-        self.describe_local_agent(item, child, config, (state, error), result, None)
+        self.describe_local_agent(item, child, config, view, result, None)
             .await
     }
 
@@ -1373,7 +1424,11 @@ impl Hub {
         item: &Item,
         child: &ThreadId,
         config: Option<EngineConfig>,
-        (state, error): (AgentState, Option<String>),
+        ChildView {
+            state,
+            error,
+            questions,
+        }: ChildView,
         result: Option<forge_store::AgentReply>,
         resolved_task: Option<String>,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
@@ -1462,6 +1517,7 @@ impl Hub {
             result,
             error,
             warnings: Vec::new(),
+            questions,
             machine: None,
         };
         Ok((info, update))
@@ -1535,7 +1591,7 @@ impl Hub {
         for (id, item) in ids.iter().zip(looked_up) {
             found.push(self.authorized_agent(caller, id, item).await?);
         }
-        let _waiting = Waiting::new(self, found.iter().map(|(item, _)| item.id.clone()));
+        let _waiting = Waiting::new(self, found.clone());
         let mut watch_keys = Vec::with_capacity(found.len() * 2);
         let mut targets = Vec::with_capacity(found.len());
         for (item, child) in &found {
@@ -1599,7 +1655,12 @@ impl Hub {
                 }
             }
             let stopped = |agent: &AgentInfo| {
-                agent.state.is_settled() || agent.state == AgentState::WaitingForUser
+                agent.state.is_settled()
+                    || agent.state == AgentState::WaitingForUser
+                    || agent
+                        .questions
+                        .iter()
+                        .any(|asked| asked.blocking || !self.inner.agents.told(&asked.id))
             };
             let ready = if any {
                 agents.iter().any(stopped)
@@ -1607,6 +1668,9 @@ impl Hub {
                 agents.iter().all(stopped)
             };
             if ready {
+                for asked in agents.iter().flat_map(|agent| &agent.questions) {
+                    self.inner.agents.tell(&asked.id);
+                }
                 return Ok(agents);
             }
             tokio::select! {
@@ -1779,11 +1843,16 @@ impl Hub {
             return Ok(());
         };
         let state = self.checked_child_state(thread, agent.awaits_user).await?;
+        let unanswered = if agent.open_questions && state.0.is_settled() {
+            store.close_questions(thread).await?
+        } else {
+            Vec::new()
+        };
         let item = agent.item;
         let (info, update) = self
             .agent_view(&item, thread, Some(agent.config), state)
             .await?;
-        self.settle(&item, &info, update).await
+        self.settle(&item, &info, update, &unanswered).await
     }
 
     async fn settle(
@@ -1791,6 +1860,7 @@ impl Hub {
         item: &Item,
         info: &AgentInfo,
         update: Option<NewItem>,
+        unanswered: &[AgentQuestion],
     ) -> Result<(), SettleAgentError> {
         let store = self.store();
         let parent = item.thread_id.clone();
@@ -1819,6 +1889,9 @@ impl Hub {
                     self.resume_pending();
                 }
             }
+            if !info.questions.is_empty() {
+                self.ask_parent(item, info).await?;
+            }
             return Ok(());
         }
         if parent.is_daemon()
@@ -1842,7 +1915,7 @@ impl Hub {
                     thread: parent.clone(),
                     message: SendMessage {
                         id: ItemId::new(),
-                        text: report_text(info),
+                        text: report_text(info, unanswered),
                         images: Vec::new(),
                         config: None,
                         draft: None,
@@ -1936,6 +2009,7 @@ impl Hub {
             result: None,
             error: None,
             warnings: Vec::new(),
+            questions: Vec::new(),
             machine: Some(remote.machine),
         })
     }
@@ -1943,7 +2017,8 @@ impl Hub {
     pub async fn remote_agent_moved(
         &self,
         agent: &ItemId,
-        peer: PeerAgent,
+        mut peer: PeerAgent,
+        questions: Vec<AgentQuestion>,
     ) -> Result<(), RemoteAgentMovedError> {
         let _admission = self.inner.admission.lock().await;
         let item =
@@ -1965,6 +2040,17 @@ impl Hub {
                 item.thread_id
             );
         };
+        if peer.state == AgentState::WaitingForUser && !questions.is_empty() {
+            peer.state = AgentState::Working;
+        }
+        {
+            let mut asked = self.inner.agents.remote_questions();
+            if questions.is_empty() {
+                asked.remove(&item.id);
+            } else {
+                asked.insert(item.id.clone(), questions);
+            }
+        }
         let mut info = self
             .remote_view(&item, machine, thread)
             .await
@@ -2002,7 +2088,8 @@ impl Hub {
         info.state = peer.state;
         info.result = peer.result.filter(|_| peer.state.is_settled());
         info.error = peer.error;
-        self.settle(&item, &info, update).await?;
+        self.settle(&item, &info, update, &[]).await?;
+        self.agent_moved(&item.id, None);
         Ok(())
     }
 
@@ -2166,6 +2253,7 @@ enum AgentWatchKey {
     Thread(ThreadId),
 }
 
+type RemoteQuestions = std::collections::HashMap<ItemId, Vec<AgentQuestion>>;
 type ScopedWatchers = std::collections::HashMap<AgentWatchKey, tokio::sync::watch::Sender<u64>>;
 
 #[derive(Debug)]
@@ -2175,6 +2263,8 @@ pub(crate) struct AgentWatch {
     scoped: std::sync::Mutex<ScopedWatchers>,
     waiters: std::sync::Mutex<std::collections::HashMap<ItemId, usize>>,
     remote_errors: std::sync::Mutex<std::collections::HashMap<ItemId, String>>,
+    remote_questions: std::sync::Mutex<RemoteQuestions>,
+    told: std::sync::Mutex<std::collections::HashSet<ItemId>>,
 }
 
 impl Default for AgentWatch {
@@ -2185,6 +2275,8 @@ impl Default for AgentWatch {
             scoped: std::sync::Mutex::default(),
             waiters: std::sync::Mutex::default(),
             remote_errors: std::sync::Mutex::default(),
+            remote_questions: std::sync::Mutex::default(),
+            told: std::sync::Mutex::default(),
         }
     }
 }
@@ -2249,6 +2341,26 @@ impl AgentWatch {
         self.remote_errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn remote_questions(&self) -> std::sync::MutexGuard<'_, RemoteQuestions> {
+        self.remote_questions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn told(&self, question: &ItemId) -> bool {
+        self.told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(question)
+    }
+
+    fn tell(&self, question: &ItemId) {
+        self.told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(question.clone());
     }
 
     fn subscribe_keys(&self, keys: Vec<AgentWatchKey>) -> WatchSubscription<'_> {
@@ -2368,18 +2480,25 @@ fn here(caller: &ThreadId, item: &Item, child: AgentChild) -> Result<ThreadId, A
     }
 }
 
-fn report_text(info: &AgentInfo) -> String {
+fn outcome_heading(info: &AgentInfo) -> String {
+    format!(
+        "[Artisan] Agent \"{}\" ({}, {})",
+        info.task,
+        info.harness.display_name(),
+        info.agent
+    )
+}
+
+fn report_text(info: &AgentInfo, unanswered: &[AgentQuestion]) -> String {
     let outcome = match info.state {
         AgentState::Done => "finished",
         AgentState::Failed => "failed",
         AgentState::Working | AgentState::WaitingForUser | AgentState::Cancelled => "was cancelled",
     };
-    let mut text = format!(
-        "[Artisan] Agent \"{}\" ({}, {}) {outcome}.",
-        info.task,
-        info.harness.display_name(),
-        info.agent
-    );
+    let mut text = format!("{} {outcome}.", outcome_heading(info));
+    if let Some(unanswered) = questions::unanswered_text(unanswered) {
+        text.push_str(&unanswered);
+    }
     if let Some(error) = &info.error {
         text.push_str("\nError: ");
         text.push_str(error);
@@ -2391,22 +2510,39 @@ fn report_text(info: &AgentInfo) -> String {
     text
 }
 
-struct Waiting<'h> {
-    hub: &'h Hub,
-    agents: Vec<ItemId>,
+struct Waiting {
+    hub: Hub,
+    agents: Vec<(Item, AgentChild)>,
 }
 
-impl<'h> Waiting<'h> {
-    fn new(hub: &'h Hub, agents: impl Iterator<Item = ItemId>) -> Self {
-        let agents: Vec<_> = agents.collect();
-        hub.inner.agents.await_all(&agents);
-        Self { hub, agents }
+impl Waiting {
+    fn new(hub: &Hub, agents: Vec<(Item, AgentChild)>) -> Self {
+        let waiting = Self {
+            hub: hub.clone(),
+            agents,
+        };
+        hub.inner.agents.await_all(&waiting.ids());
+        waiting
+    }
+
+    fn ids(&self) -> Vec<ItemId> {
+        self.agents
+            .iter()
+            .map(|(item, _)| item.id.clone())
+            .collect()
     }
 }
 
-impl Drop for Waiting<'_> {
+impl Drop for Waiting {
     fn drop(&mut self) {
-        self.hub.inner.agents.stop_awaiting(&self.agents);
+        self.hub.inner.agents.stop_awaiting(&self.ids());
+        let hub = self.hub.clone();
+        let agents = std::mem::take(&mut self.agents);
+        self.hub.inner.tasks.spawn(async move {
+            for (item, child) in agents {
+                hub.deliver_missed_questions(item, child).await;
+            }
+        });
     }
 }
 

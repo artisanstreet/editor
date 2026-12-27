@@ -3,10 +3,12 @@ use crate::machines::{Machines, Target};
 use crate::tools::{CallToolError, args, editor_hosts};
 use artisan_account::ReachableMachine;
 use artisan_api::{
-    AgentState, CreateThread, Item, ItemId, PeerAgent, PeerMessage, PeerRead, Project, ProjectId,
-    Sender, SenderMachine, Thread, ThreadId,
+    AgentQuestion, AgentState, CreateThread, Item, ItemId, PeerAgent, PeerMessage, PeerRead,
+    Project, ProjectId, Sender, SenderMachine, Thread, ThreadId,
 };
-use forge_runs::{AgentChild, AgentInfo, Hub, RemoteAgent, WatchedAgent, error::Refused};
+use forge_runs::{
+    AgentChild, AgentInfo, GivenAnswer, Hub, RemoteAgent, WatchedAgent, error::Refused,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -77,7 +79,7 @@ pub(crate) async fn call(
                 }
             }
         }
-        "message_agent" | "read_agent" | "cancel_agent" => {
+        "message_agent" | "answer_agent" | "read_agent" | "cancel_agent" => {
             agent_there(hub, machines, caller, name, arguments).await
         }
         "message_thread" => {
@@ -168,7 +170,7 @@ async fn agent_there(
         "message_agent" => {
             let message = MessageThere::parse(arguments, &reachable)?;
             message_there(hub, machines, caller, &reachable, &thread, message).await?;
-            moved(hub, &agent, working()).await?;
+            moved(hub, &agent, working(), Vec::new()).await?;
             machines.follow(
                 hub,
                 WatchedAgent {
@@ -180,6 +182,28 @@ async fn agent_there(
             );
             Ok(Some(format!(
                 "Sent to {}",
+                format::agent(&agent_status(hub, caller, &agent).await?)
+            )))
+        }
+        "answer_agent" => {
+            let answer: AnswerThere = args(arguments)?;
+            let question = ItemId::from(answer.question.as_str());
+            let asked = machines
+                .questions(&reachable, &thread)
+                .await?
+                .into_iter()
+                .find(|asked| asked.id == question)
+                .ok_or_else(|| {
+                    Refused(format!(
+                        "That agent has no open question {question}. It was answered or the agent moved on; use message_agent to tell it something."
+                    ))
+                })?;
+            let answers = forge_runs::chosen_answers(&asked, answer.answers)?;
+            machines.answer(&reachable, &question, answers).await?;
+            let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
+            moved(hub, &agent, now, questions).await?;
+            Ok(Some(format!(
+                "Answered {}",
                 format::agent(&agent_status(hub, caller, &agent).await?)
             )))
         }
@@ -195,8 +219,8 @@ async fn agent_there(
                     None,
                 )
                 .await?;
-            let now = machines.watch_agent(&reachable, &thread, None, 0).await?;
-            moved(hub, &agent, now).await?;
+            let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
+            moved(hub, &agent, now, questions).await?;
             Ok(Some(format::agent(
                 &agent_status(hub, caller, &agent).await?,
             )))
@@ -501,8 +525,13 @@ const fn working() -> PeerAgent {
     }
 }
 
-async fn moved(hub: &Hub, agent: &ItemId, peer: PeerAgent) -> Result<()> {
-    hub.remote_agent_moved(agent, peer)
+async fn moved(
+    hub: &Hub,
+    agent: &ItemId,
+    peer: PeerAgent,
+    questions: Vec<AgentQuestion>,
+) -> Result<()> {
+    hub.remote_agent_moved(agent, peer, questions)
         .await
         .map_err(|source| CallToolError::Forge {
             step: "update the agent on another machine",
@@ -564,6 +593,12 @@ fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
         .filter(|project| !project.removed)
         .find(|project| project.id.as_str() == wanted || project.name.eq_ignore_ascii_case(wanted))
         .map(|project| project.id.clone())
+}
+
+#[derive(Deserialize)]
+struct AnswerThere {
+    question: String,
+    answers: Vec<Option<GivenAnswer>>,
 }
 
 struct MessageThere {

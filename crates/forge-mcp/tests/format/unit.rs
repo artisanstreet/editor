@@ -13,6 +13,7 @@ fn opencode_agent_reports_variant_even_with_legacy_effort() {
         result: None,
         error: None,
         warnings: Vec::new(),
+        questions: Vec::new(),
         machine: None,
     };
     let output = super::agent(&info);

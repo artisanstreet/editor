@@ -220,6 +220,19 @@ pub(crate) fn agent(info: &AgentInfo) -> String {
     if let Some(error) = &info.error {
         writeln!(out, "\nError: {error}").expect("invariant: writing to a String cannot fail");
     }
+    for asked in &info.questions {
+        writeln!(
+            out,
+            "\nAsks you ({}). {}",
+            if asked.blocking {
+                "it waits for the answer"
+            } else {
+                "it keeps working meanwhile"
+            },
+            forge_runs::describe_question(asked)
+        )
+        .expect("invariant: writing to a String cannot fail");
+    }
     if let Some(result) = &info.result {
         writeln!(out, "\n{}", result.trim()).expect("invariant: writing to a String cannot fail");
     }

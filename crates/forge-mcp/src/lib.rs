@@ -29,7 +29,7 @@ Use search_threads and read_thread for past decisions. Discovery defaults to \
 the caller's project on this Forge. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
-can only be answered by the user. Memory is shared by every harness: call recall at the start \
+can only be answered by the user; questions from agents you started are yours to answer with answer_agent. Memory is shared by every harness: call recall at the start \
 of a task, remember facts that matter in future conversations, forget wrong ones. \
 Use the tools listed for this session.";
 

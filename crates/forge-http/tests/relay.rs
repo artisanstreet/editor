@@ -1094,6 +1094,13 @@ async fn an_agent_uses_the_apps_of_the_computer_it_names() {
 fn replaying_mini(
     caller: &artisan_api::ThreadId,
 ) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
+    replaying_mini_saying(caller, |reply| reply)
+}
+
+fn replaying_mini_saying(
+    caller: &artisan_api::ThreadId,
+    edited: impl FnOnce(String) -> String,
+) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
     let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
         .path()
         .to_owned();
@@ -1118,7 +1125,7 @@ fn replaying_mini(
         &dir,
         "replay_engine",
         artisan_api::EngineId::Claude,
-        &test_support::transcript::Transcript::parse(&reply).unwrap(),
+        &test_support::transcript::Transcript::parse(&edited(reply)).unwrap(),
     );
     (app_in(dir), engine)
 }
@@ -1232,6 +1239,78 @@ async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
             ))
             .collect::<Vec<_>>(),
         [(Some("Mac mini"), artisan_api::AgentState::Done)]
+    );
+}
+
+fn asking_a_colour_first(reply: String) -> String {
+    let input = serde_json::json!({"questions": [{
+        "question": "Which colour do you prefer?",
+        "header": "Colour",
+        "options": [
+            {"label": "Red", "description": "Warm"},
+            {"label": "Blue", "description": "Cold"},
+        ],
+        "multiSelect": false,
+    }]});
+    let mut answered = input.clone();
+    answered["answers"] = serde_json::json!({"Which colour do you prefer?": "Blue"});
+    let session = "00000000-0000-4000-8000-00000000c1a0";
+    let frames = [
+        ("out", serde_json::json!({"type": "assistant", "message": {"id": "msg_ask", "role": "assistant", "model": "claude-haiku-5-5", "content": [{"type": "tool_use", "id": "toolu_ask", "name": "AskUserQuestion", "input": input}]}, "parent_tool_use_id": null, "session_id": session})),
+        ("out", serde_json::json!({"type": "control_request", "request_id": "ask-colour", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input, "tool_use_id": "toolu_ask"}})),
+        ("in", serde_json::json!({"type": "control_response", "response": {"subtype": "success", "request_id": "ask-colour", "response": {"behavior": "allow", "updatedInput": answered}}})),
+    ]
+    .map(|(kind, frame)| serde_json::json!({"kind": kind, "text": frame.to_string()}).to_string());
+    let mut lines: Vec<&str> = reply.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.contains("msg_reply"))
+        .unwrap();
+    lines.splice(at..at, frames.iter().map(String::as_str));
+    lines.join("\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_on_another_machine_asks_the_thread_that_started_it() {
+    let caller = artisan_api::ThreadId::new();
+    let (mini, _engine) = replaying_mini_saying(&caller, asking_a_colour_first);
+    quiet_side_queries(&mini).await;
+    let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
+
+    let agent = spawn_on_the_mini(&machines, false).await;
+    let wait = serde_json::json!({"agents": [agent], "timeout_seconds": 60});
+    let asked = text(&call_tool(&machines, "wait_for_agents", wait.clone()).await);
+    assert!(
+        asked.contains("Which colour do you prefer?") && asked.contains("Blue: Cold"),
+        "{asked}"
+    );
+    let question = asked
+        .split("Question `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap();
+    let row = machines
+        .desktop
+        .hub
+        .store()
+        .item(&artisan_api::ItemId::from(agent.as_str()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, artisan_api::Status::Running);
+
+    text(
+        &call_tool(
+            &machines,
+            "answer_agent",
+            serde_json::json!({"agent": agent, "question": question, "answers": ["blue"]}),
+        )
+        .await,
+    );
+    let done = text(&call_tool(&machines, "wait_for_agents", wait).await);
+    assert!(
+        done.contains("done") && done.contains("Hello from the replay."),
+        "{done}"
     );
 }
 

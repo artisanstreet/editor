@@ -2,7 +2,10 @@ use artisan_account::relay_client::{
     DialRelayError, Fleet, RelayCallError, RelayClient, TicketIssuer,
 };
 use artisan_account::{CoreMachineClient, ReachableMachine, network::NetworkError};
-use artisan_api::{AgentState, ItemId, PeerAgent, PeerWatch};
+use artisan_api::{
+    AgentQuestion, AgentState, Answer, InspectorSummary, Item, ItemId, ItemKind, PeerAgent,
+    PeerWatch, QuestionAnswer, ThreadId,
+};
 use forge_runs::{Hub, WatchedAgent};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -116,7 +119,7 @@ impl Machines {
     pub(crate) async fn watch_agent(
         &self,
         machine: &ReachableMachine,
-        thread: &artisan_api::ThreadId,
+        thread: &ThreadId,
         after: Option<AgentState>,
         wait_seconds: u64,
     ) -> Result<PeerAgent, MachinesError> {
@@ -133,6 +136,83 @@ impl Machines {
             ),
         )
         .await
+    }
+
+    pub(crate) async fn observe(
+        &self,
+        machine: &ReachableMachine,
+        thread: &ThreadId,
+        after: Option<AgentState>,
+        wait_seconds: u64,
+    ) -> Result<(PeerAgent, Vec<AgentQuestion>), MachinesError> {
+        let peer = self
+            .watch_agent(machine, thread, after, wait_seconds)
+            .await?;
+        let questions = if peer.state == AgentState::WaitingForUser {
+            self.questions(machine, thread).await?
+        } else {
+            Vec::new()
+        };
+        Ok((peer, questions))
+    }
+
+    pub(crate) async fn questions(
+        &self,
+        machine: &ReachableMachine,
+        thread: &ThreadId,
+    ) -> Result<Vec<AgentQuestion>, MachinesError> {
+        let summary: InspectorSummary = self
+            .call(
+                machine,
+                "GET",
+                &format!("/threads/{thread}/inspector"),
+                None,
+            )
+            .await?;
+        let mut questions = Vec::with_capacity(summary.questions.len());
+        for asked in summary.questions {
+            let item: Item = self
+                .call(machine, "GET", &format!("/items/{}", asked.id), None)
+                .await?;
+            if let ItemKind::Question {
+                blocking,
+                questions: parts,
+                ..
+            } = item.kind
+                && let Some(parts) = parts.inline()
+            {
+                questions.push(AgentQuestion {
+                    id: item.id,
+                    blocking,
+                    questions: parts.to_vec(),
+                });
+            }
+        }
+        Ok(questions)
+    }
+
+    pub(crate) async fn answer(
+        &self,
+        machine: &ReachableMachine,
+        question: &ItemId,
+        answers: Vec<Option<QuestionAnswer>>,
+    ) -> Result<(), MachinesError> {
+        let body = serde_json::to_value(Answer::Question { answers })
+            .expect("invariant: an answer always encodes as JSON");
+        let path = format!("/items/{question}/answer");
+        let route = self.account_of(machine).route(machine).await?;
+        fetch(&route, machine, "POST", &path, Some(body), ANSWER_LIMIT).await?;
+        Ok(())
+    }
+
+    fn account_of(&self, machine: &ReachableMachine) -> &Enrolled {
+        match self {
+            Self::Enrolled(enrolled) => enrolled,
+            Self::Unenrolled => unreachable!(
+                "a remote machine {} resolved on an unenrolled Forge",
+                machine.id
+            ),
+        }
     }
 
     pub(crate) fn follow(&self, hub: &Hub, agent: WatchedAgent) {
@@ -200,13 +280,7 @@ impl Machines {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<T, MachinesError> {
-        let Self::Enrolled(enrolled) = self else {
-            unreachable!(
-                "a remote machine {} resolved on an unenrolled Forge",
-                machine.id
-            );
-        };
-        let route = enrolled.route(machine).await?;
+        let route = self.account_of(machine).route(machine).await?;
         exchange(&route, machine, method, path, body, ANSWER_LIMIT).await
     }
 
@@ -218,12 +292,7 @@ impl Machines {
         body: Option<serde_json::Value>,
         limit: usize,
     ) -> Result<T, MachinesError> {
-        let Self::Enrolled(enrolled) = self else {
-            unreachable!(
-                "a remote machine {} resolved on an unenrolled Forge",
-                machine.id
-            );
-        };
+        let enrolled = self.account_of(machine);
         let lane = match enrolled.idle_lane(&machine.id) {
             Some(lane) => lane,
             None => enrolled.dial(machine).await?,
@@ -244,7 +313,24 @@ async fn exchange<T: serde::de::DeserializeOwned>(
     body: Option<serde_json::Value>,
     limit: usize,
 ) -> Result<T, MachinesError> {
-    let bytes = route
+    let bytes = fetch(route, machine, method, path, body, limit).await?;
+    serde_json::from_slice(&bytes).map_err(|source| MachinesError::Decode {
+        machine: machine.id.clone(),
+        method,
+        path: path.to_owned(),
+        source,
+    })
+}
+
+async fn fetch(
+    route: &RelayClient,
+    machine: &ReachableMachine,
+    method: &'static str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    limit: usize,
+) -> Result<Vec<u8>, MachinesError> {
+    route
         .raw_bytes(method, path, body, limit)
         .await
         .map_err(|source| MachinesError::Call {
@@ -252,13 +338,7 @@ async fn exchange<T: serde::de::DeserializeOwned>(
             method,
             path: path.to_owned(),
             source,
-        })?;
-    serde_json::from_slice(&bytes).map_err(|source| MachinesError::Decode {
-        machine: machine.id.clone(),
-        method,
-        path: path.to_owned(),
-        source,
-    })
+        })
 }
 
 async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
@@ -268,21 +348,24 @@ async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
         let peer = match machines.reach(&agent.machine.id).await {
             Ok(Some(machine)) => {
                 machines
-                    .watch_agent(&machine, &agent.thread, Some(after), WATCH_SECONDS)
+                    .observe(&machine, &agent.thread, Some(after), WATCH_SECONDS)
                     .await
             }
-            Ok(None) => Ok(PeerAgent {
-                state: AgentState::Failed,
-                result: None,
-                error: Some(format!(
-                    "{} is no longer on this Artisan account.",
-                    agent.machine.label
-                )),
-            }),
+            Ok(None) => Ok((
+                PeerAgent {
+                    state: AgentState::Failed,
+                    result: None,
+                    error: Some(format!(
+                        "{} is no longer on this Artisan account.",
+                        agent.machine.label
+                    )),
+                },
+                Vec::new(),
+            )),
             Err(error) => Err(error),
         };
-        let peer = match peer {
-            Ok(peer) => peer,
+        let (peer, questions) = match peer {
+            Ok(observed) => observed,
             Err(error) => {
                 tracing::warn!(
                     agent = %agent.agent,
@@ -299,8 +382,8 @@ async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
         };
         retry = FIRST_RETRY;
         let state = peer.state;
-        if state != after
-            && let Err(error) = hub.remote_agent_moved(&agent.agent, peer).await
+        if (state != after || state == AgentState::WaitingForUser)
+            && let Err(error) = hub.remote_agent_moved(&agent.agent, peer, questions).await
         {
             tracing::error!(
                 agent = %agent.agent,

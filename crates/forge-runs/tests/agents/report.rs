@@ -332,3 +332,201 @@ async fn a_finished_agent_leaves_the_thread_overview_without_its_parent_asking()
     );
     fixture.hub.shutdown();
 }
+
+fn asks(blocking: bool) -> EngineEvent {
+    EngineEvent::Item {
+        key: "scope".into(),
+        parent: None,
+        status: Status::AwaitingUser,
+        kind: ItemKind::Question {
+            blocking,
+            questions: vec![artisan_api::Question {
+                id: "scope".into(),
+                header: None,
+                text: "Which part should I review?".into(),
+                multi_select: false,
+                options: vec![artisan_api::QuestionOption {
+                    id: "option-0".into(),
+                    label: "The store".into(),
+                    description: None,
+                }]
+                .into(),
+            }]
+            .into(),
+            answers: None,
+            answer_text: None,
+        },
+    }
+}
+
+async fn heard(fixture: &Fixture, agent: &ItemId) -> Vec<String> {
+    fixture
+        .items()
+        .await
+        .iter()
+        .filter(|item| {
+            matches!(&item.kind, ItemKind::UserMessage { from_agent: Some(from), .. } if from == agent)
+        })
+        .filter_map(|item| item.preview().map(|text| text.to_string()))
+        .collect()
+}
+
+async fn open_question(fixture: &Fixture, child: &ThreadId) -> ItemId {
+    let found = Mutex::new(None);
+    test_support::wait::eventually(
+        "the agent to ask its question",
+        test_support::wait::LIVENESS,
+        || async {
+            let open = fixture.hub.store().open_questions(child).await.unwrap();
+            let asked = open.first().map(|asked| asked.id.clone());
+            let any = asked.is_some();
+            *found.lock().unwrap() = asked;
+            any
+        },
+    )
+    .await;
+    found.into_inner().unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_finishes_with_an_optional_question_open_settles_and_reports_it() {
+    let fixture = fixture_in_generation(Arc::new(|turn, io| {
+        Box::pin(async move {
+            if turn.input.text == "review it" {
+                io.emit(asks(false)).await;
+                io.emit(reply("verdict", "looks fine")).await;
+            }
+            Outcome::done()
+        })
+    }))
+    .await;
+    let store = fixture.hub.store();
+    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let (agent, child) = background_agent(&fixture, &parent).await;
+    fixture.hub.resume_pending();
+    agent_reaches(&fixture, &agent, Status::Done).await;
+    test_support::wait::eventually(
+        "the parent to hear the result",
+        test_support::wait::LIVENESS,
+        || async {
+            heard(&fixture, &agent)
+                .await
+                .iter()
+                .any(|text| text.contains("looks fine") && text.contains("without an answer to"))
+        },
+    )
+    .await;
+    assert!(store.open_questions(&child).await.unwrap().is_empty());
+    assert!(!store.awaits_user(&fixture.thread_id).await.unwrap());
+    fixture.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_question_goes_to_the_parent_whose_answer_reaches_the_agent() {
+    let fixture = fixture_in_generation(Arc::new(|turn, mut io| {
+        Box::pin(async move {
+            if turn.input.text == "review it" {
+                io.emit(asks(true)).await;
+                let Some(Input::Answer { answer, .. }) = io.inbox.recv().await else {
+                    return Outcome::failed("no answer came");
+                };
+                assert_eq!(
+                    answer,
+                    Answer::Question {
+                        answers: vec![Some(artisan_api::QuestionAnswer::Choices {
+                            ids: vec!["option-0".to_owned()].into()
+                        })]
+                    }
+                );
+                io.emit(reply("verdict", "the store looks fine")).await;
+            }
+            Outcome::done()
+        })
+    }))
+    .await;
+    let store = fixture.hub.store();
+    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let (agent, child) = background_agent(&fixture, &parent).await;
+    fixture.hub.resume_pending();
+    let question = open_question(&fixture, &child).await;
+    reported(&fixture, &agent, 1).await;
+    let asked = heard(&fixture, &agent).await.remove(0);
+    assert!(
+        asked.contains("Which part should I review?") && asked.contains(question.as_str()),
+        "{asked}"
+    );
+    assert_eq!(
+        store.item(&agent).await.unwrap().unwrap().status,
+        Status::Running,
+        "the parent thread does not wait on the user"
+    );
+    assert!(store.pending_requests().await.unwrap().is_empty());
+    fixture
+        .hub
+        .answer_agent(
+            &fixture.thread_id,
+            agent.as_str(),
+            &question,
+            vec![Some(GivenAnswer::One("the store".into()))],
+        )
+        .await
+        .unwrap();
+    reported(&fixture, &agent, 2).await;
+    agent_reaches(&fixture, &agent, Status::Done).await;
+    fixture.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_waiting_for_its_agent_gets_the_question_once_from_the_wait() {
+    let release = Arc::new(Notify::new());
+    let fixture = fixture_in_generation(Arc::new({
+        let release = Arc::clone(&release);
+        move |turn, io| {
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                if turn.input.text == "review it" {
+                    io.emit(asks(false)).await;
+                    release.notified().await;
+                    io.emit(reply("verdict", "looks fine")).await;
+                }
+                Outcome::done()
+            })
+        }
+    }))
+    .await;
+    let store = fixture.hub.store();
+    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let (agent, _) = background_agent(&fixture, &parent).await;
+    let ids = [agent.to_string()];
+    let wait = fixture
+        .hub
+        .wait_agents(&fixture.thread_id, &ids, false, Duration::from_secs(60));
+    let (first, ()) = tokio::join!(wait, async {
+        test_support::wait::eventually(
+            "the parent to wait",
+            test_support::wait::LIVENESS,
+            || async { fixture.hub.inner.agents.awaited(&agent) },
+        )
+        .await;
+        fixture.hub.resume_pending();
+    });
+    let first = first.unwrap();
+    assert_eq!(first[0].state, AgentState::Working);
+    assert_eq!(first[0].questions.len(), 1);
+    release.notify_one();
+    let second = fixture
+        .hub
+        .wait_agents(&fixture.thread_id, &ids, false, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(second[0].state, AgentState::Done);
+    assert!(
+        !heard(&fixture, &agent)
+            .await
+            .iter()
+            .any(|text| text.contains("Which part should I review?")
+                && text.contains("answer_agent")),
+        "the wait already told the parent"
+    );
+    fixture.hub.shutdown();
+}
