@@ -44,6 +44,36 @@ async fn sync_reads_the_prompt_and_explicit_nulls_without_inventing_missing_sett
 }
 
 #[tokio::test]
+async fn a_prompt_taken_over_before_the_first_save_can_be_edited_but_not_overwritten_by_a_stale_copy()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    assert!(store.prompt_snapshot().await.unwrap().text.is_none());
+    store
+        .set_setting_if_absent("global_prompt".into(), "Existing instructions".into())
+        .await
+        .unwrap();
+    let imported = store.prompt_snapshot().await.unwrap();
+    assert_eq!(imported.text.as_deref(), Some("Existing instructions"));
+    assert_eq!(imported.version, 0);
+    let saved = store
+        .save_prompt_version(imported.version, String::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .save_prompt_version(imported.version, "Stale edit".into())
+            .await
+            .unwrap(),
+        Err(saved)
+    );
+    let current = store.prompt_snapshot().await.unwrap();
+    assert_eq!(current.version, saved);
+    assert_eq!(current.text.as_deref(), Some(""));
+}
+
+#[tokio::test]
 async fn a_damaged_value_only_breaks_reads_that_need_it_and_names_the_key() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -324,7 +354,8 @@ async fn a_snapshot_covers_every_setting_it_holds_with_its_head() {
 async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.prompt_snapshot().await.unwrap(), (None, 0));
+    let initial = store.prompt_snapshot().await.unwrap();
+    assert_eq!((initial.text, initial.version), (None, 0));
     let write = async {
         for revision in 1..=24 {
             store
@@ -336,13 +367,14 @@ async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
     };
     let read = async {
         for _ in 0..24 {
-            let (prompt, revision) = store.prompt_snapshot().await.unwrap();
-            assert_eq!(prompt, (revision > 0).then(|| revision.to_string()));
+            let snapshot = store.prompt_snapshot().await.unwrap();
+            assert_eq!(
+                snapshot.text,
+                (snapshot.version > 0).then(|| snapshot.version.to_string())
+            );
         }
     };
     tokio::join!(write, read);
-    assert_eq!(
-        store.prompt_snapshot().await.unwrap(),
-        (Some("24".into()), 24)
-    );
+    let saved = store.prompt_snapshot().await.unwrap();
+    assert_eq!((saved.text, saved.version), (Some("24".into()), 24));
 }

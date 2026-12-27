@@ -654,6 +654,42 @@ impl Hub {
         }
     }
 
+    async fn check_message_engine(
+        &self,
+        thread_id: &ThreadId,
+        engine: EngineId,
+        message: &SendMessage,
+    ) -> Result<(), SendError> {
+        let key = engine.enabled_setting();
+        let enabled =
+            self.store()
+                .setting(key)
+                .await
+                .map_err(|source| SendError::EngineSetting {
+                    engine,
+                    thread: thread_id.clone(),
+                    source,
+                })?;
+        if !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+            let already_saved =
+                self.store()
+                    .item(&message.id)
+                    .await
+                    .map_err(|source| SendError::Retry {
+                        thread: thread_id.clone(),
+                        item: message.id.clone(),
+                        source,
+                    })?;
+            if already_saved.is_none() {
+                return Err(SendError::EngineDisabled {
+                    engine,
+                    thread: thread_id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn accept_and_dispatch(
         &self,
         thread_id: &ThreadId,
@@ -672,34 +708,9 @@ impl Hub {
             message.steer = artisan_api::Steer::Queue;
             acceptance.title = None;
             acceptance.remember_config = false;
-        }
-        let engine = self.message_engine(&thread, &message);
-        let key = engine.enabled_setting();
-        let enabled =
-            self.store()
-                .setting(key)
-                .await
-                .map_err(|source| SendError::EngineSetting {
-                    engine,
-                    thread: thread_id.clone(),
-                    source,
-                })?;
-        if !thread.is_daemon() && !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
-            let already_saved =
-                self.store()
-                    .item(&message.id)
-                    .await
-                    .map_err(|source| SendError::Retry {
-                        thread: thread_id.clone(),
-                        item: message.id.clone(),
-                        source,
-                    })?;
-            if already_saved.is_none() {
-                return Err(SendError::EngineDisabled {
-                    engine,
-                    thread: thread_id.clone(),
-                });
-            }
+        } else {
+            self.check_message_engine(thread_id, self.message_engine(&thread, &message), &message)
+                .await?;
         }
         if thread.title.is_none()
             && acceptance.title.is_some()

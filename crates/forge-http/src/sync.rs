@@ -248,8 +248,8 @@ pub enum ApplyManifestError {
     SkillMissing { skill: String },
     #[error("place the bundle's skills")]
     PlaceSkills(#[source] Box<forge_runs::PlaceSkillsError>),
-    #[error("read the versioned global prompt")]
-    ReadPrompt(#[source] forge_store::PromptVersionError),
+    #[error("read the global prompt and its version")]
+    ReadPrompt(#[source] forge_store::ReadPromptError),
     #[error("the global prompt changed while syncing (now version {latest})")]
     PromptChanged { latest: u64 },
     #[error("encode the config sync record")]
@@ -809,15 +809,15 @@ async fn plan_prompt(
     let Some(text) = text else {
         return Ok(None);
     };
-    let (current, base) = store
+    let current = store
         .prompt_snapshot()
         .await
         .map_err(ApplyManifestError::ReadPrompt)?;
-    if current.as_deref() == Some(text) {
+    if current.text.as_deref() == Some(text) {
         return Ok(None);
     }
     Ok(Some(forge_store::PromptEdit {
-        base,
+        base: current.version,
         text: text.to_owned(),
     }))
 }

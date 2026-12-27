@@ -62,11 +62,20 @@ pub enum ReadMcpServersError {
     Decode(#[source] serde_json::Error),
 }
 
+pub(crate) const SERVERS_KEY: &str = "mcp_servers";
+
 pub(crate) async fn read_mcp_servers(store: &Store) -> Result<Vec<McpServer>, ReadMcpServersError> {
-    store
-        .setting("mcp_servers")
+    let setting = store
+        .setting(SERVERS_KEY)
         .await
-        .map_err(ReadMcpServersError::Read)?
+        .map_err(ReadMcpServersError::Read)?;
+    decode_mcp_servers(setting)
+}
+
+pub(crate) fn decode_mcp_servers(
+    setting: Option<serde_json::Value>,
+) -> Result<Vec<McpServer>, ReadMcpServersError> {
+    setting
         .map(serde_json::from_value)
         .transpose()
         .map_err(ReadMcpServersError::Decode)

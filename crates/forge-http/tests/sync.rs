@@ -6,6 +6,51 @@ fn statuses(stub: &tests::Stub) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn a_bundle_cannot_overwrite_an_edit_made_after_comparing_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let store = hub.store();
+    let base = store
+        .save_prompt_version(0, "Installed".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        plan_prompt(store, Some("Installed"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let before = store.read_count();
+    let prompt = plan_prompt(store, Some("From the bundle"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    let edit = store
+        .save_prompt_version(base, "Edited here".into())
+        .await
+        .unwrap()
+        .unwrap();
+    let result = store
+        .apply_config_bundle(forge_store::ConfigBundle {
+            enable_skills: Vec::new(),
+            prompt: Some(prompt),
+            mcp: Vec::new(),
+            record: serde_json::json!({}),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, forge_store::BundleCommit::PromptChanged { latest } if latest == edit)
+    );
+    assert_eq!(
+        store.prompt_snapshot().await.unwrap().text.as_deref(),
+        Some("Edited here")
+    );
+}
+
+#[tokio::test]
 async fn an_applied_bundle_whose_report_failed_is_reported_on_the_next_sync() {
     let (base, stub, _server) = stub_server(false, None).await;
     stub.refuse_reports(1);

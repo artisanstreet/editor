@@ -67,6 +67,12 @@ operation_error!(
 pub const CONFIG_SYNC_KEY: &str = "config_sync";
 
 #[derive(Debug)]
+pub struct PromptSnapshot {
+    pub text: Option<String>,
+    pub version: u64,
+}
+
+#[derive(Debug)]
 pub struct PromptEdit {
     pub base: u64,
     pub text: String,
@@ -85,6 +91,10 @@ pub enum BundleCommit {
     Applied { forgotten: ForgottenMcpServers },
     PromptChanged { latest: u64 },
 }
+operation_error!(
+    ReadPromptError(StorageError),
+    "read the global prompt and its version"
+);
 operation_error!(
     PromptVersionError(StorageError),
     "read the versioned global prompt"
@@ -445,24 +455,12 @@ impl Store {
         })
     }
 
-    pub async fn prompt_snapshot(&self) -> Result<(Option<String>, u64), PromptVersionError> {
-        self.read(|conn| {
-            let tx = conn.unchecked_transaction().at("begin a prompt snapshot")?;
-            let prompt = read::setting(&tx, "global_prompt")?.and_then(|value| {
-                if let serde_json::Value::String(text) = value {
-                    Some(text)
-                } else {
-                    None
-                }
-            });
-            let version = read::prompt_version(&tx)?;
-            tx.commit().at("finish the prompt snapshot")?;
-            Ok((prompt, version))
-        })
-        .await
-        .map_err(|cause| PromptVersionError {
-            cause: Box::new(cause),
-        })
+    pub async fn prompt_snapshot(&self) -> Result<PromptSnapshot, ReadPromptError> {
+        self.read(read::prompt_snapshot)
+            .await
+            .map_err(|cause| ReadPromptError {
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn prompt_version(&self) -> Result<u64, PromptVersionError> {
