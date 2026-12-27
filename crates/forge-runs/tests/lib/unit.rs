@@ -180,7 +180,7 @@ async fn fixture_with_parts(
             disk,
             stop_deadline: STOP_DEADLINE,
         },
-        false,
+        None,
     )
     .await
 }
@@ -195,22 +195,20 @@ async fn fixture_stopping_within(script: Script, stop_deadline: Duration) -> Fix
             disk: disk::Probe::system(),
             stop_deadline,
         },
-        false,
+        None,
     )
     .await
 }
 
 async fn standby_fixture(script: Script) -> Fixture {
-    let fixture = fixture_in_generation(script).await;
-    fixture
-        .hub
-        .generation()
-        .unwrap()
-        .set_phase(runtime::Phase::Standby);
-    fixture
+    fixture_in_phase(script, runtime::Phase::Standby).await
 }
 
 async fn fixture_in_generation(script: Script) -> Fixture {
+    fixture_in_phase(script, runtime::Phase::Active).await
+}
+
+async fn fixture_in_phase(script: Script, phase: runtime::Phase) -> Fixture {
     let harness: Arc<dyn Harness> = Arc::new(Scripted(script));
     fixture_in(
         EngineId::Claude,
@@ -220,7 +218,7 @@ async fn fixture_in_generation(script: Script) -> Fixture {
             disk: disk::Probe::system(),
             stop_deadline: STOP_DEADLINE,
         },
-        true,
+        Some(phase),
     )
     .await
 }
@@ -229,7 +227,7 @@ async fn fixture_in(
     engine: EngineId,
     harness_for: HarnessFor,
     surroundings: Surroundings,
-    managed: bool,
+    phase: Option<runtime::Phase>,
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
@@ -244,7 +242,7 @@ async fn fixture_in(
     )
     .unwrap();
     let engines = Engines::new(&data);
-    let generation = managed.then(|| {
+    let generation = phase.map(|phase| {
         let registry = runtime::Registry::open(&data).unwrap();
         let generation = registry
             .register(runtime::Member {
@@ -257,7 +255,7 @@ async fn fixture_in(
                 schema: Store::schema_version(),
             })
             .unwrap();
-        generation.set_phase(runtime::Phase::Active);
+        generation.set_phase(phase);
         generation
     });
     let hub = Hub::build(
@@ -5840,7 +5838,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
             disk: disk::Probe::system(),
             stop_deadline: Duration::from_millis(200),
         },
-        false,
+        None,
     )
     .await;
     install_fake(fixture.dir.path(), EngineId::Codex);

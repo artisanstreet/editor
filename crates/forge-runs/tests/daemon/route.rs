@@ -27,7 +27,7 @@ pub(super) async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
             catalog,
             ..Surroundings::system()
         },
-        false,
+        None,
     )
     .await;
     let hub = &fixture.hub;
