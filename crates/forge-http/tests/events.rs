@@ -857,6 +857,43 @@ async fn sidebar_has_projects_and_summaries_and_cannot_request_transcript_or_eng
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_saved_head_never_hides_a_requested_range_of_transcript_rows() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "page").await;
+    let ids = seed_delta_threads(&store).await;
+    let before = store.head();
+    publish_delta_workload(&store, &ids).await;
+    let current = store.head();
+    for params in [
+        format!("resume={before}&rows=chains"),
+        format!("resume={current}&rows=items&after=0"),
+    ] {
+        let page: artisan_api::RowsPage = editor
+            .http()
+            .get(editor.url(&format!(
+                "/threads/{}/transcript?compact=true&{params}",
+                ids.background
+            )))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(page.rows.iter().any(
+            |row| matches!(row, artisan_api::PageRow::Item(item) if item.id == ids.noop_item)
+        ));
+        assert!(
+            page.runs
+                .iter()
+                .all(|run| run.config.is_none() && run.session_id.is_none())
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_saved_conversation_is_validated_without_sending_the_transcript_twice() {
     let (_dir, address, store) = forge().await;
     let editor = paired(&store, address, "resume").await;
