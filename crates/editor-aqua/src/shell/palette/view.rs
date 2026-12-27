@@ -29,6 +29,8 @@ use crate::{
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 const QUERY_KEY: &str = "command-palette-query";
+const RESULTS_KEY: &str = "command-palette-results";
+const CLEARANCE: Space = Space::S12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -195,7 +197,7 @@ impl PaletteView {
         let color = crate::ui::chrome::card::Surfaces::of(theme).inner;
         EdgeSurface {
             edges: &self.edges,
-            scroller: "command-palette-results",
+            scroller: RESULTS_KEY,
             top: "command-palette-top",
             bottom: "command-palette-bottom",
             top_color: color,
@@ -280,7 +282,7 @@ impl PaletteView {
         }
         let callback = guarded(self.session, &self.active, emit);
         let results = self.results(theme);
-        let band = Style::new().height(Length::Px(Space::S12.px()));
+        let band = Style::new().height(Length::Px(CLEARANCE.px()));
         Container::column()
             .style(Style::new().min_height(Length::Px(0.0)))
             .spaced(Space::S4)
@@ -330,7 +332,24 @@ impl Drop for PaletteView {
     }
 }
 
-pub(crate) fn row_key(index: usize) -> String {
+pub(crate) fn reveal(ui: &mut aqua::UiApp, index: usize) {
+    use crate::shell::wheel::keyed_node;
+
+    if let Some(results) = keyed_node(ui, RESULTS_KEY)
+        && let Some(node) = keyed_node(ui, &row_key(index))
+        && let Some(view) = ui.tree().visual_rect(results)
+        && let Some(row) = ui.tree().visual_rect(node)
+        && let Some(mut offset) = ui.tree().scroll_offset(results)
+    {
+        let gap = CLEARANCE.px().min(((view.h - row.h) * 0.5).max(0.0));
+        let above = row.y - view.y - gap;
+        let below = row.bottom() - view.bottom() + gap;
+        offset.y += above.min(0.0) + below.max(0.0);
+        ui.tree_mut().scroll_to(results, offset);
+    }
+}
+
+fn row_key(index: usize) -> String {
     format!("command-palette-result-{index}")
 }
 

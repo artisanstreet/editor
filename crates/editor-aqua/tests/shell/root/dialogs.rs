@@ -170,6 +170,14 @@ fn arrowing_to_the_bottom_and_back_keeps_the_command_and_query_visible() {
                 "{} is outside the results at {rect:?} in {viewport:?}",
                 selected.label
             );
+            let hidden = ui.tree().scroll_offset(results).unwrap().y;
+            let below = ui.tree().content_size(results).unwrap().h - viewport.h - hidden;
+            assert!(
+                (hidden <= 0.0 || rect.y > viewport.y)
+                    && (below <= 0.0 || rect.bottom() < viewport.bottom()),
+                "{} touches a faded edge of the results at {rect:?} in {viewport:?}",
+                selected.label
+            );
             assert_eq!(ui.tree().visual_rect(query), Some(initial));
             visited.insert(selected.label);
         }
