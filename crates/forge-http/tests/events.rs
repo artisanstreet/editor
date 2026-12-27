@@ -159,24 +159,33 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
     .await;
 }
 
-fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
-    store.publish_live(Event::EngineSignIn {
-        engine: artisan_api::EngineId::Claude,
-        sign_in: artisan_api::SignInState::SignedOut,
-        revision: Some(rev),
-    });
-    store.publish_live(Event::EngineUsage {
-        engine: artisan_api::EngineId::Claude,
-        usage: None,
-        revision: Some(rev),
-    });
-    store.publish_live(Event::EngineDiscovery {
-        engine: artisan_api::EngineId::Claude,
-        discovery: artisan_api::DiscoveryState::Refreshing {
-            last_success_at: None,
+fn engine_changes(revision: Option<u64>) -> [Event; 3] {
+    let engine = artisan_api::EngineId::Claude;
+    [
+        Event::EngineSignIn {
+            engine,
+            sign_in: artisan_api::SignInState::SignedOut,
+            revision,
         },
-        revision: Some(rev),
-    });
+        Event::EngineUsage {
+            engine,
+            usage: None,
+            revision,
+        },
+        Event::EngineDiscovery {
+            engine,
+            discovery: artisan_api::DiscoveryState::Refreshing {
+                last_success_at: None,
+            },
+            revision,
+        },
+    ]
+}
+
+fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
+    for event in engine_changes(Some(rev)) {
+        store.publish_live(event);
+    }
     store.publish_live(Event::Setting {
         key: "after_delta".to_owned(),
         value: serde_json::Value::Null,
@@ -184,27 +193,21 @@ fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
 }
 
 fn check_engine_deltas(received: &[Envelope]) {
-    let revisions: Vec<_> = received
+    let deltas = received
         .iter()
-        .filter_map(|e| match &e.event {
-            Event::EngineSignIn {
-                engine: artisan_api::EngineId::Claude,
-                ..
-            } => Some(("sign in", e.event.engines_revision())),
-            Event::EngineUsage {
-                engine: artisan_api::EngineId::Claude,
-                ..
-            } => Some(("usage", e.event.engines_revision())),
-            Event::EngineDiscovery {
-                engine: artisan_api::EngineId::Claude,
-                ..
-            } => Some(("discovery", e.event.engines_revision())),
-            _ => None,
+        .map(|e| &e.event)
+        .filter(|event| {
+            matches!(
+                event,
+                Event::EngineSignIn { .. }
+                    | Event::EngineUsage { .. }
+                    | Event::EngineDiscovery { .. }
+            )
         })
-        .collect();
+        .collect::<Vec<_>>();
     assert_eq!(
-        revisions,
-        [("sign in", None), ("usage", None), ("discovery", None)],
+        deltas,
+        engine_changes(None).each_ref(),
         "a live delta cannot acknowledge the global revision of another queued change"
     );
 }
