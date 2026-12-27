@@ -977,10 +977,18 @@ impl Store {
 
 impl Tx<'_> {
     pub(crate) fn invalidate_context(&mut self, project: Option<&str>) -> Result<(), WriteFailure> {
-        self.prepare_cached(include_str!("sql/daemon/invalidate.sql"))
-            .at("daemon/invalidate.sql")?
-            .execute([project])
-            .at("daemon/invalidate.sql")?;
+        match project {
+            Some(id) => self
+                .prepare_cached(include_str!("sql/daemon/invalidate.sql"))
+                .at("daemon/invalidate.sql")?
+                .execute([id])
+                .at("daemon/invalidate.sql")?,
+            None => self
+                .prepare_cached(include_str!("sql/daemon/invalidate_all.sql"))
+                .at("daemon/invalidate_all.sql")?
+                .execute([])
+                .at("daemon/invalidate_all.sql")?,
+        };
         if let Some(mut board) = read::typed_setting::<Board>(self, BOARD)? {
             board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;

@@ -1,1 +1,1 @@
-DELETE FROM daemon_checkpoints WHERE ?1 IS NULL OR project_id = ?1
+DELETE FROM daemon_checkpoints WHERE project_id = ?1
