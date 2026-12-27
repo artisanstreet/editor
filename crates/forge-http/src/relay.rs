@@ -1099,7 +1099,9 @@ async fn punch(
                 Ok(opened) => {
                     let answer = serde_json::to_value(&opened.answer)
                         .expect("invariant: a punch answer is plain JSON");
-                    tokio::spawn(serve_punched(opened, peer));
+                    let stop = peer.app.shutdown.clone();
+                    let tasks = peer.app.tasks.clone();
+                    tasks.spawn(stop.run_until_cancelled_owned(serve_punched(opened, peer)));
                     artisan_api::TunnelResponse::ok(&request.id, answer)
                 }
                 Err(error) => {

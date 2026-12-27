@@ -1436,7 +1436,10 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
             account: ACCOUNT.into(),
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            app: crate::routes::App {
+                shutdown: shutdown.clone(),
+                ..test_app()
+            },
             stun_server: stun.to_string(),
         },
         shutdown.clone(),
@@ -1479,12 +1482,18 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
             .unwrap()
             .is_array()
     );
-    client.close_all();
     shutdown.cancel();
     serving
         .await
         .unwrap()
         .expect("the direct listener stops cleanly");
+    test_support::wait::eventually(
+        "the Editor to retire the stopped Forge's punched path",
+        WAIT,
+        || async { client.carrier() == previous },
+    )
+    .await;
+    client.close_all();
 }
 
 async fn direct_client(
