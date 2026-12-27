@@ -105,7 +105,8 @@ impl Computer {
     }
 
     async fn sync(&mut self) {
-        self.sync.reconcile().await.unwrap();
+        let snapshot = self.sync.snapshot().await.unwrap();
+        self.sync.reconcile(snapshot).await.unwrap();
     }
 
     async fn set(&self, key: &str, value: Value) {
@@ -645,6 +646,38 @@ async fn an_older_core_still_shares_the_fleet_settings() {
         assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), turn);
         assert_eq!(mini.setting("suggestions").await, Some(json!(turn == 2)));
     }
+}
+
+#[tokio::test]
+async fn an_unchanged_fleet_without_a_sync_cursor_reads_account_state_once() {
+    let server = StubServer::serve(
+        Router::new()
+            .route(
+                "/v1/config/fleet",
+                get(|| async {
+                    Json(Fleet {
+                        revision: 1,
+                        preferences: Preferences::default(),
+                    })
+                }),
+            )
+            .fallback(|| async { StatusCode::NOT_FOUND }),
+    )
+    .await;
+    let mut mini = Computer::new(server.url(), 2);
+    let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let mut applied = None;
+    synchronize(&mut mini.sync, &client, &mut applied)
+        .await
+        .unwrap();
+    let store = mini.hub().store().clone();
+    let before = store.read_count();
+    let covered = synchronize(&mut mini.sync, &client, &mut applied)
+        .await
+        .unwrap();
+    assert_eq!(covered, None);
+    assert_eq!(store.read_count() - before, 1);
 }
 
 #[tokio::test]
