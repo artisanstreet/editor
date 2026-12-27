@@ -211,7 +211,7 @@ impl Editor {
     }
     pub fn set_disabled(&mut self, disabled: bool) {
         if self.disabled != disabled {
-            self.finish_composition();
+            self.unmark_text();
             self.disabled = disabled;
             self.drag_origin = None;
             self.typing_group_end = None;
@@ -305,7 +305,7 @@ impl Editor {
         if range.start > range.end || self.text.get(range.clone()).is_none() {
             return false;
         }
-        self.finish_composition();
+        self.unmark_text();
         self.selection = range;
         self.reversed = reversed;
         self.drag_origin = None;
@@ -318,7 +318,7 @@ impl Editor {
         if self.disabled {
             return;
         }
-        self.finish_composition();
+        self.unmark_text();
         self.drag_origin = None;
         self.selection = 0..self.text.len();
         self.reversed = false;
@@ -479,7 +479,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|edit| edit.range != range)
         {
-            self.finish_composition();
+            self.unmark_text();
         }
         let composing = selected.is_some() || self.composition.is_some();
         if composing {
@@ -520,7 +520,7 @@ impl Editor {
         }
         self.reversed = false;
         if composing && committing {
-            self.finish_composition();
+            self.unmark_text();
         }
         if changed {
             EditOutcome::Changed
@@ -543,7 +543,11 @@ impl Editor {
         self.redo.clear();
         self.bound_history();
     }
-    fn finish_composition(&mut self) {
+    #[expect(
+        clippy::same_name_method,
+        reason = "the inherent method is the editor's API; TextInputService adapts it for Aqua's IME"
+    )]
+    pub fn unmark_text(&mut self) {
         if let Some(edit) = self.composition.take() {
             self.typing_group_end = None;
             if self.source_slice(edit.range.clone()) != edit.text {
@@ -576,7 +580,7 @@ impl Editor {
             return self.replace_range(range, text, None);
         };
         if range.end > composition.range.start && range.start < composition.range.end {
-            self.finish_composition();
+            self.unmark_text();
             self.typing_group_end = None;
             self.vertical_goal_column = None;
             return self.replace_range(range, text, None);
@@ -654,13 +658,6 @@ impl Editor {
         }
         utf16_range_to_utf8(&self.text, range)
             .is_some_and(|range| self.set_selection(range, reversed))
-    }
-    #[expect(
-        clippy::same_name_method,
-        reason = "the inherent method is the editor's API; TextInputService adapts it for Aqua's IME"
-    )]
-    pub fn unmark_text(&mut self) {
-        self.finish_composition();
     }
     pub fn selected_utf16(&self) -> Option<Range<usize>> {
         utf8_range_to_utf16(&self.text, self.selection.clone())
@@ -858,7 +855,7 @@ impl Editor {
             self.reversed = false;
             self.anchor = None;
         }
-        self.finish_composition();
+        self.unmark_text();
         self.typing_group_end = None;
         self.vertical_goal_column = None;
     }
@@ -873,7 +870,7 @@ impl Editor {
         };
         let target = self.text.floor_char_boundary(target.min(self.text.len()));
         let target = self.token_target(target, target > cursor);
-        self.finish_composition();
+        self.unmark_text();
         if extend {
             self.select_to(target);
         } else {
@@ -904,7 +901,7 @@ impl Editor {
             return;
         }
         let index = self.text.floor_char_boundary(index.min(self.text.len()));
-        self.finish_composition();
+        self.unmark_text();
         self.typing_group_end = None;
         self.vertical_goal_column = None;
         let unit = aqua_text::navigation::SelectionUnit::from_click_count(click_count);
@@ -989,7 +986,7 @@ impl Editor {
         }
         self.vertical_goal_column = Some(column);
         self.typing_group_end = None;
-        self.finish_composition();
+        self.unmark_text();
         self.drag_origin = None;
     }
     pub fn delete_toward(&mut self, forward: bool, word: bool) -> EditOutcome {
