@@ -94,16 +94,13 @@ impl Sink {
     }
 
     fn wait_for(&self, core: &mut Core, kind: &str) -> Value {
-        let mut found = None;
-        wait_until(kind, LIVENESS, || {
+        test_support::wait::wait_for(kind, LIVENESS, || {
             core.drain();
-            found = self
-                .events()
+            self.events()
                 .into_iter()
-                .find(|event| event["event"]["kind"] == kind);
-            found.is_some()
-        });
-        found.expect("invariant: the wait ended on this event")["event"].clone()
+                .find(|event| event["event"]["kind"] == kind)
+        })["event"]
+            .clone()
     }
 }
 

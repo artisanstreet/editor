@@ -1,6 +1,6 @@
 use artisan_api::CallbackIssuer;
+use editor_core::HostConfig;
 use editor_core::mcp_sign_in::{CallbackError, Granted, wait_for_code};
-use editor_core::{EditorFiles, ForgeClient, HostConfig, HostId, HostKind};
 use std::time::Duration;
 use test_support::wait::{wait_for, within};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -105,34 +105,16 @@ async fn only_this_attempts_callback_brings_back_a_code() {
 
 #[tokio::test]
 async fn a_denied_sign_in_shows_the_oauth_code_and_never_the_providers_description() {
-    let (listener, port) = listening().await;
-    let waiting = tokio::spawn(wait_for_code(
-        listener,
-        STATE.to_owned(),
-        CancellationToken::new(),
-    ));
-    let response = answer(
-        port,
-        &format!(
-            "GET /callback?state={ENCODED_STATE}&error=access_denied&error_description=token%20sk-secret%20rejected HTTP/1.1\r\n\r\n"
-        ),
-    )
-    .await;
+    let (response, denied) =
+        refused_with("access_denied&error_description=token%20sk-secret%20rejected").await;
     assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
     assert!(response.contains("access_denied"), "{response:?}");
     assert!(
         !response.contains("sk-secret"),
         "the browser page doesn't repeat the provider's description: {response:?}"
     );
-    let ended = within("the refusal", LIMIT, waiting)
-        .await
-        .expect("the wait runs to the end");
-    let Err(denied @ CallbackError::Denied { .. }) = ended else {
-        panic!("a refusal ended as {ended:?}");
-    };
     assert_eq!(
-        denied.to_string(),
-        "The sign-in was refused (access_denied).",
+        denied, "The sign-in was refused (access_denied).",
         "the Editor shows the code, not the provider's description"
     );
 }
@@ -197,25 +179,16 @@ async fn cancelling_stops_waiting_for_the_browser() {
 #[test]
 fn removing_a_host_abandons_its_sign_ins() {
     let directory = tempfile::tempdir().expect("temporary directory");
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
-    };
-    let identity = files.identity().expect("identity");
     let silent_forge = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind a silent Forge");
     let config = HostConfig {
-        id: HostId("forge".to_owned()),
-        name: "Forge".to_owned(),
         address: silent_forge
             .local_addr()
             .expect("Forge address")
             .to_string(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Remote,
+        ..test_support::editor::core::remote_host("forge")
     };
-    let client =
-        || ForgeClient::new(&config.address, &config.fingerprint, &identity).expect("client");
-    let mut core = test_support::editor::core::test_core(&files.dir);
-    test_support::editor::core::connect_client(&mut core, &config, client());
+    let mut core = test_support::editor::core::test_core(directory.path());
+    test_support::editor::core::connect(&mut core, &config);
     let mut started = core.start_mcp_sign_in(&config.id, "linear", false);
     assert!(core.mcp_sign_in(&config.id, "linear").is_some());
 
@@ -230,7 +203,7 @@ fn removing_a_host_abandons_its_sign_ins() {
         },
     );
 
-    test_support::editor::core::connect_client(&mut core, &config, client());
+    test_support::editor::core::connect(&mut core, &config);
     assert!(
         core.mcp_sign_in(&config.id, "linear").is_none(),
         "a new host inherited the removed host's sign-in"

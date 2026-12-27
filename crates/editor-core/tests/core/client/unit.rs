@@ -153,23 +153,10 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
     let seeded = State {
         head: 77,
         forge_version: "prefetch".into(),
-        desktop: artisan_api::desktop::Support::Unreported,
-        desktop_place: artisan_api::desktop::shared::Place::Unreported,
-        platform: artisan_api::platform::Platform::Unreported,
-        protocol: artisan_api::PROTOCOL_VERSION,
-        projects: Vec::new(),
-        threads: Vec::new(),
-        threads_next: None,
-        runs: Vec::new(),
-        settings: serde_json::Map::new(),
-        engines: Vec::new(),
         engines_revision: Some(1),
         browsers: None,
         browsers_revision: Some(0),
-        waiting: Vec::new(),
-        turn_holders: Vec::new(),
-        account: None,
-        database_rollback: None,
+        ..test_support::editor::forge::empty_state()
     };
     let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()

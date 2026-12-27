@@ -70,7 +70,10 @@ fn queue_fifth() -> (StubbedHost, [HeldRequest; 3], HeldRequest) {
     let gone = acknowledgement(&mut forge, "gone");
     read(&mut forge, "kept");
     forge.apply_published();
-    assert!(forge.forge.try_take("PATCH", "/threads/kept").is_none());
+    assert!(
+        forge.forge.try_take("PATCH", "/threads/kept").is_none(),
+        "the fifth read waits while all four acknowledgements are in flight"
+    );
     (forge, others, gone)
 }
 

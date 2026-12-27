@@ -1,10 +1,10 @@
 use artisan_api::ThreadId;
 use editor_core::{
-    Core, ForgeClient, HostConfig, HostId, HostKind, Screen, SetSettingError, SettingsPage,
-    SettingsSave, ThreadUnavailable,
+    Core, HostConfig, HostId, Screen, SetSettingError, SettingsPage, SettingsSave,
+    ThreadUnavailable,
 };
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn settle(core: &mut Core) {
     test_support::wait::wait_until(
@@ -191,16 +191,11 @@ fn forge(core: &mut Core, id: &str) -> HostId {
 
 fn forge_at(core: &mut Core, id: &str, address: &str) -> HostId {
     let config = HostConfig {
-        id: HostId(id.to_owned()),
         name: id.to_owned(),
         address: address.to_owned(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Remote,
+        ..test_support::editor::core::remote_host(id)
     };
-    let identity = core.identity().cloned().expect("test identity");
-    let client =
-        ForgeClient::new(&config.address, &config.fingerprint, &identity).expect("test client");
-    test_support::editor::core::connect_client(core, &config, client);
+    test_support::editor::core::connect(core, &config);
     config.id
 }
 
@@ -301,21 +296,16 @@ fn opening_a_thread_its_forge_cannot_send_says_why() {
         thread: thread.clone(),
     });
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let unavailable = loop {
-        core.drain_with(|_, _| {});
-        if let Some(unavailable) = core
-            .host(&host)
-            .and_then(|forge| forge.thread_unavailable(&thread))
-        {
-            break unavailable.clone();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the failed thread lookup never reached the screen"
-        );
-        std::thread::yield_now();
-    };
+    let unavailable = test_support::wait::wait_for(
+        "the failed thread lookup reaches the screen",
+        Duration::from_secs(20),
+        || {
+            core.drain_with(|_, _| {});
+            core.host(&host)
+                .and_then(|forge| forge.thread_unavailable(&thread))
+                .cloned()
+        },
+    );
     let ThreadUnavailable::Failed(error) = &unavailable else {
         panic!("the lookup failed rather than finding the thread deleted: {unavailable:?}");
     };

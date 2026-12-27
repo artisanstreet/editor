@@ -36,6 +36,20 @@ async fn serve(listener: tokio::net::TcpListener, accepted: Arc<AtomicUsize>) {
     }
 }
 
+async fn loopback() -> (
+    tokio::net::TcpListener,
+    std::net::SocketAddr,
+    media_http::MediaHttpClient,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a media server");
+    let address = listener.local_addr().expect("media server address");
+    let http =
+        media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![address]));
+    (listener, address, http)
+}
+
 #[test]
 fn consecutive_media_loads_share_one_connection() {
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -72,12 +86,7 @@ fn a_large_download_keeps_the_last_pixels_on_disk_until_the_preview_closes() {
         "downloading a large bitmap",
         Duration::from_secs(120),
         async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let http =
-                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
-                    address,
-                ]));
+            let (listener, address, http) = loopback().await;
             let fetch = http.get(&format!("http://{address}/photo.bmp"), true);
             let offset = 128 * 1024 * 1024_u64;
             let serve = async {
@@ -117,12 +126,7 @@ fn leaving_a_preview_closes_the_unfinished_http_response() {
         "cancelling an unfinished preview",
         Duration::from_secs(10),
         async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let http =
-                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
-                    address,
-                ]));
+            let (listener, address, http) = loopback().await;
             let fetch = http.get(&format!("http://{address}/photo.bmp"), true);
             let serve = async {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -158,12 +162,7 @@ fn the_first_video_bytes_reach_the_player_while_the_server_is_still_sending() {
         "streaming the recording",
         Duration::from_secs(10),
         async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let http =
-                media_http::MediaHttpClient::new(test_support::editor::media::LoopbackStubs(vec![
-                    address,
-                ]));
+            let (listener, address, http) = loopback().await;
             let (mut input, output) = tokio::io::duplex(128);
             let fetch = http.download(&format!("http://{address}/recording.mp4"), output);
             let serve = async {

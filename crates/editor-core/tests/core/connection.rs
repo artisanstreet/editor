@@ -24,7 +24,7 @@ async fn state() -> axum::Json<serde_json::Value> {
     }))
 }
 
-fn hello() -> String {
+fn hello(heartbeat_ms: Option<u64>) -> String {
     let envelope = Envelope {
         seq: None,
         live_revision: 0,
@@ -33,41 +33,26 @@ fn hello() -> String {
             head: 0,
             protocol: artisan_api::PROTOCOL_VERSION,
             forge_version: "test".into(),
-            heartbeat_ms: None,
+            heartbeat_ms,
         },
     };
     serde_json::to_string(&envelope).expect("encode Hello")
 }
 
 async fn hello_then_silence() -> Response {
-    event_stream([hello()], StreamEnd::Hang)
-}
-
-fn announcing_hello(heartbeat_ms: u64) -> String {
-    let envelope = Envelope {
-        seq: None,
-        live_revision: 0,
-        edits: None,
-        event: Event::Hello {
-            head: 0,
-            protocol: artisan_api::PROTOCOL_VERSION,
-            forge_version: "test".into(),
-            heartbeat_ms: Some(heartbeat_ms),
-        },
-    };
-    serde_json::to_string(&envelope).expect("encode Hello")
+    event_stream([hello(None)], StreamEnd::Hang)
 }
 
 async fn announced_hello_then_silence() -> Response {
-    event_stream([announcing_hello(5_000)], StreamEnd::Hang)
+    event_stream([hello(Some(5_000))], StreamEnd::Hang)
 }
 
 async fn zero_heartbeat_then_silence() -> Response {
-    event_stream([announcing_hello(0)], StreamEnd::Hang)
+    event_stream([hello(Some(0))], StreamEnd::Hang)
 }
 
 async fn hello_then_close() -> Response {
-    event_stream([hello()], StreamEnd::Close)
+    event_stream([hello(None)], StreamEnd::Close)
 }
 
 async fn refusal_that_never_finishes() -> Response {
@@ -316,7 +301,7 @@ async fn hello_then_unsequenced_setting() -> Response {
     };
     event_stream(
         [
-            hello(),
+            hello(None),
             serde_json::to_string(&setting).expect("encode the setting"),
         ],
         StreamEnd::Hang,
@@ -559,7 +544,7 @@ fn replayed_change(seq: u64, alive: std::sync::mpsc::Sender<()>) -> Response<Bod
     .expect("invariant: the synthetic setting encodes");
     let body = futures::stream::iter([Ok::<_, Infallible>(format!(
         "data: {}\n\ndata: {event}\n\n",
-        hello()
+        hello(None)
     ))])
     .chain(futures::stream::once(async move {
         std::future::pending::<()>().await;
