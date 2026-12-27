@@ -1,3 +1,4 @@
+use crate::harness::emit_all;
 #[cfg(test)]
 #[path = "../tests/opencode/agents.rs"]
 mod agent_tests;
@@ -350,22 +351,7 @@ async fn set_title(turn: Turn, title: String) -> Result<(), SetTitleError> {
             .await
             .map_err(SetTitleError::Server)?;
         let path = format!("/api/session/{session}");
-        let body = serde_json::to_vec(&json!({ "title": title })).map_err(|source| {
-            SetTitleError::Rename {
-                session: session.clone(),
-                source: ApiError::Encode {
-                    path: path.clone(),
-                    source,
-                },
-            }
-        })?;
-        let request = api
-            .client
-            .patch(format!("{}{path}", api.base))
-            .timeout(REQUEST_TIMEOUT)
-            .header("content-type", "application/json")
-            .body(body);
-        api.send(request, &path)
+        api.send(reqwest::Method::PATCH, &path, Some(&json!({"title":title})))
             .await
             .map(drop)
             .map_err(|source| SetTitleError::Rename {
@@ -593,9 +579,9 @@ async fn spawn(
     config_dir: &Path,
 ) -> Result<EngineProcess, ServerError> {
     let mut launch = turn.clone();
-    let mut env = turn.launch.env.clone();
+    let env = &mut launch.launch.env;
     agent_config(
-        &mut env,
+        env,
         config_dir,
         std::env::var_os("OPENCODE_CONFIG").is_some(),
     );
@@ -608,7 +594,6 @@ async fn spawn(
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned())),
     );
-    launch.launch.env = env;
     let args = ["serve", "--hostname", "127.0.0.1", "--port", "0"].map(str::to_owned);
     process::spawn(&launch, &args)
         .await
@@ -985,12 +970,6 @@ async fn send_prompt(api: &Api, session: &str, input: &UserInput) -> Result<Stri
     Ok(message.to_owned())
 }
 
-async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
-    for event in events {
-        io.emit(event).await;
-    }
-}
-
 fn model_ref(model: Option<&str>, variant: Option<&str>) -> Option<Value> {
     let (provider, id) = model?.split_once('/')?;
     let mut model = json!({ "providerID": provider, "id": id });
@@ -1083,16 +1062,13 @@ fn sweep_servers(home: &Path) -> Result<usize, SweepServersError> {
                 source,
             })?,
     };
-    let leftovers: Vec<PathBuf> = listed
+    let removed=listed
         .into_iter()
         .filter(|path| {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(SERVER_PREFIX))
                 && !own.contains(path)
         })
-        .collect();
-    let removed = leftovers
-        .iter()
         .filter(|path| match remove_leftover(path) {
             Ok(()) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -1243,25 +1219,26 @@ impl Api {
     }
 
     async fn get(&self, path: &str) -> Result<Value, ApiError> {
-        let request = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .timeout(REQUEST_TIMEOUT);
-        self.send(request, path).await
+        self.send(reqwest::Method::GET, path, None).await
     }
 
     async fn delete(&self, path: &str) -> Result<Value, ApiError> {
-        let request = self
-            .client
-            .delete(format!("{}{path}", self.base))
-            .timeout(REQUEST_TIMEOUT);
-        self.send(request, path).await
+        self.send(reqwest::Method::DELETE, path, None).await
     }
 
     async fn post(&self, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        self.send(reqwest::Method::POST, path, body).await
+    }
+
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ApiError> {
         let mut request = self
             .client
-            .post(format!("{}{path}", self.base))
+            .request(method, format!("{}{path}", self.base))
             .timeout(REQUEST_TIMEOUT);
         if let Some(body) = body {
             request = request.header("content-type", "application/json").body(
@@ -1271,10 +1248,6 @@ impl Api {
                 })?,
             );
         }
-        self.send(request, path).await
-    }
-
-    async fn send(&self, request: reqwest::RequestBuilder, path: &str) -> Result<Value, ApiError> {
         let response = request
             .basic_auth("opencode", Some(&self.password))
             .send()

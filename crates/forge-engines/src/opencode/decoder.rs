@@ -29,21 +29,6 @@ struct NativeOption {
     description: Option<String>,
 }
 
-const BUILTIN_TOOLS: &[&str] = &[
-    "edit",
-    "execute",
-    "glob",
-    "grep",
-    "question",
-    "read",
-    "shell",
-    "skill",
-    "subagent",
-    "webfetch",
-    "websearch",
-    "write",
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Reply {
     pub method: Method,
@@ -365,17 +350,7 @@ impl Decoder {
         let count = self.compactions.entry(session.to_owned()).or_default();
         *count += 1;
         let parent = self.sessions.get(session).cloned().flatten();
-        vec![EngineEvent::Item {
-            key: format!("compaction:{session}:{count}"),
-            parent,
-            status: Status::Running,
-            kind: ItemKind::Compaction {
-                summary: None,
-                tokens_before: None,
-                tokens_after: None,
-                switch: None,
-            },
-        }]
+        vec![compaction_event(session, *count, parent, Status::Running)]
     }
 
     pub(super) fn fail_compaction(&mut self, session: &str) -> Vec<EngineEvent> {
@@ -387,17 +362,7 @@ impl Decoder {
         }
         let count = self.compactions.get(session).copied().unwrap_or(1);
         let parent = self.sessions.get(session).cloned().flatten();
-        vec![EngineEvent::Item {
-            key: format!("compaction:{session}:{count}"),
-            parent,
-            status: Status::Failed,
-            kind: ItemKind::Compaction {
-                summary: None,
-                tokens_before: None,
-                tokens_after: None,
-                switch: None,
-            },
-        }]
+        vec![compaction_event(session, count, parent, Status::Failed)]
     }
 
     pub(super) fn await_goal_change(&mut self, goal: Option<Goal>) {
@@ -749,17 +714,7 @@ impl Decoder {
                         Status::Failed
                     }
                 };
-                out.push(EngineEvent::Item {
-                    key: format!("compaction:{session}:{count}"),
-                    parent,
-                    status,
-                    kind: ItemKind::Compaction {
-                        summary: None,
-                        tokens_before: None,
-                        tokens_after: None,
-                        switch: None,
-                    },
-                });
+                out.push(compaction_event(session, *count, parent, status));
             }
             "permission.asked" => self.permission_asked(session, data, &mut out),
             "permission.replied" => self.permission_replied(data, &mut out),
@@ -1693,6 +1648,25 @@ fn model_id(model: &Value) -> Option<String> {
     ))
 }
 
+fn compaction_event(
+    session: &str,
+    count: usize,
+    parent: Option<String>,
+    status: Status,
+) -> EngineEvent {
+    EngineEvent::Item {
+        key: format!("compaction:{session}:{count}"),
+        parent,
+        status,
+        kind: ItemKind::Compaction {
+            summary: None,
+            tokens_before: None,
+            tokens_after: None,
+            switch: None,
+        },
+    }
+}
+
 fn str_at(value: &Value, key: &str) -> Option<String> {
     value[key]
         .as_str()
@@ -1737,42 +1711,22 @@ fn error_item(
     }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "the required fields are checked at the top before any is read"
-)]
 fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
-    let required = |field: &str| {
-        input[field]
-            .as_str()
-            .is_some_and(|value| !value.trim().is_empty())
-    };
-    let valid = match name {
-        "shell" => required("command"),
-        "read" | "write" | "edit" => required("path"),
-        "grep" | "glob" => required("pattern"),
-        "webfetch" => required("url"),
-        "websearch" => required("query"),
-        _ => !name.trim().is_empty(),
-    };
-    if !valid {
-        return Err(format!(
-            "OpenCode {name} omitted required native tool fields"
-        ));
+    let invalid = || format!("OpenCode {name} omitted required native tool fields");
+    if name.trim().is_empty() {
+        return Err(invalid());
     }
     let text = |key: &str| str_at(input, key).filter(|value| !value.trim().is_empty());
-    let path = || text("path").expect("invariant: tool_kind checked the path above");
+    let required = |field| text(field).ok_or_else(invalid);
     Ok(match name {
         "shell" => ToolKind::Shell {
-            command: (text("command")
-                .expect("invariant: tool_kind checked the shell command above"))
-            .into(),
+            command: required("command")?.into(),
             cwd: text("workdir"),
             background: input["background"].as_bool() == Some(true),
             watch: false,
         },
         "read" => ToolKind::Read {
-            path: path(),
+            path: required("path")?,
             range: match (input["offset"].as_u64(), input["limit"].as_u64()) {
                 (None, None) => None,
                 (offset, limit) => {
@@ -1786,49 +1740,42 @@ fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
                 }
             },
         },
-        "write" => ToolKind::Edit {
-            changes: (vec![FileChange {
-                path: path(),
-                op: FileOp::Add,
+        "write" | "edit" => ToolKind::Edit {
+            changes: vec![FileChange {
+                path: required("path")?,
+                op: if name == "write" {
+                    FileOp::Add
+                } else {
+                    FileOp::Modify
+                },
                 diff: None,
-            }])
+            }]
             .into(),
         },
-        "edit" => ToolKind::Edit {
-            changes: (vec![FileChange {
-                path: path(),
-                op: FileOp::Modify,
-                diff: None,
-            }])
-            .into(),
-        },
-        "grep" => ToolKind::Search {
-            pattern: text("pattern")
-                .expect("invariant: tool_kind checked the search pattern above"),
+        "grep" | "glob" => ToolKind::Search {
+            pattern: required("pattern")?,
             path: text("path"),
-            mode: SearchMode::Grep,
-        },
-        "glob" => ToolKind::Search {
-            pattern: text("pattern")
-                .expect("invariant: tool_kind checked the search pattern above"),
-            path: text("path"),
-            mode: SearchMode::Glob,
+            mode: if name == "glob" {
+                SearchMode::Glob
+            } else {
+                SearchMode::Grep
+            },
         },
         "webfetch" => ToolKind::WebFetch {
-            url: text("url").expect("invariant: tool_kind checked the webfetch URL above"),
+            url: required("url")?,
         },
         "websearch" => ToolKind::WebSearch {
-            query: text("query").expect("invariant: tool_kind checked the websearch query above"),
+            query: required("query")?,
         },
         _ => {
             let input = (!input.is_null()).then(|| input.to_string());
             match name.split_once('_') {
-                Some((server, tool)) if !BUILTIN_TOOLS.contains(&name) => ToolKind::Mcp {
+                Some((server, tool)) => ToolKind::Mcp {
                     server: server.to_owned(),
                     tool: tool.to_owned(),
                     input: input.map(Into::into),
                 },
-                _ => ToolKind::Other {
+                None => ToolKind::Other {
                     name: name.to_owned(),
                     input: input.map(Into::into),
                 },

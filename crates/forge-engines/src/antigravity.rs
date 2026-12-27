@@ -1,3 +1,4 @@
+use crate::harness::emit_all;
 mod brain;
 mod summary;
 pub use summary::SummaryError;
@@ -795,12 +796,6 @@ async fn stop(
         }
     }
     Ok(Outcome::Cancelled)
-}
-
-async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
-    for event in events {
-        io.emit(event).await;
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
