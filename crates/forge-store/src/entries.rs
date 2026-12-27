@@ -81,7 +81,7 @@ pub(crate) fn save(
         if previous.lane == lane {
             if !previous.moved
                 && previous.item.kind == item.kind
-                && previous.item.for_transcript().kind == item.for_transcript().kind
+                && previous.item.transcript_view().kind == item.transcript_view().kind
                 && touch(conn, key, item)?
             {
                 return Ok(());
