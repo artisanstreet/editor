@@ -1825,29 +1825,10 @@ impl CheckpointState {
         {
             return Err(CheckpointDigestError::Pending);
         }
-        let value = canonical(serde_json::to_value(self).map_err(CheckpointDigestError::Encode)?);
+        let mut value = serde_json::to_value(self).map_err(CheckpointDigestError::Encode)?;
+        value.sort_all_objects();
         Ok(hex::encode(Sha256::digest(
             serde_json::to_vec(&value).map_err(CheckpointDigestError::Encode)?,
         )))
-    }
-}
-
-fn canonical(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(values) => serde_json::Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, canonical(value)))
-                .collect::<BTreeMap<_, _>>()
-                .into_iter()
-                .collect(),
-        ),
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.into_iter().map(canonical).collect())
-        }
-        value @ (serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_)) => value,
     }
 }
