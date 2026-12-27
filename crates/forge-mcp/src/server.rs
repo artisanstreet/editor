@@ -66,12 +66,16 @@ impl ToolResult {
 }
 
 impl Content {
-    fn to_json(&self) -> Value {
+    fn into_json(self) -> Value {
         match self {
-            Self::Text(text) => json!({ "type": "text", "text": text }),
-            Self::Image { mime_type, data } => {
-                json!({ "type": "image", "mimeType": mime_type, "data": data })
+            Self::Text(text) => {
+                Value::from_iter([("type", Value::from("text")), ("text", Value::String(text))])
             }
+            Self::Image { mime_type, data } => Value::from_iter([
+                ("type", Value::from("image")),
+                ("mimeType", Value::from(mime_type)),
+                ("data", Value::String(data)),
+            ]),
         }
     }
 }
@@ -176,11 +180,11 @@ impl Invalid {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Envelope {
+enum Envelope<'a> {
     Request {
         id: RequestId,
-        method: String,
-        params: Value,
+        method: &'a str,
+        params: &'a Value,
     },
     Notification,
     Response,
@@ -190,8 +194,8 @@ enum Envelope {
     },
 }
 
-impl Envelope {
-    fn parse(message: &Value) -> Self {
+impl<'a> Envelope<'a> {
+    fn parse(message: &'a Value) -> Self {
         let Some(object) = message.as_object() else {
             return Self::Invalid {
                 id: None,
@@ -218,9 +222,9 @@ impl Envelope {
         Self::classify(object, id)
     }
 
-    fn classify(object: &Map<String, Value>, id: Option<RequestId>) -> Self {
+    fn classify(object: &'a Map<String, Value>, id: Option<RequestId>) -> Self {
         let method = match object.get("method") {
-            Some(Value::String(method)) => method.clone(),
+            Some(Value::String(method)) => method.as_str(),
             None if id.is_some()
                 && (object.contains_key("result") || object.contains_key("error")) =>
             {
@@ -234,8 +238,8 @@ impl Envelope {
             }
         };
         let params = match object.get("params") {
-            None => Value::Null,
-            Some(params @ (Value::Object(_) | Value::Array(_))) => params.clone(),
+            None => &Value::Null,
+            Some(params @ (Value::Object(_) | Value::Array(_))) => params,
             Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
                 return Self::Invalid {
                     id,
@@ -329,11 +333,15 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Op
         tokio::select! {
             biased;
             () = caller.finished() => Err((ENDED_CODE, ENDED.to_owned())),
-            result = dispatch(set, &caller.thread, &method, &params) => result,
+            result = dispatch(set, &caller.thread, method, params) => result,
         }
     };
     Some(match result {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id.to_json(), "result": result }),
+        Ok(result) => Value::from_iter([
+            ("jsonrpc", Value::from("2.0")),
+            ("id", id.to_json()),
+            ("result", result),
+        ]),
         Err((code, message)) => error_reply(Some(&id), code, &message),
     })
 }
@@ -352,7 +360,7 @@ async fn dispatch<T: ToolSet>(
                 tracing::error!(thread = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
                 (-32603, "Forge couldn't list the tools for this conversation.".to_owned())
             })?;
-            Ok(json!({ "tools": list(&tools) }))
+            Ok(Value::from_iter([("tools", Value::Array(list(&tools)))]))
         }
         "tools/call" => call(set, caller, params).await,
         _ => Err((-32601, format!("Unknown method {method}"))),
@@ -368,22 +376,25 @@ async fn call<T: ToolSet>(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "tools/call needs a tool name".to_owned()))?;
-    let tools = set.tools_for(caller);
-    if !tools
-        .iter()
-        .any(|tool| tool.name == set.canonical_name(name))
-    {
-        return Err((-32602, format!("Unknown tool {name}")));
-    }
+    let canonical = set.canonical_name(name);
+    let tool = set
+        .tools_for(caller)
+        .into_iter()
+        .find(|tool| tool.name == canonical)
+        .ok_or_else(|| (-32602, format!("Unknown tool {name}")))?;
     let arguments = params
         .get("arguments")
         .cloned()
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
-    if name == set.canonical_name(name)
-        && let Some(tool) = tools.into_iter().find(|tool| tool.name == name)
+    if name == canonical
         && let Err(message) = crate::validation::validate(
-            &json!({"type":"object","properties":(tool.properties)(),"required":tool.required,"additionalProperties":false}),
+            &Value::from_iter([
+                ("type", Value::from("object")),
+                ("properties", (tool.properties)()),
+                ("required", json!(tool.required)),
+                ("additionalProperties", Value::Bool(false)),
+            ]),
             &arguments,
             "arguments",
             0,
@@ -397,8 +408,11 @@ async fn call<T: ToolSet>(
         Ok(result) => (result, false),
         Err(error) => (failed(set.name(), caller, name, &error), true),
     };
-    let content: Vec<Value> = result.content.iter().map(Content::to_json).collect();
-    let mut response = json!({ "content": content, "isError": is_error });
+    let content = result.content.into_iter().map(Content::into_json).collect();
+    let mut response = Value::from_iter([
+        ("content", Value::Array(content)),
+        ("isError", Value::Bool(is_error)),
+    ]);
     if let Some(structured) = result.structured_content {
         response["structuredContent"] = structured;
     }

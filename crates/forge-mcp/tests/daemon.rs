@@ -1,6 +1,19 @@
 use super::{Fixture, Value, json};
 use artisan_api::daemon::ENABLED;
+use artisan_api::{ProjectId, ThreadId};
 use forge_mcp::ToolSet as _;
+
+async fn conversation(store: &forge_store::Store, project: &ProjectId) -> ThreadId {
+    let id = project.conversation();
+    test_support::wait::while_progressing(
+        "the project's conversation",
+        test_support::wait::LIVENESS,
+        || store.head(),
+        || async { store.thread(&id).await.expect("read daemon conversation") },
+    )
+    .await;
+    id
+}
 
 async fn active() -> Fixture {
     let mut fixture = Fixture::new().await;
@@ -10,21 +23,14 @@ async fn active() -> Fixture {
         .await
         .expect("enable daemon");
     for index in [0, 2] {
-        let id = store
+        let thread = store
             .thread(&fixture.threads[index])
             .await
             .expect("load thread")
-            .expect("thread exists")
-            .project_id
-            .conversation();
-        test_support::wait::while_progressing(
-            "the project's conversation",
-            test_support::wait::LIVENESS,
-            || store.head(),
-            || async { store.thread(&id).await.expect("read daemon conversation") },
-        )
-        .await;
-        fixture.threads.push(id);
+            .expect("thread exists");
+        fixture
+            .threads
+            .push(conversation(store, &thread.project_id).await);
     }
     fixture
 }
@@ -146,7 +152,7 @@ async fn with_worker() -> (
     artisan_api::Thread,
     artisan_api::Item,
 ) {
-    use artisan_api::{CreateThread, ItemId, ItemKind, ProjectId, Status, ThreadId};
+    use artisan_api::{CreateThread, ItemId, ItemKind, Status};
     use forge_store::NewItem;
     let mut fixture = active().await;
     let store = fixture.hub.store();
@@ -178,11 +184,12 @@ async fn with_worker() -> (
         })
         .await
         .expect("store private message");
+    let personal = conversation(store, &ProjectId::scratch()).await;
     let id = ThreadId::new();
     let agent = store
         .upsert_item(NewItem {
             id: ItemId::new(),
-            thread_id: ProjectId::scratch().conversation(),
+            thread_id: personal.clone(),
             run_id: None,
             parent_id: None,
             native_id: None,
@@ -210,14 +217,12 @@ async fn with_worker() -> (
             project_id: own.project_id.clone(),
             config: own.config.clone(),
             title: None,
-            parent_thread_id: Some(ProjectId::scratch().conversation()),
+            parent_thread_id: Some(personal.clone()),
             spawned_by: Some(agent.id),
         })
         .await
         .expect("create worker");
-    fixture
-        .threads
-        .extend([worker.id, ProjectId::scratch().conversation()]);
+    fixture.threads.extend([worker.id, personal]);
     (fixture, own, outside, private)
 }
 
