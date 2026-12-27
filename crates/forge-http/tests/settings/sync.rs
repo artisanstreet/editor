@@ -641,15 +641,50 @@ async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
     let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
     let client = CoreMachineClient::new(server.url(), credential).unwrap();
     let before = store.read_count();
-    synchronize(&mut desktop.sync, &client, &mut None)
+    let covered = synchronize(&mut desktop.sync, &client, &mut None)
         .await
         .unwrap();
+    assert!(covered.is_some());
     assert_eq!(store.read_count() - before, round_reads);
     let before = store.read_count();
-    install_engines(desktop.hub()).await;
-    assert_eq!(store.read_count() - before, 1, "one idle provisioning read");
+    install_engines(desktop.hub(), covered).await;
+    assert_eq!(store.read_count() - before, 0, "no idle provisioning read");
     assert_eq!(store.commits(), commits);
     assert_eq!(store.account_settings("alice").await.unwrap(), settled);
+}
+
+#[tokio::test]
+async fn provisioning_rechecks_enabled_absent_engines_and_switches_edited_since_sync() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let credential = MachineCredential::new("alice".into(), "machine-1".into(), [1; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let key = EngineId::Claude.enabled_setting();
+    desktop.set(key, json!(true)).await;
+    desktop.sync().await;
+    let enabled = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(enabled.needs_check(desktop.hub()));
+    desktop.set(key, json!(false)).await;
+    desktop.sync().await;
+    let disabled = synchronize(&mut desktop.sync, &client, &mut None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!disabled.needs_check(desktop.hub()));
+    let store = desktop.hub().store();
+    let before = store.read_count();
+    install_engines(desktop.hub(), Some(enabled)).await;
+    install_engines(desktop.hub(), None).await;
+    assert_eq!(
+        store.read_count() - before,
+        2,
+        "a stale or missing round needs fresh switches"
+    );
+    desktop.set(key, json!(true)).await;
+    assert!(disabled.needs_check(desktop.hub()));
 }
 
 #[tokio::test]

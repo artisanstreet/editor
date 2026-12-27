@@ -1,5 +1,7 @@
 use super::item::Item;
-use artisan_api::{EngineConfig, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner};
+use artisan_api::{
+    EngineConfig, EngineId, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner,
+};
 use forge_engines::PortableSkill;
 use forge_runs::Hub;
 use forge_store::SyncMemories;
@@ -131,6 +133,7 @@ impl Remotes {
 }
 
 pub(super) struct Local {
+    pub enabled: super::EnabledEngines,
     pub values: BTreeMap<Item, Value>,
     projects: BTreeMap<String, Vec<ProjectId>>,
     unreadable: BTreeSet<Item>,
@@ -167,6 +170,7 @@ impl Local {
         scope: forge_store::SyncProjects,
     ) -> Result<Self, ReadLocalError> {
         let mut local = Self {
+            enabled: [None; EngineId::ALL.len()],
             values: BTreeMap::new(),
             projects: BTreeMap::new(),
             unreadable: BTreeSet::new(),
@@ -186,6 +190,9 @@ impl Local {
         &mut self,
         mut settings: BTreeMap<String, Value>,
     ) -> Result<(), ReadLocalError> {
+        self.enabled = EngineId::ALL.map(|engine| {
+            (settings.get(engine.enabled_setting()) == Some(&Value::Bool(true))).then_some(engine)
+        });
         for decl in shared_settings() {
             let Some(value) = settings.remove(decl.key) else {
                 continue;

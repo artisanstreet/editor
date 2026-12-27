@@ -5,7 +5,7 @@ mod protocol;
 mod work;
 
 use artisan_account::{CoreMachineClient, MachineCredential};
-use artisan_api::{EngineId, Event, InstallState, Seq};
+use artisan_api::{EngineId, Event, Seq};
 use forge_runs::Hub;
 use forge_store::{
     AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription, SyncProjects,
@@ -36,9 +36,28 @@ pub(crate) enum SyncError {
     Hold(#[from] forge_store::HoldAccountSettingsError),
 }
 
+type EnabledEngines = [Option<EngineId>; EngineId::ALL.len()];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Covered {
+    through: Seq,
+    enabled: EnabledEngines,
+}
+
+impl Covered {
+    fn needs_check(self, hub: &Hub) -> bool {
+        self.through != hub.store().head()
+            || self
+                .enabled
+                .into_iter()
+                .flatten()
+                .any(|engine| hub.engines().needs_install(engine))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Round {
-    Agreed,
+    Agreed(EnabledEngines),
     Waiting,
     Conflicted,
 }
@@ -203,7 +222,7 @@ impl Sync {
     async fn reconcile(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
         for attempt in 1..=MAX_ROUNDS {
             match self.round(snapshot).await? {
-                round @ (Round::Agreed | Round::Waiting) => return Ok(round),
+                round @ (Round::Agreed(_) | Round::Waiting) => return Ok(round),
                 Round::Conflicted if attempt == MAX_ROUNDS => break,
                 Round::Conflicted => snapshot = self.snapshot().await?,
             }
@@ -232,13 +251,14 @@ impl Sync {
             wanted,
             pushes,
         } = work;
-        let mut round = Round::Agreed;
+        let mut round = Round::Agreed(local.enabled);
         let refreshed;
         let pushes = if wanted.is_empty() {
             pushes
         } else {
             let applied = self.apply(&local, wanted).await;
             refreshed = Local::read(&self.hub, &mut self.remotes, SyncProjects::All).await?;
+            round = Round::Agreed(refreshed.enabled);
             let pushes = pushes
                 .into_iter()
                 .map(|push| push.refresh(&refreshed.values))
@@ -424,7 +444,7 @@ async fn synchronize(
     sync: &mut Sync,
     fleet: &CoreMachineClient,
     applied_fleet: &mut Option<u64>,
-) -> Result<Option<Seq>, TurnError> {
+) -> Result<Option<Covered>, TurnError> {
     let through = sync.hub.store().head();
     let snapshot = sync.snapshot().await?;
     let checked_fleet = snapshot.cursor.is_none();
@@ -432,7 +452,7 @@ async fn synchronize(
         crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
     }
     match sync.reconcile(snapshot).await {
-        Ok(Round::Agreed) => Ok(Some(through)),
+        Ok(Round::Agreed(enabled)) => Ok(Some(Covered { through, enabled })),
         Ok(Round::Waiting | Round::Conflicted) => Ok(None),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
             if !checked_fleet {
@@ -444,13 +464,17 @@ async fn synchronize(
     }
 }
 
-async fn provision(hub: &Hub, mut synced: watch::Receiver<u64>) {
+async fn provision(hub: &Hub, mut synced: watch::Receiver<Option<Covered>>) {
     while synced.changed().await.is_ok() {
-        install_engines(hub).await;
+        let covered = *synced.borrow_and_update();
+        install_engines(hub, covered).await;
     }
 }
 
-async fn install_engines(hub: &Hub) {
+async fn install_engines(hub: &Hub, covered: Option<Covered>) {
+    if covered.is_some_and(|snapshot| !snapshot.needs_check(hub)) {
+        return;
+    }
     let keys = EngineId::ALL.map(EngineId::enabled_setting);
     let mut settings = match hub.store().settings(&keys).await {
         Ok(settings) => Some(settings),
@@ -474,12 +498,7 @@ async fn install_engines(hub: &Hub) {
                 }
             },
         };
-        if wanted
-            && matches!(
-                hub.engines().install_state(engine),
-                InstallState::Absent | InstallState::Failed { .. }
-            )
-        {
+        if wanted && hub.engines().needs_install(engine) {
             settings = None;
             if let Err(error) = hub.engines().install(engine).await {
                 tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
@@ -492,21 +511,25 @@ fn shared_setting(event: &Event) -> bool {
     matches!(event, Event::Setting { key, .. } if local::shares(key))
 }
 
-async fn changed(changes: &mut Subscription, covered: Option<Seq>) {
+async fn changed(changes: &mut Subscription, covered: Option<Covered>) {
     loop {
         match changes.recv().await {
             Ok(event)
                 if event
                     .seq
                     .zip(covered)
-                    .is_some_and(|(seq, head)| seq <= head) => {}
+                    .is_some_and(|(seq, round)| seq <= round.through) => {}
             Ok(_) | Err(RecvError::Lagged(_)) => return,
             Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 }
 
-async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Sender<u64>) {
+async fn keep_synced(
+    mut sync: Sync,
+    fleet: CoreMachineClient,
+    synced: watch::Sender<Option<Covered>>,
+) {
     let mut changes = sync.hub.store().subscribe_only(shared_setting);
     let mut applied_fleet = None;
     let mut failure = None;
@@ -514,7 +537,7 @@ async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Se
         let covered = match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
             Ok(covered) => {
                 failure = None;
-                synced.send_modify(|turns| *turns += 1);
+                synced.send_modify(|latest| *latest = covered);
                 covered
             }
             Err(error) => {
@@ -557,7 +580,7 @@ pub(crate) async fn run(
             return;
         }
     };
-    let (synced, turns) = watch::channel(0);
+    let (synced, turns) = watch::channel(None);
     tokio::select! {
         () = shutdown.cancelled() => {}
         () = keep_synced(sync, fleet, synced) => {}

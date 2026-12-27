@@ -429,6 +429,14 @@ impl Engines {
         self.publish(engine);
     }
 
+    #[must_use]
+    pub fn needs_install(&self, engine: EngineId) -> bool {
+        matches!(
+            lock(&self.slot(engine).install).state(),
+            install::State::Absent {} | install::State::Failed { .. }
+        )
+    }
+
     pub fn install_state(&self, engine: EngineId) -> InstallState {
         install::view(lock(&self.slot(engine).install).state())
     }
