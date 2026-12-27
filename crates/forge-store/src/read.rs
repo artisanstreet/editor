@@ -302,16 +302,27 @@ pub struct StreamSeed {
 }
 
 pub(crate) fn stream_seed(conn: &Connection, since: Seq) -> Result<StreamSeed> {
-    let active_runs = if since == 0 {
-        Vec::new()
-    } else {
-        many(
-            conn,
-            "state/seed_runs.sql",
-            include_str!("sql/state/seed_runs.sql"),
-            params![crate::threads::LIVE_RUNS, since.min(i64::MAX as u64)],
-        )?
-    };
+    let mut active_runs = Vec::new();
+    if since != 0 {
+        let step = "state/seed_runs.sql";
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/state/seed_runs.sql"))
+            .at(step)?;
+        let mut rows = statement
+            .query(params![
+                crate::threads::LIVE_RUNS,
+                since.min(i64::MAX as u64)
+            ])
+            .at(step)?;
+        while let Some(row) = rows.next().at(step)? {
+            let run = row.get::<_, JsonBody<Run>>(0).at(step)?.decode()?;
+            active_runs.push(Run {
+                config: None,
+                session_id: None,
+                ..run
+            });
+        }
+    }
     let waiting = items_awaiting_user(conn)?;
     let turn_holders = items_holding_the_turn(conn)?;
     Ok(StreamSeed {
