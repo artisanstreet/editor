@@ -673,20 +673,27 @@ impl Hub {
         }
     }
 
+    pub(crate) async fn read_switches<const N: usize>(
+        &self,
+        keys: [&'static str; N],
+    ) -> Option<[artisan_api::Switch; N]> {
+        match self.store().switches(keys).await {
+            Ok(switches) => Some(switches),
+            Err(error) => {
+                tracing::debug!(
+                    ?keys,
+                    "retrying switches individually: {}",
+                    diagnostics::chain(&error)
+                );
+                None
+            }
+        }
+    }
+
     pub(crate) async fn enabled(&self, key: &str) -> bool {
         let decl = artisan_api::switch_decl(key);
         match self.store().setting(key).await {
-            Ok(stored) => match decl.switch(stored.as_ref()) {
-                artisan_api::Switch::Damaged(on) => {
-                    tracing::warn!(
-                        key,
-                        on,
-                        "the setting is neither on nor off, so it follows its default"
-                    );
-                    on
-                }
-                artisan_api::Switch::Stored(on) | artisan_api::Switch::Unset(on) => on,
-            },
+            Ok(stored) => switch_enabled(key, decl.switch(stored.as_ref())),
             Err(error) => {
                 tracing::warn!(key, "reading a setting: {}", diagnostics::chain(&error));
                 false
@@ -787,6 +794,17 @@ impl Hub {
             .await?;
         Ok(())
     }
+}
+
+pub(crate) fn switch_enabled(key: &str, switch: artisan_api::Switch) -> bool {
+    if let artisan_api::Switch::Damaged(on) = switch {
+        tracing::warn!(
+            key,
+            on,
+            "the setting is neither on nor off, so it follows its default"
+        );
+    }
+    switch.on()
 }
 
 fn log_usage(thread_id: &ThreadId, engine: EngineId, reply: &SideReply) {

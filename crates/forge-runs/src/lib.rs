@@ -660,32 +660,44 @@ impl Hub {
         }
     }
 
-    async fn check_message_engine(
+    async fn check_message_settings(
         &self,
-        thread_id: &ThreadId,
-        default_engine: EngineId,
+        thread: &artisan_api::Thread,
         message: &SendMessage,
+        acceptance: &mut forge_store::Acceptance,
     ) -> Result<(), SendError> {
+        let thread_id = &thread.id;
         let requested = message
             .config
             .as_ref()
-            .map_or(default_engine, |config| config.engine);
+            .map_or(thread.config.engine, |config| config.engine);
         let engine = self
             .lock()
             .get(thread_id)
             .and_then(|run| run.engine)
             .unwrap_or(requested);
         let key = engine.enabled_setting();
-        let enabled =
-            self.store()
-                .setting(key)
-                .await
-                .map_err(|source| SendError::EngineSetting {
-                    engine,
-                    thread: thread_id.clone(),
-                    source,
-                })?;
-        if !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+        let needs_title = thread.title.is_none() && acceptance.title.is_some();
+        let switches = if needs_title {
+            self.read_switches([key, SUMMARY_TITLES_KEY]).await
+        } else {
+            None
+        };
+        let enabled = if let Some([available, _]) = switches {
+            available.on()
+        } else {
+            let stored =
+                self.store()
+                    .setting(key)
+                    .await
+                    .map_err(|source| SendError::EngineSetting {
+                        engine,
+                        thread: thread_id.clone(),
+                        source,
+                    })?;
+            artisan_api::switch_decl(key).switch(stored.as_ref()).on()
+        };
+        if !enabled {
             let already_saved =
                 self.store()
                     .item(&message.id)
@@ -700,6 +712,15 @@ impl Hub {
                     engine,
                     thread: thread_id.clone(),
                 });
+            }
+        }
+        if needs_title {
+            let summarize = match switches {
+                Some([_, summary]) => side::switch_enabled(SUMMARY_TITLES_KEY, summary),
+                None => self.enabled(SUMMARY_TITLES_KEY).await,
+            };
+            if summarize {
+                acceptance.title = None;
             }
         }
         Ok(())
@@ -724,14 +745,8 @@ impl Hub {
             acceptance.title = None;
             acceptance.remember_config = false;
         } else {
-            self.check_message_engine(thread_id, thread.config.engine, &message)
+            self.check_message_settings(&thread, &message, &mut acceptance)
                 .await?;
-        }
-        if thread.title.is_none()
-            && acceptance.title.is_some()
-            && self.enabled(SUMMARY_TITLES_KEY).await
-        {
-            acceptance.title = None;
         }
         let steer = message.steer;
         let (item, created, saved_engine) = self

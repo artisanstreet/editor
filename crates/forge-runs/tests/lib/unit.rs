@@ -564,6 +564,60 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
 }
 
 #[tokio::test]
+async fn an_untitled_message_reads_both_switches_once_and_can_be_retried_after_the_engine_is_disabled()
+ {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = &fixture.thread_id;
+    store
+        .set_setting(SUMMARY_TITLES_KEY.into(), true.into())
+        .await
+        .unwrap();
+    let request = message("Check the build");
+    let before = store.read_count();
+    let item = hub.send_message(thread, request.clone()).await.unwrap();
+    assert_eq!(
+        store.read_count() - before,
+        2,
+        "the destination and both switches"
+    );
+    let saved = store.thread(thread).await.unwrap().unwrap();
+    assert_eq!(saved.title, None);
+    store
+        .set_setting(saved.config.engine.enabled_setting().into(), false.into())
+        .await
+        .unwrap();
+    assert_eq!(hub.send_message(thread, request).await.unwrap().id, item.id);
+    assert!(matches!(
+        hub.send_message(thread, message("Another build")).await,
+        Err(SendError::EngineDisabled { .. })
+    ));
+    store
+        .set_setting(saved.config.engine.enabled_setting().into(), true.into())
+        .await
+        .unwrap();
+    store
+        .set_setting(SUMMARY_TITLES_KEY.into(), false.into())
+        .await
+        .unwrap();
+    hub.send_message(thread, message("Review changes"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .thread(thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Review changes")
+    );
+    hub.shutdown();
+}
+
+#[tokio::test]
 async fn a_daemon_message_waits_for_routing_even_when_the_configured_engine_is_off() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let hub = &fixture.hub;
