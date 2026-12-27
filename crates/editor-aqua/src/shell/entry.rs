@@ -27,6 +27,28 @@ impl std::fmt::Debug for Entry {
     }
 }
 
+pub(super) fn land_on_new_thread(core: &mut Core) -> bool {
+    match core.screen() {
+        Screen::Home => {
+            let Some(host) = core.active_host().map(|host| host.id.clone()) else {
+                return false;
+            };
+            core.navigate(Screen::NewThread {
+                host,
+                project: None,
+            });
+            true
+        }
+        Screen::Thread { .. }
+        | Screen::NewThread { .. }
+        | Screen::Settings(_)
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => true,
+    }
+}
+
 impl Entry {
     #[must_use]
     pub const fn sign_in(&self) -> &crate::frame::sign_in::SignIn {
@@ -412,24 +434,7 @@ impl Entry {
         if self.workspace.is_none() || self.landed {
             return;
         }
-        match core.screen() {
-            Screen::Home => {
-                if let Some(host) = core.active_host().map(|host| host.id.clone()) {
-                    self.landed = true;
-                    core.navigate(Screen::NewThread {
-                        host,
-                        project: None,
-                    });
-                }
-            }
-            Screen::Thread { .. }
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Computers
-            | Screen::RemoteDesktop { .. }
-            | Screen::Usage => self.landed = true,
-        }
+        self.landed = land_on_new_thread(core);
     }
 
     pub(crate) fn finish_events(
