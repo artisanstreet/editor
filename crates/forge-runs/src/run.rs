@@ -844,6 +844,7 @@ async fn execute(
         let prepared = prepare(
             hub,
             thread,
+            crate::images::FolderMode::Create,
             &launch,
             input,
             items
@@ -1286,16 +1287,20 @@ pub(crate) struct Prepared {
     pub(crate) mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
-async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, PrepareError> {
+async fn image_folder(
+    hub: &Hub,
+    thread: &ThreadId,
+    mode: crate::images::FolderMode,
+) -> Result<Option<PathBuf>, PrepareError> {
     use crate::images::{FolderError, RootError};
-    let checked = crate::images::grantable_folder(hub.cache_dir(), thread)
+    let checked = crate::images::grantable_folder(hub.cache_dir(), thread, mode)
         .await
         .map_err(|source| PrepareError::ImageFolderTask {
             thread: thread.clone(),
             source,
         })?;
     match checked {
-        Ok(images) => Ok(Some(images)),
+        Ok(images) => Ok(images),
         Err(
             error @ (FolderError::NotAFolder { .. }
             | FolderError::Root(RootError::NotAFolder { .. })),
@@ -1422,6 +1427,7 @@ async fn apply_launch_settings(
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
+    folder: crate::images::FolderMode,
     session: &LaunchSession,
     input: UserInput,
     binary: Option<PathBuf>,
@@ -1466,7 +1472,9 @@ pub(crate) async fn prepare(
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
         }
         apply_launch_settings(hub, engine, &mut launch).await?;
-        launch.readable.extend(image_folder(hub, &thread.id).await?);
+        launch
+            .readable
+            .extend(image_folder(hub, &thread.id, folder).await?);
         (launch, mcp_issues, gateway)
     };
     launch.session_title = thread.daemon_role().map(|_| {

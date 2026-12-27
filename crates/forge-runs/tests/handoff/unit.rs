@@ -3,6 +3,16 @@ use futures::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn a_handoff_marks_a_truncated_source_even_when_its_prefix_fills_the_budget() {
+    let prefix = "abcd🙂0123456789abcdef";
+    assert_eq!(bounded_prefix(prefix.to_owned(), 24, 24), prefix);
+    assert_eq!(
+        bounded_prefix(prefix.to_owned(), 25, 24),
+        "abcd\n[entry truncated]"
+    );
+}
+
+#[test]
 fn overflow_retains_the_request_and_latest_evidence_at_utf8_boundaries() {
     let transcript = Transcript {
         entries: vec![

@@ -426,15 +426,22 @@ impl Store {
             .saturating_add(crate::encoded::len(&child))
             .saturating_add(crate::encoded::len(&prompt));
         self.write_carrying(bytes, move |tx| {
-            if agent.thread_id.is_daemon() {
+            let daemon = agent.thread_id.is_daemon();
+            if daemon {
                 if read::item(tx, &agent.id)?.is_some() {
                     return Err(SpawnFailure::Accepted { agent: agent.id });
                 }
                 check_daemon_capacity(tx, &child.project_id, &agent.thread_id, &agent.id)?;
             }
             check_capacity(tx, &agent.thread_id)?;
-            let agent = tx.upsert_item(agent)?;
-            let child = tx.create_thread(child)?;
+            let agent = if daemon {
+                let mut fresh = agent;
+                let native_id = fresh.native_id.take();
+                tx.apply_item(fresh, None, native_id.as_deref())?
+            } else {
+                tx.upsert_item(agent)?
+            };
+            let child = tx.create_thread(child, Some(&agent))?;
             let (prompt, _, _) =
                 tx.send_message(child.id.clone(), prompt, acceptance, &blob_dir)?;
             Ok((agent, child, prompt))

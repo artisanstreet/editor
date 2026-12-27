@@ -788,6 +788,43 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
 }
 
 #[tokio::test]
+async fn a_message_saved_during_spawn_cannot_own_a_child_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, parent) = test_store(dir.path()).await;
+    let head = store.head();
+    let non_agent = message(&parent, "not-an-agent", "hello");
+    let child = CreateThread {
+        id: ThreadId::new(),
+        project_id: store.thread(&parent).await.unwrap().unwrap().project_id,
+        config: EngineConfig::new(EngineId::Claude),
+        title: None,
+        parent_thread_id: Some(parent),
+        spawned_by: Some(non_agent.id.clone()),
+    };
+    let error = store
+        .spawn_agent(
+            non_agent,
+            child,
+            artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "go".to_owned(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            Acceptance::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        forge_store::SpawnFailure::Thread(forge_store::CreateThreadError::AgentNotInParent { .. })
+    ));
+    assert_eq!(store.head(), head);
+}
+
+#[tokio::test]
 async fn a_run_stays_in_the_thread_it_started_in() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;

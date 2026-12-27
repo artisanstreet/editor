@@ -416,7 +416,7 @@ impl Store {
     ) -> Result<Thread, CreateThreadError> {
         let thread = request.id.clone();
         self.write(move |tx| {
-            let created = tx.create_thread(request).map_err(Staged::Failed)?;
+            let created = tx.create_thread(request, None).map_err(Staged::Failed)?;
             if remember {
                 tx.save_setting(
                     artisan_api::LAST_PROJECT_KEY.into(),
@@ -966,7 +966,7 @@ impl Store {
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread, waiting) = read::watched_agent(&tx, &item_id, &child)?;
+                        let (item, thread, waiting) = children.watched_agent(&item_id, &child)?;
                         let state = children.snapshot(&child, waiting)?;
                         let task = item
                             .as_ref()

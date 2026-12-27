@@ -167,6 +167,38 @@ fn replacing_many_links_keeps_shared_and_unchanged_sources_through_cleanup() {
 }
 
 #[test]
+fn a_prefix_stops_before_a_split_character_and_still_reports_a_damaged_tail() {
+    let conn = database();
+    let text = format!(
+        "{}🙂{}",
+        "a".repeat(CHUNK_BYTES - 1),
+        "b".repeat(CHUNK_BYTES * 2)
+    );
+    let source = stored(&conn, &text);
+    for limit in [
+        0,
+        CHUNK_BYTES - 1,
+        CHUNK_BYTES,
+        CHUNK_BYTES + 3,
+        text.len() + 1,
+    ] {
+        assert_eq!(
+            stored_prefix(&conn, &source, limit).unwrap(),
+            text.split_at(text.floor_char_boundary(limit)).0
+        );
+    }
+    conn.execute(include_str!("drop_tail_chunks.sql"), [source.id.as_str()])
+        .unwrap();
+    assert!(matches!(
+        stored_prefix(&conn, &source, 4000),
+        Err(ContentError::Damaged {
+            damage: Damage::IncompleteRange,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() {
     let conn = database();
     let source = stored(&conn, &"abcd".repeat(25000));

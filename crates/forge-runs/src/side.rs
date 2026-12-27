@@ -489,6 +489,7 @@ impl Hub {
         } = crate::run::prepare(
             self,
             thread,
+            crate::images::FolderMode::Existing,
             &launch,
             UserInput {
                 id: ItemId::default(),
@@ -577,6 +578,7 @@ impl Hub {
         } = crate::run::prepare(
             self,
             thread,
+            crate::images::FolderMode::Existing,
             &launch,
             UserInput::default(),
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
@@ -727,6 +729,7 @@ impl Hub {
         } = crate::run::prepare(
             self,
             &thread,
+            crate::images::FolderMode::Existing,
             &launch,
             UserInput {
                 id: ItemId::default(),

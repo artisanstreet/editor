@@ -97,15 +97,17 @@ pub(super) async fn history(
                 message.id
             ),
         };
-        let content = hub.store().resolve_text(text).await?;
-        let limit = content.floor_char_boundary(remaining.min(4000).min(content.len()));
-        remaining -= limit;
-        let suffix = if limit == content.len() { "" } else { "…" };
-        entries.push(format!(
-            "{speaker} [{}] {}{suffix}",
-            message.id,
-            content.split_at(limit).0
-        ));
+        let content = hub
+            .store()
+            .resolve_prefix(text, remaining.min(4000))
+            .await?;
+        remaining -= content.len();
+        let suffix = if content.len() as u64 == text.byte_len() {
+            ""
+        } else {
+            "…"
+        };
+        entries.push(format!("{speaker} [{}] {content}{suffix}", message.id));
     }
     entries.reverse();
     Ok(entries.join("\n"))
