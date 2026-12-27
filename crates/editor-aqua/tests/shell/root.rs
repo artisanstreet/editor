@@ -349,13 +349,13 @@ fn leaving_a_thread_releases_thousands_of_code_lines_in_one_pass() {
     assert_eq!(long, selection_work_of_leaving(1));
 }
 
-#[test]
-fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
-    use aqua_core::{Point, Rect, Size};
+fn short_settings() -> (
+    aqua::Aqua,
+    editor_aqua::shell::application::ShellApplication<RootViews>,
+    tempfile::TempDir,
+) {
     use editor_aqua::core::{EditorFiles, SettingsPage};
     use editor_aqua::shell::application::{NotificationStart, ShellApplication};
-    use test_support::editor::shell::{crop, render_frame};
-    use test_support::editor::ui::node_with_key;
     let mut opened = ThreadShell::open("settings-host", "settings-thread", Motion::Reduced);
     opened
         .shell
@@ -378,6 +378,15 @@ fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
     app.ui.ui_mut().build_frame().unwrap();
     runtime.dispatch_frame_completed(&mut app, window_id(), 1);
     app.ui.ui_mut().build_frame().unwrap();
+    (runtime, app, opened.directory)
+}
+
+#[test]
+fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+    use aqua_core::{Point, Rect, Size};
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
+    let (mut runtime, mut app, _directory) = short_settings();
     assert!(keyed(app.ui.ui(), "settings-dialog").is_some());
     let rail = node_with_key(app.ui.ui(), "settings-dialog-nav");
     let bounds = app.ui.ui().tree().visual_rect(rail).unwrap();
@@ -408,6 +417,69 @@ fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
         clipped < normal / 2,
         "navigation text stayed bright at the cut edge ({clipped} of {normal})"
     );
+}
+
+#[test]
+fn tab_keeps_the_focused_settings_page_clear_of_both_scroll_fades() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Size};
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
+    let (mut runtime, mut app, _directory) = short_settings();
+    let ui = app.ui.ui_mut();
+    ui.host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    assert!(ui.focus_key("settings-search"));
+    let rail = node_with_key(ui, "settings-dialog-nav");
+    let general = node_with_key(ui, "sidebar-settings-general");
+    let memory = node_with_key(ui, "sidebar-settings-memory");
+    let paint = |runtime: &aqua::Aqua, ui: &aqua::UiApp, bounds| {
+        crop(&render_frame(runtime, ui, Size::new(1000.0, 390.0)), bounds)
+    };
+    let idle = paint(&runtime, ui, ui.tree().visual_rect(general).unwrap());
+    let mut modifiers = Modifiers::NONE;
+    for sequence in 2..=40 {
+        let tab = KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers,
+            repeat: false,
+        };
+        runtime.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(tab));
+        runtime.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(tab));
+        app.ui.ui_mut().build_frame().unwrap();
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        app.ui.ui_mut().build_frame().unwrap();
+        let ui = app.ui.ui();
+        let tree = ui.tree();
+        let focused = tree.focused().expect("Tab keeps focus within Settings");
+        let rect = tree.visual_rect(focused).unwrap();
+        let clip = tree.visual_rect(rail).unwrap();
+        assert!(
+            rect.y >= clip.y && rect.bottom() <= clip.bottom(),
+            "focused page {rect:?} extends outside {clip:?}"
+        );
+        if focused == memory || focused == general {
+            let outline = paint(&runtime, ui, rect);
+            let (w, h) = outline.dimensions();
+            let top = outline[(w / 2, 0)];
+            assert_ne!(
+                top,
+                idle[(w / 2, 0)],
+                "missing focus border on the first page"
+            );
+            assert_eq!(
+                top,
+                outline[(w / 2, h - 1)],
+                "the scroll fade covered a focus border at {rect:?}"
+            );
+            if focused == memory {
+                modifiers = Modifiers::SHIFT;
+            } else if modifiers == Modifiers::SHIFT {
+                return;
+            }
+        }
+    }
+    panic!("Tab and Shift+Tab never completed a round trip from General to Memory");
 }
 
 #[test]

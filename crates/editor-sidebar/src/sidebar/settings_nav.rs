@@ -125,7 +125,7 @@ fn entry(
             .role(Role::Button)
             .aria_label(page.label())
             .cursor(aqua_core::CursorIcon::Pointer)
-            .focus_visible_style(editor_ui::carved::button::focus(theme)),
+            .focus_visible_style(editor_ui::kit::control::inset_focus(theme)),
     )
     .debug_selector(selector)
     .aria_selected(selected);

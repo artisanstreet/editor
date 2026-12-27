@@ -32,6 +32,14 @@ pub fn bare_button() -> Button {
 }
 
 #[must_use]
+pub fn inset_focus(theme: &ArtisanTheme) -> Style {
+    Style::new().focus_ring(
+        theme.interaction.focus_ring_width,
+        theme.colors.ring.to_paint(),
+    )
+}
+
+#[must_use]
 pub(crate) fn focus_ring(theme: &ArtisanTheme) -> Style {
     focus_glow(theme).focus_ring(1.0, theme.colors.ring.to_paint())
 }

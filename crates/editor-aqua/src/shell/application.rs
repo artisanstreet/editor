@@ -1945,7 +1945,15 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 consumed
             } else {
                 let _tm = Tm::new("input.ui");
+                let before = self.ui.ui().tree().focused();
                 self.ui.on_input(ctx, id, event);
+                if matches!(event, InputEvent::KeyDown(key) if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Tab))
+                    && let Some(next) = self.ui.ui().tree().focused()
+                    && Some(next) != before
+                    && crate::ui::scroll_edge::reveal_focus(self.ui.ui_mut(), next)
+                {
+                    ctx.request_frame(id, FrameReason::INPUT);
+                }
                 self.ui.ui().last_input_consumed()
             }
         };

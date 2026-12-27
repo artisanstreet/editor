@@ -244,13 +244,6 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     )
 }
 
-fn menu_focus(theme: &ArtisanTheme) -> Style {
-    Style::new().focus_ring(
-        theme.interaction.focus_ring_width,
-        theme.colors.ring.to_paint(),
-    )
-}
-
 fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>, padding: f32) -> Element {
     let pick = Rc::clone(&sheet.emit);
     live::track(
@@ -287,7 +280,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>, padding: f
             .with_key("artisan-account-identity")
             .role(Role::MenuItem)
             .aria_label(sheet.account.identity.label().to_owned())
-            .focus_visible_style(menu_focus(theme))
+            .focus_visible_style(crate::ui::kit::control::inset_focus(theme))
             .cursor(CursorIcon::Pointer),
     )
 }
@@ -346,7 +339,7 @@ fn item(
             .with_key(format!("artisan-account-{spot:?}"))
             .role(Role::MenuItem)
             .aria_label(title.to_owned())
-            .focus_visible_style(menu_focus(theme))
+            .focus_visible_style(crate::ui::kit::control::inset_focus(theme))
             .cursor(CursorIcon::Pointer),
     )
 }
