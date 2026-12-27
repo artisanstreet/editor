@@ -695,6 +695,8 @@ pub enum EditorCall {
     },
     SettingGet {
         key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
     },
     SettingSet {
         key: String,
