@@ -233,17 +233,6 @@ pub(super) fn reconcile(
         if !(first_takeover || unchanged || force) {
             return Ok((Reconciled::Drifted, on_disk));
         }
-        let backups = crate::home::forge_records(home).join(BACKUPS);
-        let stamp = artisan_api::now();
-        if (first_takeover || force) && !normalize_prompt(&on_disk).is_empty() {
-            back_up(&read, on_disk.as_bytes(), &backups, stamp).map_err(|source| {
-                ApplyPromptError::Write {
-                    engine,
-                    path: read.clone(),
-                    source,
-                }
-            })?;
-        }
         let configuring = |path: &Path| {
             let path = path.to_path_buf();
             move |source| ApplyPromptError::Config {
@@ -252,16 +241,27 @@ pub(super) fn reconcile(
                 source,
             }
         };
-        for path in &overrides {
-            if path != &read {
-                let shadowed = read_text(home, path)
-                    .map_err(|source| ApplyPromptError::Read {
-                        engine,
-                        path: path.clone(),
-                        source,
-                    })?
-                    .unwrap_or_default();
-                back_up(path, shadowed.as_bytes(), &backups, stamp).map_err(|source| {
+        if first_takeover || force || !overrides.is_empty() {
+            let backups = crate::home::forge_records(home).join(BACKUPS);
+            let stamp = artisan_api::now();
+            for path in overrides.iter().chain([&prompt]) {
+                let original;
+                let bytes = if path == &read {
+                    on_disk.as_bytes()
+                } else {
+                    original = crate::home::read(home, in_home(home, path)).map_err(|source| {
+                        ApplyPromptError::Read {
+                            engine,
+                            path: path.clone(),
+                            source,
+                        }
+                    })?;
+                    let Some(bytes) = original.as_deref() else {
+                        continue;
+                    };
+                    bytes
+                };
+                back_up(path, bytes, &backups, stamp).map_err(|source| {
                     ApplyPromptError::Write {
                         engine,
                         path: path.clone(),
@@ -269,6 +269,8 @@ pub(super) fn reconcile(
                     }
                 })?;
             }
+        }
+        for path in &overrides {
             crate::home::remove_config(engine, home, in_home(home, path))
                 .map_err(configuring(path))?;
         }
@@ -312,7 +314,13 @@ fn back_up(
         || "prompt".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    fs::write(backups.join(format!("{name}.{stamp}")), text)
+    let mut backup = tempfile::Builder::new()
+        .prefix(&format!("{name}.{stamp}."))
+        .tempfile_in(backups)?;
+    std::io::Write::write_all(&mut backup, text)?;
+    backup.as_file().sync_all()?;
+    backup.keep().map_err(|error| error.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
