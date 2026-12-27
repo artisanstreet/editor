@@ -164,11 +164,13 @@ impl Connection {
     async fn request(&mut self, method: &'static str, params: Value) -> Result<u64, RunError> {
         self.next += 1;
         let id = self.next;
-        self.write(
-            method,
-            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
-        )
-        .await?;
+        let message = Value::Object(serde_json::Map::from_iter([
+            ("jsonrpc".into(), Value::String("2.0".to_owned())),
+            ("id".into(), id.into()),
+            ("method".into(), method.into()),
+            ("params".into(), params),
+        ]));
+        self.write(method, &message).await?;
         Ok(id)
     }
 
