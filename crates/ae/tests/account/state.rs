@@ -101,14 +101,12 @@ fn labels_fall_back_to_a_bounded_hostname() {
 
 #[test]
 fn expected_account_gate_rejects_mismatch_before_rpc() {
-    check_expected_account(None, None).unwrap();
-    check_expected_account(None, Some("acct_a")).unwrap();
-    check_expected_account(Some("acct_a"), Some("acct_a")).unwrap();
-    check_expected_account(Some(" acct_a "), Some("acct_a")).unwrap();
-    assert!(check_expected_account(Some("acct_a"), Some("acct_b")).is_err());
-    assert!(check_expected_account(Some("acct_a"), None).is_err());
-    assert!(check_expected_account(Some(""), Some("acct_a")).is_err());
-    assert!(check_expected_account(Some("   "), Some("acct_a")).is_err());
+    check_expected_account(None, "acct_a").unwrap();
+    check_expected_account(Some("acct_a"), "acct_a").unwrap();
+    check_expected_account(Some(" acct_a "), "acct_a").unwrap();
+    assert!(check_expected_account(Some("acct_a"), "acct_b").is_err());
+    assert!(check_expected_account(Some(""), "acct_a").is_err());
+    assert!(check_expected_account(Some("   "), "acct_a").is_err());
 }
 
 fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
