@@ -434,6 +434,13 @@ impl Drop for Threads {
     }
 }
 
+fn stopped(stop: &std::sync::mpsc::Receiver<()>, wait: Duration) -> bool {
+    match stop.recv_timeout(wait) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
+    }
+}
+
 fn open_database(connections: &Connections, path: &Path) -> Result<Connection> {
     let opened = connections.open(path).and_then(|conn| {
         conn.busy_timeout(BUSY_TIMEOUT)?;
