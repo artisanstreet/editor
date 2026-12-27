@@ -1625,7 +1625,7 @@ async fn authenticate_direct_socket(
     editor
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadline() {
     let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1633,8 +1633,7 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
     let shutdown = tokio_util::sync::CancellationToken::new();
     let policy = DirectPolicy {
         max_connections: 4,
-        per_peer: 2,
-        auth_deadline: std::time::Duration::from_millis(150),
+        per_peer: 1,
         ..DirectPolicy::DEFAULT
     };
     let serving = tokio::spawn(serve_direct_with(
@@ -1648,6 +1647,9 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
         .await
         .expect("idle client upgrades its direct WebSocket");
     let (_sink, mut source) = stream.split();
+    tokio::time::pause();
+    tokio::time::advance(policy.auth_deadline).await;
+    tokio::time::resume();
     let ended = tokio::time::timeout(std::time::Duration::from_secs(3), source.next())
         .await
         .expect("Forge closes an idle unauthenticated direct WebSocket after auth_deadline");
