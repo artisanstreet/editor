@@ -28,14 +28,19 @@ fn machine_proof_ok(headers: &HeaderMap) {
     );
 }
 
-fn manifest_bytes() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+fn inline_manifest() -> serde_json::Value {
+    serde_json::json!({
         "format": "ast-editor-config/1",
         "mcp_servers": [{"name": "s", "command": "srv"}],
         "skills": [],
         "global_prompt": "synced prompt",
-    }))
-    .unwrap()
+    })
+}
+
+fn manifest_bytes() -> Vec<u8> {
+    let mut value = inline_manifest();
+    value.sort_all_objects();
+    serde_json::to_vec(&value).unwrap()
 }
 
 fn bundle_hash() -> String {
@@ -58,6 +63,7 @@ fn skill_file(path: &str, contents: &[u8]) -> serde_json::Value {
 pub(super) struct Stub {
     reports: Arc<Mutex<Vec<serde_json::Value>>>,
     refused_reports: Arc<std::sync::atomic::AtomicUsize>,
+    manifest_transfers: Arc<Mutex<Vec<usize>>>,
     tamper_manifest: bool,
     manifest_override: Option<Vec<u8>>,
 }
@@ -103,18 +109,36 @@ async fn latest(State(stub): State<Stub>, headers: HeaderMap) -> impl axum::resp
             "r2_key": "cfg/acct/bundle-3.json",
             "created_at": "2026-10-26T20:00:00.000Z",
         },
-        "manifest": serde_json::from_slice::<serde_json::Value>(&manifest_bytes()).unwrap(),
+        "manifest": inline_manifest(),
     }))
     .unwrap();
     (StatusCode::OK, body)
 }
 
-async fn serve_manifest(State(stub): State<Stub>, headers: HeaderMap) -> Vec<u8> {
+async fn serve_manifest(
+    State(stub): State<Stub>,
+    headers: HeaderMap,
+) -> impl axum::response::IntoResponse {
     machine_proof_ok(&headers);
-    if stub.tamper_manifest {
-        return b"{}".to_vec();
-    }
-    stub_manifest(&stub)
+    let bytes = if stub.tamper_manifest {
+        b"{}".to_vec()
+    } else {
+        stub_manifest(&stub)
+    };
+    let tag = format!("\"{}\"", hex::encode(sha2::Sha256::digest(&bytes)));
+    let response = if headers
+        .get("if-none-match")
+        .is_some_and(|value| value == tag.as_str())
+    {
+        (StatusCode::NOT_MODIFIED, Vec::new())
+    } else {
+        (StatusCode::OK, bytes)
+    };
+    stub.manifest_transfers
+        .lock()
+        .unwrap()
+        .push(response.1.len());
+    response
 }
 
 async fn report(
@@ -157,10 +181,9 @@ pub(super) async fn stub_server(
 ) -> (String, Stub, test_support::http::StubServer) {
     use axum::routing::{get, post};
     let stub = Stub {
-        reports: Arc::new(Mutex::new(Vec::new())),
-        refused_reports: Arc::default(),
         tamper_manifest: tamper,
         manifest_override: manifest,
+        ..Stub::default()
     };
     let router = axum::Router::new()
         .route(CONFIG_BUNDLES_LATEST_PATH, get(latest))
@@ -184,6 +207,7 @@ async fn config_sync_applies_through_hub_then_revalidates() {
     };
     assert_eq!(state.version, 3);
     assert_eq!(state.content_hash, bundle_hash());
+    assert_eq!(*stub.manifest_transfers.lock().unwrap(), [0]);
     assert_eq!(stub.reports.lock().unwrap().len(), 1);
     let prompt: Option<serde_json::Value> = hub.store().setting("global_prompt").await.unwrap();
     assert_eq!(
@@ -217,6 +241,7 @@ async fn config_sync_applies_through_hub_then_revalidates() {
         1,
         "no second report on 304"
     );
+    assert_eq!(*stub.manifest_transfers.lock().unwrap(), [0]);
 }
 
 #[tokio::test]
@@ -262,6 +287,7 @@ async fn bundled_skill_installs_and_reads_back_enabled() {
         "syncprobed",
         vec![("refs/notes.md", b"notes")],
     ));
+    let size = manifest.len();
     let (base, stub, _server) = stub_server(false, Some(manifest)).await;
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path());
@@ -269,6 +295,7 @@ async fn bundled_skill_installs_and_reads_back_enabled() {
         .await
         .unwrap();
     assert!(matches!(outcome, ConfigOutcome::Updated { .. }));
+    assert_eq!(*stub.manifest_transfers.lock().unwrap(), [size]);
     let catalog = hub.extensions().skill_catalog().await.unwrap();
     let installed = catalog
         .iter()

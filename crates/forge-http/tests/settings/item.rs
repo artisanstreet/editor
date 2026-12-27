@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 
 #[test]
 fn streamed_values_match_the_fingerprints_stored_by_earlier_versions() {

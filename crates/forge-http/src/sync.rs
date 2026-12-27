@@ -177,6 +177,8 @@ pub enum SyncConfigError {
         #[source]
         source: reqwest::Error,
     },
+    #[error("decode the latest config bundle from Core")]
+    Latest(#[source] serde_json::Error),
     #[error("the bundle's manifest is larger than {limit} bytes")]
     ManifestTooLarge { limit: usize },
     #[error("Core answered 304 but this Forge has applied no bundle")]
@@ -332,9 +334,11 @@ struct BundleInfo {
 }
 
 #[derive(serde::Deserialize)]
-struct BundleLatest {
+struct BundleLatest<'a> {
     #[serde(default)]
     bundle: Option<BundleInfo>,
+    #[serde(borrow)]
+    manifest: Option<&'a serde_json::value::RawValue>,
 }
 
 #[derive(serde::Deserialize)]
@@ -387,11 +391,12 @@ struct Core<'a> {
 }
 
 impl Core<'_> {
-    fn get(
+    async fn get(
         &self,
         step: &'static str,
         path: &str,
-    ) -> Result<reqwest::RequestBuilder, SyncConfigError> {
+        etag: Option<&str>,
+    ) -> Result<reqwest::Response, SyncConfigError> {
         let headers = crate::core::CoreClient::proof_headers(
             self.machine_id,
             self.secret,
@@ -401,10 +406,19 @@ impl Core<'_> {
             now_sec(),
         )
         .map_err(|source| SyncConfigError::Proof { step, source })?;
-        Ok(self
+        let mut request = self
             .http
             .get(format!("{}{path}", self.base))
-            .headers(headers))
+            .headers(headers);
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        request
+            .send()
+            .await
+            .map_err(|source| SyncConfigError::Reach { step, source })?
+            .error_for_status()
+            .map_err(|source| SyncConfigError::Refused { step, source })
     }
 
     async fn report(
@@ -459,10 +473,6 @@ impl Core<'_> {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one sync turn from fetching the bundle to reporting it"
-)]
 pub async fn sync_config(
     http: &reqwest::Client,
     core_base_url: &str,
@@ -479,22 +489,14 @@ pub async fn sync_config(
     };
     let file = load_state(hub.store(), data_dir).await?;
     let latest_step = "fetch the latest config bundle";
-    let mut request = core.get(latest_step, CONFIG_BUNDLES_LATEST_PATH)?;
-    if let Some(etag) = file
+    let previous = file
         .applied
         .as_ref()
         .map(|state| state.etag.as_str())
-        .filter(|etag| !etag.is_empty())
-    {
-        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|source| SyncConfigError::Reach {
-            step: latest_step,
-            source,
-        })?;
+        .filter(|etag| !etag.is_empty());
+    let response = core
+        .get(latest_step, CONFIG_BUNDLES_LATEST_PATH, previous)
+        .await?;
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return current(
             &core,
@@ -504,25 +506,21 @@ pub async fn sync_config(
         )
         .await;
     }
-    let response = response
-        .error_for_status()
-        .map_err(|source| SyncConfigError::Refused {
-            step: latest_step,
-            source,
-        })?;
     let etag = response
         .headers()
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let latest: BundleLatest = response
-        .json()
+    let body = response
+        .bytes()
         .await
         .map_err(|source| SyncConfigError::Read {
             step: latest_step,
             source,
         })?;
+    let latest: BundleLatest<'_> =
+        serde_json::from_slice(&body).map_err(SyncConfigError::Latest)?;
     let Some(bundle) = latest.bundle else {
         return current(&core, hub.store(), file, SyncConfigError::NoBundle).await;
     };
@@ -531,56 +529,27 @@ pub async fn sync_config(
     }) {
         return current(&core, hub.store(), file, SyncConfigError::NoBundle).await;
     }
-    let manifest_step = "fetch the bundle's manifest";
-    let mut response = core
-        .get(manifest_step, &config_manifest_path(bundle.version))?
-        .send()
-        .await
-        .map_err(|source| SyncConfigError::Reach {
-            step: manifest_step,
-            source,
-        })?
-        .error_for_status()
-        .map_err(|source| SyncConfigError::Refused {
-            step: manifest_step,
-            source,
-        })?;
-    let too_large = SyncConfigError::ManifestTooLarge {
-        limit: MAX_MANIFEST_BYTES,
+    let copy = match verified_copy(latest.manifest, &bundle.content_hash) {
+        Ok(copy) => copy,
+        Err(error) => {
+            tracing::debug!(
+                bundle = %bundle.id,
+                version = bundle.version,
+                kind = ?error.classify(),
+                "cannot decode inline config, downloading the manifest"
+            );
+            None
+        }
     };
-    let expected = response
-        .content_length()
-        .unwrap_or(MAX_MANIFEST_BYTES as u64);
-    if expected > MAX_MANIFEST_BYTES as u64 {
-        return Err(too_large);
-    }
-    let expected = usize::try_from(expected)
-        .expect("invariant: a manifest length within the byte limit fits in usize");
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|source| SyncConfigError::Read {
-            step: manifest_step,
-            source,
-        })?
-    {
-        let size = bytes.len() + chunk.len();
-        if size > MAX_MANIFEST_BYTES {
-            return Err(too_large);
-        }
-        if size > bytes.capacity() && size <= expected && bytes.capacity() > expected / 2 {
-            bytes.reserve_exact(expected - bytes.len());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    drop(body);
+    let manifest = fetch_manifest(&core, &bundle, copy).await?;
     let stamp = Stamp {
         bundle_id: bundle.id.clone(),
         version: bundle.version,
         content_hash: bundle.content_hash.clone(),
         etag,
     };
-    let applied = apply_manifest(hub, bytes, stamp, &file).await;
+    let applied = apply_manifest(hub, manifest, stamp, &file).await;
     let Committed { file, kept_local } = match applied {
         Ok(applied) => applied,
         Err(source) => {
@@ -681,20 +650,98 @@ fn admit_bundles(manifest: &EditorManifest) -> Result<(), ApplyManifestError> {
     Ok(())
 }
 
+enum Manifest {
+    Revalidated(EditorManifest),
+    Downloaded(Vec<u8>),
+}
+
+fn verified_copy(
+    raw: Option<&serde_json::value::RawValue>,
+    content_hash: &str,
+) -> Result<Option<EditorManifest>, serde_json::Error> {
+    let Some(raw) = raw.filter(|raw| raw.get().len() <= MAX_MANIFEST_BYTES) else {
+        return Ok(None);
+    };
+    let mut value: serde_json::Value = serde_json::from_str(raw.get())?;
+    value.sort_all_objects();
+    let (hash, len) = crate::json::measure(&value);
+    if len > MAX_MANIFEST_BYTES || hash != content_hash {
+        return Ok(None);
+    }
+    serde_json::from_value(value).map(Some)
+}
+
+async fn fetch_manifest(
+    core: &Core<'_>,
+    bundle: &BundleInfo,
+    copy: Option<EditorManifest>,
+) -> Result<Manifest, SyncConfigError> {
+    let manifest_step = "fetch the bundle's manifest";
+    let etag = copy
+        .as_ref()
+        .map(|_| format!("\"{}\"", bundle.content_hash));
+    let mut response = core
+        .get(
+            manifest_step,
+            &config_manifest_path(bundle.version),
+            etag.as_deref(),
+        )
+        .await?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED
+        && let Some(manifest) = copy
+    {
+        return Ok(Manifest::Revalidated(manifest));
+    }
+    drop(copy);
+    let too_large = SyncConfigError::ManifestTooLarge {
+        limit: MAX_MANIFEST_BYTES,
+    };
+    let expected = response
+        .content_length()
+        .unwrap_or(MAX_MANIFEST_BYTES as u64);
+    if expected > MAX_MANIFEST_BYTES as u64 {
+        return Err(too_large);
+    }
+    let expected = usize::try_from(expected)
+        .expect("invariant: a manifest length within the byte limit fits in usize");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|source| SyncConfigError::Read {
+            step: manifest_step,
+            source,
+        })?
+    {
+        let size = bytes.len() + chunk.len();
+        if size > MAX_MANIFEST_BYTES {
+            return Err(too_large);
+        }
+        if size > bytes.capacity() && size <= expected && bytes.capacity() > expected / 2 {
+            bytes.reserve_exact(expected - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Manifest::Downloaded(bytes))
+}
+
 async fn apply_manifest(
     hub: &forge_runs::Hub,
-    bytes: Vec<u8>,
+    manifest: Manifest,
     stamp: Stamp,
     file: &SyncFile,
 ) -> Result<Committed, ApplyManifestError> {
-    if hex::encode(sha2::Sha256::digest(&bytes)) != stamp.content_hash {
-        return Err(ApplyManifestError::Hash {
-            expected: stamp.content_hash,
-        });
-    }
-    let manifest: EditorManifest =
-        serde_json::from_slice(&bytes).map_err(ApplyManifestError::Parse)?;
-    drop(bytes);
+    let manifest = match manifest {
+        Manifest::Revalidated(verified) => verified,
+        Manifest::Downloaded(bytes) => {
+            if hex::encode(sha2::Sha256::digest(&bytes)) != stamp.content_hash {
+                return Err(ApplyManifestError::Hash {
+                    expected: stamp.content_hash,
+                });
+            }
+            serde_json::from_slice(&bytes).map_err(ApplyManifestError::Parse)?
+        }
+    };
     if manifest.format != MANIFEST_FORMAT {
         return Err(ApplyManifestError::Format {
             format: manifest.format,
