@@ -179,8 +179,8 @@ impl std::fmt::Debug for Sheet<'_> {
 pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     let palette = Palette::of(theme);
     let placement = crate::ui::popover::above(MENU_GAP);
-    let height =
-        sheet.trigger_top - placement.gap - placement.margin - 2.0 * Surface::Menu.padding_px();
+    let margins = placement.gap + placement.margin;
+    let height = 2.0f32.mul_add(-Surface::Menu.padding_px(), sheet.trigger_top - margins);
     let compact = height < COMPACT_HEIGHT;
     let padding = if compact { 3.0 } else { Space::S8.px() };
     let divider = || {
@@ -190,9 +190,10 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
             Divider::Rule
         }
     };
-    let row = theme.typography.size(LINE) + 2.0 * padding;
-    let identity = BADGE.max(2.0 * theme.typography.size(LINE)) + 2.0 * padding;
-    let commands = identity + 2.0 * divider().height(theme) + 3.0 * row;
+    let line = theme.typography.size(LINE);
+    let row = 2.0f32.mul_add(padding, line);
+    let identity = 2.0f32.mul_add(padding, BADGE.max(2.0 * line));
+    let commands = 3.0f32.mul_add(row, 2.0f32.mul_add(divider().height(theme), identity));
     let height = if (commands..commands + row).contains(&height) {
         commands
     } else {
