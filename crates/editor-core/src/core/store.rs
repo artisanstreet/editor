@@ -1804,8 +1804,7 @@ impl Core {
         if let Some(fleet) = self.account.fleet()
             && (Some(fleet.revision) != before || gate != self.account.entry_gate())
         {
-            let preferences = self.account.effective_preferences();
-            for (key, value) in preferences.values(artisan_api::SettingOwner::Editor) {
+            for (key, value) in self.account.editor_preferences(fleet) {
                 if key == "dark_mode" && self.settings.get("theme").is_some() {
                     continue;
                 }

@@ -111,7 +111,14 @@ impl Account {
         self.forge.is_some()
     }
 
-    pub(in crate::core) fn effective_preferences(&self) -> Preferences {
+    pub(in crate::core) fn editor_preferences(
+        &self,
+        fleet: &Fleet,
+    ) -> Vec<(&'static str, serde_json::Value)> {
+        self.replica.saved.outbox.editor_values(fleet)
+    }
+
+    fn effective_preferences(&self) -> Preferences {
         let mut preferences = self
             .fleet()
             .map_or_else(Preferences::default, |fleet| fleet.preferences.clone());
