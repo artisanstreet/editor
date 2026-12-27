@@ -681,7 +681,7 @@ pub enum WatchThreadError {
     #[error("thread {thread} does not exist")]
     NoThread { thread: ThreadId },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    Context(#[from] forge_store::ChildContextError),
     #[error(transparent)]
     View(#[from] AgentViewError),
 }
@@ -1996,20 +1996,25 @@ impl Hub {
         thread: &ThreadId,
         watch: PeerWatch,
     ) -> Result<PeerAgent, WatchThreadError> {
-        if self.store().thread(thread).await?.is_none() {
-            return Err(WatchThreadError::NoThread {
-                thread: thread.clone(),
-            });
-        }
-        let deadline = tokio::time::Instant::now()
-            + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
         let mut changes = self
             .inner
             .agents
             .subscribe_keys(vec![AgentWatchKey::Thread(thread.clone())]);
+        changes.mark_seen();
+        let forge_store::ChildContext {
+            config: Some(_),
+            awaits_user,
+        } = self.store().child_context(thread).await?
+        else {
+            return Err(WatchThreadError::NoThread {
+                thread: thread.clone(),
+            });
+        };
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
+        let mut observed = self.checked_child_state(thread, awaits_user).await?;
         loop {
-            changes.mark_seen();
-            let (state, error) = self.child_state(thread).await?;
+            let (state, error) = observed;
             if Some(state) != watch.after
                 || self.inner.shutdown.is_cancelled()
                 || tokio::time::Instant::now() >= deadline
@@ -2035,6 +2040,8 @@ impl Hub {
                     tokio::time::sleep_until(deadline).await;
                 },
             }
+            changes.mark_seen();
+            observed = self.child_state(thread).await?;
         }
     }
 

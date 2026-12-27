@@ -152,6 +152,24 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
         .unwrap();
     assert_eq!(status.state, AgentState::WaitingForUser);
     assert_eq!(store.read_count() - before, 2, "task and child context");
+    let before = store.read_count();
+    let peer = fixture
+        .hub
+        .watch_thread(
+            &child,
+            artisan_api::PeerWatch {
+                after: Some(AgentState::Working),
+                wait_seconds: 20,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer.state, AgentState::WaitingForUser);
+    assert_eq!(
+        store.read_count() - before,
+        1,
+        "the question comes with the thread"
+    );
     fixture.hub.shutdown();
 }
 
