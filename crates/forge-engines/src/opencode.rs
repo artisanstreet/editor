@@ -1043,10 +1043,16 @@ fn servers_folder(home: &Path) -> PathBuf {
 }
 
 pub fn sweep_leftover_servers(data_dir: &Path) -> Result<usize, SweepServersError> {
-    sweep_servers(&crate::install::Layout::new(data_dir).home(artisan_api::EngineId::OpenCode))
+    sweep_servers(
+        &crate::install::Layout::new(data_dir).home(artisan_api::EngineId::OpenCode),
+        remove_leftover,
+    )
 }
 
-fn sweep_servers(home: &Path) -> Result<usize, SweepServersError> {
+fn sweep_servers(
+    home: &Path,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<usize, SweepServersError> {
     let parent = servers_folder(home);
     let own = own_servers();
     let listed = match std::fs::read_dir(&parent) {
@@ -1062,14 +1068,14 @@ fn sweep_servers(home: &Path) -> Result<usize, SweepServersError> {
                 source,
             })?,
     };
-    let removed=listed
+    let removed = listed
         .into_iter()
         .filter(|path| {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(SERVER_PREFIX))
                 && !own.contains(path)
         })
-        .filter(|path| match remove_leftover(path) {
+        .filter(|path| match remove(path) {
             Ok(()) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => {
