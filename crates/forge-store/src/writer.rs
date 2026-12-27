@@ -117,12 +117,18 @@ pub(crate) fn config_problem(config: &artisan_api::EngineConfig) -> Option<Confi
     (!offered).then_some(ConfigProblem::ContextWindow)
 }
 
-fn setting_bytes(old: Option<&serde_json::Value>) -> Result<usize> {
+#[derive(Clone, Copy)]
+enum SettingBytes {
+    Stored(usize),
+    Reencoded(usize),
+}
+
+fn setting_bytes(old: Option<&serde_json::Value>) -> Result<SettingBytes> {
     match old {
-        Some(value) => {
-            crate::encoded::try_len(value).map_err(StorageError::encode::<serde_json::Value>)
-        }
-        None => Ok(0),
+        Some(value) => crate::encoded::try_len(value)
+            .map(SettingBytes::Reencoded)
+            .map_err(StorageError::encode::<serde_json::Value>),
+        None => Ok(SettingBytes::Stored(0)),
     }
 }
 
@@ -1147,8 +1153,12 @@ impl Tx<'_> {
         key: String,
         value: serde_json::Value,
     ) -> Result<Seq, WriteFailure> {
-        let old = read::setting(self, &key)?;
-        self.save_setting_over(key, value, old.as_ref())
+        let bytes = match read::stored_setting::<serde_json::Value>(self, &key)? {
+            Some((old, _)) if old == value => return Ok(self.seq),
+            Some((_, bytes)) => bytes,
+            None => 0,
+        };
+        self.save_changed_setting(key, value, SettingBytes::Stored(bytes))
     }
 
     pub(crate) fn save_setting_over(
@@ -1167,8 +1177,11 @@ impl Tx<'_> {
         &mut self,
         key: String,
         value: serde_json::Value,
-        old_bytes: usize,
+        previous: SettingBytes,
     ) -> Result<Seq, WriteFailure> {
+        let old_bytes = match previous {
+            SettingBytes::Stored(bytes) | SettingBytes::Reencoded(bytes) => bytes,
+        };
         let body = to_body(&value)?;
         let settings_bytes = if body.len() > old_bytes {
             let stored = match self.settings_bytes {
@@ -1183,9 +1196,10 @@ impl Tx<'_> {
             if bytes > SETTINGS_BYTES {
                 return Err(WriteFailure::SettingsFull { key, bytes });
             }
-            (old_bytes == 0).then_some(bytes)
+            Some(bytes)
         } else {
-            None
+            self.settings_bytes
+                .map(|total| total.saturating_sub((old_bytes - body.len()) as u64))
         };
         let seq = self.next_seq();
         self.sql
@@ -1193,7 +1207,10 @@ impl Tx<'_> {
             .at("settings/save.sql")?
             .execute(params![key, seq, body])
             .at("settings/save.sql")?;
-        self.settings_bytes = settings_bytes;
+        self.settings_bytes = match previous {
+            SettingBytes::Stored(_) => settings_bytes,
+            SettingBytes::Reencoded(_) => None,
+        };
         if value == serde_json::Value::Bool(false) {
             for continuation in [Continuation::Overloaded, Continuation::UsageLimit] {
                 if crate::park_setting(continuation) == Some(key.as_str()) {

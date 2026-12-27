@@ -823,12 +823,24 @@ pub(crate) fn typed_setting<T: DeserializeOwned>(
     conn: &Connection,
     key: &str,
 ) -> Result<Option<T>> {
-    one(
-        conn,
-        "settings/value.sql",
-        include_str!("sql/settings/value.sql"),
-        [key],
-    )
+    Ok(stored_setting(conn, key)?.map(|(value, _)| value))
+}
+
+pub(crate) fn stored_setting<T: DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<(T, usize)>> {
+    let step = "settings/value.sql";
+    conn.prepare_cached(include_str!("sql/settings/value.sql"))
+        .at(step)?
+        .query_row([key], |row| {
+            let raw = row.get_ref(0)?.as_str()?;
+            Ok((JsonBody(serde_json::from_str(raw)), raw.len()))
+        })
+        .optional()
+        .at(step)?
+        .map(|(body, bytes)| Ok((body.decode()?, bytes)))
+        .transpose()
 }
 
 pub(crate) fn setting_values<const N: usize>(
