@@ -78,6 +78,43 @@ async fn remembering_a_name_again_replaces_it_and_only_its_scope_sees_it() {
 }
 
 #[tokio::test]
+async fn edits_and_imports_keep_same_named_memories_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let global = MemoryScope::Global;
+    let project = MemoryScope::Project(ProjectId::new());
+    let other = MemoryScope::Project(ProjectId::new());
+    let name = MemoryName::parse("style").unwrap();
+
+    for (scope, body) in [
+        (&project, "Tabs"),
+        (&global, "Spaces"),
+        (&other, "Two spaces"),
+    ] {
+        assert!(
+            store
+                .remember_unless_known(memory(scope, "style", body))
+                .await
+                .unwrap()
+        );
+    }
+    let edit = forge_store::memories::MemoryRevision::new("Formatting", "Four spaces").unwrap();
+    store
+        .revise_memory(&global, &name, edit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.forget(&project, &name).await.unwrap());
+    assert!(store.memory(&project, &name).await.unwrap().is_none());
+    for (scope, expected) in [(&global, "Four spaces"), (&other, "Two spaces")] {
+        assert_eq!(
+            store.memory(scope, &name).await.unwrap().unwrap().body,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_batch_matches_individual_scope_lookups_in_one_read() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
