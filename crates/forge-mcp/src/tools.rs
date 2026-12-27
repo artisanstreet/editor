@@ -2037,7 +2037,7 @@ pub(crate) async fn call(
             }
             let enable: Enable = args(arguments)?;
             hub.extensions()
-                .set_skill_enabled(&enable.id, enable.enabled)
+                .switch_skill(&enable.id, enable.enabled)
                 .await
                 .map_err(forge("switch the skill"))?;
             Ok(format!(
