@@ -401,6 +401,92 @@ async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
 }
 
 #[tokio::test]
+async fn model_sync_publishes_one_map_per_phase_and_keeps_other_models() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let model = |name: &str| json!({"engine": EngineId::Claude, "model":name});
+    mini.set(key, json!({"local":model("local")})).await;
+    desktop
+        .set(key, json!({"a":model("a"), "b":model("b"), "c":model("c")}))
+        .await;
+    desktop.sync().await;
+    let store = mini.hub().store().clone();
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(key).await,
+        Some(json!({"local":model("local"),"a":model("a"),"b":model("b"),"c":model("c")}))
+    );
+    assert_eq!(
+        store.head() - before,
+        1,
+        "publish the complete model map together"
+    );
+    desktop.sync().await;
+    desktop
+        .set(
+            key,
+            json!({"local":model("local"),"c":model("c"),"d":model("d"),"e":model("e")}),
+        )
+        .await;
+    desktop.sync().await;
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+    assert_eq!(
+        store.head() - before,
+        2,
+        "remove old models before adding new ones"
+    );
+}
+
+#[tokio::test]
+async fn model_sync_keeps_valid_preferences_around_an_unreadable_one() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let first = json!({"engine":EngineId::Claude,"model":"a"});
+    let last = json!({"engine":EngineId::Claude,"model":"c"});
+    desktop
+        .set(key, json!({"a":first,"b":false,"c":last}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, Some(json!({"a":first,"c":last})));
+    desktop
+        .set(key, json!({"a":first,"b":first,"c":last}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+}
+
+#[tokio::test]
+async fn model_sync_retries_individually_if_only_some_models_fit() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let small = json!({"engine":EngineId::Claude,"model":"a"});
+    let large = json!({"engine":EngineId::Claude,"options":{"template":"x".repeat(128 * 1024)}});
+    let room = usize::try_from(forge_store::SETTINGS_BYTES).unwrap();
+    mini.set("reserved", Value::String("x".repeat(room - 64 * 1024)))
+        .await;
+    desktop
+        .set(key, json!({"a":small,"b":large,"c":small}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, Some(json!({"a":small,"c":small})));
+    mini.set("reserved", Value::Null).await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+}
+
+#[tokio::test]
 async fn a_projects_memories_wait_until_the_computer_has_the_project() {
     let core = Core::default();
     let server = serve(Arc::clone(&core)).await;

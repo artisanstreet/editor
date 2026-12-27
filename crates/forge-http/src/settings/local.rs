@@ -61,6 +61,8 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     MapEntry(#[from] forge_store::SetMapEntryError),
     #[error(transparent)]
+    MapEntries(#[from] forge_store::SetMapEntriesError),
+    #[error(transparent)]
     PromptVersion(#[from] forge_store::PromptVersionError),
     #[error(transparent)]
     Prompt(Box<forge_runs::SaveGlobalPromptError>),

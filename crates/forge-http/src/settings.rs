@@ -106,6 +106,41 @@ fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled
     }
 }
 
+fn same_model_phase(left: &Wanted, right: &Wanted) -> bool {
+    left.value.is_some() == right.value.is_some()
+        && matches!((&left.item, &right.item), (Item::ModelConfig { model: a }, Item::ModelConfig { model: b }) if a != b)
+}
+
+fn fits_model_batch(group: &[Wanted]) -> bool {
+    group.len() > 1
+        && group
+            .iter()
+            .map(|change| change.entry.as_ref().map_or(0, String::len) as u64)
+            .sum::<u64>()
+            <= forge_store::SETTINGS_BYTES
+}
+
+async fn apply_models(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyError> {
+    use serde::Deserialize as _;
+    let mut edits = Vec::with_capacity(group.len());
+    for change in group {
+        let Item::ModelConfig { model } = &change.item else {
+            unreachable!(
+                "invariant: only adjacent model edits are grouped, found {:?}",
+                change.item
+            );
+        };
+        if let Some(value) = &change.value {
+            artisan_api::EngineConfig::deserialize(value)?;
+        }
+        edits.push((model.clone(), change.value.clone()));
+    }
+    hub.store()
+        .set_map_entries(artisan_api::MODEL_CONFIGS_KEY, edits)
+        .await?;
+    Ok(())
+}
+
 impl Sync {
     pub(crate) fn new(
         identity: crate::sync::MachineIdentity,
@@ -229,45 +264,66 @@ impl Sync {
         wanted.sort_by(|a, b| (a.value.is_some(), &a.item).cmp(&(b.value.is_some(), &b.item)));
         let (mut skills, mut servers) = (false, false);
         let mut outcomes = Vec::with_capacity(wanted.len());
-        for Wanted {
-            key,
-            revision,
-            item,
-            entry,
-            value,
-            applied,
-        } in wanted
-        {
-            let removing = value.is_none();
-            let result = match local.apply(&self.hub, &item, value).await {
-                Ok(()) => {
-                    skills |= matches!(item, Item::DisabledSkill { .. });
-                    servers |= matches!(item, Item::Server { .. });
-                    self.failing.remove(&key);
-                    if removing {
-                        ApplyResult::Removed
-                    } else {
-                        ApplyResult::Written { entry }
-                    }
-                }
-                Err(error) => {
-                    if self.failing.insert(key.clone(), revision) != Some(revision) {
-                        tracing::warn!(
-                            %key,
-                            revision,
+        let mut wanted = wanted.into_iter();
+        while let Some(group) = wanted.as_slice().chunk_by(same_model_phase).next() {
+            let count = group.len();
+            let grouped = fits_model_batch(group)
+                && match apply_models(&self.hub, group).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::debug!(
+                            count,
                             error = diagnostics::chain(&error),
-                            "an account setting doesn't work on this computer yet"
+                            "retrying model settings individually"
                         );
+                        false
                     }
-                    ApplyResult::Waiting(Standing::Waiting { entry, applied })
-                }
-            };
-            outcomes.push(Applied {
+                };
+            for Wanted {
                 key,
                 revision,
                 item,
-                result,
-            });
+                entry,
+                value,
+                applied,
+            } in wanted.by_ref().take(count)
+            {
+                let removing = value.is_none();
+                let attempt = if grouped {
+                    Ok(())
+                } else {
+                    local.apply(&self.hub, &item, value).await
+                };
+                let result = match attempt {
+                    Ok(()) => {
+                        skills |= matches!(item, Item::DisabledSkill { .. });
+                        servers |= matches!(item, Item::Server { .. });
+                        self.failing.remove(&key);
+                        if removing {
+                            ApplyResult::Removed
+                        } else {
+                            ApplyResult::Written { entry }
+                        }
+                    }
+                    Err(error) => {
+                        if self.failing.insert(key.clone(), revision) != Some(revision) {
+                            tracing::warn!(
+                                %key,
+                                revision,
+                                error = diagnostics::chain(&error),
+                                "an account setting doesn't work on this computer yet"
+                            );
+                        }
+                        ApplyResult::Waiting(Standing::Waiting { entry, applied })
+                    }
+                };
+                outcomes.push(Applied {
+                    key,
+                    revision,
+                    item,
+                    result,
+                });
+            }
         }
         if skills && let Err(error) = self.hub.extensions().reconcile_skills().await {
             tracing::warn!(
