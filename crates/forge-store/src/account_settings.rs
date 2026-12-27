@@ -145,11 +145,15 @@ fn hold(
             true
         }
     };
-    for (key, HeldSetting { revision, standing }) in changes {
-        tx.prepare_cached(include_str!("sql/account_settings/hold.sql"))
-            .at("account_settings/hold.sql")?
-            .execute(params![key, revision, read::to_body(standing)?])
-            .at("account_settings/hold.sql")?;
+    if !changes.is_empty() {
+        let step = "account_settings/hold.sql";
+        let mut hold = tx
+            .prepare_cached(include_str!("sql/account_settings/hold.sql"))
+            .at(step)?;
+        for (key, HeldSetting { revision, standing }) in changes {
+            hold.execute(params![key, revision, read::to_body(standing)?])
+                .at(step)?;
+        }
     }
     if advance {
         tx.execute(
