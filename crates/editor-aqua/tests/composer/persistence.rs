@@ -1865,6 +1865,27 @@ async fn accept_cover_draft(
     upload.expect("the unfinished upload")
 }
 
+async fn draft_write(
+    listener: &TcpListener,
+    acceptor: &TlsAcceptor,
+    expected: u64,
+) -> (TlsStream<TcpStream>, Value) {
+    let (socket, route, body) = draft_or_blob_request(listener, acceptor).await;
+    assert!(route.starts_with("PUT /drafts/"), "{route}");
+    let draft: artisan_api::WriteDraft =
+        serde_json::from_slice(&body).expect("read the draft write");
+    assert_eq!(draft.expected_revision, expected);
+    (socket, draft.body)
+}
+
+async fn saved_draft(mut socket: TlsStream<TcpStream>, revision: u64, body: Value) {
+    respond(
+        &mut socket,
+        json!({"saved":true,"current":{"revision":revision,"body":body}}),
+    )
+    .await;
+}
+
 #[test]
 fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
     use editor_aqua::composer::controller::{Composer, ComposerTarget};
@@ -1906,10 +1927,17 @@ fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
         let hash = "a".repeat(64);
         respond(&mut socket, json!({"hash": hash, "bytes": bytes})).await;
         drop(socket);
-        let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
-        assert!(route.starts_with("PUT /drafts/"), "{route}");
-        let draft: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(draft["body"]["text"], "★ Use this [Image 1] for the cover.");
+        let (socket, draft) = draft_write(&listener, &acceptor, 1).await;
+        let (socket, draft, revision) = if draft.get("images").is_none() {
+            assert_eq!(draft["text"], "★ Use this for the cover.");
+            saved_draft(socket, 2, draft).await;
+            let (socket, draft) = draft_write(&listener, &acceptor, 2).await;
+            (socket, draft, 3)
+        } else {
+            (socket, draft, 2)
+        };
+        assert_eq!(draft["images"], json!([hash]));
+        assert_eq!(draft["text"], "★ Use this [Image 1] for the cover.");
         assert!(matches!(
             composer.send(core.host(&host).unwrap()),
             Err(editor_aqua::composer::controller::SendRefusal::ImageUploading)
@@ -1920,12 +1948,7 @@ fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
             .replace("★ ".len().."★ ".len(), "Please ");
         composer.edited();
         composer.sync(&core);
-        respond(
-            &mut socket,
-            json!({"saved": true, "current": {"revision": 2, "body": draft["body"]}}),
-        )
-        .await;
-        drop(socket);
+        saved_draft(socket, revision, draft).await;
         let text = composer.editor.borrow().text().to_owned();
         let marks: Vec<_> = image_marks::marked(&text).into_iter().collect();
         assert_eq!(marks.len(), 1);
@@ -1937,19 +1960,10 @@ fn a_pasted_image_finishing_after_return_keeps_its_place_through_new_edits() {
             composer.editor.borrow().selection(),
             "★ Please ".len().."★ Please ".len()
         );
-        let (mut socket, route, body) = draft_or_blob_request(&listener, &acceptor).await;
-        assert!(route.starts_with("PUT /drafts/"), "{route}");
-        let draft: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(draft["body"]["images"], json!([hash]));
-        assert_eq!(
-            draft["body"]["text"],
-            "★ Please Use this [Image 1] for the cover."
-        );
-        respond(
-            &mut socket,
-            json!({"saved": true, "current": {"revision": 3, "body": draft["body"]}}),
-        )
-        .await;
+        let (socket, draft) = draft_write(&listener, &acceptor, revision).await;
+        assert_eq!(draft["images"], json!([hash]));
+        assert_eq!(draft["text"], "★ Please Use this [Image 1] for the cover.");
+        saved_draft(socket, revision + 1, draft).await;
     });
 }
 
