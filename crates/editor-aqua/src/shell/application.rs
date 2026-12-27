@@ -428,7 +428,6 @@ impl<V: SectionViews> ShellApplication<V> {
         let composer = refreshed.covers(Section::Composer);
         let settings = refreshed.covers(Section::Settings);
         let settings_visible = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
-        let assets = self.shell.images().clone();
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             if refreshed.covers(Section::Page) {
                 workspace.sync_marketplace_ui(self.ui.ui_mut());
@@ -442,7 +441,6 @@ impl<V: SectionViews> ShellApplication<V> {
                     &self.shell.core,
                     self.ui.ui_mut(),
                     &self.shell.preferences.theme(),
-                    &assets,
                     ctx.now().as_secs_f64(),
                 ) {
                     ctx.request_frame(id, FrameReason::ANIMATION);
@@ -496,7 +494,6 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     fn refresh_model_selection(&mut self, theme: &crate::ui::theme::ArtisanTheme, now: f64) {
-        let images = self.shell.images().clone();
         let Some(owner) = self
             .shell
             .entry
@@ -520,7 +517,6 @@ impl<V: SectionViews> ShellApplication<V> {
             ui,
             theme,
             host,
-            &images,
             self.shell.core.clock().now(),
         ) {
             if let Err(error) = owner.refresh_popup_content(

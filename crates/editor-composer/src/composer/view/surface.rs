@@ -144,19 +144,14 @@ fn tabbed_card(
 }
 
 impl ComposerOwner {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
-    )]
     pub fn model_menu(
         &self,
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
         kept_scroll: f32,
-        _assets: &aqua::images::ImageAssets,
         now: web_time::Instant,
-    ) -> Result<Element, aqua::images::ImageAssetError> {
+    ) -> Element {
         use super::super::model_list::ListLayout;
         let controller = self.controller.borrow();
         let picker = &controller.picker;
@@ -200,7 +195,7 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        Ok(model_menu(
+        model_menu(
             theme,
             host,
             picker,
@@ -217,7 +212,7 @@ impl ComposerOwner {
             },
             (host.instance(), controller.generation()),
             &self.dispatch,
-        ))
+        )
     }
 
     fn opened_model<T>(

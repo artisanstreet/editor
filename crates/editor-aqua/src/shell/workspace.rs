@@ -1027,7 +1027,6 @@ impl Workspace {
         core: &Core,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
-        assets: &aqua::images::ImageAssets,
         now: f64,
     ) -> bool {
         use crate::composer::{
@@ -1073,7 +1072,7 @@ impl Workspace {
             }
             let anchor_key = popup_anchor(kind, ui);
             let content = match kind {
-                PopupKind::Model => model_popup(owner, ui, theme, host, assets, self.clock.now()),
+                PopupKind::Model => model_popup(owner, ui, theme, host, self.clock.now()),
                 PopupKind::Project => {
                     let composer = owner.controller.borrow();
                     Some(view::project_menu(
@@ -2400,7 +2399,6 @@ pub(super) fn model_popup(
     ui: &mut aqua::UiApp,
     theme: &crate::ui::theme::ArtisanTheme,
     host: &editor_core::HostData,
-    assets: &aqua::images::ImageAssets,
     now: web_time::Instant,
 ) -> Option<aqua_ui::element::Element> {
     let kind = crate::composer::view::PopupKind::Model;
@@ -2410,20 +2408,13 @@ pub(super) fn model_popup(
         return None;
     }
     let anchor = ui.tree().visual_rect(node)?;
-    match owner.model_menu(
+    Some(owner.model_menu(
         theme,
         host,
         kind.space_above(ui.overlay_area(), anchor),
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
-        assets,
         now,
-    ) {
-        Ok(content) => Some(content),
-        Err(error) => {
-            tracing::warn!(%error, "could not build composer model menu");
-            None
-        }
-    }
+    ))
 }
 
 pub(crate) fn sync_model_options(

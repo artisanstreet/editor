@@ -329,16 +329,13 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         .controller
         .borrow_mut()
         .open_picker(Menu::Model, core.host(&host).unwrap());
-    let menu = owner
-        .model_menu(
-            &ArtisanTheme::resolved(),
-            core.host(&host).unwrap(),
-            aqua_core::Size::new(900.0, 700.0),
-            0.0,
-            &aqua::images::ImageAssets::default(),
-            std::time::Instant::now(),
-        )
-        .unwrap();
+    let menu = owner.model_menu(
+        &ArtisanTheme::resolved(),
+        core.host(&host).unwrap(),
+        aqua_core::Size::new(900.0, 700.0),
+        0.0,
+        std::time::Instant::now(),
+    );
     let app = test_support::editor::ui::mounted(900.0, 700.0, menu);
     let texts = test_support::editor::ui::painted_texts(&app);
     assert!(!texts.iter().any(|text| text.contains("Antigravity")));

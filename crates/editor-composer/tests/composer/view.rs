@@ -2147,16 +2147,13 @@ impl OpenModelMenu {
         app.set_viewport(900.0, 700.0, 1.0);
         app.build_frame().unwrap();
         let anchor = editor_ui::scroll_edge::keyed(&app, "composer-model").unwrap();
-        let menu = owner
-            .model_menu(
-                &ArtisanTheme::resolved(),
-                fixture.core.host(&fixture.id).unwrap(),
-                app.viewport(),
-                0.0,
-                &aqua::images::ImageAssets::default(),
-                web_time::Instant::now(),
-            )
-            .unwrap();
+        let menu = owner.model_menu(
+            &ArtisanTheme::resolved(),
+            fixture.core.host(&fixture.id).unwrap(),
+            app.viewport(),
+            0.0,
+            web_time::Instant::now(),
+        );
         owner
             .open_popup_content(&mut app, anchor, super::PopupKind::Model, menu, 0.0)
             .unwrap();
