@@ -1841,6 +1841,20 @@ async fn answering_keeps_choice_order_and_distinct_skip_text_for_the_user_and_ag
 async fn a_goal_set_again_after_a_clear_shows_the_goal() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
+    assert!(
+        store
+            .thread_with_goal(&ThreadId::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (empty, objective) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("new thread");
+    assert_eq!(empty.id, thread);
+    assert!(objective.is_none());
     let goal = |id: &str, state: &str| {
         let mut item = message(&thread, id, "");
         item.kind = ItemKind::Notice {
@@ -1857,9 +1871,22 @@ async fn a_goal_set_again_after_a_clear_shows_the_goal() {
         .unwrap();
     store.upsert_item(goal("cleared", "cleared")).await.unwrap();
     assert!(store.inspector(&thread).await.unwrap().goal.is_none());
+    let (_, cleared) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("cleared thread");
+    assert!(cleared.is_none());
     store.upsert_item(goal("run-goal", "active")).await.unwrap();
     let shown = store.inspector(&thread).await.unwrap().goal.expect("goal");
     assert_eq!(shown.state, artisan_api::ThreadGoalState::Active);
+    let (reopened, current) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("reopened thread");
+    assert_eq!(reopened.id, thread);
+    assert_eq!(current, Some(shown));
 }
 
 #[tokio::test]
