@@ -4,6 +4,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(test)]
+#[path = "../../tests/usage/history.rs"]
+mod tests;
+
 const RETENTION: i64 = (HISTORY_WEEKS + 1) * 168 * HOUR;
 
 #[derive(Clone, Debug, PartialEq)]
