@@ -504,8 +504,8 @@ pub enum MarketplaceInstallError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GlobalPromptError {
-    #[error("read Forge's {ARTISAN_SYSTEM_PROMPT_KEY} setting")]
-    ArtisanSystemPrompt(#[source] ReadSettingError),
+    #[error("read the current prompt and system instructions switch")]
+    Projection(#[source] forge_store::ReadPromptSwitchError),
     #[error("read the engines' global prompt files")]
     Candidates(#[source] HomesError),
     #[error("take over the engines' global prompt")]
@@ -521,10 +521,9 @@ impl GlobalPromptError {
     pub fn class(&self) -> ErrorClass {
         match self {
             Self::TakeOver(source) => error::setting(&source.cause),
-            Self::ArtisanSystemPrompt(_)
-            | Self::Candidates(_)
-            | Self::Snapshot(_)
-            | Self::Engines(_) => ErrorClass::Internal,
+            Self::Projection(_) | Self::Candidates(_) | Self::Snapshot(_) | Self::Engines(_) => {
+                ErrorClass::Internal
+            }
         }
     }
 }
@@ -1100,15 +1099,6 @@ impl Extensions {
         .map_err(ReconcileSkillsError::Homes)?
     }
 
-    async fn system_prompt(&self) -> Result<SystemPrompt, GlobalPromptError> {
-        let setting = self
-            .store()
-            .setting(ARTISAN_SYSTEM_PROMPT_KEY)
-            .await
-            .map_err(GlobalPromptError::ArtisanSystemPrompt)?;
-        Ok(SystemPrompt::from_setting(setting.as_ref()))
-    }
-
     pub async fn global_prompt(&self) -> Result<GlobalPrompt, GlobalPromptError> {
         self.prompt_projection(false, None).await
     }
@@ -1123,12 +1113,12 @@ impl Extensions {
         force: Option<EngineId>,
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
-        let system = self.system_prompt().await?;
-        let mut prompt = self
+        let (mut prompt, switch) = self
             .store()
-            .prompt_snapshot()
+            .prompt_with_switch(ARTISAN_SYSTEM_PROMPT_KEY)
             .await
-            .map_err(GlobalPromptError::Snapshot)?;
+            .map_err(GlobalPromptError::Projection)?;
+        let system = SystemPrompt::from_switch(switch);
         if prompt.text.is_none() {
             let found = homes.clone();
             let mut candidates = self
@@ -1323,10 +1313,11 @@ enum SystemPrompt {
 
 impl SystemPrompt {
     fn from_setting(setting: Option<&serde_json::Value>) -> Self {
-        if artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
-            .switch(setting)
-            .on()
-        {
+        Self::from_switch(artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY).switch(setting))
+    }
+
+    fn from_switch(switch: artisan_api::Switch) -> Self {
+        if switch.on() {
             Self::On(ARTISAN_SYSTEM_PROMPT)
         } else {
             Self::Off

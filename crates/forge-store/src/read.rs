@@ -902,6 +902,34 @@ pub(crate) fn prompt_snapshot(conn: &Connection) -> Result<crate::PromptSnapshot
         .at(step)?
         .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
         .at(step)?;
+    decode_prompt(body, version)
+}
+
+pub(crate) fn prompt_with_switch(
+    conn: &Connection,
+    key: &str,
+) -> Result<(crate::PromptSnapshot, artisan_api::Switch)> {
+    let step = "settings/prompt_with_switch.sql";
+    let (body, version, setting) = conn
+        .prepare_cached(include_str!("sql/settings/prompt_with_switch.sql"))
+        .at(step)?
+        .query_row([key], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, Option<JsonBody<serde_json::Value>>>(2)?,
+            ))
+        })
+        .at(step)?;
+    let value = setting.map(JsonBody::decode).transpose()?;
+    let switch = artisan_api::switch_decl(key).switch(value.as_ref());
+    Ok((decode_prompt(body, version)?, switch))
+}
+
+fn decode_prompt(
+    body: Option<JsonBody<serde_json::Value>>,
+    version: i64,
+) -> Result<crate::PromptSnapshot> {
     let text = match body.map(JsonBody::decode).transpose()? {
         Some(serde_json::Value::String(text)) => Some(text),
         Some(_) | None => None,

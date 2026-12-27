@@ -935,10 +935,9 @@ impl GlobalPromptError {
     pub fn wire(&self) -> Failure {
         match self {
             Self::TakeOver(source) => setting(&source.cause),
-            Self::ArtisanSystemPrompt(_)
-            | Self::Candidates(_)
-            | Self::Snapshot(_)
-            | Self::Engines(_) => Failure::Internal,
+            Self::Projection(_) | Self::Candidates(_) | Self::Snapshot(_) | Self::Engines(_) => {
+                Failure::Internal
+            }
         }
     }
 }
