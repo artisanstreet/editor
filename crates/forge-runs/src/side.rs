@@ -390,9 +390,8 @@ impl SideQueries {
 
     fn attention_due(&self, thread: &ThreadId) -> bool {
         held(&self.attention)
-            .entry(thread.clone())
-            .or_default()
-            .due()
+            .get(thread)
+            .is_some_and(Attention::due)
     }
 
     fn attention_checked(&self, thread: &ThreadId, found: bool) {
@@ -602,7 +601,7 @@ impl Hub {
         };
         let suggest = self.enabled(SUGGESTIONS_KEY).await;
         let note =
-            self.enabled(YOU_SHOULD_KNOW_KEY).await && self.inner.side.attention_due(&thread_id);
+            self.inner.side.attention_due(&thread_id) && self.enabled(YOU_SHOULD_KNOW_KEY).await;
         let title = !self.inner.side.is_titling(&thread_id)
             && self.inner.side.is_untitled(&thread_id)
             && self.enabled(SUMMARY_TITLES_KEY).await;
