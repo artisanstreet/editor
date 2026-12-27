@@ -205,6 +205,39 @@ async fn replay_keeps_cross_thread_test_order_and_advances_over_an_archived_tail
     assert_eq!(board.pending[0].id, failed.id.test_incident());
 }
 
+#[tokio::test]
+async fn existing_conversations_can_resume_with_a_damaged_creation_default() {
+    let fixture = dormant().await;
+    let project = ready(&fixture).await;
+    let store = fixture.hub.store();
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    store
+        .set_setting("default_engine_config".into(), json!({"engine":"unknown"}))
+        .await
+        .unwrap();
+    let activation = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    let finished = test_result(&fixture, "cargo test", true).await;
+    board_when(&fixture, |board| {
+        board.activation == activation && board.cursor >= finished.seq
+    })
+    .await;
+    assert_eq!(
+        store
+            .thread(&project.conversation())
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id,
+        project
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reminders_survive_mode_changes_and_old_failures_are_not_replayed() {
     let fixture = dormant().await;
