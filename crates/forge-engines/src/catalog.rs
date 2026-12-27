@@ -494,34 +494,9 @@ fn claude_published_models(value: &Value) -> Vec<&Value> {
 fn merge_claude(published: Option<&Value>, served: Option<&Value>) -> Listing {
     let published = published.map_or_default(claude_published_models);
     let served = served.map_or_default(claude_served_models);
-    let published_index: HashMap<&str, &Value> = published
-        .iter()
-        .filter_map(|row| Some((row["id"].as_str()?, *row)))
-        .collect();
-    let rows: Vec<Value> = if served.is_empty() {
-        published
-            .iter()
-            .take(MAX_MODELS)
-            .map(|model| (*model).clone())
-            .collect()
-    } else {
-        served
-            .iter()
-            .take(MAX_MODELS)
-            .map(|model| {
-                let id = model["id"].as_str();
-                let mut merged = id
-                    .and_then(|id| published_index.get(id))
-                    .and_then(|base| base.as_object().cloned())
-                    .unwrap_or_default();
-                merged.extend(model.as_object().cloned().unwrap_or_default());
-                Value::Object(merged)
-            })
-            .collect()
-    };
     let mut listing = Listing::default();
     let mut seen = HashSet::new();
-    for row in &rows {
+    let mut append = |row: &Value| {
         if let Some(mut model) = claude_model(row)
             && seen.insert(model.id.clone())
         {
@@ -541,6 +516,25 @@ fn merge_claude(published: Option<&Value>, served: Option<&Value>) -> Listing {
             }
             listing.models.push(model);
         }
+    };
+    if served.is_empty() {
+        for row in published {
+            append(row);
+        }
+    } else {
+        let published_index: HashMap<&str, &Value> = published
+            .iter()
+            .filter_map(|row| Some((row["id"].as_str()?, *row)))
+            .collect();
+        for row in &served {
+            let mut merged = row["id"]
+                .as_str()
+                .and_then(|id| published_index.get(id))
+                .and_then(|base| base.as_object().cloned())
+                .unwrap_or_default();
+            merged.extend(row.as_object().cloned().unwrap_or_default());
+            append(&Value::Object(merged));
+        }
     }
     listing
 }
@@ -558,6 +552,9 @@ fn claude_model(value: &Value) -> Option<Model> {
         return None;
     }
     let runtime = value.get("runtime");
+    let context_window = runtime
+        .and_then(|r| r.get("max_input_tokens"))
+        .and_then(Value::as_u64);
     let thinking = value
         .get("thinking")
         .filter(|t| t.get("type").and_then(Value::as_str) != Some("none"));
@@ -621,25 +618,16 @@ fn claude_model(value: &Value) -> Option<Model> {
         efforts,
         default_effort,
         effort_notes,
-        context_windows: runtime
-            .and_then(|r| r.get("max_input_tokens"))
-            .and_then(Value::as_u64)
-            .map_or_else(Vec::new, |base| {
-                context_choices(EngineId::Claude, base, base)
-            }),
-        context_window: runtime
-            .and_then(|r| r.get("max_input_tokens"))
-            .and_then(Value::as_u64),
+        context_windows: context_window.map_or_else(Vec::new, |base| {
+            context_choices(EngineId::Claude, base, base)
+        }),
+        context_window,
         supports_images: value
             .pointer("/capabilities/mm_images")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         speeds: claude_speeds(value.get("fast_mode")),
-        variants: Vec::new(),
-        default_variant: None,
-        lab: None,
-        group: None,
-        section: None,
+        ..Model::default()
     })
 }
 
@@ -854,11 +842,7 @@ fn codex_listing(rows: &[Value], windows: &[(String, u64, u64)]) -> Listing {
                 .and_then(Value::as_array)
                 .is_some_and(|inputs| inputs.iter().any(|input| input.as_str() == Some("image"))),
             speeds: codex_speeds(row),
-            variants: Vec::new(),
-            default_variant: None,
-            lab: None,
-            group: None,
-            section: None,
+            ..Model::default()
         });
     }
     listing
@@ -1243,25 +1227,20 @@ fn opencode_listing(models: &Value, gateways: Option<&Value>, digest: Option<&Va
                 .unwrap_or_default(),
         ));
     }
-    let mut order: Vec<String> = Vec::new();
-    for (model, _) in &listed {
-        if let Some(group) = &model.group
-            && !order.contains(group)
-        {
-            order.push(group.clone());
-        }
-    }
+    let mut order = HashMap::new();
     let mut lab_latest: HashMap<(Option<String>, Option<String>), u64> = HashMap::new();
     for (model, released) in &listed {
+        if let Some(group) = &model.group {
+            let next = order.len();
+            order.entry(group.clone()).or_insert(next);
+        }
         let latest = lab_latest
             .entry((model.group.clone(), model.lab.clone()))
             .or_default();
         *latest = (*latest).max(*released);
     }
     listed.sort_by_cached_key(|(model, released)| {
-        let group = order
-            .iter()
-            .position(|group| Some(group) == model.group.as_ref());
+        let group = model.group.as_ref().map(|group| order[group]);
         let lab = (model.group.clone(), model.lab.clone());
         (
             group,
@@ -1477,19 +1456,11 @@ fn models_dev_digest(catalog: &Value) -> Value {
                 let first_party = key
                     .split_once('/')
                     .is_some_and(|(owner, _)| owner == provider.as_str());
+                let candidate = (first_party, context);
                 contexts
                     .entry(key)
-                    .and_modify(|(existing_first_party, existing)| {
-                        match (*existing_first_party, first_party) {
-                            (false, true) => {
-                                *existing_first_party = true;
-                                *existing = context;
-                            }
-                            (true, false) => {}
-                            _ => *existing = (*existing).max(context),
-                        }
-                    })
-                    .or_insert((first_party, context));
+                    .and_modify(|previous| *previous = (*previous).max(candidate))
+                    .or_insert(candidate);
             }
             let mut known = serde_json::Map::new();
             if let Some(description) = model.get("description").and_then(Value::as_str) {
@@ -1529,13 +1500,8 @@ fn models_dev_digest(catalog: &Value) -> Value {
 fn variant_label(id: &str) -> String {
     match id {
         "xhigh" => "Extra High".to_owned(),
-        "minimal" => "Minimal".to_owned(),
         "none" => "Off".to_owned(),
-        "medium" => "Medium".to_owned(),
-        "high" => "High".to_owned(),
-        "light" | "low" => "Light".to_owned(),
-        "max" => "Max".to_owned(),
-        "ultra" => "Ultra".to_owned(),
+        "low" => "Light".to_owned(),
         other => {
             let mut chars = other.chars();
             chars.next().map_or_else(String::new, |first| {
