@@ -755,7 +755,7 @@ impl Tx<'_> {
             &item,
             previous.as_ref().map(|previous| &previous.item),
         )?;
-        crate::recall::index(self, &item, rowid)?;
+        crate::recall::index(self, &item, rowid, origin)?;
         if question {
             self.attention.push(crate::Attention::Question {
                 thread: item.thread_id.clone(),
