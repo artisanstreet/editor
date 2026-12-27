@@ -311,3 +311,30 @@ async fn a_snapshot_covers_every_setting_it_holds_with_its_head() {
         "the snapshot's head is read with its settings, so a client resuming from it does not replace the value with an older acknowledgement"
     );
 }
+
+#[tokio::test]
+async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.prompt_snapshot().await.unwrap(), (None, 0));
+    let write = async {
+        for revision in 1..=24 {
+            store
+                .save_prompt_version(revision - 1, revision.to_string())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    };
+    let read = async {
+        for _ in 0..24 {
+            let (prompt, revision) = store.prompt_snapshot().await.unwrap();
+            assert_eq!(prompt, (revision > 0).then(|| revision.to_string()));
+        }
+    };
+    tokio::join!(write, read);
+    assert_eq!(
+        store.prompt_snapshot().await.unwrap(),
+        (Some("24".into()), 24)
+    );
+}

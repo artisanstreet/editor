@@ -1105,7 +1105,14 @@ impl Extensions {
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
         let system = self.system_prompt().await?;
-        if self.stored_prompt().await?.is_none() {
+        let snapshot = self
+            .store()
+            .prompt_snapshot()
+            .await
+            .map_err(GlobalPromptError::Version)?;
+        let (text, version) = if let (Some(text), version) = snapshot {
+            (text, version)
+        } else {
             let found = homes.clone();
             let mut candidates = self
                 .on_homes(move || candidates(&found, system))
@@ -1124,13 +1131,13 @@ impl Extensions {
                 .set_setting_if_absent(GLOBAL_PROMPT_KEY.to_owned(), serde_json::json!(text))
                 .await
                 .map_err(GlobalPromptError::TakeOver)?;
-        }
-        let text = self.stored_prompt().await?.unwrap_or_default();
-        let version = self
-            .store()
-            .prompt_version()
-            .await
-            .map_err(GlobalPromptError::Version)?;
+            let (text, version) = self
+                .store()
+                .prompt_snapshot()
+                .await
+                .map_err(GlobalPromptError::Version)?;
+            (text.unwrap_or_default(), version)
+        };
         let canonical = system.compose(&text);
         let engines = self
             .on_homes(move || {

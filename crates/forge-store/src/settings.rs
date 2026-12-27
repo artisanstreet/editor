@@ -86,7 +86,7 @@ pub enum BundleCommit {
 }
 operation_error!(
     PromptVersionError(StorageError),
-    "read the global prompt's version"
+    "read the versioned global prompt"
 );
 operation_error!(ReadDraftError(StorageError), "read draft {scope}", scope: String);
 operation_error!(SetDraftError(SettingFailure), "save draft {scope}", scope: String);
@@ -441,6 +441,23 @@ impl Store {
         })
         .await
         .map_err(|cause| ApplyConfigBundleError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn prompt_snapshot(&self) -> Result<(Option<String>, u64), PromptVersionError> {
+        self.read(|conn| {
+            let tx = conn.unchecked_transaction().at("begin a prompt snapshot")?;
+            let prompt = read::setting(&tx, "global_prompt")?.and_then(|value| match value {
+                serde_json::Value::String(text) => Some(text),
+                _ => None,
+            });
+            let version = read::prompt_version(&tx)?;
+            tx.commit().at("finish the prompt snapshot")?;
+            Ok((prompt, version))
+        })
+        .await
+        .map_err(|cause| PromptVersionError {
             cause: Box::new(cause),
         })
     }

@@ -122,20 +122,12 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
             .await?;
             continue;
         }
-        if store
-            .setting(key)
-            .await
-            .map_err(|source| ApplyError::Read {
-                key: key.into(),
-                source,
-            })?
-            .as_ref()
-            == Some(&value)
-        {
-            continue;
-        }
         if key == PROMPT {
-            let base_version = store.prompt_version().await.map_err(ApplyError::Version)?;
+            let (previous, base_version) =
+                store.prompt_snapshot().await.map_err(ApplyError::Version)?;
+            if previous.as_deref() == value.as_str() {
+                continue;
+            }
             let text = value
                 .as_str()
                 .expect("invariant: fleet instructions were validated as text")
@@ -145,6 +137,18 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
                 .await
                 .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
         } else {
+            if store
+                .setting(key)
+                .await
+                .map_err(|source| ApplyError::Read {
+                    key: key.into(),
+                    source,
+                })?
+                .as_ref()
+                == Some(&value)
+            {
+                continue;
+            }
             store
                 .set_setting(key.into(), value)
                 .await
