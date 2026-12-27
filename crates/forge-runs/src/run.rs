@@ -475,7 +475,6 @@ async fn start(
         Some(LaunchRun::Parent(run)) => (None, Some(run)),
         None => (None, None),
     };
-    let first_run = previous.is_none();
     let woken = run.continuation == Some(artisan_api::Continuation::Background);
     run.seat = match route {
         _ if woken => crate::seat::kept(hub.engines(), thread, previous.as_ref()),
