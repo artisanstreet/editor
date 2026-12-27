@@ -5,6 +5,7 @@ fn chunks_round_trip_and_fit_the_noise_plaintext_cap() {
     let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     let chunks = chunk_bytes("t1", &bytes);
     assert!(chunks.len() > 1);
+    let mut reassembled = Vec::with_capacity(bytes.len());
     for (index, chunk) in chunks.iter().enumerate() {
         assert_eq!(chunk.index as usize, index);
         assert_eq!(chunk.total as usize, chunks.len());
@@ -16,11 +17,9 @@ fn chunks_round_trip_and_fit_the_noise_plaintext_cap() {
             index,
             framed.len()
         );
-        assert!(decode_chunk_bytes(chunk).unwrap().len() <= CHUNK_RAW_BYTES);
-    }
-    let mut reassembled = Vec::new();
-    for chunk in &chunks {
-        reassembled.extend_from_slice(&decode_chunk_bytes(chunk).unwrap());
+        let decoded = decode_chunk_bytes(chunk).unwrap();
+        assert!(decoded.len() <= CHUNK_RAW_BYTES);
+        reassembled.extend_from_slice(&decoded);
     }
     assert_eq!(reassembled, bytes);
 }

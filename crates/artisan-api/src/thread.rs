@@ -121,46 +121,29 @@ impl RunOutcome {
     }
 }
 
-impl RunState {
-    #[must_use]
-    const fn status(&self) -> RunStatus {
-        match self {
-            Self::Running => RunStatus::Running,
-            Self::Finished { outcome, .. } => outcome.status(),
-        }
-    }
-
-    #[must_use]
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Running => None,
-            Self::Finished { error, .. } => error.as_deref(),
-        }
-    }
-
-    #[must_use]
-    const fn ended_at(&self) -> Option<Timestamp> {
-        match self {
-            Self::Running => None,
-            Self::Finished { ended_at, .. } => Some(*ended_at),
-        }
-    }
-}
-
 impl Run {
     #[must_use]
     pub const fn status(&self) -> RunStatus {
-        self.state.status()
+        match &self.state {
+            RunState::Running => RunStatus::Running,
+            RunState::Finished { outcome, .. } => outcome.status(),
+        }
     }
 
     #[must_use]
     pub fn error(&self) -> Option<&str> {
-        self.state.error()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { error, .. } => error.as_deref(),
+        }
     }
 
     #[must_use]
     pub const fn ended_at(&self) -> Option<Timestamp> {
-        self.state.ended_at()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { ended_at, .. } => Some(*ended_at),
+        }
     }
 
     #[must_use]
