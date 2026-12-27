@@ -24,7 +24,15 @@ impl DiskFull {
     }
 }
 
-async fn working(fixture: &Fixture, live: bool) {
+async fn blocked_start() -> (Fixture, DiskFull) {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let disk = DiskFull::arming(&fixture, "runs");
+    disk.strike();
+    fixture.send("build it").await;
+    (fixture, disk)
+}
+
+pub(super) async fn working(fixture: &Fixture, live: bool) {
     test_support::wait::within(
         "the thread's live state",
         test_support::wait::LIVENESS,
@@ -83,8 +91,7 @@ async fn a_continue_whose_run_could_not_be_saved_is_still_waiting() {
     );
     disk.clear();
     fixture.hub.resume_pending();
-    let mut runs = fixture.settled().await;
-    runs.sort_by_key(|run| run.started_at);
+    let runs = fixture.settled().await;
     let continued = runs
         .last()
         .expect("the continue ran once storage recovered");
@@ -223,14 +230,7 @@ async fn deferred_wait(fixture: &Fixture) -> Duration {
 
 #[tokio::test(start_paused = true)]
 async fn a_thread_whose_run_cannot_start_is_retried_less_and_less_often() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let disk = DiskFull::arming(&fixture, "runs");
-    disk.strike();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
+    let (fixture, disk) = blocked_start().await;
 
     let mut waits = Vec::new();
     for _ in 0..5 {
@@ -245,14 +245,7 @@ async fn a_thread_whose_run_cannot_start_is_retried_less_and_less_often() {
 
 #[tokio::test(start_paused = true)]
 async fn a_continue_with_nothing_stopped_keeps_a_failing_threads_wait() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let disk = DiskFull::arming(&fixture, "runs");
-    disk.strike();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
+    let (fixture, disk) = blocked_start().await;
     let first = deferred_wait(&fixture).await;
     tokio::time::advance(first).await;
     let second = deferred_wait(&fixture).await;
@@ -280,14 +273,7 @@ async fn a_continue_with_nothing_stopped_keeps_a_failing_threads_wait() {
 #[tokio::test(start_paused = true)]
 async fn a_run_that_fails_logs_the_thread_and_run_it_failed_in() {
     let (captured, _logging) = test_support::logs::capture();
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let disk = DiskFull::arming(&fixture, "runs");
-    disk.strike();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
+    let (fixture, disk) = blocked_start().await;
     deferred_wait(&fixture).await;
     disk.clear();
 

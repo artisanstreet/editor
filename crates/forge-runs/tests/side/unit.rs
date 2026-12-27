@@ -64,10 +64,9 @@ fn changes_make_a_note_due_and_looking_around_does_not() {
     let mut changing = Work::default();
     changing.finished(&shell("sqlx migrate run"), Status::Done);
     changing.finished(&edit(&["db/schema.sql"]), Status::Done);
-    changing.finished(&edit(&["src/orders/store.rs"]), Status::Done);
     let mut attention = Attention::default();
     attention.add(&changing);
-    assert!(attention.due(), "a migration and edits are due");
+    assert!(attention.due(), "a migration and an edit are due");
 }
 
 #[test]

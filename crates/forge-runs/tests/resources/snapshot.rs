@@ -2,14 +2,14 @@ use super::*;
 use crate::resources::{ResourceError, Written, without_verbatim_prefix};
 use std::path::Path;
 
+async fn published(fixture: &Fixture, prompt: &str, key: &str) -> ItemId {
+    fixture.send(prompt).await;
+    fixture.settled().await;
+    fixture.by_native(key).await.id
+}
+
 async fn kept(fixture: &Fixture, item: &ItemId, written: &Written) -> Vec<u8> {
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     let snapshot = fixture.hub.store().resource_snapshot_target(
         &fixture.thread_id,
         item,
@@ -46,35 +46,17 @@ async fn an_image_a_reply_shows_outlives_its_file_and_later_versions() {
     };
 
     std::fs::write(shots.join("latest.png"), b"first render").unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("one"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let first = fixture.by_native("reply-one").await.id;
+    let first = published(&fixture, "one", "reply-one").await;
     assert_eq!(kept(&fixture, &first, &written).await, b"first render");
 
     std::fs::write(shots.join("latest.png"), b"second render").unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("two"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let second = fixture.by_native("reply-two").await.id;
+    let second = published(&fixture, "two", "reply-two").await;
     assert_eq!(kept(&fixture, &second, &written).await, b"second render");
 
     std::fs::remove_dir_all(&shots).unwrap();
     assert_eq!(kept(&fixture, &first, &written).await, b"first render");
     assert_eq!(kept(&fixture, &second, &written).await, b"second render");
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     assert!(matches!(
         fixture.hub.read_resource(&thread, None, &written).await,
         Err(ResourceError::Missing)
@@ -106,20 +88,8 @@ async fn an_image_linked_with_an_escaped_space_is_shown_and_kept() {
         from_home: false,
     };
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("one"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply-one").await.id;
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = published(&fixture, "one", "reply-one").await;
+    let thread = fixture.thread().await;
     assert_eq!(
         fixture
             .hub
@@ -167,26 +137,14 @@ async fn a_gallery_keeps_late_images_and_large_files_after_the_originals_are_rem
         large.seek(SeekFrom::Start(offset)).unwrap();
         large.write_all(b"end of the last image").unwrap();
     }
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("show gallery"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("gallery").await.id;
+    let item = published(&fixture, "show gallery", "gallery").await;
     std::fs::remove_dir_all(&shots).unwrap();
     let frame = |i: usize| Written {
         path: format!("shots/{i}.png"),
         from_home: false,
     };
     assert_eq!(kept(&fixture, &item, &frame(32)).await, b"image 32");
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     let page = fixture
         .hub
         .resource_range(&thread, Some(&item), &frame(33), offset)
@@ -214,24 +172,12 @@ async fn a_clip_linked_from_the_subfolder_the_agent_worked_in_plays_and_is_kept(
     let previews = fixture.dir.path().join("weapons/aks-74u/audio/previews");
     std::fs::create_dir_all(&previews).unwrap();
     std::fs::write(previews.join("close-a.wav"), b"gunshot").unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("make sounds"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
+    let item = published(&fixture, "make sounds", "reply").await;
     let written = Written {
         path: "previews/close-a.wav".to_owned(),
         from_home: false,
     };
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     assert_eq!(
         fixture
             .hub
@@ -245,20 +191,8 @@ async fn a_clip_linked_from_the_subfolder_the_agent_worked_in_plays_and_is_kept(
 }
 
 async fn reply_naming_a_missing_plot(fixture: &Fixture) -> (artisan_api::Thread, ItemId, Written) {
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("plot"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let item = published(fixture, "plot", "reply").await;
+    let thread = fixture.thread().await;
     let written = Written {
         path: "plot.png".to_owned(),
         from_home: false,
@@ -273,7 +207,7 @@ async fn reply_naming_a_missing_plot(fixture: &Fixture) -> (artisan_api::Thread,
     (thread, item, written)
 }
 
-fn shows_missing_plot() -> Script {
+fn shows_plot() -> Script {
     Arc::new(|_, io| {
         Box::pin(async move {
             io.emit(reply("reply", "![plot](plot.png)")).await;
@@ -284,7 +218,7 @@ fn shows_missing_plot() -> Script {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_a_reply_named_before_it_existed_is_shown_as_it_is_now() {
-    let fixture = fixture(shows_missing_plot()).await;
+    let fixture = fixture(shows_plot()).await;
     let (thread, item, written) = reply_naming_a_missing_plot(&fixture).await;
     let file = fixture.dir.path().join("plot.png");
     for version in [&b"next turn's plot"[..], b"the plot after that"] {
@@ -311,7 +245,7 @@ async fn a_file_a_reply_named_before_it_existed_is_shown_as_it_is_now() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reply_from_before_files_were_kept_at_publish_keeps_them_from_first_view() {
-    let fixture = fixture(shows_missing_plot()).await;
+    let fixture = fixture(shows_plot()).await;
     let (thread, item, written) = reply_naming_a_missing_plot(&fixture).await;
     rusqlite::Connection::open(fixture.dir.path().join("forge").join("forge.sqlite3"))
         .unwrap()
@@ -389,22 +323,10 @@ async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_non
     .unwrap();
     std::fs::write(project.join("ok.png"), b"plot").unwrap();
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("show"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
+    let item = published(&fixture, "show", "reply").await;
 
     assert!(kept_at(&fixture, &item, "ok.png").is_file());
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     for path in [
         absolute.as_str(),
         "linked.png",
@@ -471,13 +393,7 @@ async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied(
     )
     .unwrap();
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("show"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
+    let item = published(&fixture, "show", "reply").await;
     std::fs::remove_file(&shot).unwrap();
 
     let written = |path: &Path| Written {
@@ -485,13 +401,7 @@ async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied(
         from_home: false,
     };
     assert_eq!(kept(&fixture, &item, &written(&shot)).await, PNG);
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     let shown = fixture
         .hub
         .read_resource(&thread, Some(&item), &written(&denied))
@@ -503,32 +413,14 @@ async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied(
 }
 
 async fn shown_under(settings: &str) -> (Result<Vec<u8>, ResourceError>, bool) {
-    let fixture = fixture(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.emit(reply("reply", "![plot](plot.png)")).await;
-            Outcome::done()
-        })
-    }))
-    .await;
+    let fixture = fixture(shows_plot()).await;
     let project = fixture.dir.path();
     std::fs::write(project.join("plot.png"), b"plot").unwrap();
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(project.join(".claude/settings.json"), settings).unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("plot"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
+    let item = published(&fixture, "plot", "reply").await;
     let kept = kept_at(&fixture, &item, "plot.png").is_file();
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     let written = Written {
         path: "plot.png".to_owned(),
         from_home: false,
@@ -639,13 +531,7 @@ async fn reply_keeps_external_video_but_rejects_text_disguised_as_video() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("show"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    let item = fixture.by_native("reply").await.id;
+    let item = published(&fixture, "show", "reply").await;
     outside.close().unwrap();
     assert_eq!(
         kept(
