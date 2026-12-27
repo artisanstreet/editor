@@ -148,37 +148,64 @@ fn one_wheel_notch_glides_the_settings_page_as_far_as_a_thread() {
     assert!(!glides.active());
 }
 
-#[test]
-fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
-    use editor_aqua::shell::wheel::{Surface, WheelGlides};
-    use std::sync::Arc;
-
-    let viewport = Size::new(1100.0, 760.0);
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
+fn prompt_settings(
+    path: &std::path::Path,
+    engines: Vec<artisan_api::PromptEngineState>,
+) -> (editor_aqua::core::Core, SettingsController) {
+    let mut core = test_support::editor::core::test_core(path);
     let (config, client) =
         test_support::editor::core::local_client("settings-host", "local", "local", "127.0.0.1:1");
     test_support::editor::core::connect_client(&mut core, &config, client);
-    let host_id = config.id;
+    core.host_mut(&config.id).unwrap().global_prompt =
+        Some(std::sync::Arc::new(artisan_api::GlobalPrompt {
+            text: "Artisan prompt".to_owned(),
+            version: 1,
+            engines,
+            candidates: Vec::new(),
+        }));
+    core.navigate(Screen::Settings(SettingsPage::GlobalPrompt));
+    let mut controller = SettingsController::default();
+    controller.sync(&mut core);
+    (core, controller)
+}
+
+#[test]
+fn a_short_global_prompt_keeps_save_visible_above_the_fold() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, controller) = prompt_settings(directory.path(), Vec::new());
+    let mut resources = ShellResources::new(1.0).unwrap();
+    let ui = &mut resources.ui;
+    let _host = mount_settings(ui, Size::new(1100.0, 760.0), 1.0, &controller, &core);
+    let bounds = |key: &str| ui.tree().visual_rect(keyed_node(ui, key).unwrap()).unwrap();
+    let page = bounds("settings-main-scroll");
+    let field = bounds("global-prompt-scroll");
+    let save = bounds("settings-global-prompt-save");
+    assert!(
+        field.h > save.h && field.bottom() <= save.y && save.bottom() <= page.bottom(),
+        "prompt field {field:?} or Save {save:?} extends past {page:?}"
+    );
+}
+
+#[test]
+fn drifted_global_prompt_page_scrolls_to_its_editor_and_save_button() {
+    use editor_aqua::shell::wheel::{Surface, WheelGlides};
+
+    let viewport = Size::new(1100.0, 760.0);
+    let directory = tempfile::tempdir().unwrap();
     let external = (0..60)
         .map(|line| format!("# Rule {line}\nKeep line {line} clear and explicit."))
         .collect::<Vec<_>>()
         .join("\n");
-    core.host_mut(&host_id).unwrap().global_prompt = Some(Arc::new(artisan_api::GlobalPrompt {
-        text: "Artisan prompt".to_owned(),
-        version: 1,
-        engines: vec![artisan_api::PromptEngineState {
+    let (core, controller) = prompt_settings(
+        directory.path(),
+        vec![artisan_api::PromptEngineState {
             engine: artisan_api::EngineId::Claude,
             status: artisan_api::PromptEngineStatus::Drifted,
             file: None,
             external_text: Some(external),
             reason: None,
         }],
-        candidates: Vec::new(),
-    }));
-    core.navigate(Screen::Settings(SettingsPage::GlobalPrompt));
-    let mut controller = SettingsController::default();
-    controller.sync(&mut core);
+    );
     let mut resources = ShellResources::new(1.0).unwrap();
     let app = &mut resources.ui;
     let _host = mount_settings(app, viewport, 1.0, &controller, &core);

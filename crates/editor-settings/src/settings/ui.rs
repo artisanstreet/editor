@@ -144,7 +144,7 @@ pub(crate) fn prompt_body(
                     Depth::Recessed
                         .style(theme, carve.well)
                         .flex_grow(1.0)
-                        .min_height(Length::Px(320.0))
+                        .min_height(Length::Px(160.0))
                         .radius(Length::Px(RADIUS_MD))
                         .shadows(carve.inset()),
                 )
