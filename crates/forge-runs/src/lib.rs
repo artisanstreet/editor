@@ -57,7 +57,7 @@ pub use operation::{
 };
 pub use retention::{RemoveInactiveThreadsError, SettingKind};
 pub use run::PrepareError;
-pub use scratch::{EnsureScratchProjectError, ThreadFolderError};
+pub use scratch::{EnsureScratchProjectError, ThreadFolderError, utc_day};
 pub use side::{SUGGESTIONS_KEY, SUMMARY_TITLES_KEY, YOU_SHOULD_KNOW_KEY};
 
 use artisan_api::{

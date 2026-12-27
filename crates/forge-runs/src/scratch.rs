@@ -273,7 +273,8 @@ fn folder_words(text: &str) -> String {
     words.trim_end_matches('-').to_owned()
 }
 
-pub(crate) fn date(at: Timestamp) -> String {
+#[must_use]
+pub fn utc_day(at: Timestamp) -> (i64, i64, i64) {
     let days = at.div_euclid(86_400_000);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -284,5 +285,10 @@ pub(crate) fn date(at: Timestamp) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+pub(crate) fn date(at: Timestamp) -> String {
+    let (year, month, day) = utc_day(at);
     format!("{year:04}-{month:02}-{day:02}")
 }
