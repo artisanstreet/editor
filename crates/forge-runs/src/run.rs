@@ -2032,7 +2032,7 @@ async fn apply(
                 if asked {
                     hub.agent_attention(&thread_id).await;
                 }
-                if item.status.is_terminal() && !matches!(item.kind, ItemKind::Agent { .. }) {
+                if item.status.is_terminal() && !item.is_agent {
                     items.settle(&key);
                 }
             }

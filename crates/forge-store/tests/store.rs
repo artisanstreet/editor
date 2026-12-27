@@ -286,6 +286,16 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
     assert_eq!(late.status, Status::Done);
     assert_eq!(text(&late), "final!");
 
+    let finished = store.head();
+    let stale = store
+        .set_item_status(late.id.clone(), Status::Running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(store.item(&late.id).await.unwrap(), Some(late));
+
     let page = store
         .items_page(
             &thread,
