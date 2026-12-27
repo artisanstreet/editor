@@ -56,12 +56,11 @@ impl Viewport {
         };
         let axis = |available: f32, length: f32, pan: f32| {
             let space = length.mul_add(-scale, available);
-            let start = if space >= 0.0 {
+            if space >= 0.0 {
                 space / 2.0
             } else {
                 pan.clamp(space, 0.0)
-            };
-            (start * self.density).round() / self.density
+            }
         };
         Layout {
             x: axis(self.size.0, exact(extent.width), self.offset.0),
@@ -91,7 +90,7 @@ impl Viewport {
         let fit = self.fit(extent);
         let closest = (CLOSEST / self.density).max(fit);
         let scale = (before.scale * ratio).clamp(fit, closest);
-        self.zoom = if scale <= fit * FIT_MARGIN {
+        self.zoom = if scale <= fit || (ratio < 1.0 && scale <= fit * FIT_MARGIN) {
             Zoom::Fit
         } else {
             Zoom::Free(scale)

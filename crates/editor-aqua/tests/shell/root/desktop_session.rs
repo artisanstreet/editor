@@ -135,6 +135,15 @@ impl Viewer {
         super::computers::press(&mut self.aqua, &mut self.app, Point::new(x, y));
     }
 
+    fn check_zoomed_click(&mut self, column: u32) {
+        self.press(900.0, 400.0);
+        self.wait("the click on the enlarged picture", |viewer| {
+            viewer.computer.actions().iter().any(
+                |action| matches!(action, Action::Button { at, .. } if at.x.abs_diff(column) <= 1),
+            )
+        });
+    }
+
     fn pressed(&self, wanted: u8) -> bool {
         self.computer.actions().iter().any(|action| {
             matches!(
@@ -257,14 +266,64 @@ fn a_trackpad_pinch_zooms_by_its_factor_and_follows_the_hand() {
             },
         );
     }
-    viewer.press(900.0, 400.0);
-    viewer.wait("the click on the enlarged picture", |viewer| {
-        viewer
-            .computer
-            .actions()
-            .iter()
-            .any(|action| matches!(action, Action::Button { at, .. } if at.x.abs_diff(306) <= 1))
-    });
+    viewer.check_zoomed_click(306);
+}
+
+#[test]
+fn small_trackpad_steps_accumulate_to_a_full_pinch() {
+    use aqua_core::{Gesture, Phase};
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    for step in 0_u16..=101 {
+        let (phase, ratio) = match step {
+            0 => (Phase::Began, 1.0),
+            101 => (Phase::Ended, 1.0),
+            _ => (Phase::Changed, f32::from(100 + step) / f32::from(99 + step)),
+        };
+        viewer.aqua.dispatch_input(
+            &mut viewer.app,
+            window_id(),
+            &InputEvent::Gesture {
+                at: Point::new(600.0, 400.0),
+                phase,
+                gesture: Gesture::Magnify { ratio },
+            },
+        );
+    }
+    viewer.check_zoomed_click(250);
+}
+
+#[test]
+fn a_two_finger_pinch_includes_movement_before_it_was_recognized() {
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let fingers = |span| [(1, 600.0 - span), (2, 600.0 + span)];
+    for spread in 50_u8..=101 {
+        for (contact, x) in fingers(f32::from(spread.min(100))) {
+            let finger = PointerEvent {
+                contact,
+                kind: PointerKind::Touch,
+                position: Point::new(x, 400.0),
+                buttons: 1,
+                detail: PointerDetail::NOT_REPORTED,
+            };
+            let event = match spread {
+                50 => InputEvent::PointerDown(finger, PointerButton::Primary),
+                101 => InputEvent::PointerUp(
+                    PointerEvent {
+                        buttons: 0,
+                        ..finger
+                    },
+                    PointerButton::Primary,
+                ),
+                _ => InputEvent::PointerMove(finger),
+            };
+            viewer
+                .aqua
+                .dispatch_input(&mut viewer.app, window_id(), &event);
+        }
+    }
+    viewer.check_zoomed_click(250);
 }
 
 #[test]
