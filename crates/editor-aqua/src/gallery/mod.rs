@@ -76,10 +76,7 @@ impl GalleryViews {
         if !Self::act(shell, entry.target) {
             return false;
         }
-        let mut state = self.panel.borrow_mut();
-        state.selected = Some(entry.id);
-        state.catalog = matches!(entry.target, Target::Component(_)).then_some(entry.id);
-        state.stage = None;
+        self.panel.borrow_mut().activate(entry);
         true
     }
 

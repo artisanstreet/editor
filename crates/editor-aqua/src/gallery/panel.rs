@@ -1,4 +1,4 @@
-use super::inventory::{Coverage, Entry, Tab, count, groups, of_tab};
+use super::inventory::{Coverage, Entry, Tab, Target, count, groups, of_tab};
 use crate::ui::kit::{Button, ButtonSize, ButtonTone, HitArea, Space, Spaced, Surface, TextRole};
 use crate::ui::menu_keys::{Direction, next_index};
 use crate::ui::theme::ArtisanTheme;
@@ -40,6 +40,15 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    pub(super) fn activate(&mut self, entry: Entry) {
+        self.selected = Some(entry.id);
+        self.catalog = matches!(entry.target, Target::Component(_)).then_some(entry.id);
+        self.stage = None;
+        if matches!(entry.target, Target::ModelPicker | Target::ProjectPicker) {
+            self.focus = Focus::Hidden;
+        }
+    }
+
     pub(super) fn hidden(&self) -> bool {
         self.focus == Focus::Hidden
     }

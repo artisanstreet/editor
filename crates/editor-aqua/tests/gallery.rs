@@ -548,6 +548,10 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         assert!(tree.traverse().into_iter().any(|node| tree.is_within(node, panel)
             && tree.get(node).is_some_and(|record| matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text()==option))),
             "{entry} displays {option}");
+        assert!(
+            app.ui.ui().find_debug_selector("gallery-panel").is_none(),
+            "{entry} leaves the picker preview unobstructed"
+        );
         assert_picker_resizes(&mut runtime, &mut app, anchor, menu);
     }
 }
@@ -560,20 +564,6 @@ fn assert_picker_resizes(
 ) {
     use aqua::prelude::{WindowEvent, WindowOptions};
     use test_support::editor::ui::node_with_key;
-    runtime.dispatch_input(
-        app,
-        window_id(),
-        &InputEvent::KeyDown(KeyEvent {
-            key: Key::Char('g'),
-            modifiers: Modifiers::CONTROL,
-            repeat: false,
-        }),
-    );
-    runtime.dispatch_frame_completed(app, window_id(), 2);
-    app.ui
-        .ui_mut()
-        .build_frame()
-        .expect("paint the collapsed Gallery");
     let mut size = WindowOptions::default().inner_size;
     for (width, height) in [
         (720.0, 480.0),
