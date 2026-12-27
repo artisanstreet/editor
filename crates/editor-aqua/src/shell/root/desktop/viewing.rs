@@ -14,7 +14,7 @@ use aqua_core::{HardwareKey, InputEvent, Key, NamedKey, Point, PointerKind, Scro
 use artisan_api::desktop::{
     LayoutKeys, Preferences, Touch as TouchPreference,
     shared::{
-        At, Button, ButtonChange, Capability, Cursor, Display, DisplayId, Displays, Event, Extent,
+        At, Button, ButtonChange, Capability, Cursor, Display, DisplayId, Event, Extent,
         HostPlatform, KeyChange, Modifiers, Notice, Pen, Phase, Pressure, Roster, Stage,
     },
 };
@@ -64,7 +64,6 @@ struct Stroke {
 pub(super) struct Viewing {
     pub(super) link: Link,
     pub(super) status: Status,
-    pub(super) displays: Option<Displays>,
     pub(super) chosen: Option<DisplayId>,
     pub(super) picture: Option<Picture>,
     pub(super) shapes: Shapes,
@@ -109,11 +108,9 @@ impl Viewing {
         } else {
             Zoom::Fit
         };
-        let displays = status.displays.clone();
         let mut viewing = Self {
             link,
             status,
-            displays,
             chosen: None,
             picture: None,
             shapes: Shapes::default(),
@@ -182,7 +179,7 @@ impl Viewing {
     }
 
     pub(super) fn display(&self) -> Option<&Display> {
-        let displays = self.displays.as_ref()?;
+        let displays = self.status.displays.as_ref()?;
         let shown = self.picture.as_ref().map(|picture| picture.display);
         self.chosen
             .or(shown)
@@ -233,6 +230,36 @@ impl Viewing {
         }
     }
 
+    fn update_status(&mut self, mut status: Status, now: f64) -> bool {
+        let resumed = std::mem::replace(&mut self.line, Line::Steady) != Line::Steady;
+        let screens_changed = if let Some(displays) = &status.displays {
+            self.chosen = self
+                .chosen
+                .filter(|chosen| displays.find(*chosen).is_some());
+            self.status.displays.as_ref() != Some(displays)
+        } else {
+            status.displays = self.status.displays.take();
+            false
+        };
+        let echoed = self.local_pointer() != Local::Away
+            && matches!(
+                (self.status.cursor, status.cursor),
+                (Cursor::Shown { shape: before, .. }, Cursor::Shown { shape: after, .. })
+                    if before == after
+            );
+        let entered = self.status.stage != status.stage;
+        let changed = resumed
+            || entered
+            || screens_changed
+            || self.status.roster != status.roster
+            || (!echoed && self.status.cursor != status.cursor);
+        self.status = status;
+        if entered {
+            self.announce(now);
+        }
+        changed
+    }
+
     pub(super) fn follow(
         &mut self,
         news: News,
@@ -243,32 +270,7 @@ impl Viewing {
         match news {
             News::Connected(link) => self.link = link,
             News::AwaitingApproval { .. } => self.line = Line::AwaitingApproval,
-            News::Status(status) => {
-                let resumed = std::mem::replace(&mut self.line, Line::Steady) != Line::Steady;
-                if let Some(displays) = &status.displays {
-                    self.chosen = self
-                        .chosen
-                        .filter(|chosen| displays.find(*chosen).is_some());
-                    self.displays = Some(displays.clone());
-                }
-                let echoed = self.accepts()
-                    && matches!(
-                        (self.status.cursor, status.cursor),
-                        (Cursor::Shown { shape: before, .. }, Cursor::Shown { shape: after, .. })
-                            if before == after
-                    );
-                let changed = resumed
-                    || self.status.stage != status.stage
-                    || self.status.roster != status.roster
-                    || status.displays.is_some()
-                    || (!echoed && self.status.cursor != status.cursor);
-                let entered = self.status.stage != status.stage;
-                self.status = *status;
-                if entered {
-                    self.announce(now);
-                }
-                return Ok(changed);
-            }
+            News::Status(status) => return Ok(self.update_status(*status, now)),
             News::Interrupted => {
                 self.line = Line::Interrupted;
                 self.release_input();
@@ -861,24 +863,33 @@ impl Viewing {
             }
     }
 
+    fn local_pointer(&self) -> Local {
+        if self.accepts() {
+            self.local
+        } else {
+            Local::Away
+        }
+    }
+
     pub(super) fn pointer(&self) -> Option<aqua_ui::element::Element> {
         let Cursor::Shown { at, shape } = self.status.cursor else {
             return None;
         };
         let (display, _, layout) = self.layout()?;
         let density = self
+            .status
             .displays
             .as_ref()
             .and_then(|displays| displays.find(display))
             .map_or(1.0, |display| f32::from(display.scale.percent()) / 100.0);
         let scale = layout.scale.max(density.recip());
-        let tip = match self.local {
-            Local::Mouse(at) if self.accepts() => {
+        let tip = match self.local_pointer() {
+            Local::Mouse(at) => {
                 layout.within(display, at)?;
                 Point::new(at.x - self.viewport.origin.x, at.y - self.viewport.origin.y)
             }
-            Local::Trackpad { x, y } if self.accepts() => layout.local((x, y)),
-            Local::Away | Local::Mouse(_) | Local::Trackpad { .. } => {
+            Local::Trackpad { x, y } => layout.local((x, y)),
+            Local::Away => {
                 if at.display != display {
                     return None;
                 }

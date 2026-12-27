@@ -409,6 +409,7 @@ fn toolbar(
     let narrow = width < PHONE;
     let compact = width < 900.0;
     let several = viewing
+        .status
         .displays
         .as_ref()
         .is_some_and(|displays| displays.all().len() > 1);

@@ -81,7 +81,7 @@ fn chosen(
 
 fn displays(viewing: &Viewing) -> Vec<Entry<Action>> {
     let shown: Option<DisplayId> = viewing.display().map(|display| display.id);
-    let Some(displays) = &viewing.displays else {
+    let Some(displays) = &viewing.status.displays else {
         return vec![Entry::Note(
             "The computer hasn’t listed its displays.".into(),
         )];
