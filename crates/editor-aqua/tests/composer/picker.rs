@@ -361,7 +361,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     }
 }
 
-fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
+pub(super) fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     use editor_aqua::ui::preferences::{Preferences, StreamingMode, SystemAccess};
     use editor_aqua::ui::theme::{FontSet, ThemeMode};
     Preferences {

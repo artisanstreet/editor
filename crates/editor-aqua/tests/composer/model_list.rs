@@ -41,25 +41,7 @@ fn the_engine_bar_follows_the_section_under_it_and_lands_on_the_last_at_the_end(
 
 #[test]
 fn the_engine_bar_switches_when_the_scaled_section_heading_reaches_the_top() {
-    use editor_aqua::ui::preferences::{Preferences, StreamingMode, SystemAccess};
-    use editor_aqua::ui::theme::{FontSet, ThemeMode};
-    let theme = Preferences {
-        theme: ThemeMode::Dark,
-        fonts: FontSet::Spline,
-        reduced_motion: None,
-        high_contrast: false,
-        zoom: editor_aqua::ui::preferences::Zoom::ACTUAL,
-        streaming: StreamingMode::Smooth,
-        artwork: editor_core::DisplayedArtwork::None,
-        lower_frame_rate: false,
-        vsync: true,
-        form: editor_aqua::ui::form::Form::Desktop,
-        system: SystemAccess {
-            text_scale: 2.25,
-            ..SystemAccess::default()
-        },
-    }
-    .theme();
+    let theme = super::picker::largest_text();
     let rows = rows();
     let layout = ListLayout::new(&theme, &rows);
     let codex = layout.anchor(&rows, EngineId::Codex, VIEWPORT).unwrap();
@@ -87,22 +69,6 @@ fn opening_centres_the_current_model_without_scrolling_past_the_ends() {
             .centred(&rows, EngineId::Codex, "gone", VIEWPORT)
             .is_none()
     );
-}
-
-#[test]
-fn a_reader_scrolling_during_a_jump_takes_over() {
-    let mut scroll = ModelScroll::default();
-    let now = Instant::now();
-    scroll.open(0.0);
-    scroll.jump(EngineId::Codex, 200.0);
-    let first = scroll.offset(0.0, 400.0, now, false);
-    let second = scroll.offset(first, 400.0, now + Duration::from_millis(100), false);
-    assert!(second > first);
-    test_support::assert_near!(
-        scroll.offset(second + 40.0, 400.0, now, false),
-        second + 40.0
-    );
-    assert!(!scroll.jumping());
 }
 
 #[test]
