@@ -367,6 +367,23 @@ impl StubbedHost {
     }
 }
 
+pub fn inbox(forge: &StubbedHost) -> Vec<String> {
+    forge
+        .host()
+        .thread_page(false)
+        .ids()
+        .iter()
+        .map(|id| id.0.clone())
+        .collect()
+}
+
+pub fn publish_and_apply(forge: &mut StubbedHost, events: Vec<artisan_api::Event>) {
+    for event in events {
+        forge.forge.publish(event);
+    }
+    forge.apply_published();
+}
+
 impl StubbedHost {
     pub fn apply_published(&mut self) {
         let seq = self.forge.publish_barrier();

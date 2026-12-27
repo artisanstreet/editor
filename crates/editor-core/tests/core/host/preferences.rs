@@ -3,7 +3,7 @@ use artisan_api::{
     tls::{Identity, fingerprint},
 };
 use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn a_model_choice_forge_did_not_save_stays_chosen_with_a_retry() {
@@ -31,20 +31,17 @@ fn a_model_choice_forge_did_not_save_stays_chosen_with_a_retry() {
         .expect("host")
         .remember_model_config(chosen.clone());
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while core
-        .host(&config.id)
-        .expect("host")
-        .preference_failure()
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the failed save never reached the composer"
-        );
-        core.drain_with(|_, _| {});
-        std::thread::yield_now();
-    }
+    test_support::wait::wait_until(
+        "failed model choice reaches the composer",
+        Duration::from_secs(20),
+        || {
+            core.drain_with(|_, _| {});
+            core.host(&config.id)
+                .expect("host")
+                .preference_failure()
+                .is_some()
+        },
+    );
     let host = core.host(&config.id).expect("host");
     assert_eq!(
         host.pending_harness_config(EngineId::Claude),

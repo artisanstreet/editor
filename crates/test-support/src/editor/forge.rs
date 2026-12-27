@@ -229,6 +229,22 @@ pub fn png_data_url(shade: u8) -> String {
     )
 }
 
+pub fn thread(id: &str, seq: u64, activity: u64) -> artisan_api::Thread {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "project_id": "project",
+        "title": id,
+        "config": {"engine": "claude"},
+        "activity_seq": activity,
+        "read_seq": activity,
+        "seq": seq,
+        "created_at": 0,
+        "updated_at": 0,
+        "archived": false,
+    }))
+    .expect("thread")
+}
+
 pub fn empty_state() -> State {
     State {
         head: 0,

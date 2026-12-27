@@ -9,19 +9,11 @@ fn forge() -> StubbedHost {
 }
 
 fn thread(id: &str, seq: u64, activity: u64, archived: bool) -> Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": id,
-        "config": {"engine": "claude"},
-        "activity_seq": activity,
-        "read_seq": 0,
-        "seq": seq,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": archived,
-    }))
-    .expect("thread")
+    Thread {
+        archived,
+        read_seq: 0,
+        ..test_support::editor::forge::thread(id, seq, activity)
+    }
 }
 
 fn page(threads: Vec<Thread>) -> ThreadsPage {
@@ -75,11 +67,25 @@ fn settle(forge: &mut StubbedHost, archived: bool) {
     });
 }
 
-fn publish_and_apply(forge: &mut StubbedHost, events: Vec<Event>) {
-    for event in events {
-        forge.forge.publish(event);
-    }
-    forge.apply_published();
+use test_support::editor::core::publish_and_apply;
+
+fn stopping_thread() -> StubbedHost {
+    let mut forge = forge();
+    publish_and_apply(
+        &mut forge,
+        vec![
+            Event::Thread {
+                thread: thread("busy", 1, 1, false),
+            },
+            Event::Run {
+                run: run("busy", 2, artisan_api::RunState::Running),
+            },
+        ],
+    );
+    forge
+        .host_mut()
+        .stop_optimistically(&ThreadId("busy".into()));
+    forge
 }
 
 #[test]
@@ -231,21 +237,7 @@ fn done() -> artisan_api::RunState {
 
 #[test]
 fn a_page_loaded_during_a_stop_keeps_the_run_stopped() {
-    let mut forge = forge();
-    publish_and_apply(
-        &mut forge,
-        vec![
-            Event::Thread {
-                thread: thread("busy", 1, 1, false),
-            },
-            Event::Run {
-                run: run("busy", 2, artisan_api::RunState::Running),
-            },
-        ],
-    );
-    forge
-        .host_mut()
-        .stop_optimistically(&ThreadId("busy".into()));
+    let mut forge = stopping_thread();
     assert!(
         !working(&forge, "busy"),
         "Stop shows the run stopped at once"
@@ -285,21 +277,7 @@ fn a_page_loaded_before_a_delete_does_not_bring_back_its_running_run() {
 
 #[test]
 fn a_deleted_threads_guards_retire_once_no_older_request_can_bring_it_back() {
-    let mut forge = forge();
-    publish_and_apply(
-        &mut forge,
-        vec![
-            Event::Thread {
-                thread: thread("busy", 1, 1, false),
-            },
-            Event::Run {
-                run: run("busy", 2, artisan_api::RunState::Running),
-            },
-        ],
-    );
-    forge
-        .host_mut()
-        .stop_optimistically(&ThreadId("busy".into()));
+    let mut forge = stopping_thread();
     publish_and_apply(
         &mut forge,
         vec![

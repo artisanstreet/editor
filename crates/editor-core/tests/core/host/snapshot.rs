@@ -8,19 +8,11 @@ use test_support::wait::wait_until;
 const SAVED_WITHIN: Duration = Duration::from_secs(10);
 
 fn thread(id: &str, title: &str) -> Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": title,
-        "config": {"engine": "claude"},
-        "activity_seq": 1,
-        "read_seq": 0,
-        "seq": 1,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": false,
-    }))
-    .expect("thread")
+    Thread {
+        title: Some(title.into()),
+        read_seq: 0,
+        ..test_support::editor::forge::thread(id, 1, 1)
+    }
 }
 
 fn project() -> Project {

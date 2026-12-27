@@ -173,10 +173,6 @@ fn changed_on_forge(stubbed: &mut StubbedHost, on: bool) -> artisan_api::Seq {
     seq
 }
 
-const fn saved(revision: artisan_api::Seq) -> SettingAck {
-    SettingAck::Revision(revision)
-}
-
 #[test]
 fn a_value_being_saved_survives_a_reconnect_snapshot() {
     let mut stubbed = forge_with_suggestions(true);
@@ -206,7 +202,7 @@ fn a_snapshot_taken_before_a_save_committed_does_not_undo_it() {
     let mut stubbed = forge_with_suggestions(true);
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
-    staging.accepted(host, json!(false), saved(10));
+    staging.accepted(host, json!(false), SettingAck::Revision(10));
     changed_on_forge(&mut stubbed, true);
     let host = stubbed.host_mut();
     host.settings.replace(
@@ -220,7 +216,7 @@ fn a_snapshot_taken_before_a_save_committed_does_not_undo_it() {
     );
 
     let staging = host.stage_setting(KEY, json!(true));
-    staging.accepted(host, json!(true), saved(11));
+    staging.accepted(host, json!(true), SettingAck::Revision(11));
     host.settings.replace(
         serde_json::Map::from_iter([(KEY.to_owned(), json!(false))]),
         12,
@@ -239,7 +235,7 @@ fn a_save_answered_after_a_newer_change_elsewhere_does_not_hide_that_change() {
     let ours = changed_on_forge(&mut stubbed, false);
     changed_on_forge(&mut stubbed, true);
     let host = stubbed.host_mut();
-    staging.accepted(host, json!(false), saved(ours));
+    staging.accepted(host, json!(false), SettingAck::Revision(ours));
     assert!(
         !suggestions(host),
         "the newer choice still shows while it saves"
@@ -257,7 +253,7 @@ fn a_save_without_an_echo_yet_shows_the_saved_value() {
     let ours = stubbed.forge.head() + 1;
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
-    staging.accepted(host, json!(false), saved(ours));
+    staging.accepted(host, json!(false), SettingAck::Revision(ours));
     staging.release(host);
     assert!(!suggestions(host));
     assert_eq!(changed_on_forge(&mut stubbed, false), ours);
@@ -351,7 +347,7 @@ fn a_failed_last_write_falls_back_to_the_earlier_write_forge_accepted() {
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
     assert_eq!(staging.restage(host, json!(true)), Restaged::Shown);
-    staging.accepted(host, json!(false), saved(10));
+    staging.accepted(host, json!(false), SettingAck::Revision(10));
     assert!(suggestions(host), "the newer choice shows while it saves");
     staging.release(host);
     assert!(
