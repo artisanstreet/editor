@@ -364,19 +364,12 @@ pub enum Refusal {
     Unshowable,
 }
 
-const MAX_OTHER_CODE: usize = 64;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherCode(String);
 
 impl OtherCode {
     fn of(code: &str) -> Option<Self> {
-        let showable = !code.is_empty()
-            && code.len() <= MAX_OTHER_CODE
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
-        showable.then(|| Self(code.to_owned()))
+        artisan_api::is_displayable_oauth_code(code).then(|| Self(code.to_owned()))
     }
 }
 

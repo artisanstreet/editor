@@ -167,6 +167,15 @@ pub enum McpAuthStatus {
     NeedsToken,
 }
 
+#[must_use]
+pub fn is_displayable_oauth_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpSignInStart {
     pub server: String,
