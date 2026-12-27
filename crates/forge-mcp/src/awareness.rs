@@ -705,9 +705,11 @@ async fn find_files(
         .await
         .map_err(forge("list the file activity"))?;
     let activity=page.activity.into_iter().map(|touch|json!({"thread":touch.thread,"title":touch.title,"item":touch.item,"operation":touch.operation,"path":touch.path,"created_at":touch.created_at,"currently_running":hub.is_live(&touch.thread)})).collect::<Vec<_>>();
-    Ok(Some(
-        json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership"}),
-    ))
+    let mut result = json!({"scope": {"project": project, "host": "current_forge"}});
+    result["activity"] = Value::Array(activity);
+    result["next_cursor"] = page.next_cursor.into();
+    result["coverage"] = "indexed tool-reported paths; historical activity is not ownership".into();
+    Ok(Some(result))
 }
 
 #[cfg(test)]
