@@ -240,9 +240,11 @@ impl Store {
         permissions: artisan_api::Permissions,
     ) -> Result<artisan_api::EngineConfig, SetDefaultAccessError> {
         self.write(move |tx| {
-            let default = read::setting(tx, "default_engine_config")?;
+            let [default, harnesses] = read::setting_values(
+                tx,
+                ["default_engine_config", artisan_api::HARNESS_CONFIGS_KEY],
+            )?;
             let current = engine_config(engine, default.as_ref())?;
-            let harnesses = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?;
             let previous = engine_config(
                 engine,
                 harnesses
@@ -281,17 +283,24 @@ impl Store {
     ) -> Result<artisan_api::EngineConfig, SetDefaultModelError> {
         let chosen = model.id.clone();
         self.write(move |tx| {
-            let harnesses = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?;
-            let settings = ModelSettings::load(tx, harnesses, Some(&model.id))?;
+            let [harnesses, models, default, overrides] = read::setting_values(
+                tx,
+                [
+                    artisan_api::HARNESS_CONFIGS_KEY,
+                    artisan_api::MODEL_CONFIGS_KEY,
+                    "default_engine_config",
+                    artisan_api::MODEL_CUSTOMIZATIONS_KEY,
+                ],
+            )?;
+            let settings = ModelSettings::new(harnesses, models);
             let saved = settings.saved(engine, &model.id);
-            let default = read::setting(tx, "default_engine_config")?;
             let mut config = match saved {
                 Some(config) => config,
                 None => engine_config(engine, settings.harness(engine).or(default.as_ref()))?
                     .unwrap_or_else(|| artisan_api::EngineConfig::new(engine)),
             };
             config.model = Some(model.id.clone());
-            let customizations = read::setting(tx, artisan_api::MODEL_CUSTOMIZATIONS_KEY)?
+            let customizations = overrides
                 .as_ref()
                 .map(artisan_api::model_customizations)
                 .transpose()
@@ -323,14 +332,22 @@ impl Store {
         let (engine, chosen) = (config.engine, model.id.clone());
         let model = model.clone();
         self.write(move |tx| {
-            let customizations = read::setting(tx, artisan_api::MODEL_CUSTOMIZATIONS_KEY)?
+            let [overrides, harnesses, models] = read::setting_values(
+                tx,
+                [
+                    artisan_api::MODEL_CUSTOMIZATIONS_KEY,
+                    artisan_api::HARNESS_CONFIGS_KEY,
+                    artisan_api::MODEL_CONFIGS_KEY,
+                ],
+            )?;
+            let customizations = overrides
                 .as_ref()
                 .map(artisan_api::model_customizations)
                 .transpose()
                 .map_err(SettingFailure::Customizations)?
                 .unwrap_or_default();
             config = model.resolve_config(&config, &customizations).effective;
-            tx.remember_model_config(&config)?;
+            tx.remember_model_config_over(&config, ModelSettings::new(harnesses, models))?;
             Ok(config)
         })
         .await

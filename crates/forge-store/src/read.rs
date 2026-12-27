@@ -842,6 +842,7 @@ pub(crate) fn setting_values<const N: usize>(
             "settings/triple.sql",
             include_str!("sql/settings/triple.sql"),
         ),
+        4 => ("settings/four.sql", include_str!("sql/settings/four.sql")),
         _ => {
             for (slot, key) in values.iter_mut().zip(keys) {
                 *slot = setting(conn, key)?;
