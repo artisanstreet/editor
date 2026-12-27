@@ -363,6 +363,15 @@ fn email_page(
         .build()
 }
 
+fn caption(theme: &ArtisanTheme, text: &str, color: Oklch) -> Element {
+    TextRole::Caption
+        .text(theme, crate::ui::markdown::wrapping_label(text))
+        .hsl_color(color.to_reference_text_color())
+        .wrap(true)
+        .build()
+        .aria_label(text.to_owned())
+}
+
 fn code_page(
     theme: &ArtisanTheme,
     instruction: &str,
@@ -380,13 +389,7 @@ fn code_page(
                 .wrap(true)
                 .build(),
         )
-        .child(
-            TextRole::Caption
-                .text(theme, instruction.to_owned())
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .wrap(true)
-                .build(),
-        )
+        .child(caption(theme, instruction, theme.colors.text_muted))
         .build();
     Container::column()
         .spaced(Space::S16)
@@ -731,9 +734,9 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
         current @ (Feedback::Error(_) | Feedback::Success(_)) => current,
     };
     let (message, color) = match shown {
-        Feedback::None => (String::new(), theme.colors.text),
-        Feedback::Error(message) => (message.clone(), tint(theme, Tone::Danger)),
-        Feedback::Success(message) => (message.clone(), tint(theme, Tone::Success)),
+        Feedback::None => ("", theme.colors.text),
+        Feedback::Error(message) => (message.as_str(), tint(theme, Tone::Danger)),
+        Feedback::Success(message) => (message.as_str(), tint(theme, Tone::Success)),
     };
     let mut words =
         Style::new()
@@ -749,13 +752,7 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
     let content = Container::column()
         .padded(FIELD.padding().unwrap_or(Space::S8))
         .style(words)
-        .child(
-            TextRole::Caption
-                .text(theme, message)
-                .hsl_color(color.to_reference_text_color())
-                .wrap(true)
-                .build(),
-        )
+        .child(caption(theme, message, color))
         .build()
         .with_key(key)
         .debug_selector(key);

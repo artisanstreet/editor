@@ -81,6 +81,13 @@ pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Ra
     }
 }
 
+#[must_use]
+pub fn wrapping_label(text: &str) -> String {
+    let mut rendered = String::with_capacity(text.len());
+    wrap_tokens(text, &mut rendered, &mut Vec::new());
+    rendered
+}
+
 impl FlatInline {
     fn push_text(&mut self, text: &str) {
         wrap_tokens(text, &mut self.source, &mut self.breaks);
