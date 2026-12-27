@@ -1,4 +1,4 @@
-import { Cause, Effect, Match, Option, Schema, pipe } from "effect";
+import { Array, Cause, Effect, Match, Option, Schema, pipe } from "effect";
 import { CdpEvent, publish } from "../cdp/events.ts";
 import { connection_loop, kick, request_pairing } from "../connection/client.ts";
 import { Done, Rejected, Request } from "../connection/messages.ts";
@@ -35,10 +35,12 @@ const tabs_in_view = Effect.tryPromise({
 }).pipe(Effect.map((tabs) => tabs.flatMap((tab) => (tab.id === undefined ? [] : [tab.id]))));
 
 const sweep = Effect.gen(function* () {
-  const in_view = yield* tabs_in_view;
-  const registry = yield* read_registry;
+  const candidates = idle_tabs(yield* read_registry, Date.now(), []);
+  const in_view: ReadonlyArray<number> = yield* candidates.length === 0
+    ? Effect.succeed([])
+    : tabs_in_view;
   yield* Effect.forEach(
-    idle_tabs(registry, Date.now(), in_view),
+    Array.filter(candidates, (tab) => !in_view.includes(tab)),
     (tab) =>
       Effect.flatMap(lock_for(tab), (lock) => lock.withPermits(1)(close_if_idle(tab, Date.now(), in_view))).pipe(
         Effect.catchAll((error) => Effect.logWarning(`close idle tab t${tab}: ${error.message}`)),
