@@ -99,6 +99,14 @@ impl Account {
     }
 }
 
+fn theme_and_toggles() -> Preferences {
+    preferences(&[
+        ("theme", json!("dark")),
+        ("suggestions", json!(false)),
+        ("notifications", json!(false)),
+    ])
+}
+
 fn preferences(entries: &[(&str, Value)]) -> Preferences {
     let mut preferences = Preferences::default();
     for (key, value) in entries {
@@ -115,14 +123,7 @@ async fn core_refusing_one_setting_still_receives_the_others_and_is_not_asked_ag
     })
     .await;
     let mut outbox = Outbox::default();
-    outbox.queue(
-        preferences(&[
-            ("theme", json!("dark")),
-            ("suggestions", json!(false)),
-            ("notifications", json!(false)),
-        ]),
-        false,
-    );
+    outbox.queue(theme_and_toggles(), false);
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
     assert_eq!(account.core().preferences["suggestions"], "false");
@@ -194,14 +195,7 @@ async fn a_first_setup_with_a_refused_setting_still_sets_the_account_up() {
     })
     .await;
     let mut outbox = Outbox::default();
-    outbox.queue(
-        preferences(&[
-            ("theme", json!("dark")),
-            ("suggestions", json!(false)),
-            ("notifications", json!(false)),
-        ]),
-        true,
-    );
+    outbox.queue(theme_and_toggles(), true);
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
     assert_eq!(account.core().preferences["suggestions"], "false");
@@ -219,14 +213,7 @@ async fn a_split_first_setup_does_not_overwrite_the_setup_another_computer_finis
     })
     .await;
     let mut outbox = Outbox::default();
-    outbox.queue(
-        preferences(&[
-            ("theme", json!("dark")),
-            ("suggestions", json!(false)),
-            ("notifications", json!(false)),
-        ]),
-        true,
-    );
+    outbox.queue(theme_and_toggles(), true);
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
     assert_eq!(account.core().revision, 3);
