@@ -77,6 +77,12 @@ fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathB
 }
 
 #[must_use]
+pub fn prompt_display(engine: EngineId, home: &Path) -> Option<String> {
+    let (read, _, _) = source(engine, home)?;
+    Some(display(home, &read))
+}
+
+#[must_use]
 pub fn read_prompt_file(engine: EngineId, home: &Path) -> Option<PromptFile> {
     let (read, _, _) = source(engine, home)?;
     Some(PromptFile {

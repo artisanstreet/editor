@@ -115,7 +115,11 @@ pub(crate) fn delegated(
 }
 
 fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
-    Ok(read::typed_setting(conn, BOARD)?.unwrap_or_else(Board::default))
+    Ok(stored_board(conn)?.0)
+}
+
+fn stored_board(conn: &rusqlite::Connection) -> Result<(Board, usize), StorageError> {
+    Ok(read::stored_setting(conn, BOARD)?.unwrap_or_else(|| (Board::default(), 0)))
 }
 
 #[derive(Debug)]
@@ -256,11 +260,11 @@ impl Store {
         change: impl FnOnce(&mut Board) -> R + Send + 'static,
     ) -> Result<R, UpdateBoardError> {
         self.write(move |tx| {
-            let mut board = read_board(tx)?;
+            let (mut board, stored_bytes) = stored_board(tx)?;
             let previous = board.clone();
             let result = change(&mut board);
             if board != previous {
-                tx.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+                tx.replace_setting(BOARD.to_owned(), read::to_value(&board)?, stored_bytes)?;
             }
             Ok(result)
         })
@@ -466,7 +470,7 @@ impl Store {
             {
                 return Ok(());
             }
-            let mut board = read_board(tx)?;
+            let (mut board, stored_bytes) = stored_board(tx)?;
             if board.watches.get(&key) != Some(&watch)
                 || read::project(tx, &watch.project)?.is_none_or(|project| project.removed)
             {
@@ -484,7 +488,7 @@ impl Store {
                 watch.purpose,
             )?;
             board.remove_watch(&key);
-            tx.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            tx.replace_setting(BOARD.to_owned(), read::to_value(&board)?, stored_bytes)?;
             Ok(())
         })
         .await

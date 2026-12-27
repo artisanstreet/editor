@@ -111,11 +111,11 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptSnapshot,
-    ReadDraftError, ReadPromptError, ReadSecretError, ReadSettingError, ReadSettingsError,
-    SavePromptError, SecretUpdate, SetDefaultAccessError, SetDefaultModelError, SetDraftError,
-    SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError, SetSettingError,
-    SetSettingsError, SetSkillEnabledError, SetSkillsEnabledError, SettingFailure, SyncMemories,
-    SyncProjects, SyncSettings,
+    ReadDraftError, ReadPromptError, ReadPromptSwitchError, ReadSecretError, ReadSettingError,
+    ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError, SetDefaultModelError,
+    SetDraftError, SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError,
+    SetSettingError, SetSettingsError, SetSkillEnabledError, SetSkillsEnabledError, SettingFailure,
+    SyncMemories, SyncProjects, SyncSettings,
 };
 pub use source_index::SourceIndexError;
 pub use sources::{

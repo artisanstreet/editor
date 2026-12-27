@@ -165,6 +165,46 @@ async fn a_settings_group_counts_every_insert_and_releases_space_after_a_shrink(
 }
 
 #[tokio::test]
+async fn replacing_a_padded_setting_frees_the_space_its_old_encoding_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let padded = r#"    {"engine":"codex"}"#;
+    let budget = usize::try_from(SETTINGS_BYTES).unwrap();
+    store
+        .set_setting(
+            "reserved".into(),
+            "x".repeat(budget - padded.len() - 2).into(),
+        )
+        .await
+        .unwrap();
+    rusqlite::Connection::open(dir.path().join("forge.sqlite3"))
+        .unwrap()
+        .execute(include_str!("store/legacy_default_config.sql"), [padded])
+        .unwrap();
+    let replacement = (
+        "default_engine_config".to_owned(),
+        serde_json::json!({"engine":"claude"}),
+    );
+    store
+        .set_settings(vec![replacement.clone(), ("last".into(), "a".into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting("default_engine_config").await.unwrap(),
+        Some(replacement.1)
+    );
+    let full = store
+        .set_setting("last".into(), "ab".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *full.cause,
+        SettingFailure::Write(WriteFailure::SettingsFull { .. })
+    ));
+    assert_eq!(store.setting("last").await.unwrap(), Some("a".into()));
+}
+
+#[tokio::test]
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
