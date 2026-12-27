@@ -801,12 +801,6 @@ impl Hub {
             parent: parent.clone(),
             refused,
         };
-        let depth = self.agent_depth(thread).await?;
-        if depth >= MAX_AGENT_DEPTH {
-            return Err(refused(Refused(format!(
-                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
-            ))));
-        }
         if thread
             .parent_thread_id
             .as_ref()
@@ -881,13 +875,17 @@ impl Hub {
                 "An agent needs a task and a prompt.".to_owned(),
             )));
         }
-        let thread =
-            store
-                .thread(parent)
-                .await?
-                .ok_or_else(|| SpawnAgentError::ParentNotFound {
-                    parent: parent.clone(),
-                })?;
+        let (thread, depth) = store
+            .thread_with_agent_depth(parent, MAX_AGENT_DEPTH)
+            .await?
+            .ok_or_else(|| SpawnAgentError::ParentNotFound {
+                parent: parent.clone(),
+            })?;
+        if depth >= MAX_AGENT_DEPTH {
+            return Err(refused(Refused(format!(
+                "Agents can start agents only {MAX_AGENT_DEPTH} deep; do this work here instead."
+            ))));
+        }
         let peer = matches!(destination, Destination::Peer);
         let Assignment {
             project_id,
@@ -1115,25 +1113,6 @@ impl Hub {
             machine: machine.id,
             source: Box::new(error),
         })
-    }
-
-    async fn agent_depth(&self, thread: &Thread) -> Result<usize, forge_store::ReadThreadError> {
-        let mut depth = 0;
-        let mut current = thread.clone();
-        while current.spawned_by.is_some() {
-            depth += 1;
-            let Some(parent) = current.parent_thread_id.clone() else {
-                break;
-            };
-            let Some(next) = self.store().thread(&parent).await? else {
-                break;
-            };
-            current = next;
-            if depth > MAX_AGENT_DEPTH {
-                break;
-            }
-        }
-        Ok(depth)
     }
 
     async fn agent_item(

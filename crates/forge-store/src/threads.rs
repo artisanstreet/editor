@@ -281,6 +281,40 @@ fn requested_children(
     })
 }
 
+fn thread_with_depth(
+    conn: &rusqlite::Connection,
+    id: &ThreadId,
+    limit: usize,
+) -> Result<Option<(Thread, usize)>, ReadThreadError> {
+    let load = |thread: &ThreadId| {
+        read::thread(conn, thread).map_err(|cause| ReadThreadError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    };
+    let Some(thread) = load(id)? else {
+        return Ok(None);
+    };
+    let mut current = &thread;
+    let mut ancestor;
+    let mut depth = 0;
+    while depth < limit && current.spawned_by.is_some() {
+        depth += 1;
+        if depth == limit {
+            break;
+        }
+        let Some(parent) = &current.parent_thread_id else {
+            break;
+        };
+        let Some(next) = load(parent)? else {
+            break;
+        };
+        ancestor = next;
+        current = &ancestor;
+    }
+    Ok(Some((thread, depth)))
+}
+
 impl Store {
     pub async fn token_history(&self) -> Result<Vec<artisan_api::TokenBucket>, TokenHistoryError> {
         let now = self.now();
@@ -680,6 +714,20 @@ impl Store {
                 thread,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn thread_with_agent_depth(
+        &self,
+        id: &ThreadId,
+        limit: usize,
+    ) -> Result<Option<(Thread, usize)>, ReadThreadError> {
+        let start = id.clone();
+        self.read(move |conn| Ok::<_, StorageError>(thread_with_depth(conn, &start, limit)))
+            .await
+            .map_err(|cause| ReadThreadError {
+                thread: id.clone(),
+                cause: Box::new(cause),
+            })?
     }
 
     pub async fn run(&self, id: &RunId) -> Result<Option<Run>, ReadRunError> {

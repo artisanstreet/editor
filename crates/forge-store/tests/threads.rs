@@ -478,6 +478,35 @@ async fn parent_snapshots_pair_each_child_with_its_task_and_skip_missing_tasks()
 }
 
 #[tokio::test]
+async fn delegation_depth_stops_at_a_user_fork_or_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let root = store.create_thread(thread(&app.id)).await.unwrap();
+    let agent = spawn_bench_agent(&store, &root.id, &app.id).await;
+    let mut branch = thread(&app.id);
+    branch.parent_thread_id = Some(agent);
+    let fork = store.create_thread(branch).await.unwrap();
+    let first = spawn_bench_agent(&store, &fork.id, &app.id).await;
+    let second = spawn_bench_agent(&store, &first, &app.id).await;
+    let third = spawn_bench_agent(&store, &second, &app.id).await;
+    for (id, expected) in [(&fork.id, 0), (&first, 1), (&second, 2), (&third, 2)] {
+        let before = store.read_count();
+        let (found, depth) = store.thread_with_agent_depth(id, 2).await.unwrap().unwrap();
+        assert_eq!(found.id, *id);
+        assert_eq!(depth, expected);
+        assert_eq!(store.read_count() - before, 1);
+    }
+    assert_eq!(
+        store
+            .thread_with_agent_depth(&ThreadId::new(), 3)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
 async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
