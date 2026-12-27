@@ -264,6 +264,7 @@ pub struct SyncMemory {
 pub enum MemorySelection {
     Global,
     All,
+    AllUnordered,
 }
 
 impl MemorySelection {
@@ -274,6 +275,10 @@ impl MemorySelection {
                 include_str!("sql/memories/global.sql"),
             ),
             Self::All => ("memories/all.sql", include_str!("sql/memories/all.sql")),
+            Self::AllUnordered => (
+                "memories/unordered.sql",
+                include_str!("sql/memories/unordered.sql"),
+            ),
         };
         conn.prepare_cached(sql)
             .at(step)?

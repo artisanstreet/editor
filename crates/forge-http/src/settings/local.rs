@@ -333,6 +333,8 @@ impl Local {
                 }
                 let selection = if repositories.is_empty() {
                     MemorySelection::Global
+                } else if self.projects.len() == repositories.len() {
+                    MemorySelection::AllUnordered
                 } else {
                     MemorySelection::All
                 };
