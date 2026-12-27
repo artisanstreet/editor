@@ -24,7 +24,7 @@ fn open_transcript() -> (StubbedHost, Conversation, TranscriptObservations) {
 fn assert_parameter(
     request: &test_support::editor::forge::HeldRequest,
     key: &str,
-    value: impl ToString,
+    value: impl ToString + Copy,
 ) {
     let query = request
         .query()

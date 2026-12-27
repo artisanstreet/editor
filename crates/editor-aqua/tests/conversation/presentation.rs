@@ -1109,13 +1109,13 @@ fn running_inline_reply_without_live_stream_realizes_from_its_text() {
 
     let thread = ThreadId("inline-thread".into());
     let id = ItemId("inline-reply".into());
-    let (stub, conversation, model, scope) = published_reply(Item {
+    let (stub, mut conversation, model, scope) = published_reply(Item {
         status: Status::Running,
         ..items::item(
             id.clone(),
             thread,
             1,
-            assistant_reply("streamed words so far"),
+            assistant_reply("streamed words so far."),
         )
     });
     let core = stub.core;
@@ -1143,11 +1143,10 @@ fn running_inline_reply_without_live_stream_realizes_from_its_text() {
         row_list(&factory, listed([RowKey::Item(id)]), 30.0, 300.0),
     );
     app.build_frame().expect("paint the running reply");
-    assert!(
-        painted_texts(&app)
-            .iter()
-            .any(|text| text.contains("streamed words so far"))
-    );
+    let sync = factory.sync_reveals(&mut app, &mut conversation, &core);
+    assert!(!sync.pending);
+    let labels = painted_texts(&app);
+    assert_eq!(labels.join(""), "streamed words so far.");
 }
 
 #[test]
