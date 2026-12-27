@@ -1,7 +1,7 @@
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind,
-    ItemsQuery, MessageDirection, Permissions, ProjectId, Question, Run, RunId, RunStatus, Status,
-    ThreadId, ToolKind, now,
+    ItemsQuery, MessageDirection, Permissions, Phase, ProjectId, Question, Run, RunId, RunStatus,
+    Status, ThreadId, ToolKind, now,
 };
 use forge_store::{Acceptance, BlobRejected, DeviceCertificate, NewItem, PairCodeHash, Store};
 use std::path::Path;
@@ -1501,6 +1501,128 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
         store.inspector(&thread).await.unwrap().revision,
         summary.revision
     );
+}
+
+#[tokio::test]
+async fn failed_work_stays_visible_until_a_retry_answers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let failed = store
+        .upsert_run(run(&thread, RunStatus::Failed))
+        .await
+        .unwrap();
+    let mut step = reply(&thread, "step", Some(&failed.id), "progress", Status::Done);
+    step.kind = ItemKind::AssistantMessage {
+        text: "progress".into(),
+        phase: Phase::Commentary,
+    };
+    store.upsert_item(step).await.unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "final",
+            Some(&failed.id),
+            "partial",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    for answered in [false, true] {
+        if answered {
+            let mut retry = run(&thread, RunStatus::Done);
+            retry.continuation = Some(artisan_api::Continuation::Restart);
+            store.upsert_run(retry).await.unwrap();
+        }
+        let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+        assert_eq!(page.items.len(), if answered { 1 } else { 2 });
+        assert_eq!(page.work.len(), usize::from(answered));
+        assert!(page.runs.contains(&failed));
+        for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+            let rows = store
+                .transcript_row_page(&thread, query.clone(), view)
+                .await
+                .unwrap();
+            assert_eq!(rows.runs, page.runs);
+            assert_eq!(rows.rows.len(), 2);
+            assert_eq!(
+                matches!(rows.rows[0], artisan_api::PageRow::Work(_)),
+                answered
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transcript_pages_return_only_the_latest_and_the_runs_referenced_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let other = add_thread(&store).await;
+    let mut expected = Vec::new();
+    for n in 0..12 {
+        let owner = if n == 3 { &other } else { &thread };
+        let saved = store.upsert_run(run(owner, RunStatus::Done)).await.unwrap();
+        store
+            .upsert_item(reply(
+                &thread,
+                &format!("answer-{n}"),
+                Some(&saved.id),
+                "done",
+                Status::Done,
+            ))
+            .await
+            .unwrap();
+        if n > 0 {
+            expected.push(saved);
+        }
+    }
+    store
+        .upsert_item(reply(
+            &thread,
+            "again",
+            Some(&expected[0].id),
+            "more",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "absent",
+            Some(&RunId::new()),
+            "untracked",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    expected.push(
+        store
+            .upsert_run(run(&thread, RunStatus::Running))
+            .await
+            .unwrap(),
+    );
+    expected.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(13),
+    };
+    let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+    assert!(page.more);
+    assert_eq!(page.runs, expected);
+    for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+        let page = store
+            .transcript_row_page(&thread, query.clone(), view)
+            .await
+            .unwrap();
+        assert!(page.more);
+        assert_eq!(page.runs, expected);
+    }
 }
 
 #[tokio::test]

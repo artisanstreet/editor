@@ -740,6 +740,7 @@ route_errors! {
     State(forge_store::StateError) => internal,
     TokenHistory(forge_store::TokenHistoryError) => internal,
     TextSearch(forge_store::TextSearchError) => internal,
+    AgentPage(forge_store::AgentPageError) => internal,
     TranscriptPage(forge_store::TranscriptPageError) => internal,
     TranscriptRows(forge_store::TranscriptRowsError) => internal,
     WorkPage(forge_store::WorkPageError) => internal,
@@ -1449,19 +1450,18 @@ async fn agent_items(
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
 ) -> Result<Json<WirePage>> {
-    let owner = app
+    use forge_store::AgentPage;
+
+    let page = match app
         .hub
         .store()
-        .item(&agent)
+        .agent_page(&thread, &agent, query, wire.rows)
         .await?
-        .ok_or_else(|| Missing::Agent(agent.clone()))?;
-    if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
-        return Err(Missing::AgentInThread { thread, agent }.into());
-    }
-    let store = app.hub.store();
-    let page = match wire.rows {
-        None => WirePage::Items(store.transcript_page(&thread, Some(&agent), query).await?),
-        Some(view) => WirePage::Rows(store.agent_row_page(&thread, &agent, query, view).await?),
+    {
+        AgentPage::Missing => return Err(Missing::Agent(agent).into()),
+        AgentPage::NotInThread => return Err(Missing::AgentInThread { thread, agent }.into()),
+        AgentPage::Items(items) => WirePage::Items(items),
+        AgentPage::Rows(rows) => WirePage::Rows(rows),
     };
     Ok(Json(page.for_wire(wire.compact)))
 }

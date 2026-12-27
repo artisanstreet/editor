@@ -1,4 +1,4 @@
-use super::transcript::{PageRun, PageRuns, RowSources, around, inside};
+use super::transcript::{PageRuns, RowSources, around, inside};
 use super::{Result, page_bounds};
 use crate::entries::cursor::{
     self, AgentSources, Cursor, Direction, Entry, Foldable, Link, Merged, Prepared, Slot,
@@ -6,10 +6,8 @@ use crate::entries::cursor::{
 use crate::entries::{Lane, NumberedThread};
 use crate::error::AtStep as _;
 use crate::work_spans;
-use artisan_api::{
-    Item, ItemId, ItemsQuery, PageRow, RowsPage, RowsView, RunId, ThreadId, WorkChain, WorkSpan,
-};
-use rusqlite::{Connection, params};
+use artisan_api::{ItemId, ItemsQuery, PageRow, RowsPage, RowsView, ThreadId, WorkChain, WorkSpan};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 struct Reading<'a> {
     conn: &'a Connection,
@@ -26,23 +24,9 @@ impl Reading<'_> {
         self.limit.is_some_and(|limit| self.found.len() >= limit)
     }
 
-    fn add_run(&mut self, run: Option<&RunId>) -> Result<Option<&PageRun>> {
-        self.runs.add(self.conn, self.thread.id, run)
-    }
-
     fn add_entry(&mut self, entry: Entry) -> Result<()> {
-        self.add_item(entry.drawn(self.conn, self.thread)?)
-    }
-
-    fn add_item(&mut self, item: Box<Item>) -> Result<()> {
-        self.add_run(item.run_id.as_ref())?;
-        self.found.push(PageRow::Item(item));
-        Ok(())
-    }
-
-    fn add_chain(&mut self, chain: WorkChain) -> Result<()> {
-        self.add_run(chain.run_id.as_ref())?;
-        self.found.push(PageRow::Chain(chain));
+        self.found
+            .push(PageRow::Item(entry.drawn(self.conn, self.thread)?));
         Ok(())
     }
 
@@ -74,7 +58,7 @@ impl Reading<'_> {
                 (link, _) => link,
             };
             if let Some(chain) = open.take() {
-                self.add_chain(chain)?;
+                self.found.push(PageRow::Chain(chain));
             }
             if self.full() {
                 return Ok(true);
@@ -88,11 +72,11 @@ impl Reading<'_> {
                         member.category,
                     ));
                 }
-                Link::Apart(item) => self.add_item(item)?,
+                Link::Apart(item) => self.found.push(PageRow::Item(item)),
             }
         }
         if let Some(chain) = open {
-            self.add_chain(chain)?;
+            self.found.push(PageRow::Chain(chain));
         }
         Ok(false)
     }
@@ -122,7 +106,11 @@ impl Reading<'_> {
     }
 
     fn add_span(&mut self, span: WorkSpan, low: u64, high: u64) -> Result<bool> {
-        if let Some(PageRun::Expanded(_)) = self.add_run(span.run_id.as_ref())? {
+        if let Some(run) = self
+            .runs
+            .add(self.conn, self.thread.id, span.run_id.as_ref())?
+            && run.expands(self.conn)?
+        {
             return self.add_members(&span, low, high);
         }
         if let Some(span) = work_spans::clip(self.conn, self.thread, span, low, high)? {
@@ -194,6 +182,54 @@ impl Reading<'_> {
     }
 }
 
+#[derive(Debug)]
+pub enum AgentPage {
+    Missing,
+    NotInThread,
+    Items(artisan_api::ItemsPage),
+    Rows(RowsPage),
+}
+
+pub(crate) fn agent_page(
+    conn: &Connection,
+    thread: &ThreadId,
+    agent: &ItemId,
+    query: &ItemsQuery,
+    view: Option<RowsView>,
+) -> Result<AgentPage> {
+    let step = "items/agent_page.sql";
+    let owner = conn
+        .prepare_cached(include_str!("../sql/items/agent_page.sql"))
+        .at(step)?
+        .query_row([agent.as_str()], |row| {
+            Ok((super::item_row(row)?, row.get::<_, Option<i64>>(4)?))
+        })
+        .optional()
+        .at(step)?;
+    let Some((item, number)) = owner else {
+        return Ok(AgentPage::Missing);
+    };
+    if item.thread_id != *thread || !matches!(item.kind, artisan_api::ItemKind::Agent { .. }) {
+        return Ok(AgentPage::NotInThread);
+    }
+    drop(item);
+    let numbered = number.map(|n| NumberedThread::new(thread, n));
+    match view {
+        None => super::numbered_items(conn, numbered, query, Some(agent))?
+            .with_runs(conn)
+            .map(AgentPage::Items),
+        Some(view) => numbered_rows(
+            conn,
+            numbered,
+            RowsOf::Agent(agent),
+            query,
+            view,
+            PageRuns::default(),
+        )
+        .map(AgentPage::Rows),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RowsOf<'a> {
     Transcript,
@@ -217,7 +253,21 @@ pub(crate) fn rows_page(
     } else {
         PageRuns::default()
     };
-    let Some(thread) = crate::entries::numbered(conn, thread)? else {
+    let thread = crate::entries::numbered(conn, thread)?;
+    let page = numbered_rows(conn, thread, of, query, view, runs)?;
+    snapshot.commit().at("finish a transcript read snapshot")?;
+    Ok(page)
+}
+
+fn numbered_rows(
+    conn: &Connection,
+    thread: Option<NumberedThread<'_>>,
+    of: RowsOf<'_>,
+    query: &ItemsQuery,
+    view: RowsView,
+    runs: PageRuns,
+) -> Result<RowsPage> {
+    let Some(thread) = thread else {
         return Ok(RowsPage {
             rows: Vec::new(),
             runs: runs.into_runs(),
@@ -245,10 +295,15 @@ pub(crate) fn rows_page(
     if page.direction == Direction::Earlier {
         page.found.reverse();
     }
-    snapshot.commit().at("finish a transcript read snapshot")?;
+    let ids = page.found.iter().filter_map(|row| match row {
+        PageRow::Item(item) => item.run_id.as_ref(),
+        PageRow::Chain(chain) => chain.run_id.as_ref(),
+        PageRow::Work(_) => None,
+    });
+    let runs = page.runs.finish(conn, thread.id, ids)?;
     Ok(RowsPage {
         rows: page.found,
-        runs: page.runs.into_runs(),
+        runs,
         more,
     })
 }

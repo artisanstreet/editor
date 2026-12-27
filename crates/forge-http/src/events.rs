@@ -157,7 +157,7 @@ pub(crate) enum ForwardError {
     #[error(transparent)]
     CatchUp(#[from] forge_store::ChangesPageError),
     #[error(transparent)]
-    Seed(#[from] forge_store::StreamSeedError),
+    Replay(#[from] forge_store::StreamReplayError),
     #[error(transparent)]
     Snapshot(#[from] forge_runs::runtime::SnapshotError),
     #[error(transparent)]
@@ -694,17 +694,20 @@ pub(crate) async fn forward(
     if scope.view == View::Activity {
         return activity(store, &changes, sender).await;
     }
-    let mut filter = if scope.deltas {
-        StreamFilter::seed(store.stream_seed(since).await?, since)
+    let (mut filter, backlog) = if scope.deltas {
+        let (seed, backlog) = store
+            .stream_replay(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
+            .await?;
+        (StreamFilter::seed(seed, since), backlog)
     } else {
-        StreamFilter::empty()
+        let backlog = store
+            .changes_since_scoped(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
+            .await?;
+        (StreamFilter::empty(), backlog)
     };
     let mut last = since;
     let (mut completed_items, mut completed_runs) = (HashSet::new(), HashSet::new());
-    if let Some(backlog) = store
-        .changes_since_scoped(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
-        .await?
-    {
+    if let Some(backlog) = backlog {
         for envelope in backlog {
             record_completed(&envelope.event, &mut completed_items, &mut completed_runs);
             last = last.max(envelope.seq.unwrap_or(last));
