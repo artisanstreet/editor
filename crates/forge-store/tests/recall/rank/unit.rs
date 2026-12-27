@@ -61,6 +61,7 @@ fn the_first_page_ranks_hits_the_way_the_search_index_does() {
         "STRASSE",
         "straße x heron",
         "heron heron",
+        "heron absent grey",
     ] {
         let words = indexed_words(query);
         let phrases: Vec<String> = words.iter().map(|word| phrase(word)).collect();
@@ -73,9 +74,11 @@ fn the_first_page_ranks_hits_the_way_the_search_index_does() {
             .expect("rank with the index")
             .collect::<rusqlite::Result<_>>()
             .expect("read the index's ranking");
-        let statistics = Statistics::measure(&conn, &words)
-            .expect("measure the index")
-            .expect("the index holds rows");
+        let Some(statistics) = Statistics::measure(&conn, &words).expect("measure the index")
+        else {
+            assert!(expected.is_empty(), "{query} must have no hits");
+            continue;
+        };
 
         let ranked = best(
             &conn,
