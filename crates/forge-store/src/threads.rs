@@ -108,6 +108,22 @@ operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} wa
 operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
 
 #[derive(Debug)]
+pub struct LaunchInputs {
+    pub carried: Vec<crate::Carried>,
+    pub history: Option<LaunchRun>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LaunchInputsError {
+    #[error(transparent)]
+    Carried(#[from] crate::CarriedItemsError),
+    #[error(transparent)]
+    Previous(#[from] LatestRunError),
+    #[error(transparent)]
+    Child(#[from] ChildLaunchRunError),
+}
+
+#[derive(Debug)]
 pub enum LaunchRun {
     Previous(Run),
     Parent(Run),
@@ -870,6 +886,44 @@ impl Store {
                 thread,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn launch_inputs(
+        &self,
+        thread: &ThreadId,
+        parent: Option<&ThreadId>,
+    ) -> Result<LaunchInputs, LaunchInputsError> {
+        let id = thread.clone();
+        let parent = parent.cloned();
+        self.read(move |conn| {
+            let carried = read::carried(conn, &id)?;
+            let history = match parent {
+                Some(parent) => read::child_launch_run(conn, &id, &parent).map_err(|cause| {
+                    Staged::Failed(LaunchInputsError::Child(ChildLaunchRunError {
+                        thread: id,
+                        parent,
+                        cause: Box::new(cause),
+                    }))
+                })?,
+                None => read::latest_run(conn, &id)
+                    .map_err(|cause| {
+                        Staged::Failed(LaunchInputsError::Previous(LatestRunError {
+                            thread: id,
+                            cause: Box::new(cause),
+                        }))
+                    })?
+                    .map(LaunchRun::Previous),
+            };
+            Ok(LaunchInputs { carried, history })
+        })
+        .await
+        .map_err(|error| match error {
+            Staged::Failed(error) => error,
+            Staged::Storage(cause) => LaunchInputsError::Carried(crate::CarriedItemsError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            }),
+        })
     }
 
     pub async fn child_launch_run(
