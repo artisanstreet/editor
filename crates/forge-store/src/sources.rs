@@ -3,6 +3,7 @@ use crate::error::{StorageError, operation_error};
 use crate::source_index::{IndexState, SourceIndexError};
 use crate::{Store, collection, content, source_index};
 use artisan_api::ContentId;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 operation_error!(ContentRangeError(ContentError), "read a range of content {content}", content: ContentId);
@@ -148,6 +149,27 @@ impl Store {
             .map_err(|cause| ResolveTextError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn resolve_prefix<'a>(
+        &self,
+        text: &'a artisan_api::TextContent,
+        limit: usize,
+    ) -> Result<Cow<'a, str>, ResolveTextError> {
+        match text {
+            artisan_api::TextContent::Inline(value) => Ok(Cow::Borrowed(
+                value.split_at(value.floor_char_boundary(limit)).0,
+            )),
+            artisan_api::TextContent::Stored(source) => {
+                let source = source.clone();
+                self.read(move |conn| content::stored_prefix(conn, &source, limit))
+                    .await
+                    .map(Cow::Owned)
+                    .map_err(|cause| ResolveTextError {
+                        cause: Box::new(cause),
+                    })
+            }
+        }
     }
 
     pub async fn gc_content(&self) -> Result<usize, CollectContentError> {
