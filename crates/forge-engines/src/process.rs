@@ -328,7 +328,8 @@ impl OwnedChild {
     pub(crate) async fn end(&mut self) {
         if let Some(teardown) = self.teardown.take() {
             self.start_kill();
-            tokio::task::spawn_blocking(move || teardown.run())
+            teardown
+                .detach()
                 .await
                 .expect("invariant: ending an engine's process tree does not panic");
         }
@@ -338,7 +339,7 @@ impl Drop for OwnedChild {
     fn drop(&mut self) {
         if let Some(teardown) = self.teardown.take() {
             self.start_kill();
-            teardown.detach();
+            drop(teardown.detach());
         }
     }
 }
@@ -353,26 +354,36 @@ impl Teardown {
         end_tree(&self.tree);
     }
 
-    fn detach(self) {
-        let (handing, handed) = std::sync::mpsc::channel::<Self>();
+    fn detach(self) -> tokio::sync::oneshot::Receiver<()> {
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        let run = |teardown: Self, finish: tokio::sync::oneshot::Sender<()>| {
+            teardown.run();
+            match finish.send(()) {
+                Ok(()) | Err(()) => {}
+            }
+        };
+        let (handing, handed) = std::sync::mpsc::channel::<(Self, _)>();
         let reaper = std::thread::Builder::new()
             .name("engine-teardown".to_owned())
             .spawn(move || {
-                if let Ok(teardown) = handed.recv() {
-                    teardown.run();
+                if let Ok((teardown, finish)) = handed.recv() {
+                    run(teardown, finish);
                 }
             });
         match reaper {
             Ok(_detached) => {
-                if let Err(std::sync::mpsc::SendError(teardown)) = handing.send(self) {
-                    teardown.run();
+                if let Err(std::sync::mpsc::SendError((teardown, finish))) =
+                    handing.send((self, finish))
+                {
+                    run(teardown, finish);
                 }
             }
             Err(error) => {
                 tracing::warn!(%error, "no thread to end an engine's process tree on; ending it here");
-                self.run();
+                run(self, finish);
             }
         }
+        finished
     }
 }
 
