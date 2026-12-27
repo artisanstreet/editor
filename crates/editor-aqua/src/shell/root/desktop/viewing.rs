@@ -640,22 +640,35 @@ impl Viewing {
         event: &InputEvent,
         pointer: &aqua_core::PointerEvent,
     ) {
+        use aqua_core::PointerButton::{Extra, Primary, Secondary};
+
         let Some((display, _, layout)) = self.layout() else {
             return;
         };
         let contact = pointer.contact;
         let (phase, eraser) = match (&self.stroke, event) {
-            (None, InputEvent::PointerDown(_, button)) => {
-                (Phase::Down, *button == aqua_core::PointerButton::Extra(5))
-            }
-            (Some(stroke), InputEvent::PointerUp(..)) if stroke.contact == contact => {
+            (None, InputEvent::PointerDown(_, Primary)) => (Phase::Down, false),
+            (None, InputEvent::PointerDown(_, Extra(5))) => (Phase::Down, true),
+            (Some(stroke), InputEvent::PointerUp(_, Primary | Extra(5)))
+                if stroke.contact == contact =>
+            {
                 (Phase::Up, stroke.pen.eraser)
             }
-            (Some(stroke), InputEvent::PointerMove(_)) if stroke.contact == contact => {
-                (Phase::Move, stroke.pen.eraser)
-            }
+            (
+                Some(stroke),
+                InputEvent::PointerMove(_)
+                | InputEvent::PointerDown(_, Secondary)
+                | InputEvent::PointerUp(_, Secondary),
+            ) if stroke.contact == contact => (Phase::Move, stroke.pen.eraser),
             (None, InputEvent::PointerMove(_)) if pointer.buttons == 0 => (Phase::Hover, false),
             _ => return,
+        };
+        let at = match phase {
+            Phase::Down | Phase::Hover => match layout.within(display, pointer.position) {
+                Some(at) => at,
+                None => return,
+            },
+            Phase::Move | Phase::Up | Phase::Cancel => layout.nearest(display, pointer.position),
         };
         let tilt = pointer.detail.tilt.reported();
         let pressure = pointer.detail.pressure.reported().map_or(
@@ -669,7 +682,6 @@ impl Viewing {
             eraser,
             barrel: pointer.buttons & 2 != 0,
         };
-        let at = layout.nearest(display, pointer.position);
         self.stroke =
             matches!(phase, Phase::Down | Phase::Move).then_some(Stroke { contact, at, pen });
         self.send(reach, Event::Pen { at, phase, pen });

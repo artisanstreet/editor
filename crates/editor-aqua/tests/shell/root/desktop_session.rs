@@ -4,8 +4,8 @@ use aqua_core::{
     PointerKind,
 };
 use artisan_api::desktop::shared::{
-    Access, At, Button, ButtonChange, Control, Cursor, Display, HostPlatform, Obstacle, Permission,
-    Place, Scene, ShapeId, Stage, Upkeep,
+    Access, At, Button, ButtonChange, Control, Cursor, Display, HostPlatform, Obstacle, Pen,
+    Permission, Place, Scene, ShapeId, Stage, Upkeep,
 };
 use editor_aqua::{
     core::{Screen, runtime::runtime},
@@ -326,6 +326,48 @@ fn a_two_finger_pinch_includes_movement_before_it_was_recognized() {
     viewer.check_zoomed_click(250);
 }
 
+fn tip() -> PointerEvent {
+    PointerEvent {
+        contact: 19,
+        kind: PointerKind::Pen,
+        position: Point::new(600.0, 400.0),
+        buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
+    }
+}
+
+fn send_pen(
+    viewer: &mut Viewer,
+    events: impl IntoIterator<Item = InputEvent>,
+) -> Vec<(artisan_api::desktop::shared::Phase, Pen)> {
+    for event in events.into_iter().chain([InputEvent::TextInput {
+        text: "done".into(),
+    }]) {
+        viewer
+            .aqua
+            .dispatch_input(&mut viewer.app, window_id(), &event);
+    }
+    viewer.wait("the keystrokes following pen input", |viewer| {
+        viewer
+            .computer
+            .actions()
+            .iter()
+            .any(|action| matches!(action, Action::Text(typed) if typed.as_str()=="done"))
+    });
+    viewer
+        .computer
+        .actions()
+        .into_iter()
+        .filter_map(|action| {
+            if let Action::Pen { phase, pen, .. } = action {
+                Some((phase, pen))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn pen_strokes_end_over_the_toolbar_and_when_the_platform_cancels_contact() {
     use artisan_api::desktop::shared::Phase;
@@ -334,55 +376,85 @@ fn pen_strokes_end_over_the_toolbar_and_when_the_platform_cancels_contact() {
     let toolbar = keyed(viewer.app.ui.ui(), "desktop-menu-keys")
         .unwrap()
         .center();
-    let pen = PointerEvent {
-        contact: 19,
-        kind: PointerKind::Pen,
-        position: Point::new(600.0, 400.0),
-        buttons: 1,
-        detail: PointerDetail::NOT_REPORTED,
-    };
+    let pen = tip();
     let outside = PointerEvent {
         position: toolbar,
         buttons: 0,
         ..pen
     };
-    for event in [
-        InputEvent::PointerDown(pen, PointerButton::Primary),
-        InputEvent::PointerCancel { contact: 24 },
-        InputEvent::PointerUp(outside, PointerButton::Primary),
-        InputEvent::PointerDown(pen, PointerButton::Primary),
-        InputEvent::PointerCancel {
-            contact: pen.contact,
-        },
-        InputEvent::PointerUp(PointerEvent { buttons: 0, ..pen }, PointerButton::Primary),
-        InputEvent::TextInput {
-            text: "done".into(),
-        },
-    ] {
-        viewer
-            .aqua
-            .dispatch_input(&mut viewer.app, window_id(), &event);
-    }
-    viewer.wait("the keystrokes after the second stroke", |viewer| {
-        viewer
-            .computer
-            .actions()
-            .iter()
-            .any(|action| matches!(action, Action::Text(typed) if typed.as_str()=="done"))
-    });
-    let phases = viewer
-        .computer
-        .actions()
-        .into_iter()
-        .filter_map(|action| {
-            if let Action::Pen { phase, .. } = action {
-                Some(phase)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+    let phases = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(pen, PointerButton::Primary),
+            InputEvent::PointerCancel { contact: 24 },
+            InputEvent::PointerUp(outside, PointerButton::Primary),
+            InputEvent::PointerDown(pen, PointerButton::Primary),
+            InputEvent::PointerCancel {
+                contact: pen.contact,
+            },
+            InputEvent::PointerUp(PointerEvent { buttons: 0, ..pen }, PointerButton::Primary),
+        ],
+    )
+    .into_iter()
+    .map(|(phase, _)| phase)
+    .collect::<Vec<_>>();
     assert_eq!(phases, [Phase::Down, Phase::Up, Phase::Down, Phase::Cancel]);
+}
+
+#[test]
+fn an_eraser_with_the_barrel_button_held_does_not_draw_or_lift_with_the_button() {
+    use artisan_api::desktop::shared::Phase;
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let pen = |buttons| PointerEvent { buttons, ..tip() };
+    let eraser = PointerButton::Extra(5);
+    let events = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(pen(2), PointerButton::Secondary),
+            InputEvent::PointerDown(pen(34), eraser),
+            InputEvent::PointerUp(pen(32), PointerButton::Secondary),
+            InputEvent::PointerMove(PointerEvent {
+                position: Point::new(620.0, 400.0),
+                ..pen(32)
+            }),
+            InputEvent::PointerUp(pen(0), eraser),
+        ],
+    );
+    let [(Phase::Down, start), middle @ .., (Phase::Up, end)] = events.as_slice() else {
+        panic!("unexpected eraser events {events:?}")
+    };
+    assert!(start.eraser && start.barrel && end.eraser && !end.barrel);
+    assert!(
+        !middle.is_empty()
+            && middle
+                .iter()
+                .all(|(phase, pen)| *phase == Phase::Move && pen.eraser && !pen.barrel)
+    );
+}
+
+#[test]
+fn pressing_the_margin_below_the_picture_does_not_draw_at_the_edge() {
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let margin = PointerEvent {
+        position: Point::new(600.0, 790.0),
+        ..tip()
+    };
+    let gestures = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(margin, PointerButton::Primary),
+            InputEvent::PointerUp(
+                PointerEvent {
+                    buttons: 0,
+                    ..margin
+                },
+                PointerButton::Primary,
+            ),
+        ],
+    );
+    assert!(gestures.is_empty(), "{gestures:?}");
 }
 
 #[test]
