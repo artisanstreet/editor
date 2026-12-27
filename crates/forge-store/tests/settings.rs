@@ -216,11 +216,15 @@ async fn choosing_a_model_uses_its_remembered_config_and_keeps_one_this_forge_ca
     opus.model = Some("opus".into());
     opus.permissions = artisan_api::Permissions::Full;
     let unreadable = serde_json::json!({"engine": "a-newer-engine", "model": "x"});
+    let other =
+        serde_json::json!({"engine":"claude", "model":"other", "options":{"nested":[1,2,3]}});
     store
         .set_setting(
             artisan_api::MODEL_CONFIGS_KEY.into(),
             serde_json::json!({
                 "claude/opus": serde_json::to_value(&opus).unwrap(),
+                "legacy-key": serde_json::to_value(&opus).unwrap(),
+                "claude/other": other.clone(),
                 "a-newer-engine/x": unreadable.clone(),
             }),
         )
@@ -245,6 +249,9 @@ async fn choosing_a_model_uses_its_remembered_config_and_keeps_one_this_forge_ca
         .unwrap()
         .expect("the configs are saved");
     assert_eq!(remembered["a-newer-engine/x"], unreadable);
+    assert_eq!(remembered["claude/other"], other);
+    assert_eq!(remembered["claude/opus"]["model"], "opus");
+    assert!(remembered.get("legacy-key").is_none());
 }
 
 #[tokio::test]

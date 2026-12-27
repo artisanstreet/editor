@@ -14,6 +14,7 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use serde::Deserialize as _;
 use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -1033,7 +1034,7 @@ impl Tx<'_> {
         self.edit_object_setting(artisan_api::MODEL_CONFIGS_KEY, |configs| {
             let key = artisan_api::model_config_key(config.engine, model);
             if let Some(kept) = configs.get(&key)
-                && let Err(error) = serde_json::from_value::<artisan_api::EngineConfig>(kept.clone())
+                && let Err(error) = artisan_api::EngineConfig::deserialize(kept)
             {
                 tracing::warn!(
                     key,
@@ -1043,7 +1044,12 @@ impl Tx<'_> {
                 return Ok(());
             }
             configs.retain(|_, value| {
-                match serde_json::from_value::<artisan_api::EngineConfig>(value.clone()) {
+                if value.is_object()
+                    && value.get("model").and_then(serde_json::Value::as_str) != Some(model.as_str())
+                {
+                    return true;
+                }
+                match artisan_api::EngineConfig::deserialize(&*value) {
                     Ok(saved) => saved.engine != config.engine || saved.model.as_ref() != Some(model),
                     Err(_kept_unread) => true,
                 }
