@@ -1646,13 +1646,13 @@ impl Hub {
                     Vec::new()
                 }
             };
-            forge_engines::with_skill_mentions(engine, &text, &skills)
+            forge_engines::with_skill_mentions(engine, text, &skills)
         } else {
             text
         };
         let text = if has_mention_start(&text, '@') {
             match self.store().thread_titles(Some(&text)).await {
-                Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
+                Ok(threads) => forge_engines::with_thread_mentions(text, &threads),
                 Err(error) => {
                     tracing::warn!(
                         thread = %item.thread_id,
