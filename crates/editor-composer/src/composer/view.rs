@@ -853,6 +853,7 @@ struct AnswerCompletion {
     host: editor_core::HostId,
     instance: editor_core::HostInstance,
     generation: u64,
+    attempt: u64,
     item: artisan_api::ItemId,
     result: Result<(), editor_core::client::CallError>,
 }

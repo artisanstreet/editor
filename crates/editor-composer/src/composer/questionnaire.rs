@@ -1,5 +1,4 @@
 use artisan_api::{Answer, Collection, ItemId, Question, QuestionAnswer};
-use editor_core::ForgeClient;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +26,7 @@ pub struct QuestionnairePanel {
     pub ticked: Vec<String>,
     aside: Option<String>,
     pub sending: Option<ItemId>,
+    pub(crate) attempt: u64,
     pub(crate) error: Option<editor_core::Problem>,
     drafts: HashMap<ItemId, AnswerDraft>,
     payloads: HashMap<ItemId, Vec<Option<QuestionAnswer>>>,
@@ -140,20 +140,16 @@ impl QuestionnairePanel {
             .collect();
         let open = |item: &ItemId| questionnaires.iter().any(|entry| &entry.item == item);
         let kept = |item: &ItemId| open(item) && !replaced.contains(item);
-        self.answered.retain(&open);
+        self.answered.retain(&kept);
         self.drafts.retain(|item, _| kept(item));
         self.payloads.retain(|item, _| kept(item));
-        if before.as_ref().is_some_and(|item| replaced.contains(item)) {
-            self.step = 0;
-            self.recorded.clear();
-            self.ticked.clear();
-        }
-        if self.sending.as_ref().is_some_and(|item| !open(item)) {
+        let reset = before.as_ref().is_some_and(|item| replaced.contains(item));
+        if self.sending.as_ref().is_some_and(|item| !kept(item)) {
             self.sending = None;
         }
         self.questionnaires = questionnaires;
         let after = self.active().map(|entry| entry.item.clone());
-        if before != after {
+        if reset || before != after {
             self.active = after;
             self.load(text);
         }
@@ -214,6 +210,7 @@ impl QuestionnairePanel {
         }
         self.payloads.insert(item.clone(), answers.clone());
         self.error = None;
+        self.attempt += 1;
         self.sending = Some(item.clone());
         Some((item, Answer::Question { answers }))
     }
@@ -257,22 +254,15 @@ impl QuestionnairePanel {
         self.prepare(item, answers)
     }
 
-    pub(crate) async fn send(
-        client: &ForgeClient,
-        item: &ItemId,
-        answer: &Answer,
-    ) -> Result<(), editor_core::client::CallError> {
-        client.answer(item, answer).await
-    }
-
     pub(crate) fn settled(
         &mut self,
         item: &ItemId,
+        attempt: u64,
         error: Option<editor_core::client::CallError>,
         text: &mut String,
-    ) {
-        if self.sending.as_ref() != Some(item) {
-            return;
+    ) -> bool {
+        if self.attempt != attempt || self.sending.as_ref() != Some(item) {
+            return false;
         }
         self.sending = None;
         match error {
@@ -292,6 +282,7 @@ impl QuestionnairePanel {
             }
         }
         self.sync_mode(text);
+        true
     }
 }
 
