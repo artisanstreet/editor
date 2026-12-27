@@ -21,6 +21,15 @@ impl Item {
         self.transcript_view().into_owned()
     }
 
+    fn shows_approval(&self) -> bool {
+        matches!(&self.kind, ItemKind::Tool { approval: Some(approval), .. } if approval.may_be_asked(self.status))
+    }
+
+    #[must_use]
+    pub fn can_reuse_transcript_kind(&self, previous: &Self) -> bool {
+        self.kind == previous.kind && self.shows_approval() == previous.shows_approval()
+    }
+
     pub fn transcript_view(&self) -> Cow<'_, Self> {
         let ItemKind::Tool {
             tool,
@@ -32,10 +41,7 @@ impl Item {
         else {
             return Cow::Borrowed(self);
         };
-        if approval
-            .as_ref()
-            .is_some_and(|approval| approval.may_be_asked(self.status))
-        {
+        if self.shows_approval() {
             return Cow::Borrowed(self);
         }
         Cow::Owned(Self {

@@ -68,21 +68,6 @@ pub(crate) struct Previous<'i> {
     pub(crate) moved: bool,
 }
 
-impl Previous<'_> {
-    fn can_touch(&self, item: &Item, shown: &Item) -> bool {
-        if self.moved || self.item.kind != item.kind {
-            return false;
-        }
-        if let ItemKind::Tool {
-            approval: Some(_), ..
-        } = &item.kind
-        {
-            return self.item.transcript_view().kind == shown.kind;
-        }
-        true
-    }
-}
-
 pub(crate) fn save(
     conn: &Connection,
     thread: NumberedThread<'_>,
@@ -91,10 +76,13 @@ pub(crate) fn save(
     previous: Option<&Previous<'_>>,
 ) -> Result<()> {
     let key = thread.key(lane, item.position);
-    let shown = drawn(conn, item)?;
+    let projection = || Projection::of(item, &drawn(conn, item)?.kind);
     if let Some(previous) = previous {
         if previous.lane == lane {
-            if previous.can_touch(item, &shown) && touch(conn, key, item)? {
+            if !previous.moved
+                && item.can_reuse_transcript_kind(previous.item)
+                && touch(conn, key, item)?
+            {
                 return Ok(());
             }
             if previous.moved
@@ -105,11 +93,11 @@ pub(crate) fn save(
             {
                 return Ok(());
             }
-            return update(conn, key, item, &Projection::of(item, &shown.kind)?);
+            return update(conn, key, item, &projection()?);
         }
         delete(conn, thread.key(previous.lane, item.position), &item.id)?;
     }
-    insert(conn, key, item, &Projection::of(item, &shown.kind)?)
+    insert(conn, key, item, &projection()?)
 }
 
 fn touch(conn: &Connection, key: EntryKey, item: &Item) -> Result<bool> {
