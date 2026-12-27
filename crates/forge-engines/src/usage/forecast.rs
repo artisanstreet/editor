@@ -318,43 +318,40 @@ enum Interval {
     },
 }
 
-fn intervals(readings: &[Reading]) -> Vec<Interval> {
-    readings
-        .windows(2)
-        .filter_map(|pair| {
-            let (before, after) = (pair[0], pair[1]);
-            if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
-                return None;
+fn intervals(readings: &[Reading]) -> impl Iterator<Item = Interval> {
+    readings.windows(2).filter_map(|pair| {
+        let (before, after) = (pair[0], pair[1]);
+        if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
+            return None;
+        }
+        let reset_between = match (before.resets_at, after.resets_at) {
+            (Some(old), Some(new)) => new > old + HOUR && old < after.at,
+            (None | Some(_), None) | (None, Some(_)) => false,
+        };
+        if reset_between {
+            let reset = before
+                .resets_at
+                .expect("invariant: a reset between readings has an old reset time");
+            let from = reset.max(before.at);
+            return (from < after.at).then_some(Interval::Used {
+                from,
+                until: after.at,
+                used: after.used_percent,
+            });
+        }
+        Some(if before.used_percent >= 100.0 {
+            Interval::Exhausted {
+                from: before.at,
+                until: after.at,
             }
-            let reset_between = match (before.resets_at, after.resets_at) {
-                (Some(old), Some(new)) => new > old + HOUR && old < after.at,
-                (None | Some(_), None) | (None, Some(_)) => false,
-            };
-            if reset_between {
-                let reset = before
-                    .resets_at
-                    .expect("invariant: a reset between readings has an old reset time");
-                let from = reset.max(before.at);
-                return (from < after.at).then_some(Interval::Used {
-                    from,
-                    until: after.at,
-                    used: after.used_percent,
-                });
+        } else {
+            Interval::Used {
+                from: before.at,
+                until: after.at,
+                used: (after.used_percent - before.used_percent).max(0.0),
             }
-            Some(if before.used_percent >= 100.0 {
-                Interval::Exhausted {
-                    from: before.at,
-                    until: after.at,
-                }
-            } else {
-                Interval::Used {
-                    from: before.at,
-                    until: after.at,
-                    used: (after.used_percent - before.used_percent).max(0.0),
-                }
-            })
         })
-        .collect()
+    })
 }
 
 fn shares(from: Timestamp, until: Timestamp, activity: &HourlyActivity) -> Vec<(i64, i64, f64)> {
