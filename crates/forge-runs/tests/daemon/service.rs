@@ -117,6 +117,30 @@ async fn daemon_ignores_live_output_before_and_after_activation_but_observes_she
     board_when(&fixture, |board| board.cursor >= finished.seq).await;
 }
 
+#[tokio::test]
+async fn standby_skips_terminal_events_and_catches_up_on_activation() {
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("no requests expected"))).await;
+    let store = fixture.hub.store();
+    let pending = store.unread_events();
+    for _ in 0..64 {
+        store.publish_live(Event::ItemState {
+            id: ItemId::new(),
+            thread_id: fixture.thread_id.clone(),
+            status: Status::Done,
+            holds_the_turn: None,
+        });
+    }
+    assert_eq!(store.unread_events(), pending);
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    let finished = test_result(&fixture, "cargo test", true).await;
+    fixture.activate();
+    fixture.hub.runtime_changed();
+    board_when(&fixture, |board| board.cursor >= finished.seq).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_keeps_cross_thread_test_order_and_advances_over_an_archived_tail() {
     let fixture = standby_fixture(Arc::new(|_, _| panic!("no requests expected"))).await;

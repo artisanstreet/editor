@@ -116,11 +116,14 @@ struct Active {
     observed: Seq,
 }
 
+fn subscribe(hub: &Hub, observing: bool) -> forge_store::Subscription {
+    hub.store()
+        .subscribe_only(move |event| wake(event, observing) != Wake::Skip)
+}
+
 impl Hub {
     pub(crate) fn start_daemon(&self) {
-        let feed = self
-            .store()
-            .subscribe_only(|event| wake(event, true) != Wake::Skip);
+        let feed = subscribe(self, false);
         let hub = self.clone();
         self.inner.tasks.spawn(async move { run(hub, feed).await });
     }
@@ -141,11 +144,13 @@ async fn finish(job: &mut Option<Job>) {
 async fn run(hub: Hub, mut feed: forge_store::Subscription) {
     let mut job = None;
     let mut active = None;
+    let mut observing = false;
     let mut due = None;
     let mut pending = Wake::Reload;
     while !hub.inner.shutdown.is_cancelled() {
         pending = queued(&feed, active.is_some(), pending);
         if pending != Wake::Skip {
+            let alternate = (pending == Wake::Reload).then(|| subscribe(&hub, !observing));
             due = match process(&hub, &mut active, pending, &mut job).await {
                 Ok(next) => next,
                 Err(error) => {
@@ -154,6 +159,12 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
                     Some(hub.store().now().saturating_add(30_000))
                 }
             };
+            if let Some(next) = alternate
+                && observing != active.is_some()
+            {
+                observing = active.is_some();
+                feed = next;
+            }
         }
         pending = tokio::select! {
             biased;
