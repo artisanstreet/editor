@@ -584,6 +584,16 @@ fn a_steer_interrupts_only_while_a_foreground_command_holds_the_turn() {
 }
 
 #[test]
+fn extreme_cache_counts_cannot_wrap_the_current_context() {
+    let mut decoder = ClaudeDecoder::default();
+    decoder
+        .feed(r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#)
+        .unwrap();
+    let updates=decoder.feed(r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"input_tokens":123,"cache_read_input_tokens":18446744073709551615}}}"#).unwrap();
+    assert!(updates.iter().any(|event|matches!(event,crate::EngineEvent::Usage(usage) if usage.context_used==Some(u64::MAX))));
+}
+
+#[test]
 fn claude_cache_ttl_comes_from_root_cache_creation_buckets() {
     let mut five_min = ClaudeDecoder::default();
     five_min
