@@ -279,6 +279,12 @@ async fn delta_stream_emits_run_usage_for_observed_and_drops_background_usage_an
     let task_ids = ids.clone();
     let received = read_events(stream, "filtered delta stream", move |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
+            trigger.publish_live(Event::Setting {
+                key: "delta_ready".to_owned(),
+                value: serde_json::Value::Bool(true),
+            });
+        }
+        if matches!(&envelope.event, Event::Setting { key, .. } if key == "delta_ready") {
             let s = trigger.clone();
             let ids = task_ids.clone();
             tokio::spawn(async move { publish_delta_workload(&s, &ids).await });
