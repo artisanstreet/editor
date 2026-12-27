@@ -235,6 +235,25 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
     let first = Store::open(directory.path()).unwrap();
     let abandoned = running(&first).await;
     let healthy = running(&first).await;
+    let reply = async |run: &Run| {
+        first
+            .upsert_item(forge_store::NewItem {
+                id: artisan_api::ItemId::new(),
+                thread_id: run.thread_id.clone(),
+                run_id: Some(run.id.clone()),
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Running,
+                kind: artisan_api::ItemKind::AssistantMessage {
+                    text: "working".into(),
+                    phase: artisan_api::Phase::Final,
+                },
+            })
+            .await
+            .unwrap()
+    };
+    let unfinished = reply(&abandoned).await;
+    let active = reply(&healthy).await;
     let replacement = Store::join(directory.path()).unwrap();
     replacement
         .recover_thread(abandoned.thread_id.clone())
@@ -253,6 +272,9 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
         first.latest_run(&healthy.thread_id).await.unwrap().unwrap(),
         healthy
     );
+    let cancelled = first.item(&unfinished.id).await.unwrap().unwrap();
+    assert_eq!(cancelled.status, artisan_api::Status::Cancelled);
+    assert_eq!(first.item(&active.id).await.unwrap().unwrap(), active);
 }
 
 #[tokio::test]
