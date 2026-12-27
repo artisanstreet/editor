@@ -19,9 +19,8 @@ pub(crate) fn text(text: &str) -> String {
     fold_clusters(text, |_, _| ())
 }
 
-fn fold_clusters(text: &str, mut mark: impl FnMut(usize, usize)) -> String {
+fn fold_clusters(text: &str, mut mark: impl FnMut(Range<usize>, usize)) -> String {
     if text.is_ascii() {
-        (0..text.len()).for_each(|at| mark(at, at));
         return text.to_ascii_lowercase();
     }
     let classes = CanonicalCombiningClassMapBorrowed::new();
@@ -33,38 +32,59 @@ fn fold_clusters(text: &str, mut mark: impl FnMut(usize, usize)) -> String {
     let mut folded = String::with_capacity(text.len());
     while let Some(start) = starts.next() {
         let end = starts.peek().copied().unwrap_or(text.len());
-        mark(folded.len(), start);
         let cluster = text
             .get(start..end)
             .expect("invariant: clusters start on character boundaries");
-        match cluster.as_bytes() {
-            [ascii] => folded.push(char::from(ascii.to_ascii_lowercase())),
-            _ => folded.push_str(&needle(cluster)),
+        if let [ascii] = cluster.as_bytes() {
+            folded.push(char::from(ascii.to_ascii_lowercase()));
+        } else {
+            let mapped = needle(cluster);
+            let at = folded.len();
+            folded.push_str(&mapped);
+            if mapped.len() != cluster.len() || mapped.chars().nth(1).is_some() {
+                mark(at..folded.len(), end);
+            }
         }
     }
     folded
 }
 
 #[derive(Debug)]
+struct ClusterMapping {
+    folded: Range<u32>,
+    original_end: u32,
+}
+
+#[derive(Debug)]
 pub(crate) struct Folded {
     text: String,
-    clusters: Vec<(usize, usize)>,
+    mappings: Vec<ClusterMapping>,
 }
 
 impl Folded {
     pub(crate) fn new(original: &str) -> Self {
-        let mut clusters = Vec::new();
-        let text = fold_clusters(original, |folded, start| clusters.push((folded, start)));
-        clusters.push((text.len(), original.len()));
-        Self { text, clusters }
+        let mut mappings = Vec::new();
+        let offset =
+            |i| u32::try_from(i).expect("invariant: a normalized 64 KiB search field fits in u32");
+        let text = fold_clusters(original, |folded, end| {
+            mappings.push(ClusterMapping {
+                folded: offset(folded.start)..offset(folded.end),
+                original_end: offset(end),
+            });
+        });
+        Self { text, mappings }
     }
 
     fn original(&self, folded: usize) -> Option<usize> {
-        self.clusters
-            .binary_search_by_key(&folded, |(at, _)| *at)
-            .ok()
-            .and_then(|index| self.clusters.get(index))
-            .map(|(_, original)| *original)
+        let before = self
+            .mappings
+            .partition_point(|m| (m.folded.start as usize) < folded);
+        match self.mappings.split_at(before).0.last() {
+            None => Some(folded),
+            Some(mapping) => folded
+                .checked_sub(mapping.folded.end as usize)
+                .map(|offset| mapping.original_end as usize + offset),
+        }
     }
 
     pub(crate) fn find(&self, needle: &str) -> Option<Range<usize>> {
