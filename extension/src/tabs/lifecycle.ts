@@ -7,7 +7,7 @@ import { abort_tab, await_cleanup, finish_handoff, forget_tab, retire_tab, spare
 import { CallError, call_error } from "../protocol/call-error.ts";
 import { Thread } from "../protocol/frames.ts";
 import { ungroup } from "./groups.ts";
-import { AgentTab, get, idle_tabs, remove } from "./registry.ts";
+import { AgentTab, get, is_idle, remove } from "./registry.ts";
 import { apply_badge, change_registry, change_registry_when, read_registry } from "./store.ts";
 import { Badge } from "./registry.ts";
 
@@ -79,7 +79,7 @@ export const close_if_idle = (tab: number, now: number, in_view: ReadonlyArray<n
   Effect.uninterruptible(
     Effect.gen(function* () {
       const claimed = yield* change_registry_when((current) =>
-        idle_tabs(current, now, in_view).includes(tab) ? Option.some(remove(current, tab)) : Option.none(),
+        is_idle(current, tab, now, in_view) ? Option.some(remove(current, tab)) : Option.none(),
       );
       yield* Option.match(claimed, {
         onNone: () => Effect.void,
