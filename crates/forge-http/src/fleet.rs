@@ -37,8 +37,8 @@ pub(super) enum ApplyError {
         #[source]
         source: forge_store::SetSettingError,
     },
-    #[error("read the global instructions revision")]
-    Version(#[source] forge_store::PromptVersionError),
+    #[error("read the global instructions and their revision")]
+    Snapshot(#[source] forge_store::ReadPromptError),
     #[error("apply fleet instructions")]
     Prompt(#[source] Box<forge_runs::SaveGlobalPromptError>),
 }
@@ -122,6 +122,25 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
             .await?;
             continue;
         }
+        if key == PROMPT {
+            let current = store
+                .prompt_snapshot()
+                .await
+                .map_err(ApplyError::Snapshot)?;
+            let serde_json::Value::String(text) = value else {
+                unreachable!("invariant: fleet instructions were validated as text");
+            };
+            if current.text.as_ref() != Some(&text) {
+                hub.extensions()
+                    .save_global_prompt(artisan_api::SavePrompt {
+                        base_version: current.version,
+                        text,
+                    })
+                    .await
+                    .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
+            }
+            continue;
+        }
         if store
             .setting(key)
             .await
@@ -134,25 +153,13 @@ async fn apply(hub: &Hub, fleet: &Fleet) -> Result<(), ApplyError> {
         {
             continue;
         }
-        if key == PROMPT {
-            let base_version = store.prompt_version().await.map_err(ApplyError::Version)?;
-            let text = value
-                .as_str()
-                .expect("invariant: fleet instructions were validated as text")
-                .to_owned();
-            hub.extensions()
-                .save_global_prompt(artisan_api::SavePrompt { base_version, text })
-                .await
-                .map_err(|source| ApplyError::Prompt(Box::new(source)))?;
-        } else {
-            store
-                .set_setting(key.into(), value)
-                .await
-                .map_err(|source| ApplyError::Write {
-                    key: key.into(),
-                    source,
-                })?;
-        }
+        store
+            .set_setting(key.into(), value)
+            .await
+            .map_err(|source| ApplyError::Write {
+                key: key.into(),
+                source,
+            })?;
     }
     Ok(())
 }
