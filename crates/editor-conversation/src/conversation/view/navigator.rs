@@ -7,7 +7,7 @@ use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{OutlineEntry, Seq};
 use editor_ui::kit::surface::drawer;
-use editor_ui::kit::{Row, RowItem, Space, Spaced, Surface, TextRole};
+use editor_ui::kit::{Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -104,6 +104,14 @@ pub fn panel(
 }
 
 #[must_use]
+pub fn panel_height(theme: &ArtisanTheme, available: f32) -> f32 {
+    let inset = Inset::Edge.px() + PANEL.padding_px() * 2.0;
+    let pitch = PANEL_ROW.height(theme);
+    let rows = ((available - inset) / pitch).floor().max(1.0);
+    pitch.mul_add(rows, inset).min(available)
+}
+
+#[must_use]
 pub fn panel_keep_offset(
     theme: &ArtisanTheme,
     index: usize,
@@ -136,7 +144,6 @@ pub fn panel_scroll_offset(
 ) -> f32 {
     let pitch = PANEL_ROW.height(theme);
     let full = count as f32 * pitch;
-    (active as f32 + 0.5)
-        .mul_add(pitch, -(viewport_height / 2.0))
-        .clamp(0.0, (full - viewport_height).max(0.0))
+    let midway = (viewport_height / pitch / 2.0).floor();
+    ((active as f32 - midway) * pitch).clamp(0.0, (full - viewport_height).max(0.0))
 }

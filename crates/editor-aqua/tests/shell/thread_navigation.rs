@@ -288,6 +288,53 @@ fn clicking_beside_the_open_drawer_closes_it_and_clicking_inside_does_not() {
 }
 
 #[test]
+fn opening_the_turn_list_never_slices_through_a_row() {
+    let markers: Vec<_> = (0..32)
+        .map(|position| OutlineEntry {
+            id: ItemId::from(format!("entry-{position}")),
+            position,
+            label: format!("question {position}"),
+        })
+        .collect();
+    let mut navigation = opened((0..32).collect(), 0);
+    let mut app = mounted_drawer(1.0);
+    navigation.fit(&app, None);
+    let panel = navigator::panel(
+        &markers,
+        None,
+        None,
+        &ArtisanTheme::resolved(),
+        navigator::PANEL_WIDTH,
+        1.0,
+        std::rc::Rc::new(|_| {}),
+    );
+    assert!(
+        app.refresh_subtree(OVERLAY_KEY, navigation.interaction.place(panel))
+            .unwrap()
+    );
+    app.build_frame().unwrap();
+    let list = keyed(&app, "turn-navigator-list").unwrap();
+    let scroll = scroll_descendant(&app, list).unwrap();
+    for active in [31, 15, 0] {
+        navigation.interaction.reveal = Some(Reveal::Center(active, markers.len()));
+        navigation.sync(&mut app, Instant::now());
+        app.build_frame().unwrap();
+        let viewport = app.tree().visual_rect(scroll).unwrap();
+        for (i, marker) in markers.iter().enumerate() {
+            let row = keyed(&app, &format!("navigator-row-hit-{}", marker.id))
+                .and_then(|id| app.tree().visual_rect(id));
+            if i == active || row.is_some_and(|row| row.intersect(viewport).h > 0.0) {
+                let row = row.unwrap();
+                assert!(
+                    row.y >= viewport.y && row.bottom() <= viewport.bottom(),
+                    "turn {i} cut at {row:?} inside {viewport:?} when opening at {active}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_open_drawer_tracks_the_lip_and_stays_inside_the_conversation() {
     let app = mounted_drawer(1.0);
     let mut navigation = opened(vec![10, 20], 0);
