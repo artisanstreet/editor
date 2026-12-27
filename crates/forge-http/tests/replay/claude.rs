@@ -52,7 +52,11 @@ async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_t
         ),
         "a stream opens with Hello"
     );
-    assert_eq!(replay.launches(), 1, "one turn runs the engine once");
+    assert_eq!(
+        replay.engine_files.launches(),
+        1,
+        "one turn runs the engine once"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -102,7 +106,7 @@ async fn continuing_a_stopped_claude_turn_does_not_send_its_delivered_message_ag
             "assistant: Picked the parser refactor back up. (Done)",
         ]
     );
-    assert_eq!(replay.launches(), 2);
+    assert_eq!(replay.engine_files.launches(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -137,7 +141,7 @@ async fn a_claude_turn_leaves_a_complete_trace_of_its_frames() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_parent() {
     let replay = replaying(EngineId::Claude, "background-agent").await;
-    let report = replay.gate("report");
+    let report = replay.engine_files.gate("report");
     let thread = replay.thread(Permissions::Auto).await;
     let since = replay.head().await;
     replay
@@ -207,7 +211,11 @@ async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_pare
         Some(Status::Done),
         "the parent shows the agent finished"
     );
-    assert_eq!(replay.launches(), 3, "parent, agent, then the parent again");
+    assert_eq!(
+        replay.engine_files.launches(),
+        3,
+        "parent, agent, then the parent again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -244,7 +252,7 @@ async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_th
         ]
     );
     assert_eq!(
-        replay.launches(),
+        replay.engine_files.launches(),
         1,
         "the steer reaches the same Claude process the interrupt stopped"
     );

@@ -140,6 +140,38 @@ impl Replay {
         .await;
     }
 
+    async fn approve_command(&self, since: Seq, thread: &ThreadId, what: &str) {
+        use artisan_api::{Decision, Status};
+        let asking = self
+            .events(since, what, |screen| {
+                screen
+                    .item(thread, |item| {
+                        item.status == Status::AwaitingUser
+                            && matches!(item.kind, ItemKind::Tool { .. })
+                    })
+                    .is_some()
+                    || screen.finished(thread) > 0
+            })
+            .await;
+        let gated = asking
+            .item(thread, |item| item.status == Status::AwaitingUser)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the command waits for the user, but the run ended: {:?}",
+                    asking.runs(thread)
+                )
+            })
+            .id
+            .clone();
+        self.answer(
+            &gated,
+            &Answer::Approval {
+                decision: Decision::AllowAlways,
+            },
+        )
+        .await;
+    }
+
     async fn answer(&self, item: &ItemId, answer: &Answer) {
         self.post(&format!("/items/{item}/answer"), answer).await;
     }
@@ -230,14 +262,6 @@ impl Replay {
         })
         .await;
         records()
-    }
-
-    fn launches(&self) -> usize {
-        self.engine_files.launches()
-    }
-
-    fn gate(&self, name: &str) -> test_support::replay::Gate {
-        self.engine_files.gate(name)
     }
 }
 
