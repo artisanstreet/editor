@@ -19,6 +19,18 @@ fn wire(body: &DraftBody) -> serde_json::Value {
     serde_json::to_value(body).unwrap()
 }
 
+#[track_caller]
+fn next_write(session: &mut DraftSession) -> (u64, Box<DraftBody>) {
+    let Some(Operation::Write {
+        expected_revision,
+        body,
+    }) = session.next_operation()
+    else {
+        panic!("expected a draft write");
+    };
+    (expected_revision, body)
+}
+
 #[test]
 fn pending_shutdown_tracks_unsaved_edits_and_clears_only_after_save_or_invalidation() {
     let mut session = DraftSession::new("new".into());
@@ -28,18 +40,14 @@ fn pending_shutdown_tracks_unsaved_edits_and_clears_only_after_save_or_invalidat
     type_in(&mut session, typed("edited during load"));
     assert!(session.pending());
     session.loaded(Ok(DraftSnapshot::default()));
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Err(unanswered("offline")));
     assert!(session.pending());
     session.retry();
     assert!(matches!(session.next_operation(), Some(Operation::Load)));
     assert!(session.pending());
     session.loaded(Ok(DraftSnapshot::default()));
-    let Some(Operation::Write { body: written, .. }) = session.next_operation() else {
-        panic!("expected a retried draft write");
-    };
+    let (_, written) = next_write(&mut session);
     session.written(Ok(DraftWriteResult {
         saved: true,
         current: DraftSnapshot {
@@ -87,9 +95,7 @@ fn concurrent_draft_conflict_requires_an_explicit_resolution() {
         body: json!({"text": "old"}),
     }));
     type_in(&mut session, typed("local"));
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Ok(DraftWriteResult {
         saved: false,
         current: DraftSnapshot {
@@ -100,14 +106,7 @@ fn concurrent_draft_conflict_requires_an_explicit_resolution() {
     assert!(session.conflict());
     assert!(session.next_operation().is_none());
     session.keep_local();
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-        ..
-    }) = session.next_operation()
-    else {
-        panic!("expected a retry");
-    };
+    let (expected_revision, written) = next_write(&mut session);
     assert_eq!(expected_revision, 2);
     assert_eq!(*written, typed("local"));
 }
@@ -118,9 +117,7 @@ fn edits_during_a_write_are_not_discarded() {
     session.next_operation();
     session.loaded(Ok(DraftSnapshot::default()));
     type_in(&mut session, typed("first"));
-    let Some(Operation::Write { body: written, .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    let (_, written) = next_write(&mut session);
     type_in(&mut session, typed("second"));
     session.written(Ok(DraftWriteResult {
         saved: true,
@@ -129,14 +126,7 @@ fn edits_during_a_write_are_not_discarded() {
             body: wire(&written),
         },
     }));
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-        ..
-    }) = session.next_operation()
-    else {
-        panic!("expected the newer draft");
-    };
+    let (expected_revision, written) = next_write(&mut session);
     assert_eq!(expected_revision, 1);
     assert_eq!(*written, typed("second"));
 }
@@ -663,21 +653,12 @@ fn special_command_token_is_atomic_and_only_recognized_at_start() {
         std::rc::Rc::default(),
     );
     let mut editor = Editor::new("/goal ship", Mode::Prompt);
-    editor.set_styled_tokenizer(Some(tokenizer));
+    editor.set_styled_tokenizer(Some(std::rc::Rc::clone(&tokenizer)));
     editor.set_selection(5..5, false);
     editor.delete_toward(false, false);
     assert_eq!(editor.text(), " ship");
-    assert_eq!(
-        mentions.tokenizer(
-            ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
-            std::rc::Rc::default()
-        )("see /goal later"),
-        <[editor_aqua::ui::text::StyledToken; 0]>::default()
-    );
-    let compact_tokens = mentions.tokenizer(
-        ArtisanTheme::for_mode(editor_aqua::ui::theme::ThemeMode::Dark),
-        std::rc::Rc::default(),
-    )("/compact\n\nkeep going");
+    assert!(tokenizer("see /goal later").is_empty());
+    let compact_tokens = tokenizer("/compact\n\nkeep going");
     assert_eq!(compact_tokens.len(), 1);
     assert_eq!(compact_tokens[0].range, 0..8);
 }
@@ -758,13 +739,7 @@ fn submission() -> editor_aqua::composer::draft_session::Submission {
 }
 
 fn save_next(session: &mut DraftSession) {
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-    }) = session.next_operation()
-    else {
-        panic!("expected a draft write");
-    };
+    let (expected_revision, written) = next_write(session);
     session.written(Ok(DraftWriteResult {
         saved: true,
         current: DraftSnapshot {
@@ -826,9 +801,7 @@ fn draft_write_failure_hands_the_message_back_without_losing_the_draft() {
     let body = typed("Keep my draft");
     type_in(&mut session, body.clone());
     session.submit(submission()).unwrap();
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Err(unanswered("offline")));
     assert!(!session.sending());
     assert_eq!(*session.body(), body);
@@ -851,9 +824,7 @@ fn a_message_whose_draft_another_client_replaced_is_sent_and_their_draft_stays()
     session.loaded(Ok(DraftSnapshot::default()));
     type_in(&mut session, typed("Keep my draft"));
     session.submit(submission()).unwrap();
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Ok(DraftWriteResult {
         saved: false,
         current: DraftSnapshot {
@@ -891,9 +862,7 @@ fn a_save_forge_answered_too_late_is_not_shown_as_another_clients_change() {
         body: json!({"text": "old"}),
     }));
     type_in(&mut session, typed("typed while Forge was slow"));
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Err(unanswered("operation timed out")));
     type_in(&mut session, typed("typed while Forge was slow, then more"));
     assert!(
@@ -909,14 +878,7 @@ fn a_save_forge_answered_too_late_is_not_shown_as_another_clients_change() {
         "the timed-out save landing late is this client's own draft"
     );
     assert!(session.error().is_none(), "no error is shown for it");
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-        ..
-    }) = session.next_operation()
-    else {
-        panic!("expected the newest text to be saved on top");
-    };
+    let (expected_revision, written) = next_write(&mut session);
     assert_eq!(expected_revision, 8, "it saves on top of its own write");
     assert_eq!(
         *written,
@@ -935,12 +897,7 @@ fn repeated_unanswered_saves_never_pile_up() {
     }));
     type_in(&mut session, typed("mine"));
     for _ in 0..3 {
-        let Some(Operation::Write {
-            expected_revision, ..
-        }) = session.next_operation()
-        else {
-            panic!("expected a draft write");
-        };
+        let (expected_revision, _) = next_write(&mut session);
         assert_eq!(expected_revision, 3);
         session.written(Err(unanswered("offline")));
         session.retry();
@@ -962,9 +919,7 @@ fn another_clients_change_after_a_timed_out_save_still_asks_which_to_keep() {
         body: json!({"text": "old"}),
     }));
     type_in(&mut session, typed("mine"));
-    let Some(Operation::Write { .. }) = session.next_operation() else {
-        panic!("expected a draft write");
-    };
+    next_write(&mut session);
     session.written(Err(unanswered("operation timed out")));
     type_in(&mut session, typed("mine, edited"));
     assert!(matches!(session.next_operation(), Some(Operation::Load)));
@@ -1008,14 +963,7 @@ fn typing_before_the_first_load_of_an_empty_draft_just_saves() {
         body: serde_json::Value::Null,
     }));
     assert!(!session.conflict());
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-        ..
-    }) = session.next_operation()
-    else {
-        panic!("expected the early text to be saved");
-    };
+    let (expected_revision, written) = next_write(&mut session);
     assert_eq!(expected_revision, 2);
     assert_eq!(*written, typed("typed early"));
 }
@@ -1055,14 +1003,7 @@ fn a_draft_typed_while_the_message_posts_survives_its_acceptance() {
         revision: 2,
         body: serde_json::Value::Null,
     }));
-    let Some(Operation::Write {
-        expected_revision,
-        body: written,
-        ..
-    }) = session.next_operation()
-    else {
-        panic!("expected the typed draft to be saved");
-    };
+    let (expected_revision, written) = next_write(&mut session);
     assert_eq!(*written, typed);
     assert_eq!(expected_revision, 2);
 }
