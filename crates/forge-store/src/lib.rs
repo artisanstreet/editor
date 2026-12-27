@@ -55,7 +55,7 @@ use writer::{Job, Tx, Writer};
 
 pub use account_settings::{
     AccountSettings, AppliedSetting, HeldSetting, HoldAccountSettingsError,
-    ReadAccountSettingsError, SetMapEntryError, Standing,
+    ReadAccountSettingsError, SetMapEntriesError, SetMapEntryError, Standing,
 };
 pub use attention::{CurrentAttention, ReadAttentionError};
 pub use blobs::{

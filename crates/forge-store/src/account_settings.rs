@@ -63,6 +63,39 @@ operation_error!(
     entry: String
 );
 
+operation_error!(
+    SetMapEntriesError(WriteFailure),
+    "change {count} entries of setting {key}",
+    key: String,
+    count: usize
+);
+
+type MapChange = (String, Option<serde_json::Value>);
+
+fn edit_map(
+    tx: &mut Tx<'_>,
+    key: &str,
+    changes: impl AsRef<[MapChange]> + IntoIterator<Item = MapChange>,
+) -> Result<(), WriteFailure> {
+    let old = read::setting(tx, key)?;
+    if let Some(serde_json::Value::Object(map)) = &old
+        && changes
+            .as_ref()
+            .iter()
+            .all(|(entry, value)| map.get(entry) == value.as_ref())
+    {
+        return Ok(());
+    }
+    tx.edit_object_setting_over(key, old, |map| {
+        for (entry, value) in changes {
+            match value {
+                Some(value) => map.insert(entry, value),
+                None => map.remove(&entry),
+            };
+        }
+    })
+}
+
 fn cursor(conn: &Connection) -> Result<Option<(String, Option<u32>)>, StorageError> {
     conn.query_row(include_str!("sql/account_settings/cursor.sql"), [], |row| {
         Ok((row.get(0)?, row.get(1)?))
@@ -162,25 +195,31 @@ impl Store {
         value: Option<serde_json::Value>,
     ) -> Result<(), SetMapEntryError> {
         let changed = entry.clone();
-        self.write(move |tx| {
-            let old = read::setting(tx, key)?;
-            if let Some(serde_json::Value::Object(map)) = &old
-                && map.get(&entry) == value.as_ref()
-            {
-                return Ok(());
-            }
-            tx.edit_object_setting_over(key, old, |map| {
-                match value {
-                    Some(value) => map.insert(entry, value),
-                    None => map.remove(&entry),
-                };
+        self.write(move |tx| edit_map(tx, key, [(entry, value)]))
+            .await
+            .map_err(|cause| SetMapEntryError {
+                key: key.to_owned(),
+                entry: changed,
+                cause: Box::new(cause),
             })
-        })
-        .await
-        .map_err(|cause| SetMapEntryError {
-            key: key.to_owned(),
-            entry: changed,
-            cause: Box::new(cause),
-        })
+    }
+
+    pub async fn set_map_entries(
+        &self,
+        key: &'static str,
+        changes: Vec<MapChange>,
+    ) -> Result<(), SetMapEntriesError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let count = changes.len();
+        let bytes = crate::encoded::len(&changes);
+        self.write_carrying(bytes, move |tx| edit_map(tx, key, changes))
+            .await
+            .map_err(|cause| SetMapEntriesError {
+                key: key.to_owned(),
+                count,
+                cause: Box::new(cause),
+            })
     }
 }

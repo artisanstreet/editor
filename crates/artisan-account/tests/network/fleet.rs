@@ -104,6 +104,26 @@ fn changing_a_model_keeps_other_engines_and_sends_only_changed_maps() {
 }
 
 #[test]
+fn editing_a_damaged_model_map_keeps_valid_groups_and_unrelated_preferences() {
+    let mut preferences: Preferences = serde_json::from_value(json!({
+        (artisan_api::MODEL_CONFIGS_KEY): "{\"old\":{\"engine\":\"missing\"}}",
+        (artisan_api::MODEL_GROUPS_KEY): "{\"codex\":{\"Older\":false}}",
+        "theme": "\"dark\""
+    }))
+    .unwrap();
+    let mut config = artisan_api::EngineConfig::new(EngineId::Claude);
+    config.model = Some("new".into());
+    preferences.remember_model(&config);
+    let models = json!({(artisan_api::model_config_key(EngineId::Claude, "new")):config});
+    assert!(preferences.matches(artisan_api::MODEL_CONFIGS_KEY, &models));
+    assert!(preferences.matches(
+        artisan_api::MODEL_GROUPS_KEY,
+        &json!({"codex":{"Older":false}})
+    ));
+    assert!(preferences.matches("theme", &json!("dark")));
+}
+
+#[test]
 fn fleet_endpoint_edits_keep_secrets_local_and_propagate_removal() {
     use artisan_api::{McpMutation, McpServer};
     let mut preferences = Preferences::default();

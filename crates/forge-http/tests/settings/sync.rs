@@ -104,8 +104,9 @@ impl Computer {
         &self.sync.hub
     }
 
-    async fn sync(&mut self) {
-        self.sync.reconcile().await.unwrap();
+    async fn sync(&mut self) -> Round {
+        let snapshot = self.sync.snapshot().await.unwrap();
+        self.sync.reconcile(snapshot).await.unwrap()
     }
 
     async fn set(&self, key: &str, value: Value) {
@@ -425,13 +426,13 @@ async fn concurrent_edits() -> (Core, StubServer, Computer, Computer) {
 async fn computers_that_changed_the_same_setting_agree_even_after_a_rejected_push() {
     let (core, _server, mut desktop, mut mini) = concurrent_edits().await;
     core.lock().unwrap().reject_pushes = true;
-    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Conflicted);
+    assert_eq!(mini.sync().await, Round::Conflicted);
     {
         let mut account = core.lock().unwrap();
         account.reject_pushes = false;
         account.pulls.clear();
     }
-    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Agreed);
+    assert_eq!(mini.sync().await, Round::Agreed);
     assert_eq!(core.lock().unwrap().pulls.len(), 1);
     desktop.sync().await;
     for computer in [&desktop, &mini] {
@@ -448,9 +449,95 @@ async fn a_computer_that_saved_the_cursor_before_its_failed_push_recovers_on_ret
         .hold(BTreeMap::new(), Some(advanced))
         .await
         .unwrap();
-    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Agreed);
+    assert_eq!(mini.sync().await, Round::Agreed);
     desktop.sync().await;
     assert_eq!(desktop.setting("subagent_limit").await, Some(json!(8)));
+}
+
+#[tokio::test]
+async fn model_sync_publishes_one_map_per_phase_and_keeps_other_models() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let model = |name: &str| json!({"engine": EngineId::Claude, "model":name});
+    mini.set(key, json!({"local":model("local")})).await;
+    desktop
+        .set(key, json!({"a":model("a"), "b":model("b"), "c":model("c")}))
+        .await;
+    desktop.sync().await;
+    let store = mini.hub().store().clone();
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(
+        mini.setting(key).await,
+        Some(json!({"local":model("local"),"a":model("a"),"b":model("b"),"c":model("c")}))
+    );
+    assert_eq!(
+        store.head() - before,
+        1,
+        "publish the complete model map together"
+    );
+    desktop.sync().await;
+    desktop
+        .set(
+            key,
+            json!({"local":model("local"),"c":model("c"),"d":model("d"),"e":model("e")}),
+        )
+        .await;
+    desktop.sync().await;
+    let before = store.head();
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+    assert_eq!(
+        store.head() - before,
+        2,
+        "remove old models before adding new ones"
+    );
+}
+
+#[tokio::test]
+async fn model_sync_keeps_valid_preferences_around_an_unreadable_one() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let first = json!({"engine":EngineId::Claude,"model":"a"});
+    let last = json!({"engine":EngineId::Claude,"model":"c"});
+    desktop
+        .set(key, json!({"a":first,"b":false,"c":last}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, Some(json!({"a":first,"c":last})));
+    desktop
+        .set(key, json!({"a":first,"b":first,"c":last}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+}
+
+#[tokio::test]
+async fn model_sync_retries_individually_if_only_some_models_fit() {
+    let server = serve(Core::default()).await;
+    let mut desktop = Computer::new(server.url(), 1);
+    let mut mini = Computer::new(server.url(), 2);
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let small = json!({"engine":EngineId::Claude,"model":"a"});
+    let large = json!({"engine":EngineId::Claude,"options":{"template":"x".repeat(128 * 1024)}});
+    let room = usize::try_from(forge_store::SETTINGS_BYTES).unwrap();
+    mini.set("reserved", Value::String("x".repeat(room - 64 * 1024)))
+        .await;
+    desktop
+        .set(key, json!({"a":small,"b":large,"c":small}))
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, Some(json!({"a":small,"c":small})));
+    mini.set("reserved", Value::Null).await;
+    mini.sync().await;
+    assert_eq!(mini.setting(key).await, desktop.setting(key).await);
 }
 
 #[tokio::test]
@@ -660,26 +747,76 @@ async fn exhausted_conflicts_leave_a_queued_edit_ready_to_retry() {
 
 #[tokio::test]
 async fn an_older_core_still_shares_the_fleet_settings() {
-    let mut preferences = Preferences::default();
-    preferences.record("suggestions", &json!(false));
-    let fleet = Fleet {
-        revision: 1,
-        preferences,
-    };
+    let requests = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = Arc::clone(&requests);
     let server = StubServer::serve(
         Router::new()
-            .route("/v1/config/fleet", get(move || async move { Json(fleet) }))
+            .route(
+                "/v1/config/fleet",
+                get(move || async move {
+                    let revision = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let mut preferences = Preferences::default();
+                    preferences.record("suggestions", &json!(revision == 2));
+                    Json(Fleet {
+                        revision,
+                        preferences,
+                    })
+                }),
+            )
             .fallback(|| async { StatusCode::NOT_FOUND }),
     )
     .await;
     let mut mini = Computer::new(server.url(), 2);
     let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
     let client = CoreMachineClient::new(server.url(), credential).unwrap();
-    let covered = synchronize(&mut mini.sync, &client, &mut None)
+    let mut applied = None;
+    for turn in 1..=3 {
+        if turn == 3 {
+            mini.hub()
+                .store()
+                .hold_account_settings("alice", BTreeMap::new(), Some(7))
+                .await
+                .unwrap();
+        }
+        let covered = synchronize(&mut mini.sync, &client, &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(covered, None);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), turn);
+        assert_eq!(mini.setting("suggestions").await, Some(json!(turn == 2)));
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_fleet_without_a_sync_cursor_reads_account_state_once() {
+    let server = StubServer::serve(
+        Router::new()
+            .route(
+                "/v1/config/fleet",
+                get(|| async {
+                    Json(Fleet {
+                        revision: 1,
+                        preferences: Preferences::default(),
+                    })
+                }),
+            )
+            .fallback(|| async { StatusCode::NOT_FOUND }),
+    )
+    .await;
+    let mut mini = Computer::new(server.url(), 2);
+    let credential = MachineCredential::new("alice".into(), "machine-2".into(), [2; 32]);
+    let client = CoreMachineClient::new(server.url(), credential).unwrap();
+    let mut applied = None;
+    synchronize(&mut mini.sync, &client, &mut applied)
+        .await
+        .unwrap();
+    let store = mini.hub().store().clone();
+    let before = store.read_count();
+    let covered = synchronize(&mut mini.sync, &client, &mut applied)
         .await
         .unwrap();
     assert_eq!(covered, None);
-    assert_eq!(mini.setting("suggestions").await, Some(json!(false)));
+    assert_eq!(store.read_count() - before, 1);
 }
 
 #[tokio::test]

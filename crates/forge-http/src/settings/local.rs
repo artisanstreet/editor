@@ -65,6 +65,8 @@ pub(crate) enum ApplyError {
     #[error("local prompt changed to version {current} during account sync")]
     PromptChanged { current: u64 },
     #[error(transparent)]
+    MapEntries(#[from] forge_store::SetMapEntriesError),
+    #[error(transparent)]
     Prompt(Box<forge_runs::SaveGlobalPromptError>),
     #[error(transparent)]
     Server(#[from] forge_store::MutateMcpError),

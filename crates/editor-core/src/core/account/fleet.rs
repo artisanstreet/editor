@@ -111,7 +111,14 @@ impl Account {
         self.forge.is_some()
     }
 
-    pub(in crate::core) fn effective_preferences(&self) -> Preferences {
+    pub(in crate::core) fn editor_preferences(
+        &self,
+        fleet: &Fleet,
+    ) -> Vec<(&'static str, serde_json::Value)> {
+        self.replica.saved.outbox.editor_values(fleet)
+    }
+
+    fn effective_preferences(&self) -> Preferences {
         let mut preferences = self
             .fleet()
             .map_or_else(Preferences::default, |fleet| fleet.preferences.clone());
@@ -126,9 +133,11 @@ impl Account {
     ) {
         if self.has_machine(machine) && self.fleet().is_some_and(|fleet| fleet.revision > 0) {
             let mut preferences = self.effective_preferences();
-            let previous = preferences.clone();
             change(&mut preferences);
-            preferences.acknowledge(&previous);
+            self.replica
+                .saved
+                .outbox
+                .retain_changes(self.fleet(), &mut preferences);
             self.publish_fleet(preferences, false);
         }
     }
@@ -136,7 +145,7 @@ impl Account {
     pub(crate) fn publish_preference(&mut self, key: &str, value: &serde_json::Value) {
         let shared =
             self.publishing_fleet() || self.fleet().is_some_and(|fleet| fleet.revision > 0);
-        if shared && !self.effective_preferences().matches(key, value) {
+        if shared && !self.replica.saved.outbox.matches(self.fleet(), key, value) {
             let mut changes = Preferences::default();
             changes.record(key, value);
             self.publish_fleet(changes, false);
