@@ -385,22 +385,18 @@ fn validate_answer(
     question: &artisan_api::Question,
     answer: Option<&artisan_api::QuestionAnswer>,
 ) -> Result<()> {
+    let artisan_api::Collection::Stored(reference) = &question.options else {
+        return Ok(question
+            .validate_answer(answer)
+            .map_err(AnswerRefused::Invalid)?);
+    };
     question
         .validate_answer_structure(answer)
         .map_err(AnswerRefused::Invalid)?;
     if let Some(artisan_api::QuestionAnswer::Choices { ids }) = answer {
         let ids = ids.inline().ok_or(AnswerRefused::StoredChoices)?;
-        match &question.options {
-            artisan_api::Collection::Inline(_) => {
-                question
-                    .validate_answer(answer)
-                    .map_err(AnswerRefused::Invalid)?;
-            }
-            artisan_api::Collection::Stored(reference) => {
-                metrics(conn, reference)?;
-                validate_choices(conn, &reference.source.id, ids)?;
-            }
-        }
+        metrics(conn, reference)?;
+        validate_choices(conn, &reference.source.id, ids)?;
     }
     Ok(())
 }
