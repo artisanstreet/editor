@@ -558,34 +558,6 @@ pub(crate) fn local_agents(
     Ok(found)
 }
 
-pub(crate) fn watched_agent(
-    conn: &Connection,
-    task: &ItemId,
-    child: &ThreadId,
-) -> Result<(Option<Item>, Option<Thread>, bool)> {
-    let step = "state/watched_agent.sql";
-    let (item, thread, waiting) = conn
-        .prepare_cached(concat!(
-            include_str!("sql/items/waiting.sql"),
-            include_str!("sql/state/watched_agent.sql")
-        ))
-        .at(step)?
-        .query_row([task.as_str(), child.as_str()], |row| {
-            let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
-                None
-            } else {
-                Some(item_row(row)?)
-            };
-            Ok((
-                item,
-                row.get::<_, Option<JsonBody<Thread>>>(4)?,
-                row.get(5)?,
-            ))
-        })
-        .at(step)?;
-    Ok((item, thread.map(JsonBody::decode).transpose()?, waiting))
-}
-
 pub(crate) fn agent_tree(conn: &Connection, root: &ThreadId) -> Result<Vec<ThreadId>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/agent_tree.sql"))
@@ -641,6 +613,7 @@ pub(crate) fn last_reply(
 
 pub(crate) struct ChildStates<'a> {
     conn: &'a Connection,
+    watched: Option<rusqlite::CachedStatement<'a>>,
     runnable: Option<rusqlite::CachedStatement<'a>>,
 }
 
@@ -648,8 +621,43 @@ impl<'a> ChildStates<'a> {
     pub(crate) const fn new(conn: &'a Connection) -> Self {
         Self {
             conn,
+            watched: None,
             runnable: None,
         }
+    }
+
+    pub(crate) fn watched_agent(
+        &mut self,
+        task: &ItemId,
+        child: &ThreadId,
+    ) -> Result<(Option<Item>, Option<Thread>, bool)> {
+        let step = "state/watched_agent.sql";
+        let query = match &mut self.watched {
+            Some(query) => query,
+            None => self.watched.insert(
+                self.conn
+                    .prepare_cached(concat!(
+                        include_str!("sql/items/waiting.sql"),
+                        include_str!("sql/state/watched_agent.sql")
+                    ))
+                    .at(step)?,
+            ),
+        };
+        let (item, thread, waiting) = query
+            .query_row([task.as_str(), child.as_str()], |row| {
+                let item = if matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null) {
+                    None
+                } else {
+                    Some(item_row(row)?)
+                };
+                Ok((
+                    item,
+                    row.get::<_, Option<JsonBody<Thread>>>(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .at(step)?;
+        Ok((item, thread.map(JsonBody::decode).transpose()?, waiting))
     }
 
     pub(crate) fn has_runnable_input(&mut self, thread: &ThreadId) -> Result<bool> {

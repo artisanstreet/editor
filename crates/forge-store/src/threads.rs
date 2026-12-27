@@ -938,7 +938,7 @@ impl Store {
             for target in targets {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread, waiting) = read::watched_agent(&tx, &item_id, &child)?;
+                        let (item, thread, waiting) = children.watched_agent(&item_id, &child)?;
                         let state = children.snapshot(&child, waiting)?;
                         let task = item
                             .as_ref()
