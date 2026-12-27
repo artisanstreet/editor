@@ -296,6 +296,16 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
     assert_eq!(store.head(), finished);
     assert_eq!(store.item(&late.id).await.unwrap(), Some(late));
 
+    let mut update = reply(&thread, "a1", None, "final!", Status::Running);
+    update.native_id = Some("engine-reply".into());
+    let saved = store.record_engine_item(update).await.unwrap();
+    assert_eq!(saved.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(
+        store.native_id(&first.id).await.unwrap().as_deref(),
+        Some("engine-reply")
+    );
+
     let page = store
         .items_page(
             &thread,

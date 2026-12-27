@@ -358,6 +358,10 @@ impl<E: From<StorageError>> Attempt<E> {
     }
 }
 
+pub(crate) fn saved_item(saved: Cow<'_, Item>) -> Item {
+    saved.into_owned()
+}
+
 fn interrupted_items(conn: &Connection, scope: Option<&str>) -> Result<Vec<Prior>> {
     let step = "recovery/items.sql";
     let mut statement = conn
@@ -771,7 +775,7 @@ impl Tx<'_> {
         item: Item,
         old: Option<Item>,
     ) -> Result<Item, WriteFailure> {
-        self.save_native_item(item, old.map(Prior::unplaced), None)
+        self.record_item(item, old.map(Prior::unplaced), None, saved_item)
     }
 
     pub(crate) fn save_status(
@@ -790,18 +794,7 @@ impl Tx<'_> {
         self.record_item(item, Some(prior), None, |saved| saved.seq)
     }
 
-    pub(crate) fn save_native_item(
-        &mut self,
-        item: Item,
-        old: Option<Prior>,
-        native_id: Option<&str>,
-    ) -> Result<Item, WriteFailure> {
-        self.record_item(item, old, native_id, |saved: Cow<'_, Item>| {
-            saved.into_owned()
-        })
-    }
-
-    fn record_item<T>(
+    pub(crate) fn record_item<T>(
         &mut self,
         mut item: Item,
         old: Option<Prior>,

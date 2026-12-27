@@ -2285,7 +2285,7 @@ async fn apply_item(
     }
     hub.snapshot_resources(&thread_id, &id, shown).await;
     let saved = store
-        .upsert_item(new_item(
+        .record_engine_item(new_item(
             id.clone(),
             &thread_id,
             Some(&owner),
@@ -2297,7 +2297,7 @@ async fn apply_item(
         .await?;
     let asked = (before == Some(Status::AwaitingUser)) != (saved.status == Status::AwaitingUser);
     tracked.store(parent_id, saved.status);
-    if saved.status.is_terminal() && !matches!(saved.kind, ItemKind::Agent { .. }) {
+    if saved.status.is_terminal() && !saved.is_agent {
         items.settle(&key);
     }
     if asked {
