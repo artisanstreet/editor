@@ -117,6 +117,10 @@ pub(crate) fn config_problem(config: &artisan_api::EngineConfig) -> Option<Confi
     (!offered).then_some(ConfigProblem::ContextWindow)
 }
 
+fn model_candidate(value: &serde_json::Value, model: &str) -> bool {
+    !value.is_object() || value.get("model").and_then(serde_json::Value::as_str) == Some(model)
+}
+
 pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
     title
         .map(String::len)
@@ -996,12 +1000,18 @@ impl Tx<'_> {
         .map(drop)
     }
 
-    pub(crate) fn remembered_model_configs(
+    pub(crate) fn remembered_model_config(
         &self,
-    ) -> Result<std::collections::BTreeMap<String, artisan_api::EngineConfig>, StorageError> {
-        let mut configs = std::collections::BTreeMap::new();
+        engine: artisan_api::EngineId,
+        model: &str,
+    ) -> Result<Option<artisan_api::EngineConfig>, StorageError> {
         let key = artisan_api::MODEL_CONFIGS_KEY;
-        for (key, value) in Self::object_setting(key, read::setting(self, key)?) {
+        let stored = Self::object_setting(key, read::setting(self, key)?);
+        let mut configs = std::collections::BTreeMap::new();
+        for (key, value) in stored {
+            if !model_candidate(&value, model) {
+                continue;
+            }
             match serde_json::from_value(value) {
                 Ok(config) => {
                     configs.insert(key, config);
@@ -1013,7 +1023,7 @@ impl Tx<'_> {
                 ),
             }
         }
-        Ok(configs)
+        Ok(artisan_api::saved_model_config(&configs, engine, model).cloned())
     }
 
     pub(crate) fn remember_model_config(
@@ -1040,9 +1050,7 @@ impl Tx<'_> {
                 return Ok(());
             }
             configs.retain(|_, value| {
-                if value.is_object()
-                    && value.get("model").and_then(serde_json::Value::as_str) != Some(model.as_str())
-                {
+                if !model_candidate(value, model) {
                     return true;
                 }
                 match artisan_api::EngineConfig::deserialize(&*value) {
