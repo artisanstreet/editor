@@ -454,7 +454,7 @@ pub enum AgentLookupError {
         machine: String,
     },
     #[error(transparent)]
-    ReadItem(#[from] forge_store::ReadItemError),
+    Agent(#[from] forge_store::LookupAgentItemError),
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
@@ -473,7 +473,7 @@ impl AgentLookupError {
     const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } | Self::OnAnotherMachine { .. } => ErrorClass::Conflict,
-            Self::ReadItem(_) | Self::ReadThread(_) | Self::Lookup(_) | Self::State { .. } => {
+            Self::Agent(_) | Self::ReadThread(_) | Self::Lookup(_) | Self::State { .. } => {
                 ErrorClass::Internal
             }
         }
@@ -1120,17 +1120,7 @@ impl Hub {
         caller: &ThreadId,
         id: &str,
     ) -> Result<(Item, AgentChild), AgentLookupError> {
-        let store = self.store();
-        let item = match store.item(&ItemId::from(id)).await? {
-            Some(item) => Some(item),
-            None => match store.thread(&ThreadId::from(id)).await? {
-                Some(thread) => match &thread.spawned_by {
-                    Some(agent) => store.item(agent).await?,
-                    None => None,
-                },
-                None => None,
-            },
-        };
+        let item = self.store().lookup_agent_item(id).await?;
         self.authorized_agent(caller, id, item).await
     }
 

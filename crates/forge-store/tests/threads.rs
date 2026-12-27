@@ -532,6 +532,12 @@ async fn waiting_by_task_or_child_keeps_repetitions_and_missing_positions() {
         second_task.id.to_string(),
     ];
     let found = store.lookup_agent_items(&ids).await.unwrap();
+    for (id, expected) in ids.iter().zip(&found) {
+        let before = store.read_count();
+        let single = store.lookup_agent_item(id).await.unwrap();
+        assert_eq!(&single, expected);
+        assert_eq!(store.read_count() - before, 1);
+    }
     assert_eq!(
         found.iter().map(Option::as_ref).collect::<Vec<_>>(),
         [
