@@ -1,3 +1,4 @@
+use crate::admin::{Cleared, RolledBack as Rollback};
 mod ahead;
 mod clone;
 mod still;
@@ -154,22 +155,6 @@ pub enum RollbackError {
         database: PathBuf,
         #[source]
         source: RetainedError,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Cleared {
-    Nothing,
-    SetAside { found: usize, aside: PathBuf },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Rollback {
-    Current,
-    Restored {
-        found: usize,
-        restored: usize,
-        aside: PathBuf,
     },
 }
 

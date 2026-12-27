@@ -10,13 +10,14 @@ mod entries;
 mod frozen;
 mod space;
 
+pub(crate) use crate::admin::RolledBack as Rollback;
 #[cfg(test)]
 pub(crate) use backup::safeguarded::{migrate, migrate_to};
 pub use backup::{
     BackupError, CopiedAhead, CopyAheadError, CopyError, Delay, FinishUpgradeError, HeldCopy,
     RollbackError, Shape,
 };
-pub(crate) use backup::{Cleared, Rollback, Upgrading, copy_ahead};
+pub(crate) use backup::{Upgrading, clear, copy_ahead, roll_back as roll_back_to};
 pub use space::SpaceError;
 pub(crate) use space::available;
 
@@ -432,23 +433,6 @@ pub(crate) fn roll_back(
     backup::roll_back(database, MIGRATIONS.len(), at, pace)
 }
 
-pub(crate) fn roll_back_to(
-    database: &Path,
-    supported: usize,
-    at: artisan_api::Timestamp,
-    pace: &crate::progress::Progress,
-) -> Result<Rollback, RollbackError> {
-    backup::roll_back(database, supported, at, pace)
-}
-
-pub(crate) fn clear(
-    database: &Path,
-    at: artisan_api::Timestamp,
-    pace: &crate::progress::Progress,
-) -> Result<Cleared, RollbackError> {
-    backup::clear(database, at, pace)
-}
-
 fn upgrade_to(
     conn: &mut Connection,
     target: usize,
@@ -608,15 +592,14 @@ fn canonical_config(config: &mut serde_json::Value) {
     let engine = config
         .get("engine")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
     let has = |value: &Value, key: &str| {
         value
             .get(key)
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
-    match engine.as_str() {
+    match engine {
         "codex" => {
             let old = config
                 .get_mut("options")
