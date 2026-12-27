@@ -274,7 +274,7 @@ fn briefing(
         .collect::<Vec<_>>();
     entries.sort_by_key(|(_, entry, rank)| (*rank, std::cmp::Reverse(entry.at)));
     let personal = ProjectId::scratch().conversation();
-    let disabled = !target.can_open_conversation(&personal);
+    let disabled = !crate::sidebar::grouping::personal_ready(core, target);
     entries
         .into_iter()
         .take(5)
@@ -306,9 +306,9 @@ fn section(theme: &ArtisanTheme, title: &str, rows: Vec<Element>) -> Option<Elem
     })
 }
 
-fn actions(host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Element {
+fn actions(core: &Core, host: &HostData, theme: &ArtisanTheme, emit: &Emit) -> Element {
     let personal = ProjectId::scratch().conversation();
-    let ready = host.can_open_conversation(&personal);
+    let ready = crate::sidebar::grouping::personal_ready(core, host);
     let navigate = open(host, personal);
     let ask = format!("Message {}", host.settings.daemon_profile().name);
     let send = Rc::clone(emit);
@@ -411,7 +411,7 @@ fn recent(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> Option<Element> {
         .take(3)
         .map(|item| {
             let id = item.id.conversation();
-            let disabled = !item.host.can_open_conversation(&id);
+            let disabled = !item.ready();
             let key = format!("daemon-resume-{}-{id}", item.host.id);
             let action = open(item.host, id);
             let send = Rc::clone(emit);
@@ -492,7 +492,7 @@ pub(super) fn home(
         .children(section(theme, "Latest updates", items))
         .children(setup(host, core.clock().timestamp(), theme, emit))
         .children(recent)
-        .child(actions(host, theme, emit))
+        .child(actions(core, host, theme, emit))
         .build();
     let space = if theme.form.phone() {
         Space::S12
