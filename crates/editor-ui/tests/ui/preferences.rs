@@ -45,6 +45,10 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test distinguishes gradient and solid paint output"
+)]
 fn higher_contrast_suspends_surface_shading_until_disabled() {
     use aqua_core::BackgroundPaint;
     use editor_ui::kit::surface::Depth;

@@ -134,6 +134,23 @@ fn gradient(edge: Edge, color: Oklch) -> Style {
 }
 
 #[must_use]
+pub fn bottom_backdrop(color: Oklch, bottom: f32, fade: f32) -> Element {
+    Container::new()
+        .fill(color.to_paint())
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(bottom)))
+        .child(
+            gradient_band(Edge::Bottom, color, fade).style(Style::new().absolute_at(
+                Some(0.0),
+                Some(-fade),
+                Some(0.0),
+                None,
+            )),
+        )
+        .build()
+        .exclude_from_hit_testing()
+}
+
+#[must_use]
 pub fn gradient_band(edge: Edge, color: Oklch, height: f32) -> Element {
     let (top, bottom) = match edge {
         Edge::Top => (Some(0.0), None),

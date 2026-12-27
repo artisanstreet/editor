@@ -47,6 +47,15 @@ pub struct Pad {
 }
 
 impl Row {
+    pub fn status_dot(color: Oklch) -> Container {
+        let diameter = Space::S6.px();
+        Container::new()
+            .width(diameter)
+            .height(diameter)
+            .radius(diameter / 2.0)
+            .style(super::surface::solid(color))
+    }
+
     #[must_use]
     pub const fn pad(self) -> Pad {
         RowKind::Fixed(self).pad()

@@ -440,7 +440,7 @@ fn floating_bar(theme: &ArtisanTheme, bar: Option<Element>) -> Element {
     let radius = Radius::Field.px();
     Container::column()
         .height(RAIL_EDGE)
-        .radius(radius)
+        .style(Radius::Field.style())
         .style(
             floating_field(theme)
                 .absolute_at(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)

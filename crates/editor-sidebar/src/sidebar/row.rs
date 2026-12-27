@@ -5,7 +5,6 @@ use editor_core::screen::DraggedThread;
 use super::list::{RowData, RowState, Title};
 use editor_ui::kit::{IconSize, TextRole, control::link::gradient_label};
 
-const STATE_DOT: f32 = 6.0;
 const ENGINE_SLOT: f32 = 16.0;
 const DRAG_PREVIEW_WIDTH: f32 = 260.0;
 
@@ -95,22 +94,11 @@ pub fn indicator(
         RowState::Failed => Some(theme.colors.red.solid),
         RowState::Parked => Some(theme.colors.amber.solid),
     };
-    tone.map(state_dot)
-}
-
-fn state_dot(color: editor_ui::theme::Oklch) -> aqua_ui::element::Element {
-    aqua_ui::element::Container::new()
-        .width(STATE_DOT)
-        .height(STATE_DOT)
-        .radius(STATE_DOT / 2.0)
-        .style(
-            aqua_ui::style::Style::new()
-                .flex_shrink(0.0)
-                .background_paint(aqua::style::BackgroundPaint::Solid(
-                    color.to_reference_paint(),
-                )),
-        )
-        .build()
+    tone.map(|color| {
+        editor_ui::kit::Row::status_dot(color)
+            .style(aqua_ui::style::Style::new().flex_shrink(0.0))
+            .build()
+    })
 }
 
 fn marked_text(

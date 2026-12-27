@@ -29,7 +29,6 @@ pub(crate) use assistant::{ASSISTANT, assistant, compact_activity};
 
 const SURFACE: Surface = Surface::Inset;
 const WIDTH: f32 = 320.0;
-const DOT: f32 = 6.0;
 const PULSE_MS: u32 = 1_600;
 const BACKGROUND_HEADING: &str = "In the background";
 pub const AGENTS_KEY: &str = "artisan-overview-agents";
@@ -648,12 +647,7 @@ fn body() -> Style {
 }
 
 fn dot(color: Oklch, pulsing: bool) -> Element {
-    let mut style =
-        Style::new()
-            .flex_shrink(0.0)
-            .background_paint(aqua::style::BackgroundPaint::Solid(
-                color.to_reference_paint(),
-            ));
+    let mut style = Style::new().flex_shrink(0.0);
     if pulsing {
         style = style.quad_pulse(QuadPulse {
             start_ms: 0,
@@ -661,12 +655,7 @@ fn dot(color: Oklch, pulsing: bool) -> Element {
             min_opacity: 0.4,
         });
     }
-    Container::new()
-        .width(DOT)
-        .height(DOT)
-        .radius(DOT / 2.0)
-        .style(style)
-        .build()
+    Row::status_dot(color).style(style).build()
 }
 
 const FIT_WIDEST_PCT: f32 = 70.0;

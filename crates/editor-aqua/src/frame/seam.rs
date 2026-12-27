@@ -318,30 +318,29 @@ fn paint_fade(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem
     }
     .translate(bounds.x, bounds.y);
     let reach = bounds.h - outline::LIFT;
+    let fade_between = |[from, to]: [f32; 2]| {
+        let span = (to - from).max(f32::EPSILON);
+        let stop = |depth: f32, color: Hsla| aqua_core::BackgroundStop {
+            percentage: (depth - from) / span,
+            color,
+        };
+        BackgroundPaint::LinearGradient {
+            angle: 180.0,
+            color_space: aqua_core::GradientColorSpace::Oklab,
+            stops: [stop(0.0, solid), stop(reach, Hsla { a: 0.0, ..solid })],
+        }
+    };
     let bands = outline::fade_profile(bounds, sheet, target, parameters[8])
         .into_iter()
         .map(|band| DisplayItem::BackgroundPaint {
             bounds: band.bounds,
             corners: aqua_core::CornerRadii::uniform(0.0),
-            background: fade_between(solid, band.depth, reach),
+            background: fade_between(band.depth),
         });
     std::iter::once(clip_to_sheet(bounds, sheet, target, outline::EDGE))
         .chain(bands)
         .chain([DisplayItem::PopClip])
         .collect()
-}
-
-fn fade_between(solid: Hsla, [from, to]: [f32; 2], reach: f32) -> BackgroundPaint {
-    let span = (to - from).max(f32::EPSILON);
-    let stop = |depth: f32, color: Hsla| aqua_core::BackgroundStop {
-        percentage: (depth - from) / span,
-        color,
-    };
-    BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: aqua_core::GradientColorSpace::Oklab,
-        stops: [stop(0.0, solid), stop(reach, Hsla { a: 0.0, ..solid })],
-    }
 }
 
 fn clip_to_sheet(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> DisplayItem {

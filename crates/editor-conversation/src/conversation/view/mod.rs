@@ -11,7 +11,6 @@ pub mod row_sources;
 pub mod source_actions;
 pub mod status;
 pub mod transcript;
-mod unread;
 pub(crate) mod work;
 
 use crate::conversation::adapter::{Action, RowModel};

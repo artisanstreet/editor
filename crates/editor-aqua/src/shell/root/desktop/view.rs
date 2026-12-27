@@ -25,7 +25,7 @@ use crate::ui::{
     theme::ArtisanTheme,
 };
 use aqua::prelude::ObservedWindowState;
-use aqua_core::{BackgroundPaint, CursorIcon, Point, Role};
+use aqua_core::{CursorIcon, Point, Role};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -537,13 +537,13 @@ fn screen(theme: &ArtisanTheme, viewing: &Viewing, name: &str) -> Element {
         .width(width)
         .height(height)
         .clip(true)
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
         .style(
-            Style::new()
-                .absolute_at(Some(0.0), Some(0.0), None, None)
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.frame.to_reference_paint(),
-                ))
-                .opacity(if dimmed { 0.5 } else { 1.0 }),
+            crate::ui::kit::surface::solid(theme.colors.frame).opacity(if dimmed {
+                0.5
+            } else {
+                1.0
+            }),
         )
         .children(tiles)
         .children(pointer)
@@ -630,13 +630,8 @@ impl Viewer {
                 viewing.toolbar_shown.then(|| {
                     Container::row()
                         .width(width)
-                        .style(
-                            Style::new()
-                                .absolute_at(Some(0.0), Some(0.0), None, None)
-                                .background_paint(BackgroundPaint::Solid(
-                                    theme.colors.frame.to_reference_paint(),
-                                )),
-                        )
+                        .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
+                        .style(crate::ui::kit::surface::solid(theme.colors.frame))
                         .child(tools)
                         .build()
                 }),
@@ -660,9 +655,7 @@ impl Viewer {
             Container::column()
                 .width(width)
                 .height(height)
-                .style(Style::new().background_paint(BackgroundPaint::Solid(
-                    theme.colors.frame.to_reference_paint(),
-                )))
+                .style(crate::ui::kit::surface::solid(theme.colors.frame))
                 .children(titlebar)
                 .child(screen)
                 .children(

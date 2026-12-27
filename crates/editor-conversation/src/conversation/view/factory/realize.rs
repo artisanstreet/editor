@@ -14,7 +14,7 @@ use crate::conversation::view::{row_frame, status, work};
 use aqua_ui::collection::{BatchedCollectionRow, SelectionSourceBatch};
 use aqua_ui::element::Element;
 use artisan_api::{ImageSource, ItemId, ItemKind, RunId, Status, TextContent};
-use editor_ui::kit::{Space, Spaced};
+use editor_ui::kit::{Divider, Space, Spaced};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -289,7 +289,9 @@ impl RowFactory {
             }
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
-            Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
+            Row::Unread => Ok(Some(
+                Divider::leading_label(&self.theme, "Unread").debug_selector("unread"),
+            )),
             Row::AgentResult(_) => Ok(None),
             Row::Status(run) => Ok(self.status_row(cx, run)),
             Row::AgentStatus(_, doing) => Ok(status::agent(

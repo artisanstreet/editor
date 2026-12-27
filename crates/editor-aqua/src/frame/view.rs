@@ -159,16 +159,7 @@ pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32)
     let dismiss = Rc::clone(&sidebar.emit);
     let escape = Rc::clone(&sidebar.emit);
     let dim = Container::new()
-        .style(
-            cover()
-                .opacity(progress)
-                .background_paint(aqua_core::BackgroundPaint::Solid(aqua_core::Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: dim_strength,
-                })),
-        )
+        .style(crate::ui::kit::surface::scrim(dim_strength).opacity(progress))
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
             if matches!(

@@ -155,6 +155,10 @@ fn settings_search_page_links_keep_their_text_readable_in_the_dark() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the pixel check needs a uniform margin around the speech controls"
+)]
 fn the_installed_speech_models_have_no_bright_specks_outside_their_buttons() {
     use editor_aqua::ui::carved::download::{Shown, Stage, download_button};
     use editor_aqua::ui::theme::ThemeMode;
@@ -240,6 +244,10 @@ fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the fixture provides a flat backdrop to isolate the panel shadow"
+)]
 fn the_settings_shadow_fades_onto_the_backdrop_below_the_panel() {
     use aqua_ui::{AlignItems, JustifyContent, style::Style};
     use editor_aqua::ui::theme::ThemeMode;

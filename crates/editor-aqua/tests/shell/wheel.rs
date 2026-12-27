@@ -163,6 +163,10 @@ fn a_horizontal_gesture_still_cancels_the_glide() {
     assert!(!glides.active());
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the scroll fixture uses a fixed three pixel gap between rows"
+)]
 fn model_list(scroll: f32) -> aqua_ui::element::Element {
     let mut rows = aqua_ui::element::Container::column().gap(3.0);
     for _ in 0..30 {
