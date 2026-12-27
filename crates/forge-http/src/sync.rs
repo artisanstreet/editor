@@ -694,7 +694,7 @@ async fn apply_manifest(
             format: manifest.format,
         });
     }
-    apply(hub, &manifest, stamp, file).await
+    apply(hub, manifest, stamp, file).await
 }
 
 struct Stamp {
@@ -706,14 +706,14 @@ struct Stamp {
 
 async fn apply(
     hub: &forge_runs::Hub,
-    manifest: &EditorManifest,
+    mut manifest: EditorManifest,
     stamp: Stamp,
     file: &SyncFile,
 ) -> Result<Committed, ApplyManifestError> {
-    let destinations = mcp_destinations(&manifest.mcp_servers)?;
-    admit_bundles(manifest)?;
+    let destinations = mcp_destinations(std::mem::take(&mut manifest.mcp_servers))?;
+    admit_bundles(&manifest)?;
     let mut staged = Vec::new();
-    let applied = apply_staged(hub, manifest, destinations, stamp, file, &mut staged).await;
+    let applied = apply_staged(hub, &manifest, destinations, stamp, file, &mut staged).await;
     if !staged.is_empty() {
         drop(tokio::task::spawn_blocking(move || drop(staged)));
     }
@@ -958,7 +958,7 @@ fn write_bundle(files: Vec<(String, Vec<u8>)>) -> Result<tempfile::TempDir, Inst
 }
 
 fn mcp_destinations(
-    servers: &[ManifestMcpServer],
+    servers: Vec<ManifestMcpServer>,
 ) -> Result<Vec<artisan_api::McpServer>, ApplyMcpError> {
     let mut destinations: Vec<artisan_api::McpServer> = Vec::with_capacity(servers.len());
     for entry in servers {
@@ -966,10 +966,10 @@ fn mcp_destinations(
             return Err(ApplyMcpError::Unnamed);
         }
         let destination = artisan_api::McpServer {
-            name: entry.name.clone(),
-            command: entry.command.clone().unwrap_or_default(),
-            args: entry.args.clone().unwrap_or_default(),
-            url: entry.url.clone(),
+            name: entry.name,
+            command: entry.command.unwrap_or_default(),
+            args: entry.args.unwrap_or_default(),
+            url: entry.url,
             ..artisan_api::McpServer::default()
         };
         if destination.command.trim().is_empty()
@@ -979,7 +979,7 @@ fn mcp_destinations(
                 .is_none_or(|url| url.trim().is_empty())
         {
             return Err(ApplyMcpError::TargetMissing {
-                server: entry.name.clone(),
+                server: destination.name,
             });
         }
         if destinations
@@ -987,7 +987,7 @@ fn mcp_destinations(
             .any(|placed| placed.name == destination.name)
         {
             return Err(ApplyMcpError::Duplicate {
-                server: entry.name.clone(),
+                server: destination.name,
             });
         }
         destinations.push(destination);
