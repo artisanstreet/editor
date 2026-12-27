@@ -1,21 +1,12 @@
-use super::{item, said, thread};
-use artisan_api::{EngineId, ItemId, ItemKind, Output, Status, ThreadId, ToolKind};
+use super::{Dice, said, shell, thread};
+use artisan_api::{EngineId, ItemId, ThreadId};
 use forge_store::{NewItem, RecallScope, SearchCursor, Store};
 use std::collections::BTreeMap;
 
 const MATCHES: usize = 30;
 const EDITED_PAGES: usize = 14;
 
-struct Dice(u64);
-
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 >> 33).expect("31 bits fit in usize") % sides
-    }
-
     fn matching_text(&mut self) -> String {
         format!(
             "{}{}{}",
@@ -29,11 +20,11 @@ impl Dice {
         match self.roll(4) {
             0 => {
                 let output = self.matching_text();
-                called(thread, "cargo build", &output)
+                shell(thread, "cargo build", &output)
             }
             1 => {
                 let command = self.matching_text();
-                called(thread, &command, "done")
+                shell(thread, &command, "done")
             }
             _ => said(thread, &self.matching_text()),
         }
@@ -54,25 +45,6 @@ impl Dice {
             ..said(thread, &text)
         }
     }
-}
-
-fn called(thread: &ThreadId, command: &str, output: &str) -> NewItem {
-    item(
-        thread,
-        Status::Done,
-        ItemKind::Tool {
-            tool: ToolKind::Shell {
-                command: command.into(),
-                cwd: None,
-                background: false,
-                watch: false,
-            },
-            title: None,
-            output: Some(Output::from_text(output)),
-            exit_code: Some(0),
-            approval: None,
-        },
-    )
 }
 
 async fn save(store: &Store, new: NewItem) -> ItemId {

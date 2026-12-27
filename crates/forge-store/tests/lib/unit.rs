@@ -189,7 +189,19 @@ fn ticking_clock(tick: Duration) -> StepClock {
     StepClock::new(move || start + tick * ticks.fetch_add(1, Ordering::SeqCst))
 }
 
-fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<> {
+pub(crate) async fn assert_rebuilt(store: &Store) {
+    let mut index = store.recall_index();
+    let ended = *tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        index.wait_for(|index| *index != crate::RecallIndex::Building),
+    )
+    .await
+    .expect("the rebuild ends in time")
+    .expect("the rebuild reports how it ended");
+    assert_eq!(ended, crate::RecallIndex::Built);
+}
+
+pub(crate) fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<> {
     use crate::error::AtStep as _;
     let store = store.clone();
     async move {
@@ -203,7 +215,10 @@ fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<
     }
 }
 
-async fn ledger_to_rebuild(dir: &std::path::Path, backlog: usize) -> artisan_api::ThreadId {
+pub(crate) async fn ledger_to_rebuild(
+    dir: &std::path::Path,
+    backlog: usize,
+) -> artisan_api::ThreadId {
     use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
     let store = Store::open(dir).expect("open the store");
     let project = store
@@ -298,15 +313,7 @@ async fn writes_go_ahead_of_a_rebuild_step_once_its_time_runs_out_and_the_rebuil
         .expect("the write task finishes")
         .expect("the write made during the rebuild commits");
 
-    let mut index = store.recall_index();
-    let ended = *tokio::time::timeout(
-        test_support::wait::LIVENESS,
-        index.wait_for(|index| *index != crate::RecallIndex::Building),
-    )
-    .await
-    .expect("the rebuild ends in time")
-    .expect("the rebuild reports how it ended");
-    assert_eq!(ended, crate::RecallIndex::Built);
+    assert_rebuilt(&store).await;
     assert_eq!(
         (
             count(&store, include_str!("unindexed_items.sql")).await,
@@ -418,15 +425,7 @@ async fn a_rebuild_step_gives_up_on_a_write_lock_held_elsewhere_and_carries_on_o
     held.commit()
         .expect("the second connection lets the write lock go");
 
-    let mut index = store.recall_index();
-    let ended = *tokio::time::timeout(
-        test_support::wait::LIVENESS,
-        index.wait_for(|index| *index != crate::RecallIndex::Building),
-    )
-    .await
-    .expect("the rebuild ends in time")
-    .expect("the rebuild reports how it ended");
-    assert_eq!(ended, crate::RecallIndex::Built);
+    assert_rebuilt(&store).await;
     assert_eq!(
         count(&store, include_str!("unindexed_items.sql")).await,
         0,

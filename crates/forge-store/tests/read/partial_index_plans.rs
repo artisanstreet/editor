@@ -308,6 +308,7 @@ fn hot_item_queries_keep_partial_indexes_without_and_with_analyze() {
 
     conn.execute_batch(include_str!("analyze.sql")).unwrap();
     assert_all_plans(&conn, "with ANALYZE");
+    super::waiting_query_tests::assert_waiting_order(&conn);
 }
 
 fn settled_threads_uses_partial_index(conn: &Connection) -> Result<Vec<String>, Vec<String>> {
@@ -359,14 +360,8 @@ fn settled_threads_query_uses_partial_index_and_fails_when_dropped() {
         .unwrap();
     }
 
-    let plan_before_analyze = settled_threads_uses_partial_index(&conn)
+    settled_threads_uses_partial_index(&conn)
         .expect("settled_threads.sql must scan threads_settled before ANALYZE");
-    assert!(
-        plan_before_analyze
-            .iter()
-            .any(|detail| detail.contains("threads_settled")),
-        "{plan_before_analyze:?}"
-    );
 
     conn.execute_batch(include_str!("analyze.sql")).unwrap();
     settled_threads_uses_partial_index(&conn)

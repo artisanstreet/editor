@@ -1,4 +1,4 @@
-use super::{edited, forget_recall_index, grep, index_built, item, thread};
+use super::{Dice, edited, forget_recall_index, grep, index_built, item, thread};
 use artisan_api::{
     EngineId, ItemId, ItemKind, Output, Phase, Status, TextSearchQuery, ThreadId, ToolKind, now,
 };
@@ -21,16 +21,7 @@ const ITEMS_PER_THREAD: usize = 10;
 const STEPS: usize = 400;
 const CHECK_EVERY: usize = 40;
 
-struct Dice(u64);
-
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 >> 33).expect("31 bits fit in usize") % sides
-    }
-
     fn word(&mut self) -> &'static str {
         WORDS[self.roll(WORDS.len())]
     }
