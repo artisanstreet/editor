@@ -335,9 +335,9 @@ async fn a_memory_revised_on_one_computer_reaches_the_others() {
     );
 }
 
-#[tokio::test]
-async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
-    let server = serve(Core::default()).await;
+async fn concurrent_edits() -> (Core, StubServer, Computer, Computer) {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
     let mut desktop = Computer::new(server.url(), 1);
     let mut mini = Computer::new(server.url(), 2);
     desktop.set("suggestions", json!(true)).await;
@@ -348,12 +348,39 @@ async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
     desktop.set("suggestions", json!(false)).await;
     mini.set("subagent_limit", json!(8)).await;
     desktop.sync().await;
-    mini.sync().await;
+    (core, server, desktop, mini)
+}
+
+#[tokio::test]
+async fn computers_that_changed_the_same_setting_agree_even_after_a_rejected_push() {
+    let (core, _server, mut desktop, mut mini) = concurrent_edits().await;
+    core.lock().unwrap().reject_pushes = true;
+    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Conflicted);
+    {
+        let mut account = core.lock().unwrap();
+        account.reject_pushes = false;
+        account.pulls.clear();
+    }
+    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Agreed);
+    assert_eq!(core.lock().unwrap().pulls.len(), 1);
     desktop.sync().await;
     for computer in [&desktop, &mini] {
         assert_eq!(computer.setting("subagent_limit").await, Some(json!(8)));
         assert_eq!(computer.setting("suggestions").await, Some(json!(false)));
     }
+}
+
+#[tokio::test]
+async fn a_computer_that_saved_the_cursor_before_its_failed_push_recovers_on_retry() {
+    let (core, _server, mut desktop, mut mini) = concurrent_edits().await;
+    let advanced = core.lock().unwrap().head;
+    mini.sync
+        .hold(BTreeMap::new(), Some(advanced))
+        .await
+        .unwrap();
+    assert_eq!(mini.sync.reconcile().await.unwrap(), Round::Agreed);
+    desktop.sync().await;
+    assert_eq!(desktop.setting("subagent_limit").await, Some(json!(8)));
 }
 
 #[tokio::test]

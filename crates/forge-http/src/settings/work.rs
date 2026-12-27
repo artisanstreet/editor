@@ -173,11 +173,18 @@ impl Work {
                 value: shared.map(|entry| entry.value),
                 applied: known,
             }),
-            Step::Push { previous } | Step::Remove { previous } => self.pushes.push(Outgoing {
-                previous,
-                item,
-                key,
-            }),
+            Step::Push { previous } | Step::Remove { previous } => {
+                if let Some(change) = change
+                    && held.is_none_or(|held| change.revision > held.revision)
+                {
+                    self.wait(key.clone(), change, known);
+                }
+                self.pushes.push(Outgoing {
+                    previous,
+                    item,
+                    key,
+                });
+            }
         }
     }
 }
