@@ -191,13 +191,10 @@ pub(crate) fn save(
         }
     });
     crate::entries::save(conn, thread, item, Lane::of(&place), replaced.as_ref())?;
-    crate::work_spans::moved(
-        conn,
-        thread,
-        item.position,
-        before.as_ref().unwrap_or(&Place::Outside),
-        &place,
-    )?;
+    match before {
+        Some(old) => crate::work_spans::moved(conn, thread, item.position, &old, &place)?,
+        None => crate::work_spans::appended(conn, thread, item.position, &place)?,
+    }
     Ok(saved)
 }
 

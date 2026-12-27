@@ -58,6 +58,16 @@ struct Span {
 }
 
 impl Span {
+    fn single(position: Seq, run: Option<RunId>, worked: u32) -> Self {
+        Self {
+            first: position,
+            last: position,
+            run,
+            items: 1,
+            worked,
+        }
+    }
+
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             first: row.get(0)?,
@@ -75,6 +85,38 @@ impl Span {
             last: self.last,
             count: self.items,
             worked: self.worked > 0,
+        }
+    }
+}
+
+pub(crate) fn appended(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    place: &Place,
+) -> Result<()> {
+    let run = match place {
+        Place::Outside | Place::Breaker => return Ok(()),
+        Place::Member { run, .. } => run,
+    };
+    match neighbour(conn, thread, position, Side::Before)?.member_of(run.as_ref()) {
+        None => insert(
+            conn,
+            thread.id,
+            &Span::single(position, run.clone(), place.worked()),
+        ),
+        Some(last) => {
+            let extended = conn
+                .prepare_cached(include_str!("sql/work_spans/extend.sql"))
+                .at("work_spans/extend.sql")?
+                .execute(params![thread.id.as_str(), last, position, place.worked()])
+                .at("work_spans/extend.sql")?;
+            assert_eq!(
+                extended, 1,
+                "invariant: work in thread {} at {last} ends a span before appending {position}",
+                thread.id
+            );
+            Ok(())
         }
     }
 }
@@ -190,13 +232,7 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
         .member_of(run.as_ref())
         .map(|right| starting_at(conn, thread, right))
         .transpose()?;
-    let alone = Span {
-        first: position,
-        last: position,
-        run: run.clone(),
-        items: 1,
-        worked: new.worked(),
-    };
+    let alone = Span::single(position, run.clone(), new.worked());
     match (left, right) {
         (Some(left), Some(right)) => {
             delete(conn, thread.id, right.first)?;
