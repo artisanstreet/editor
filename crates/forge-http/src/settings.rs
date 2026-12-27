@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
-use work::{Outgoing, Subject, Wanted, Work};
+use work::{Outgoing, Wanted, Work, subjects};
 
 const INTERVAL: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -132,7 +132,7 @@ impl Sync {
 
     async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
         let AccountSettings { cursor, held } = snapshot;
-        let mut pulled = self.client.pull(cursor.unwrap_or(0)).await?;
+        let pulled = self.client.pull(cursor.unwrap_or(0)).await?;
         let mut local = Local::read(&self.hub, &mut self.remotes).await?;
         let cipher = self.client.cipher().await?;
         let here: BTreeMap<String, (&Item, &Value)> = local
@@ -140,21 +140,8 @@ impl Sync {
             .iter()
             .map(|(item, value)| (cipher.key(&item.name()), (item, value)))
             .collect();
-        let keys: BTreeSet<String> = held
-            .keys()
-            .chain(pulled.entries.keys())
-            .chain(here.keys())
-            .cloned()
-            .collect();
         let mut work = Work::default();
-        for key in keys {
-            let incoming = pulled.entries.remove(&key);
-            let subject = Subject {
-                held: held.get(&key),
-                local: here.get(&key).copied(),
-                incoming,
-                key,
-            };
+        for subject in subjects(&held, pulled.entries, here) {
             work.consider(&local, subject);
         }
         let Work {
