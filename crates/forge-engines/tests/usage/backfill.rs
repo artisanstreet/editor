@@ -91,6 +91,45 @@ fn codex_token_counts_carry_real_usage_readings() {
 }
 
 #[test]
+fn each_log_resumes_at_its_own_line_among_new_and_unchanged_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).unwrap();
+    let history = History::open(&home.path().join("history.sqlite3")).unwrap();
+    let scan = || {
+        backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("{error}"),
+        )
+        .unwrap()
+    };
+    let path = |i| projects.join(format!("session {i} λ.jsonl"));
+    let line = |i| SONNET_TURN.replace("msg_1", &format!("msg_{i}"));
+    for i in 0..100 {
+        std::fs::write(path(i), format!("{}{}\n", " ".repeat(i), line(i))).unwrap();
+    }
+    assert_eq!(scan().turns, 100);
+    for i in (0..100).step_by(2) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path(i))
+            .unwrap();
+        writeln!(file, "{}", line(i + 100)).unwrap();
+    }
+    for i in 200..230 {
+        std::fs::write(path(i), format!("{}\n", line(i))).unwrap();
+    }
+    let resumed = scan();
+    assert_eq!((resumed.files, resumed.turns), (80, 80));
+    assert_eq!(scan().files, 0);
+    let activity = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    assert!((activity.values().sum::<f64>() - 540.0).abs() < 1e-9);
+}
+
+#[test]
 fn an_emptied_session_can_regrow_to_the_same_size_with_a_new_turn() {
     let home = tempfile::tempdir().unwrap();
     let projects = home.path().join(".claude/projects/repo");

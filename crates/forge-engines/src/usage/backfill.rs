@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const MILLION: f64 = 1_000_000.0;
+const SCAN_BATCH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LogLine {
@@ -70,6 +71,7 @@ pub(crate) fn backfill(
     on_error: &mut dyn FnMut(ScanLogError),
 ) -> Result<Backfilled, BackfillError> {
     let mut done = Backfilled::default();
+    let mut files = Vec::new();
     for root in roots(engine, home).into_iter().filter(|root| root.is_dir()) {
         for entry in walkdir::WalkDir::new(&root) {
             let entry = match entry {
@@ -107,20 +109,47 @@ pub(crate) fn backfill(
                     continue;
                 }
             };
-            match scan_file(history, engine, path, length) {
-                Ok(Some(turns)) => {
-                    done.files += 1;
-                    done.turns += turns;
-                }
-                Ok(None) => {}
-                Err(ScanFileError::Log(error)) => on_error(error),
-                Err(ScanFileError::Store(source)) => {
-                    return Err(BackfillError::Store { engine, source });
-                }
+            let lossy = path.to_str().is_none();
+            if lossy {
+                scan_files(history, engine, &mut files, &mut done, on_error)?;
+            }
+            files.push((entry.into_path(), length));
+            if files.len() == SCAN_BATCH || lossy {
+                scan_files(history, engine, &mut files, &mut done, on_error)?;
             }
         }
     }
+    scan_files(history, engine, &mut files, &mut done, on_error)?;
     Ok(done)
+}
+
+fn scan_files(
+    history: &History,
+    engine: EngineId,
+    files: &mut Vec<(PathBuf, u64)>,
+    done: &mut Backfilled,
+    on_error: &mut dyn FnMut(ScanLogError),
+) -> Result<(), BackfillError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let offsets = history
+        .scanned_offsets(engine, files.iter().map(|(path, _)| path.as_path()))
+        .map_err(|source| BackfillError::Store { engine, source })?;
+    for ((path, length), stored) in files.drain(..).zip(offsets) {
+        match scan_file(history, engine, &path, length, stored) {
+            Ok(Some(turns)) => {
+                done.files += 1;
+                done.turns += turns;
+            }
+            Ok(None) => {}
+            Err(ScanFileError::Log(error)) => on_error(error),
+            Err(ScanFileError::Store(source)) => {
+                return Err(BackfillError::Store { engine, source });
+            }
+        }
+    }
+    Ok(())
 }
 
 enum ScanFileError {
@@ -133,8 +162,8 @@ fn scan_file(
     engine: EngineId,
     path: &Path,
     observed_len: u64,
+    stored: u64,
 ) -> Result<Option<usize>, ScanFileError> {
-    let stored = history.scanned_offset(path).map_err(ScanFileError::Store)?;
     if cfg!(unix) && stored == observed_len {
         return Ok(None);
     }
