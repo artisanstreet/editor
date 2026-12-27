@@ -176,6 +176,14 @@ pub struct WatchedLocalAgentSnapshot {
     pub task: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedAgent {
+    pub agent: ItemId,
+    pub machine: artisan_api::SenderMachine,
+    pub thread: ThreadId,
+    pub state: artisan_api::AgentState,
+}
+
 #[derive(Clone, Debug)]
 pub struct WatchedRemoteAgentSnapshot {
     pub item: Option<Item>,
@@ -885,14 +893,32 @@ impl Store {
         })
     }
 
-    pub async fn working_agents(&self) -> Result<Vec<Item>, WorkingAgentsError> {
+    pub async fn watched_remote_agents(&self) -> Result<Vec<WatchedAgent>, WorkingAgentsError> {
         self.read(|conn| {
-            read::items(
-                conn,
-                "state/working_agents.sql",
-                include_str!("sql/state/working_agents.sql"),
-                [],
-            )
+            let step = "state/watched_remote_agents.sql";
+            let mut query = conn
+                .prepare_cached(include_str!("sql/state/watched_remote_agents.sql"))
+                .at(step)?;
+            let mut rows = query.query([]).at(step)?;
+            let mut agents = Vec::new();
+            while let Some(row) = rows.next().at(step)? {
+                let thread = read::json_column(row, 1)
+                    .at(step)?
+                    .map_err(StorageError::decode::<ThreadId>)?;
+                let machine = read::json_column(row, 2)
+                    .at(step)?
+                    .map_err(StorageError::decode::<artisan_api::SenderMachine>)?;
+                let status = read::json_column(row, 3)
+                    .at(step)?
+                    .map_err(StorageError::decode::<artisan_api::Status>)?;
+                agents.push(WatchedAgent {
+                    agent: ItemId(row.get(0).at(step)?),
+                    machine,
+                    thread,
+                    state: artisan_api::AgentState::of_status(status),
+                });
+            }
+            Ok(agents)
         })
         .await
         .map_err(|cause| WorkingAgentsError {

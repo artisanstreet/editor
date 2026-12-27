@@ -7,6 +7,7 @@ use artisan_api::{
     Thread, ThreadId,
 };
 use forge_store::NewItem;
+pub use forge_store::WatchedAgent;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -141,14 +142,6 @@ pub enum AgentChild {
         machine: SenderMachine,
         thread: ThreadId,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchedAgent {
-    pub agent: ItemId,
-    pub machine: SenderMachine,
-    pub thread: ThreadId,
-    pub state: AgentState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2047,28 +2040,7 @@ impl Hub {
     pub async fn watched_remote_agents(
         &self,
     ) -> Result<Vec<WatchedAgent>, forge_store::WorkingAgentsError> {
-        Ok(self
-            .store()
-            .working_agents()
-            .await?
-            .into_iter()
-            .filter_map(|item| {
-                let ItemKind::Agent {
-                    thread: Some(thread),
-                    machine: Some(machine),
-                    ..
-                } = item.kind
-                else {
-                    return None;
-                };
-                Some(WatchedAgent {
-                    agent: item.id,
-                    machine,
-                    thread,
-                    state: AgentState::of_status(item.status),
-                })
-            })
-            .collect())
+        self.store().watched_remote_agents().await
     }
 
     pub async fn watch_thread(
