@@ -634,13 +634,22 @@ fn discovered(
 }
 
 pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
+    let mut entries = Vec::new();
+    visit_entries(folder, |entry, _| entries.push(entry))?;
+    Ok(entries)
+}
+
+fn visit_entries(
+    folder: &Path,
+    mut visit: impl FnMut(walkdir::DirEntry, &fs::Metadata),
+) -> io::Result<()> {
     if fs::symlink_metadata(folder)?.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "linked skill roots are unsupported",
         ));
     }
-    let mut entries = Vec::new();
+    let mut visited = 0;
     let mut bytes = 0u64;
     for entry in walkdir::WalkDir::new(folder)
         .min_depth(1)
@@ -653,35 +662,35 @@ pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
         if entry.file_name() == COPY_MARKER {
             continue;
         }
-        if entry.depth() > 64 || entry.file_type().is_symlink() || entries.len() >= 10000 {
+        if entry.depth() > 64 || entry.file_type().is_symlink() || visited >= 10000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill contains links or exceeds depth/file bounds",
             ));
         }
-        bytes = bytes.saturating_add(entry.metadata().map_err(io::Error::other)?.len());
+        visited += 1;
+        let metadata = entry.metadata().map_err(io::Error::other)?;
+        bytes = bytes.saturating_add(metadata.len());
         if bytes > 128 * 1024 * 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill exceeds 128 MiB",
             ));
         }
-        entries.push(entry);
+        visit(entry, &metadata);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn counts(folder: &Path) -> io::Result<(u32, u64)> {
-    let entries = entries(folder)?;
     let mut count = 0;
     let mut bytes = 0;
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-    {
-        count += 1;
-        bytes += entry.metadata().map_err(io::Error::other)?.len();
-    }
+    visit_entries(folder, |entry, metadata| {
+        if entry.file_type().is_file() {
+            count += 1;
+            bytes += metadata.len();
+        }
+    })?;
     Ok((count, bytes))
 }
 
@@ -705,34 +714,34 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
     use std::io::Read;
     let cache = CACHE.get_or_init(Default::default);
 
-    let mut files = entries(folder)?
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| left.path().cmp(right.path()));
-    let generation = if cached {
-        files
-            .iter()
-            .map(|entry| {
-                let metadata = entry.metadata().map_err(io::Error::other)?;
-                Ok((
-                    entry.path().to_owned(),
-                    metadata.len(),
-                    metadata.modified()?,
-                ))
-            })
-            .collect::<io::Result<Vec<_>>>()
-            .ok()
-            .filter(|generation| {
-                generation
-                    .iter()
-                    .map(|(path, _, _)| path.as_os_str().len() + 48)
-                    .sum::<usize>()
-                    <= 64 * 1024
-            })
-    } else {
-        None
-    };
+    let mut files = Vec::new();
+    let mut generation = cached.then(Vec::new);
+    let mut generation_bytes = 0;
+    visit_entries(folder, |entry, metadata| {
+        if !entry.file_type().is_file() {
+            return;
+        }
+        if let Some(stamps) = &mut generation {
+            generation_bytes += entry.path().as_os_str().len() + 48;
+            if generation_bytes > 64 * 1024 {
+                generation = None;
+            } else {
+                match metadata.modified() {
+                    Ok(modified) => {
+                        stamps.push((entry.path().to_owned(), metadata.len(), modified));
+                    }
+                    Err(error) => {
+                        tracing::debug!(path = %entry.path().display(), %error, "measuring skill without a cached timestamp");
+                        generation = None;
+                    }
+                }
+            }
+        }
+        files.push(entry);
+    })?;
+    if let Some(stamps) = &mut generation {
+        stamps.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    }
     if let Some(generation) = &generation {
         let cached = cache
             .lock()
@@ -744,6 +753,7 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
             return Ok(entry.value.clone());
         }
     }
+    files.sort_by(|left, right| left.path().cmp(right.path()));
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = [0u8; 8192];

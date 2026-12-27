@@ -222,7 +222,7 @@ pub enum RememberFailure {
 operation_error!(RememberError(RememberFailure), "remember {name}", name: MemoryName);
 operation_error!(ForgetError(WriteFailure), "forget {name}", name: MemoryName);
 operation_error!(MemoryIndexError(StorageError), "list the memories");
-operation_error!(AllMemoriesError(StorageError), "read every memory");
+operation_error!(SyncMemoriesError(StorageError), "read memories for sync");
 operation_error!(MemorySummariesError(StorageError), "list every memory");
 operation_error!(OneMemoryError(StorageError), "read memory {name}", name: MemoryName);
 operation_error!(ReviseMemoryError(WriteFailure), "change memory {name}", name: MemoryName);
@@ -260,6 +260,41 @@ fn memory_from(row: &Row<'_>) -> rusqlite::Result<Memory> {
         body: row.get(4)?,
         updated_at: row.get(5)?,
     })
+}
+
+#[derive(Debug)]
+pub struct SyncMemory {
+    pub entry: MemoryEntry,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MemorySelection {
+    Global,
+    All,
+}
+
+impl MemorySelection {
+    pub(crate) fn read(self, conn: &rusqlite::Connection) -> Result<Vec<SyncMemory>, StorageError> {
+        let (step, sql) = match self {
+            Self::Global => (
+                "memories/global.sql",
+                include_str!("sql/memories/global.sql"),
+            ),
+            Self::All => ("memories/all.sql", include_str!("sql/memories/all.sql")),
+        };
+        conn.prepare_cached(sql)
+            .at(step)?
+            .query_map([], |row| {
+                Ok(SyncMemory {
+                    entry: entry_from(row)?,
+                    body: row.get(4)?,
+                })
+            })
+            .at(step)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .at(step)
+    }
 }
 
 impl Store {
@@ -416,19 +451,15 @@ impl Store {
         })
     }
 
-    pub async fn all_memories(&self) -> Result<Vec<Memory>, AllMemoriesError> {
-        self.read(move |conn| {
-            conn.prepare_cached(include_str!("sql/memories/all.sql"))
-                .at("memories/all.sql")?
-                .query_map([], memory_from)
-                .at("memories/all.sql")?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .at("memories/all.sql")
-        })
-        .await
-        .map_err(|cause| AllMemoriesError {
-            cause: Box::new(cause),
-        })
+    pub async fn sync_memories(
+        &self,
+        selection: MemorySelection,
+    ) -> Result<Vec<SyncMemory>, SyncMemoriesError> {
+        self.read(move |conn| selection.read(conn))
+            .await
+            .map_err(|cause| SyncMemoriesError {
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn read_memory(

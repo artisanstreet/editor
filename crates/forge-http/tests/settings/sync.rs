@@ -9,7 +9,9 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use forge_store::memories::{MemoryKind, MemoryName, MemoryRevision, MemoryScope, NewMemory};
+use forge_store::memories::{
+    MemoryKind, MemoryName, MemoryRevision, MemoryScope, MemorySelection, NewMemory,
+};
 use futures::FutureExt as _;
 use serde_json::json;
 use std::path::Path;
@@ -141,7 +143,12 @@ impl Computer {
     }
 
     async fn memories(&self) -> Vec<(MemoryScope, String)> {
-        let memories = self.hub().store().all_memories().await.unwrap();
+        let memories = self
+            .hub()
+            .store()
+            .sync_memories(MemorySelection::All)
+            .await
+            .unwrap();
         memories
             .into_iter()
             .map(|memory| (memory.entry.scope, memory.body))
@@ -226,8 +233,8 @@ async fn one_settings_read_pairs_a_packed_skill_with_its_disabled_state() {
         .unwrap();
     assert_eq!(
         hub.store().read_count() - before,
-        2,
-        "settings and projects, then memories after Git discovery"
+        1,
+        "settings and global memories share a reader when no repository needs discovery"
     );
     assert!(local.values.contains_key(&Item::Skill {
         name: "deploy".into()

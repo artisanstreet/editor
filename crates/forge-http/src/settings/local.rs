@@ -2,7 +2,8 @@ use super::item::Item;
 use artisan_api::{EngineConfig, McpMutation, McpServer, ProjectId, SettingDecl, SettingOwner};
 use forge_engines::PortableSkill;
 use forge_runs::Hub;
-use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, NewMemory};
+use forge_store::SyncMemories;
+use forge_store::memories::{MemoryKind, MemoryName, MemoryScope, MemorySelection, NewMemory};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -40,7 +41,7 @@ pub(crate) enum ReadLocalError {
     #[error("read this computer's skills")]
     Skills(#[source] forge_runs::PackSkillsError),
     #[error(transparent)]
-    Memories(#[from] forge_store::memories::AllMemoriesError),
+    Memories(#[from] forge_store::memories::SyncMemoriesError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -175,7 +176,7 @@ impl Local {
             .collect();
         let snapshot = hub.store().sync_settings(&keys, scope).await?;
         local.read_settings(snapshot.values)?;
-        local.read_memories(hub, remotes, snapshot.projects).await?;
+        local.read_memories(hub, remotes, snapshot.memories).await?;
         Ok(local)
     }
 
@@ -243,9 +244,7 @@ impl Local {
             let item = Item::Skill { name };
             match packed {
                 Ok(skill) => {
-                    let value =
-                        serde_json::to_value(skill).expect("invariant: packed skills serialize");
-                    self.values.insert(item, value);
+                    self.values.insert(item, skill.into());
                 }
                 Err(error) => {
                     tracing::debug!(
@@ -264,19 +263,30 @@ impl Local {
         &mut self,
         hub: &Hub,
         remotes: &mut Remotes,
-        projects: Vec<artisan_api::Project>,
+        source: SyncMemories,
     ) -> Result<(), ReadLocalError> {
         let mut repositories = HashMap::new();
-        for project in projects {
-            if let Some(remote) = remotes.of(&project.id, &project.path).await {
-                self.projects
-                    .entry(remote.clone())
-                    .or_default()
-                    .push(project.id.clone());
-                repositories.insert(project.id, remote);
+        let memories = match source {
+            SyncMemories::Ready(memories) => memories,
+            SyncMemories::Discover(projects) => {
+                for project in projects {
+                    if let Some(remote) = remotes.of(&project.id, &project.path).await {
+                        self.projects
+                            .entry(remote.clone())
+                            .or_default()
+                            .push(project.id.clone());
+                        repositories.insert(project.id, remote);
+                    }
+                }
+                let selection = if repositories.is_empty() {
+                    MemorySelection::Global
+                } else {
+                    MemorySelection::All
+                };
+                hub.store().sync_memories(selection).await?
             }
-        }
-        for memory in hub.store().all_memories().await? {
+        };
+        for memory in memories {
             let project = match &memory.entry.scope {
                 MemoryScope::Global => None,
                 MemoryScope::Project(id) => match repositories.get(id) {
