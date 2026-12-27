@@ -2013,28 +2013,14 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
     };
     let theme = ArtisanTheme::resolved();
     let viewport = aqua_core::Size::new(420.0, 600.0);
+    let origin = aqua_core::Point::ZERO;
     let projects = picker_for(Menu::Project);
     let models = picker_for(Menu::Model);
     let project_menu = Mounted::new(|dispatch| {
-        super::project_menu(
-            &theme,
-            host,
-            &projects,
-            None,
-            viewport,
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
+        super::project_menu(&theme, host, &projects, None, viewport, origin, &dispatch)
     });
     let machine_menu = Mounted::new(|dispatch| {
-        super::host_menu(
-            &theme,
-            &machines,
-            &machine,
-            viewport,
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
+        super::host_menu(&theme, &machines, &machine, viewport, origin, &dispatch)
     });
     let model_menu = Mounted::new(|dispatch| {
         super::model_menu::model_menu(
