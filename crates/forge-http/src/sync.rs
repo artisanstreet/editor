@@ -711,7 +711,7 @@ async fn apply(
     let destinations = mcp_destinations(std::mem::take(&mut manifest.mcp_servers))?;
     admit_bundles(&manifest)?;
     let mut staged = Vec::new();
-    let applied = apply_staged(hub, &manifest, destinations, stamp, file, &mut staged).await;
+    let applied = apply_staged(hub, &mut manifest, destinations, stamp, file, &mut staged).await;
     if !staged.is_empty() {
         drop(tokio::task::spawn_blocking(move || drop(staged)));
     }
@@ -725,14 +725,14 @@ struct Committed {
 
 async fn apply_staged(
     hub: &forge_runs::Hub,
-    manifest: &EditorManifest,
+    manifest: &mut EditorManifest,
     destinations: Vec<artisan_api::McpServer>,
     stamp: Stamp,
     file: &SyncFile,
     staged: &mut Vec<(String, tempfile::TempDir)>,
 ) -> Result<Committed, ApplyManifestError> {
-    for skill in &manifest.skills {
-        if let Some(bundle) = &skill.bundle {
+    for skill in &mut manifest.skills {
+        if let Some(bundle) = &mut skill.bundle {
             let dir =
                 stage_bundle(bundle)
                     .await
@@ -911,18 +911,16 @@ fn catalog_entry<'a>(
         .find(|entry| entry.id == name || entry.name == name || entry.id.ends_with(&suffix))
 }
 
-async fn stage_bundle(bundle: &SkillBundle) -> Result<tempfile::TempDir, InstallBundleError> {
+async fn stage_bundle(bundle: &mut SkillBundle) -> Result<tempfile::TempDir, InstallBundleError> {
     use base64::Engine as _;
     let mut files = Vec::with_capacity(bundle.files.len());
-    for file in &bundle.files {
+    for file in std::mem::take(&mut bundle.files) {
         let relative = Path::new(&file.path);
         if !relative
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
         {
-            return Err(InstallBundleError::UnsafePath {
-                path: file.path.clone(),
-            });
+            return Err(InstallBundleError::UnsafePath { path: file.path });
         }
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(&file.content_base64)
@@ -930,7 +928,7 @@ async fn stage_bundle(bundle: &SkillBundle) -> Result<tempfile::TempDir, Install
                 path: file.path.clone(),
                 source,
             })?;
-        files.push((file.path.clone(), bytes));
+        files.push((file.path, bytes));
     }
     tokio::task::spawn_blocking(move || write_bundle(files))
         .await
