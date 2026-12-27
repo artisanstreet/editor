@@ -1,4 +1,4 @@
-pub(super) mod keys;
+use artisan_api::desktop::keys;
 
 use super::{
     canvas::Strokes,

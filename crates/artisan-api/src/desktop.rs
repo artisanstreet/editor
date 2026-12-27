@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod keys;
 pub mod shared;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
