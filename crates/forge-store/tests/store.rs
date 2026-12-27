@@ -1547,6 +1547,60 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
 }
 
 #[tokio::test]
+async fn failed_work_stays_visible_until_a_retry_answers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let failed = store
+        .upsert_run(run(&thread, RunStatus::Failed))
+        .await
+        .unwrap();
+    let mut step = reply(&thread, "step", Some(&failed.id), "progress", Status::Done);
+    step.kind = ItemKind::AssistantMessage {
+        text: "progress".into(),
+        phase: Phase::Commentary,
+    };
+    store.upsert_item(step).await.unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "final",
+            Some(&failed.id),
+            "partial",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    for answered in [false, true] {
+        if answered {
+            let mut retry = run(&thread, RunStatus::Done);
+            retry.continuation = Some(artisan_api::Continuation::Restart);
+            store.upsert_run(retry).await.unwrap();
+        }
+        let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+        assert_eq!(page.items.len(), if answered { 1 } else { 2 });
+        assert_eq!(page.work.len(), usize::from(answered));
+        assert!(page.runs.contains(&failed));
+        for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+            let rows = store
+                .transcript_row_page(&thread, query.clone(), view)
+                .await
+                .unwrap();
+            assert_eq!(rows.runs, page.runs);
+            assert_eq!(rows.rows.len(), 2);
+            assert_eq!(
+                matches!(rows.rows[0], artisan_api::PageRow::Work(_)),
+                answered
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn transcript_pages_do_not_spend_the_root_window_on_agent_output() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
