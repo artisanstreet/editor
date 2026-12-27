@@ -386,7 +386,7 @@ impl Core<'_> {
         step: &'static str,
         path: &str,
     ) -> Result<reqwest::RequestBuilder, SyncConfigError> {
-        let headers = crate::core::CoreClient::proof_headers(
+        let headers = artisan_account::machine_proof_headers(
             self.machine_id,
             self.secret,
             "GET",
@@ -418,7 +418,7 @@ impl Core<'_> {
             status,
             source,
         })?;
-        let headers = crate::core::CoreClient::proof_headers(
+        let headers = artisan_account::machine_proof_headers(
             self.machine_id,
             self.secret,
             "POST",
@@ -987,6 +987,7 @@ fn mcp_destinations(
     Ok(destinations)
 }
 
+#[derive(Default)]
 struct McpPlan {
     mutations: Vec<artisan_api::McpMutation>,
     changed: Vec<String>,
@@ -1007,12 +1008,7 @@ async fn plan_mcp(
         .transpose()
         .map_err(ApplyMcpError::Decode)?
         .unwrap_or_default();
-    let mut plan = McpPlan {
-        mutations: Vec::new(),
-        changed: Vec::new(),
-        placed: Vec::new(),
-        kept_local: Vec::new(),
-    };
+    let mut plan = McpPlan::default();
     for destination in &destinations {
         let previous = current
             .iter()

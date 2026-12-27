@@ -362,13 +362,11 @@ struct TunnelSink {
 }
 
 impl TunnelSink {
-    fn name(&self) -> String {
-        self.channel.to_string()
-    }
-
     async fn beat(&self, interval: std::time::Duration) {
-        let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name()}}))
-            .expect("invariant: a stream heartbeat encodes");
+        let heartbeat = serde_json::to_vec(
+            &serde_json::json!({"$event": {"stream": self.channel.to_string()}}),
+        )
+        .expect("invariant: a stream heartbeat encodes");
         let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -384,7 +382,7 @@ impl TunnelSink {
     }
 }
 
-fn event_frame(stream: &str, envelope: &str) -> Vec<u8> {
+fn event_frame(stream: ChannelId, envelope: &str) -> Vec<u8> {
     format!(r#"{{"$event":{{"stream":"{stream}","envelope":{envelope}}}}}"#).into_bytes()
 }
 
@@ -393,10 +391,9 @@ impl crate::events::EnvelopeSink for TunnelSink {
         &self,
         envelope: crate::events::Outgoing,
     ) -> Result<(), crate::events::SinkError> {
-        let stream = self.name();
-        let mut bytes = event_frame(&stream, &envelope.json()?);
+        let mut bytes = event_frame(self.channel, &envelope.json()?);
         if bytes.len() > QUEUED_BYTES {
-            bytes = event_frame(&stream, &crate::events::Outgoing::reset().json()?);
+            bytes = event_frame(self.channel, &crate::events::Outgoing::reset().json()?);
         }
         if self
             .outbound
