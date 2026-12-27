@@ -165,6 +165,72 @@ fn alt(key: Key) -> InputEvent {
 }
 
 #[test]
+fn a_resized_gallery_keeps_search_and_the_filtered_result_on_screen() {
+    use test_support::editor::ui::layout_bounds;
+
+    let (mut opened, mut window, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    window.inner_size.width = 320.0;
+    window.inner_size.height = 410.0;
+    ui.set_viewport(320.0, 410.0, 1.0);
+    let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+    ui.refresh(vec![root]).unwrap();
+    ui.build_frame().unwrap();
+    let in_view = |bounds: aqua_core::Rect| {
+        assert!(
+            bounds.x >= 0.0
+                && bounds.right() <= 320.0
+                && bounds.y >= 0.0
+                && bounds.bottom() <= 410.0,
+            "gallery control is off screen after resizing: {bounds:?}"
+        );
+    };
+    in_view(layout_bounds(ui, "gallery-hide"));
+    in_view(layout_bounds(ui, "gallery-search"));
+    click(ui, "gallery-search");
+    gallery.pre_input(
+        &mut opened.shell,
+        ui,
+        &InputEvent::TextInput {
+            text: "marketplace".into(),
+        },
+        aqua::Instant::ZERO,
+    );
+    assert_eq!(gallery.shown().query, "marketplace");
+    let filtered = gallery.build(&mut opened.shell, ui, &window).unwrap();
+    ui.refresh(vec![filtered]).unwrap();
+    ui.build_frame().unwrap();
+    in_view(layout_bounds(ui, "gallery-entry-view-marketplace"));
+    click(ui, "gallery-search-clear");
+    assert!(gallery.shown().query.is_empty());
+}
+
+#[test]
+fn keyboard_navigation_scrolls_the_gallery_to_the_highlight() {
+    use test_support::editor::ui::node_with_key;
+
+    let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
+    let mut runtime = headless(opened.window("gallery"));
+    let mut app = gallery_shell(&opened.directory, opened.resources, opened.shell);
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    for (step, direction) in [(1, NamedKey::Up), (2, NamedKey::Down)] {
+        runtime.dispatch_input(&mut app, window_id(), &alt(Key::Named(direction)));
+        runtime.dispatch_frame_completed(&mut app, window_id(), step);
+        app.ui.ui_mut().build_frame().unwrap();
+        let selected = app.views.shown().selected.expect("highlight a result");
+        let ui = app.ui.ui();
+        let bounds = |id: &str| ui.tree().visual_rect(node_with_key(ui, id)).unwrap();
+        let list = bounds("gallery-list");
+        let highlight = bounds(&format!("gallery-entry-{selected}"));
+        assert!(
+            highlight.y >= list.y && highlight.bottom() <= list.bottom(),
+            "{selected} highlighted at {highlight:?} outside {list:?}"
+        );
+    }
+}
+
+#[test]
 fn focused_gallery_search_opens_the_highlighted_result() {
     let mut opened = ThreadShell::open("gallery-host", "gallery-thread", Motion::Reduced);
     let mut runtime = headless(opened.window("gallery"));

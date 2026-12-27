@@ -55,12 +55,17 @@ impl PanelState {
         }
     }
 
-    fn move_selection(&mut self, direction: Direction) {
+    fn move_selection(&mut self, ui: &mut aqua::UiApp, direction: Direction) {
         let entries = of_tab(self.tab, &self.query);
         let at = self
             .selected
             .and_then(|id| entries.iter().position(|entry| entry.id == id));
         self.selected = next_index(at, entries.len(), direction).map(|i| entries[i].id);
+        if let Some(id) = self.selected
+            && let Some(node) = crate::shell::wheel::keyed_node(ui, &format!("gallery-entry-{id}"))
+        {
+            ui.tree_mut().scroll_into_view(node);
+        }
     }
 
     fn edit(&mut self) -> &mut String {
@@ -68,7 +73,12 @@ impl PanelState {
         &mut self.query
     }
 
-    pub(super) fn intercept(&mut self, input: &InputEvent, actions: &Actions) -> bool {
+    pub(super) fn intercept(
+        &mut self,
+        ui: &mut aqua::UiApp,
+        input: &InputEvent,
+        actions: &Actions,
+    ) -> bool {
         if let InputEvent::TextInput { text } = input
             && self.searching()
         {
@@ -104,8 +114,8 @@ impl PanelState {
                     };
                 }
             }
-            Key::Named(NamedKey::Down) if alt => self.move_selection(Direction::Forward),
-            Key::Named(NamedKey::Up) if alt => self.move_selection(Direction::Backward),
+            Key::Named(NamedKey::Down) if alt => self.move_selection(ui, Direction::Forward),
+            Key::Named(NamedKey::Up) if alt => self.move_selection(ui, Direction::Backward),
             Key::Named(NamedKey::Right) if cycle => self.switch_tab(super::next_tab(self.tab)),
             Key::Named(NamedKey::Left) if cycle => self.switch_tab(super::previous_tab(self.tab)),
             Key::Char('1') if alt => self.switch_tab(Tab::Views),
@@ -154,25 +164,32 @@ pub(crate) fn panel(
             })
             .debug_selector("gallery-open")
             .build();
-        return floating(Surface::Pill(36.0).build(theme, vec![pill]), 16.0, 16.0);
+        return floating(Surface::Pill(36.0).build(theme, vec![pill]));
     }
-    let mut column = Container::column().spaced(Space::S8);
-    column = column.child(header(theme, state, dirty));
-    column = column.child(tabs(theme, state, dirty));
-    column = column.child(search(theme, &snapshot, state, dirty));
-    column = column.child(list(theme, &snapshot, state, actions, dirty));
-    column = column.child(footer(theme, &snapshot));
-    drop(snapshot);
-    floating(Surface::Menu.build(theme, vec![column.build()]), 16.0, 16.0)
-        .style(Style::new().width(Length::Px(360.0)))
+    let column = Container::column()
+        .spaced(Space::S8)
+        .style(Style::new().min_height(Length::Px(0.0)))
+        .child(header(theme, state, dirty))
+        .child(tabs(theme, state, dirty))
+        .child(search(theme, &snapshot, state, dirty))
+        .child(list(theme, &snapshot, state, actions, dirty))
+        .child(footer(theme, &snapshot));
+    floating(
+        Surface::Menu
+            .build(theme, vec![column.build()])
+            .style(Style::new().min_height(Length::Px(0.0))),
+    )
+    .style(Style::new().width(Length::Px(360.0)))
 }
 
-fn floating(surface: Element, right: f32, bottom: f32) -> Element {
-    Container::new()
+fn floating(surface: Element) -> Element {
+    Container::column()
+        .padded(Space::S16)
         .style(
             Style::new()
-                .absolute_at(None, None, Some(right), Some(bottom))
-                .width(Length::Auto),
+                .absolute_at(None, None, Some(0.0), Some(0.0))
+                .max_width(Length::Pct(100.0))
+                .max_height(Length::Pct(100.0)),
         )
         .child(surface)
         .build()
@@ -263,6 +280,9 @@ fn search(
     };
     let label = TextRole::Label
         .text(theme, shown)
+        .wrap(false)
+        .overflow(aqua_text::overflow::OverflowMode::StartEllipsis)
+        .style(Style::new().min_width(Length::Px(0.0)))
         .hsl_color(ink.to_reference_text_color())
         .build();
     let focus = HitArea::new(
@@ -276,7 +296,8 @@ fn search(
             .style(
                 Style::new()
                     .align(aqua_ui::AlignItems::CENTER)
-                    .height(Length::Px(28.0)),
+                    .height(Length::Px(28.0))
+                    .min_width(Length::Px(0.0)),
             )
             .padded(Space::S8)
             .child(label)
@@ -298,14 +319,11 @@ fn search(
             dirty.set(true);
         })
         .build();
-    let field = Surface::Field.build(
-        theme,
-        vec![
-            Container::new()
-                .style(Style::new().width(Length::Px(248.0)))
-                .child(focus)
-                .build(),
-        ],
+    let field = Surface::Field.build(theme, vec![focus]).style(
+        Style::new()
+            .flex_grow(1.0)
+            .flex_basis(Length::Px(0.0))
+            .min_width(Length::Px(0.0)),
     );
     Container::row()
         .spaced(Space::S4)
@@ -343,10 +361,12 @@ fn list(
         }
     }
     Scroll::new()
+        .preserve_offset(snapshot.selected.is_some())
         .style(
             Style::new()
                 .axis(aqua_ui::style::Axis::Column)
-                .max_height(Length::Px(340.0)),
+                .min_height(Length::Px(0.0))
+                .max_height(Length::Px(324.0)),
         )
         .child(content.style(Style::new().flex_shrink(0.0)).build())
         .build()
@@ -371,28 +391,17 @@ fn row(
     let state = Rc::clone(state);
     let actions = Rc::clone(actions);
     let dirty = Rc::clone(dirty);
-    let button = Button::text(format!("gallery-entry-{id}"), *theme, tone, entry.label)
+    let key = format!("gallery-entry-{id}");
+    let button = Button::text(key.clone(), *theme, tone, entry.label)
         .size(ButtonSize::Sm)
         .on_activate(move |_| {
             state.borrow_mut().selected = Some(id);
             actions.borrow_mut().push_back(super::Pending::Entry(id));
             dirty.set(true);
         })
-        .debug_selector(format!("gallery-entry-{id}"))
+        .debug_selector(key)
         .build();
-    Container::column()
-        .style(Style::new().width(Length::Pct(100.0)))
-        .child(
-            Container::row()
-                .style(
-                    Style::new()
-                        .width(Length::Pct(100.0))
-                        .align(aqua_ui::AlignItems::CENTER),
-                )
-                .child(button)
-                .build(),
-        )
-        .build()
+    Container::row().child(button).build()
 }
 
 fn footer(theme: &ArtisanTheme, snapshot: &PanelState) -> Element {

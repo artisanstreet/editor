@@ -291,7 +291,7 @@ impl SectionViews for GalleryViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
-        if self.enabled && self.panel.borrow_mut().intercept(input, &self.actions) {
+        if self.enabled && self.panel.borrow_mut().intercept(ui, input, &self.actions) {
             self.dirty.set(true);
             return Some(true);
         }
