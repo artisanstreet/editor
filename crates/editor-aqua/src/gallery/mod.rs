@@ -325,6 +325,7 @@ impl SectionViews for GalleryViews {
         }
         layers = layers.child(panel::panel(
             &theme,
+            ui.viewport().h,
             &self.panel,
             &self.actions,
             &self.dirty,

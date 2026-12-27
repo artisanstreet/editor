@@ -206,6 +206,38 @@ fn a_resized_gallery_keeps_search_and_the_filtered_result_on_screen() {
 }
 
 #[test]
+fn resizing_the_gallery_leaves_whole_rows_above_the_footer() {
+    use test_support::editor::ui::node_with_key;
+
+    let (mut opened, mut window, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    for height in [280_u16, 320, 390, 410, 480, 550, 720] {
+        let height = f32::from(height);
+        window.inner_size.width = 560.0;
+        window.inner_size.height = f64::from(height);
+        ui.set_viewport(560.0, height, 1.0);
+        let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+        ui.refresh(vec![root]).unwrap();
+        ui.build_frame().unwrap();
+        let bounds = |key: &str| ui.tree().visual_rect(node_with_key(ui, key)).unwrap();
+        let list = bounds("gallery-list");
+        let mut shown = 0;
+        for entry in inventory::of_tab(inventory::Tab::Views, "") {
+            let row = bounds(&format!("gallery-entry-{}", entry.id));
+            if row.intersect(list).h > 0.0 {
+                shown += 1;
+                assert!(
+                    row.y >= list.y && row.bottom() <= list.bottom(),
+                    "gallery cuts {} at {height}: {row:?} in {list:?}",
+                    entry.label
+                );
+            }
+        }
+        assert!(shown > 0);
+    }
+}
+
+#[test]
 fn keyboard_navigation_scrolls_the_gallery_to_the_highlight() {
     use test_support::editor::ui::node_with_key;
 

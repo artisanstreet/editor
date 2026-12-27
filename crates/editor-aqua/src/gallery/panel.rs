@@ -148,6 +148,7 @@ pub type Actions = Rc<RefCell<VecDeque<super::Pending>>>;
 
 pub(crate) fn panel(
     theme: &ArtisanTheme,
+    viewport_height: f32,
     state: &SharedState,
     actions: &Actions,
     dirty: &Rc<std::cell::Cell<bool>>,
@@ -172,7 +173,14 @@ pub(crate) fn panel(
         .child(header(theme, state, dirty))
         .child(tabs(theme, state, dirty))
         .child(search(theme, &snapshot, state, dirty))
-        .child(list(theme, &snapshot, state, actions, dirty))
+        .child(list(
+            theme,
+            &snapshot,
+            state,
+            actions,
+            dirty,
+            viewport_height,
+        ))
         .child(footer(theme, &snapshot));
     floating(
         Surface::Menu
@@ -296,7 +304,7 @@ fn search(
             .style(
                 Style::new()
                     .align(aqua_ui::AlignItems::CENTER)
-                    .height(Length::Px(28.0))
+                    .height(Length::Px(ButtonSize::Sm.height()))
                     .min_width(Length::Px(0.0)),
             )
             .padded(Space::S8)
@@ -333,12 +341,31 @@ fn search(
         .build()
 }
 
+fn list_height(theme: &ArtisanTheme, viewport: f32) -> f32 {
+    let row = ButtonSize::Sm.height();
+    let gap = Space::S4.px();
+    let field = Surface::Field.padding_px().mul_add(2.0, row);
+    let header_and_tabs = row * 2.0;
+    let edges = Space::S16.px() + Surface::Menu.padding_px();
+    let gaps = Space::S8.px() * 4.0;
+    let reserved = edges.mul_add(
+        2.0,
+        header_and_tabs + field + gaps + TextRole::Caption.line_px(theme),
+    );
+    let pitch = row + gap;
+    let rows = ((viewport - reserved + gap) / pitch)
+        .floor()
+        .clamp(1.0, 10.0);
+    rows.mul_add(pitch, -gap)
+}
+
 fn list(
     theme: &ArtisanTheme,
     snapshot: &PanelState,
     state: &SharedState,
     actions: &Actions,
     dirty: &Rc<std::cell::Cell<bool>>,
+    viewport_height: f32,
 ) -> Element {
     let entries = of_tab(snapshot.tab, &snapshot.query);
     let mut content = Container::column().spaced(Space::S4);
@@ -351,9 +378,15 @@ fn list(
     }
     for (group, items) in groups(&entries) {
         content = content.child(
-            TextRole::Caption
-                .text(theme, group)
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+            Container::row()
+                .height(ButtonSize::Sm.height())
+                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                .child(
+                    TextRole::Caption
+                        .text(theme, group)
+                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                        .build(),
+                )
                 .build(),
         );
         for entry in items {
@@ -366,7 +399,7 @@ fn list(
             Style::new()
                 .axis(aqua_ui::style::Axis::Column)
                 .min_height(Length::Px(0.0))
-                .max_height(Length::Px(324.0)),
+                .max_height(Length::Px(list_height(theme, viewport_height))),
         )
         .child(content.style(Style::new().flex_shrink(0.0)).build())
         .build()
