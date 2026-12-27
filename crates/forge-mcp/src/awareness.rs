@@ -627,9 +627,10 @@ fn list_models(
         limit: Option<usize>,
     }
     let args: Models = serde_json::from_value(arguments).map_err(AwarenessError::Arguments)?;
-    let status = hub.engines().status(args.harness);
+    let listing = hub.engines().cached_listing(args.harness);
+    let discovery = hub.engines().discovery_state(args.harness);
     let query = args.query.unwrap_or_default().to_lowercase();
-    let matches: Vec<_> = status
+    let matches: Vec<_> = listing
         .models
         .iter()
         .filter(|model| {
@@ -644,7 +645,7 @@ fn list_models(
     let next =
         (offset.saturating_add(limit) < matches.len()).then_some(offset.saturating_add(limit));
     Ok(Some(
-        json!({"harness":args.harness,"discovery":status.discovery,"models":matches.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"next_offset":next}),
+        json!({"harness":args.harness,"discovery":discovery,"models":matches.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"next_offset":next}),
     ))
 }
 
