@@ -20,8 +20,16 @@ fn stored(status: &str, error: Option<&str>, ended_at: Option<i64>) -> serde_jso
 
 #[test]
 fn a_finished_run_keeps_its_outcome_error_and_ending_through_the_wire() {
-    let run: Run = serde_json::from_value(stored("failed", Some("overloaded"), Some(250)))
-        .expect("a failed run");
+    let mut record = stored("failed", Some("overloaded"), Some(250));
+    record["config"] = json!({
+        "engine": "claude",
+        "options": { "arguments": ["a", "b"], "nested": { "key": "c" } },
+    });
+    record["model"] = json!("model-a");
+    record["session_id"] = json!("session-\"1\"");
+    record["seat"] = json!({"kind": "pooled", "account": "primary-alt"});
+    record["continuation"] = json!("overloaded");
+    let run: Run = serde_json::from_value(record).expect("a failed run");
     assert_eq!(
         run.state,
         RunState::Finished {
