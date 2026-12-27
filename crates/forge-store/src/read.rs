@@ -568,6 +568,30 @@ pub(crate) fn latest_run(conn: &Connection, thread_id: &ThreadId) -> Result<Opti
     ChildStates::new(conn).latest_run(thread_id)
 }
 
+pub(crate) fn child_launch_run(
+    conn: &Connection,
+    thread: &ThreadId,
+    parent: &ThreadId,
+) -> Result<Option<crate::LaunchRun>> {
+    let step = "runs/child_launch.sql";
+    conn.prepare_cached(include_str!("sql/runs/child_launch.sql"))
+        .at(step)?
+        .query_row(params![thread.as_str(), parent.as_str()], |row| {
+            Ok((row.get::<_, bool>(0)?, row.get::<_, JsonBody<Run>>(1)?))
+        })
+        .optional()
+        .at(step)?
+        .map(|(own, body)| {
+            let run = body.decode()?;
+            Ok(if own {
+                crate::LaunchRun::Previous(run)
+            } else {
+                crate::LaunchRun::Parent(run)
+            })
+        })
+        .transpose()
+}
+
 pub(crate) fn unattended_run(conn: &Connection, thread: &Thread) -> Result<Option<Run>> {
     let step = "pending/result.sql";
     let mut query = conn

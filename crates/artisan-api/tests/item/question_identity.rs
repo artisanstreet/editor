@@ -26,6 +26,10 @@ fn duplicate_labels_keep_distinct_choice_identity_and_text_is_not_a_choice() {
     question
         .validate_answer(Some(&answer))
         .expect("a known choice id is accepted");
+    assert_eq!(
+        question.answer_text(&answer).unwrap(),
+        "Same (option 2 of 2)"
+    );
     let encoded = serde_json::to_string(&answer).unwrap();
     assert_eq!(
         serde_json::from_str::<QuestionAnswer>(&encoded).unwrap(),
@@ -48,6 +52,14 @@ fn duplicate_labels_keep_distinct_choice_identity_and_text_is_not_a_choice() {
         .expect_err("a single-select question refuses two choices");
     let mut multi = question;
     multi.multi_select = true;
+    assert_eq!(
+        multi
+            .answer_text(&QuestionAnswer::Choices {
+                ids: vec!["b".into(), "a".into()].into(),
+            })
+            .unwrap(),
+        "Same (option 2 of 2), Same (option 1 of 2)"
+    );
     multi
         .validate_answer(Some(&QuestionAnswer::Choices {
             ids: vec!["a".into(), "a".into()].into(),

@@ -435,7 +435,10 @@ impl Question {
                 if ids.is_empty() {
                     return Err("no choice was selected");
                 }
-                if !self.multi_select && ids.len() > 1 {
+                if ids.len() == 1 {
+                    return Ok(());
+                }
+                if !self.multi_select {
                     return Err("question does not allow multiple choices");
                 }
                 let mut seen = std::collections::HashSet::new();
@@ -455,11 +458,19 @@ impl Question {
                 .options
                 .inline()
                 .ok_or("question choices must be loaded before validation")?;
+            let ids = ids.inline().ok_or("submitted choices must be inline")?;
+            if let [id] = ids {
+                return choices
+                    .iter()
+                    .any(|choice| choice.id == *id)
+                    .then_some(())
+                    .ok_or("unknown question choice");
+            }
             let known = choices
                 .iter()
                 .map(|option| option.id.as_str())
                 .collect::<std::collections::HashSet<_>>();
-            for id in ids.inline().ok_or("submitted choices must be inline")? {
+            for id in ids {
                 if !known.contains(id.as_str()) {
                     return Err("unknown question choice");
                 }
@@ -474,11 +485,35 @@ impl Question {
                 let ids = ids
                     .inline()
                     .ok_or("saved choice identities must be loaded before formatting")?;
-                let mut labels = std::collections::HashMap::new();
                 let choices = self
                     .options
                     .inline()
                     .ok_or("question choices must be loaded before formatting")?;
+                let render = |index: usize, option: &QuestionOption, duplicate: bool| {
+                    if duplicate {
+                        format!(
+                            "{} (option {} of {})",
+                            option.label,
+                            index + 1,
+                            choices.len()
+                        )
+                    } else {
+                        option.label.clone()
+                    }
+                };
+                if let [id] = ids {
+                    let (index, selected) = choices
+                        .iter()
+                        .enumerate()
+                        .rfind(|(_, option)| option.id == *id)
+                        .ok_or("unknown question choice")?;
+                    let duplicate = choices
+                        .iter()
+                        .enumerate()
+                        .any(|(other, option)| other != index && option.label == selected.label);
+                    return Ok(render(index, selected, duplicate));
+                }
+                let mut labels = std::collections::HashMap::new();
                 let options = choices
                     .iter()
                     .enumerate()
@@ -491,16 +526,7 @@ impl Question {
                     .map(|id| {
                         let (index, option) =
                             options.get(id.as_str()).ok_or("unknown question choice")?;
-                        Ok(if labels[option.label.as_str()] > 1 {
-                            format!(
-                                "{} (option {} of {})",
-                                option.label,
-                                index + 1,
-                                self.options.len()
-                            )
-                        } else {
-                            option.label.clone()
-                        })
+                        Ok(render(*index, option, labels[option.label.as_str()] > 1))
                     })
                     .collect::<Result<Vec<_>, &'static str>>()
                     .map(|labels| labels.join(", "))
