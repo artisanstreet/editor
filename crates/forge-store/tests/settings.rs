@@ -102,6 +102,26 @@ async fn a_damaged_value_only_breaks_reads_that_need_it_and_names_the_key() {
 }
 
 #[tokio::test]
+async fn a_failed_settings_group_leaves_no_partial_edits_or_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let before = store.head();
+    let error = store
+        .set_settings(vec![
+            ("suggestions".into(), false.into()),
+            (
+                artisan_api::MODEL_CUSTOMIZATIONS_KEY.into(),
+                serde_json::json!({"version":2,"rules":[]}),
+            ),
+        ])
+        .await
+        .unwrap_err();
+    assert!(matches!(*error.cause, SettingFailure::Customizations(_)));
+    assert_eq!(store.head(), before);
+    assert!(store.setting("suggestions").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

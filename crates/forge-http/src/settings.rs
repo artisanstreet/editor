@@ -128,7 +128,8 @@ fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled
 fn same_batch(left: &Wanted, right: &Wanted) -> bool {
     left.value.is_some() == right.value.is_some()
         && matches!((&left.item, &right.item),
-            (Item::ModelConfig { model: a }, Item::ModelConfig { model: b })
+            (Item::Setting { key:a }, Item::Setting { key:b })
+            | (Item::ModelConfig { model: a }, Item::ModelConfig { model: b })
             | (Item::HarnessConfig { engine: a }, Item::HarnessConfig { engine: b })
             | (Item::ModelGroups { engine: a }, Item::ModelGroups { engine: b })
             | (Item::DisabledSkill { id: a }, Item::DisabledSkill { id: b })
@@ -148,6 +149,23 @@ async fn apply_batch(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyErro
     let (first, rest) = group
         .split_first()
         .expect("invariant: a settings batch has at least two edits");
+    if matches!(first.item, Item::Setting { .. }) {
+        let mut edits = Vec::with_capacity(group.len());
+        for change in group {
+            let Item::Setting { key } = &change.item else {
+                unreachable!(
+                    "invariant: grouped settings cannot contain {:?}",
+                    change.item
+                );
+            };
+            edits.push((
+                key.clone(),
+                local::checked_setting(key, change.value.clone())?,
+            ));
+        }
+        hub.store().set_settings(edits).await?;
+        return Ok(());
+    }
     if matches!(first.item, Item::DisabledSkill { .. }) {
         let ids = group
             .iter()
