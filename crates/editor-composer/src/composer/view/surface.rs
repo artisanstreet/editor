@@ -167,7 +167,7 @@ impl ComposerOwner {
         if opening {
             self.model_hover.borrow_mut().close();
         }
-        let list_height = model_menu::list_height(viewport.h);
+        let list_height = model_menu::list_height(theme, viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -209,7 +209,7 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll,
-                shortfall: model_menu::shortfall(viewport.h),
+                list_height,
                 spied,
                 opened: self.model_hover.borrow().shown().cloned(),
                 passing: Rc::clone(&self.passing),

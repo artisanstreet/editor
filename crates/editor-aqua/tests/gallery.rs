@@ -351,6 +351,35 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         assert!(tree.traverse().into_iter().any(|node| tree.is_within(node, panel)
             && tree.get(node).is_some_and(|record| matches!(&record.kind, aqua_ui::tree::NodeKind::Text(text) if text.text()==option))),
             "{entry} displays {option}");
+        if kind == PopupKind::Model {
+            use aqua::prelude::{WindowEvent, WindowOptions};
+            use test_support::editor::ui::node_with_key;
+            let mut size = WindowOptions::default().inner_size;
+            for (width, height) in [(720.0, 480.0), (390.0, 640.0), (1440.0, 968.0)] {
+                size.width = width;
+                size.height = height;
+                runtime.dispatch_window_event(
+                    &mut app,
+                    window_id(),
+                    &WindowEvent::Resized(window_id(), size),
+                );
+                runtime.dispatch_frame_completed(&mut app, window_id(), 2);
+                app.ui.ui_mut().build_frame().unwrap();
+                let ui = app.ui.ui();
+                let menu = ui
+                    .tree()
+                    .visual_rect(node_with_key(ui, "composer-model-menu"))
+                    .unwrap();
+                let anchor = ui
+                    .tree()
+                    .visual_rect(node_with_key(ui, "composer-model"))
+                    .unwrap();
+                assert!(
+                    menu.y >= 0.0 && menu.bottom() <= anchor.y,
+                    "{width}×{height}: {menu:?} covers {anchor:?}"
+                );
+            }
+        }
     }
 }
 

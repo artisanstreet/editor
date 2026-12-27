@@ -556,16 +556,22 @@ impl ComposerOwner {
                 });
             },
         )?;
-        let slot = match kind {
+        if let Some(old) = self.popup_slot(kind).replace(popup) {
+            old.dispose(app);
+        }
+        Ok(())
+    }
+
+    fn popup_slot(
+        &mut self,
+        kind: PopupKind,
+    ) -> &mut Option<editor_ui::popover::AnimatedPickerHost> {
+        match kind {
             PopupKind::Model => &mut self.model_popup,
             PopupKind::Mentions => &mut self.mention_popup,
             PopupKind::Project => &mut self.project_popup,
             PopupKind::Host => &mut self.host_popup,
-        };
-        if let Some(old) = slot.replace(popup) {
-            old.dispose(app);
         }
-        Ok(())
     }
 
     pub fn popup_root(&self, kind: PopupKind, app: &aqua::UiApp) -> Option<aqua_core::NodeId> {
@@ -594,48 +600,20 @@ impl ComposerOwner {
         content: Element,
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
-        match kind {
-            PopupKind::Model => self
-                .model_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Mentions => self
-                .mention_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Project => self
-                .project_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Host => self
-                .host_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
+        if let Some(popup) = self
+            .popup_slot(kind)
+            .as_mut()
+            .filter(|popup| popup.is_open(app))
+        {
+            if popup.is_closing() {
+                popup.begin_open(app, now)?;
+            }
+            popup.refresh_content(app, content)?;
+            if kind == PopupKind::Model {
+                popup.remeasure_above(app, kind.gap())?;
+            }
         }
+        Ok(())
     }
 
     pub fn close_popup(

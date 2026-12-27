@@ -515,27 +515,23 @@ impl<V: SectionViews> ShellApplication<V> {
         };
         drop(controller);
         let ui = self.ui.ui_mut();
-        let kept = crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU);
-        match owner.model_menu(
+        if let Some(content) = crate::shell::workspace::model_popup(
+            owner,
+            ui,
             theme,
             host,
-            ui.overlay_area().size(),
-            kept.y,
             &images,
             self.shell.core.clock().now(),
         ) {
-            Ok(content) => {
-                if let Err(error) = owner.refresh_popup_content(
-                    crate::composer::view::PopupKind::Model,
-                    ui,
-                    content,
-                    now,
-                ) {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
-                }
-                crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
+            if let Err(error) = owner.refresh_popup_content(
+                crate::composer::view::PopupKind::Model,
+                ui,
+                content,
+                now,
+            ) {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
             }
-            Err(error) => tracing::warn!(%error, "could not build composer model popup"),
+            crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
         }
     }
 

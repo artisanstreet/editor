@@ -1408,6 +1408,12 @@ pub enum PopupKind {
     Mentions,
 }
 impl PopupKind {
+    #[must_use]
+    pub fn space_above(self, area: aqua_core::Rect, anchor: aqua_core::Rect) -> aqua_core::Size {
+        let margin = aqua_ui::popup::PopupOptions::menu().placement.margin;
+        aqua_core::Size::new(area.w, (anchor.y - area.y - self.gap() - margin).max(0.0))
+    }
+
     const fn gap(self) -> f32 {
         match self {
             Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
@@ -1418,7 +1424,7 @@ impl PopupKind {
 pub(crate) struct ModelMenuFrame {
     alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
-    shortfall: f32,
+    list_height: f32,
     spied: Option<artisan_api::EngineId>,
     opened: Option<super::model_hover::ModelTarget>,
     passing: Rc<std::cell::Cell<bool>>,

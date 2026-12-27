@@ -2397,18 +2397,25 @@ fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'s
     }
 }
 
-fn model_popup(
+pub(super) fn model_popup(
     owner: &crate::composer::view::ComposerOwner,
-    ui: &aqua::UiApp,
+    ui: &mut aqua::UiApp,
     theme: &crate::ui::theme::ArtisanTheme,
     host: &editor_core::HostData,
     assets: &aqua::images::ImageAssets,
     now: web_time::Instant,
 ) -> Option<aqua_ui::element::Element> {
+    let kind = crate::composer::view::PopupKind::Model;
+    let node = keyed_node(ui, popup_anchor(kind, ui).into())?;
+    if let Err(error) = ui.layout() {
+        tracing::warn!(%error, "could not position the composer model menu");
+        return None;
+    }
+    let anchor = ui.tree().visual_rect(node)?;
     match owner.model_menu(
         theme,
         host,
-        ui.overlay_area().size(),
+        kind.space_above(ui.overlay_area(), anchor),
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
         assets,
         now,

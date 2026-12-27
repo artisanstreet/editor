@@ -210,6 +210,16 @@ pub struct PickerPopupHost {
     focus: aqua_ui::popup::PopupFocus,
 }
 
+fn above(gap: f32) -> aqua_ui::overlay::Placement {
+    aqua_ui::overlay::Placement {
+        preferred: aqua_ui::overlay::Side::Above,
+        align: aqua_ui::overlay::Align::Start,
+        gap,
+        flip: false,
+        ..aqua_ui::overlay::Placement::below()
+    }
+}
+
 impl PickerPopupHost {
     fn root(&self, app: &aqua::UiApp) -> Option<aqua_core::NodeId> {
         app.host().popup_root(self.overlay)
@@ -227,10 +237,7 @@ impl PickerPopupHost {
         let mut options = aqua_ui::popup::PopupOptions::menu();
         options.focus = focus;
         options.dismiss = dismiss;
-        options.placement.preferred = aqua_ui::overlay::Side::Above;
-        options.placement.align = aqua_ui::overlay::Align::Start;
-        options.placement.gap = gap;
-        options.placement.flip = false;
+        options.placement = above(gap);
         options.on_close = Some(Rc::new(on_close));
         let overlay = app
             .open_popup_measured(owner, without_ring(content), options)
@@ -665,6 +672,17 @@ impl AnimatedPickerHost {
         if let Some(root) = self.root(app) {
             self.stretch_card(app, root);
         }
+        Ok(())
+    }
+
+    pub fn remeasure_above(&self, app: &mut aqua::UiApp, gap: f32) -> Result<(), PopoverError> {
+        let overlay = self.popup.overlay;
+        app.layout().map_err(|message| PopoverError::Refresh {
+            overlay,
+            source: aqua_runtime::PopupError::Content(message),
+        })?;
+        app.set_popup_placement(overlay, above(gap))
+            .ok_or(PopoverError::Closed { overlay })?;
         Ok(())
     }
 

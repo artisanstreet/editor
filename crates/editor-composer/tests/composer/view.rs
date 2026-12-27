@@ -1089,8 +1089,9 @@ fn mount_model_picker_in(
     viewport: aqua_core::Size,
 ) -> Mounted {
     Mounted::new(|dispatch| {
+        let theme = ArtisanTheme::resolved();
         super::model_menu::model_menu(
-            &ArtisanTheme::resolved(),
+            &theme,
             host,
             picker,
             Some(current),
@@ -1098,7 +1099,7 @@ fn mount_model_picker_in(
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(artisan_api::EngineId::Antigravity),
                 opened: None,
                 passing: Rc::default(),
@@ -2036,7 +2037,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(EngineId::Codex),
                 opened: None,
                 passing: Rc::default(),
