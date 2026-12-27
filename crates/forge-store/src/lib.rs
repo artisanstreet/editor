@@ -131,7 +131,7 @@ pub use threads::{
     ReadThreadError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
     RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
     SettledThreadsError, StateError, ThreadIdsError, ThreadTitlesError, ThreadsPageError,
-    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedLocalAgentSnapshot,
+    TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot,
     WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
