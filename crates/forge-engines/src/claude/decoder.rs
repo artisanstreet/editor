@@ -1552,6 +1552,7 @@ impl ClaudeDecoder {
             None if retryable || message.to_lowercase().contains("overloaded") => {
                 Outcome::retryable(message, Retry::Overloaded)
             }
+            None if signed_out => Outcome::retryable(message, Retry::SignedOut),
             None => Outcome::failed(message),
         }
     }

@@ -51,6 +51,10 @@ impl Slot {
         }
     }
 
+    pub(super) const fn seated(engine: EngineId, seat: Seat) -> Self {
+        Self { engine, seat }
+    }
+
     pub fn pooled(engine: EngineId, account: AccountId) -> Result<Self, InvalidSlot> {
         let id = account.as_str();
         if !engine.pools_accounts()

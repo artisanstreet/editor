@@ -175,7 +175,65 @@ pub(crate) async fn set_key(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Duplicate {
+    pub kept: Slot,
+    pub extra: Slot,
+}
+
 impl Engines {
+    pub async fn duplicate_accounts(
+        &self,
+        engine: EngineId,
+    ) -> Result<Vec<Duplicate>, AccessError> {
+        let accounts = self.pooled_account_ids(engine);
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let primary = Slot::primary(engine);
+        let mut kept: Vec<(Slot, Login)> = Vec::new();
+        if let Stored::Present(login) = self.credential(&primary).await? {
+            kept.push((primary, login));
+        }
+        let mut duplicates = Vec::new();
+        for account in accounts {
+            let slot = match Slot::pooled(engine, account.clone()) {
+                Ok(slot) => slot,
+                Err(error) => {
+                    tracing::debug!(%engine, %account, %error, "an account that never syncs is not merged");
+                    continue;
+                }
+            };
+            let Stored::Present(login) = self.credential(&slot).await? else {
+                continue;
+            };
+            match kept
+                .iter()
+                .find(|(_, first)| first.same_subscription(&login))
+            {
+                Some((first, _)) => duplicates.push(Duplicate {
+                    kept: first.clone(),
+                    extra: slot,
+                }),
+                None => kept.push((slot, login)),
+            }
+        }
+        Ok(duplicates)
+    }
+
+    pub async fn merge_duplicate(&self, duplicate: &Duplicate) -> Result<(), AccessError> {
+        let kept = self.credential(&duplicate.kept).await?;
+        let extra = self.credential(&duplicate.extra).await?;
+        if let (Some(first), Some(second)) = (kept.login(), extra.login())
+            && first.age_against(second) == Some(std::cmp::Ordering::Less)
+        {
+            self.replace_credential(&duplicate.kept, Some(first), Some(second))
+                .await?;
+        }
+        self.replace_credential(&duplicate.extra, extra.login(), None)
+            .await
+    }
+
     fn login_home(&self, slot: &Slot) -> PathBuf {
         match slot.seat() {
             Seat::Primary => self.home(slot.engine()),
@@ -196,6 +254,14 @@ impl Engines {
                 .find(|pooled| pooled.id == *account)
                 .map(|pooled| Arc::clone(&pooled.sign_in)),
         }
+    }
+
+    pub async fn seat_credential(
+        &self,
+        engine: EngineId,
+        seat: &Seat,
+    ) -> Result<Stored, AccessError> {
+        self.credential(&Slot::seated(engine, seat.clone())).await
     }
 
     pub async fn credential(&self, slot: &Slot) -> Result<Stored, AccessError> {

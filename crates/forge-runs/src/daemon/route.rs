@@ -135,6 +135,12 @@ impl Hub {
                     .await?;
                 Continuation::Overloaded
             }
+            Retry::SignedOut => {
+                self.store()
+                    .update_daemon(move |board| board.cool(engine, model, now, now + 60_000))
+                    .await?;
+                Continuation::Overloaded
+            }
             Retry::UsageLimit { resets_at } => {
                 let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
                 if engine != artisan_api::EngineId::OpenCode {

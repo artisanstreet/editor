@@ -5659,7 +5659,7 @@ async fn a_turn_failed_at_capacity_is_retried_until_it_goes_through() {
     let (prompt, session) = &asked[2];
     assert_eq!(session.as_deref(), Some("session"));
     assert!(
-        prompt.starts_with("The provider was overloaded"),
+        prompt.starts_with("The provider turned requests away"),
         "{prompt}"
     );
     assert_eq!(fixture.thread().await.parked_until, None);
@@ -5670,6 +5670,89 @@ async fn a_turn_failed_at_capacity_is_retried_until_it_goes_through() {
             .iter()
             .any(|(text, _)| text == "the parser is refactored")
     );
+}
+
+fn refused_login() -> Outcome {
+    Outcome::retryable(
+        "OAuth token has been revoked",
+        forge_engines::Retry::SignedOut,
+    )
+}
+
+fn save_claude_login(fixture: &Fixture, access: &str) {
+    let folder = fixture.hub.engines().home(EngineId::Claude).join(".claude");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(".credentials.json"),
+        serde_json::json!({"claudeAiOauth": {"accessToken": access, "refreshToken": access, "expiresAt": 4_102_444_800_000_i64}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_whose_saved_login_was_refused_resumes_without_a_new_sign_in() {
+    let asked = Asked::default();
+    let fixture = fixture(failing_then_done(&asked, vec![refused_login()])).await;
+    save_claude_login(&fixture, "");
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("refactor the parser"))
+        .await
+        .unwrap();
+    let due = fixture.parked_after(None).await;
+    save_claude_login(&fixture, "renewed");
+    fixture.skip_to(due);
+    fixture.latest_run_once(RunStatus::Done).await;
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    assert_eq!(
+        user_messages(&fixture.items().await),
+        1,
+        "nobody had to send the message again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_stays_refused_stops_retrying_and_asks_for_a_sign_in() {
+    let asked = Asked::default();
+    let fixture = fixture(failing_then_done(&asked, vec![refused_login(); 5])).await;
+    save_claude_login(&fixture, "");
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("refactor the parser"))
+        .await
+        .unwrap();
+    let mut due = None;
+    for _ in 0..4 {
+        let next = fixture.parked_after(due).await;
+        fixture.skip_to(next);
+        due = Some(next);
+    }
+    test_support::wait::while_progressing(
+        "the last retry to give up",
+        test_support::wait::LIVENESS,
+        || fixture.hub.store().head(),
+        || async {
+            let runs = fixture.runs().await;
+            (runs.len() == 5 && runs.iter().all(|run| run.status() == RunStatus::Failed))
+                .then_some(())
+        },
+    )
+    .await;
+    assert_eq!(fixture.thread().await.parked_until, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_on_a_computer_that_never_signed_in_asks_for_a_sign_in_at_once() {
+    let asked = Asked::default();
+    let fixture = fixture(failing_then_done(&asked, vec![refused_login()])).await;
+    fixture
+        .hub
+        .send_message(&fixture.thread_id, message("refactor the parser"))
+        .await
+        .unwrap();
+    fixture.latest_run_once(RunStatus::Failed).await;
+    assert_eq!(fixture.thread().await.parked_until, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

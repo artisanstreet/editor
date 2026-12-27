@@ -434,6 +434,10 @@ fn a_turn_without_a_sign_in_fails_as_signed_out_and_hides_claudes_terminal_advic
             "{shown:?}"
         );
         assert_eq!(
+            decoder.take_outcome().and_then(|outcome| outcome.retry()),
+            Some(Retry::SignedOut)
+        );
+        assert_eq!(
             result(&mut decoder),
             Outcome::Done,
             "the next turn starts clean"

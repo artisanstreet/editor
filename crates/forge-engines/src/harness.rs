@@ -161,6 +161,7 @@ pub struct Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
     Overloaded,
+    SignedOut,
     UsageLimit { resets_at: Option<Timestamp> },
 }
 
