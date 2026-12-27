@@ -101,6 +101,39 @@ async fn restoring_unsorted_servers_keeps_private_and_unmentioned_entries() {
 }
 
 #[tokio::test]
+async fn restoring_a_skill_switch_does_not_rescan_the_catalog_after_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let skill = dir.path().join("review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review this change\n---\n",
+    )
+    .unwrap();
+    hub.extensions().install_skill(skill, false).await.unwrap();
+    let before = hub.store().read_count();
+    super::apply_skills(
+        &hub,
+        &std::collections::BTreeMap::from([("local.review".into(), false)]),
+    )
+    .await
+    .unwrap();
+    let reads = hub.store().read_count() - before;
+    let catalog = hub.extensions().skill_catalog().await.unwrap();
+    assert!(
+        catalog
+            .iter()
+            .any(|entry| entry.id == "local.review" && !entry.enabled)
+    );
+    assert!(reads <= 3, "switching one skill used {reads} reads");
+}
+
+#[tokio::test]
 async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt_revision() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(

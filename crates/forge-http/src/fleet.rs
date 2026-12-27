@@ -96,7 +96,7 @@ async fn apply_skills(hub: &Hub, states: &BTreeMap<String, bool>) -> Result<(), 
             && enabled != skill.enabled
         {
             hub.extensions()
-                .set_skill_enabled(&skill.id, enabled)
+                .switch_skill(&skill.id, enabled)
                 .await
                 .map_err(|source| ApplyError::Skill {
                     id: skill.id,
