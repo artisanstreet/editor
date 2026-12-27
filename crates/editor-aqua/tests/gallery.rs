@@ -6,31 +6,44 @@ use editor_aqua::shell::root::RootViews;
 use test_support::clock::ManualClock;
 use test_support::editor::shell::{Motion, ThreadShell};
 
-fn open() -> ThreadShell {
+fn open() -> (
+    ThreadShell,
+    aqua::prelude::ObservedWindowState,
+    GalleryViews,
+) {
     let clock = ManualClock::starting_at(1_700_000_000_000);
-    ThreadShell::open_at(
+    let mut opened = ThreadShell::open_at(
         "gallery-host",
         "gallery-thread",
         Motion::Reduced,
         clock.clock(),
-    )
+    );
+    let window = opened.window("gallery");
+    let mut gallery = GalleryViews::new(RootViews::default(), true);
+    let element = gallery
+        .build(&mut opened.shell, &mut opened.resources.ui, &window)
+        .expect("the gallery wraps the Editor root");
+    opened
+        .resources
+        .ui
+        .mount(|_| element)
+        .expect("mount the gallery");
+    opened
+        .resources
+        .ui
+        .build_frame()
+        .expect("lay out the gallery");
+    (opened, window, gallery)
 }
 
 #[test]
 fn the_panel_mounts_and_switches_representative_views() {
-    let mut opened = open();
-    let window = opened.window("gallery");
+    let (opened, window, mut gallery) = open();
     let ThreadShell {
         mut shell,
         mut resources,
         ..
     } = opened;
-    let mut gallery = GalleryViews::new(RootViews::default(), true);
-    let element = gallery
-        .build(&mut shell, &mut resources.ui, &window)
-        .expect("the gallery wraps the Editor root");
-    resources.ui.mount(|_| element).expect("mount the gallery");
-    resources.ui.build_frame().expect("lay out the gallery");
     assert!(
         resources.ui.find_debug_selector("gallery-panel").is_some(),
         "the floating gallery selector is mounted"
@@ -89,19 +102,12 @@ fn the_panel_mounts_and_switches_representative_views() {
 
 #[test]
 fn overlays_and_the_catalog_reach_real_state() {
-    let mut opened = open();
-    let window = opened.window("gallery");
+    let (opened, window, mut gallery) = open();
     let ThreadShell {
         mut shell,
         mut resources,
         ..
     } = opened;
-    let mut gallery = GalleryViews::new(RootViews::default(), true);
-    let element = gallery
-        .build(&mut shell, &mut resources.ui, &window)
-        .expect("the gallery wraps the Editor root");
-    resources.ui.mount(|_| element).expect("mount the gallery");
-    resources.ui.build_frame().expect("lay out the gallery");
     assert!(gallery.activate(&mut shell, "overlay-palette"));
     assert_eq!(gallery.shown().selected, Some("overlay-palette"));
     assert!(gallery.activate(&mut shell, "overlay-inspector"));
