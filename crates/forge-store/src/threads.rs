@@ -870,6 +870,21 @@ impl Store {
         })
     }
 
+    pub async fn working_local_agents(&self) -> Result<Vec<ThreadId>, WorkingAgentsError> {
+        self.read(|conn| {
+            read::many(
+                conn,
+                "state/working_local_agents.sql",
+                include_str!("sql/state/working_local_agents.sql"),
+                [],
+            )
+        })
+        .await
+        .map_err(|cause| WorkingAgentsError {
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn working_agents(&self) -> Result<Vec<Item>, WorkingAgentsError> {
         self.read(|conn| {
             read::items(
