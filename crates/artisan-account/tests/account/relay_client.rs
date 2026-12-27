@@ -429,7 +429,13 @@ async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
     };
     for prefix in ["unary", "unary", "events", "events"] {
         let error = route
-            .open_with(prefix, "rtk_ticket", &[1; 32], &CancellationToken::new())
+            .open_with(
+                prefix,
+                "rtk_ticket",
+                &[1; 32],
+                &CancellationToken::new(),
+                route.current(),
+            )
             .await
             .err()
             .unwrap();

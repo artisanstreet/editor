@@ -1445,10 +1445,26 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         .await
         .expect("the client reaches Forge before punching");
 
-    let forge = tokio::time::timeout(WAIT, client.punch(&stun.to_string()))
-        .await
-        .expect("the punch finishes in time")
-        .expect("Forge and the Editor punch a QUIC path");
+    let previous = client.carrier();
+    let stun = stun.to_string();
+    let mut upgrade = std::pin::pin!(client.punch(&stun));
+    let forge = tokio::time::timeout(
+        WAIT,
+        std::future::poll_fn(|cx| {
+            let opening = upgrade.as_mut().poll(cx);
+            if opening.is_pending() {
+                assert_eq!(
+                    client.carrier(),
+                    previous,
+                    "an unconfirmed path must not take over other calls"
+                );
+            }
+            opening
+        }),
+    )
+    .await
+    .expect("the punch finishes in time")
+    .expect("Forge and the Editor punch a QUIC path");
 
     assert!(matches!(
         client.carrier(),

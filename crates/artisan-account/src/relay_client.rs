@@ -658,10 +658,16 @@ impl RelayClient {
         let conn = match admission {
             InitialTicket::Issued { ticket, cnf_secret } => {
                 self.route
-                    .open_with("unary", ticket, cnf_secret, &self.cancel)
+                    .open_with(
+                        "unary",
+                        ticket,
+                        cnf_secret,
+                        &self.cancel,
+                        self.route.current(),
+                    )
                     .await
             }
-            InitialTicket::Request => self.route.open("unary", &self.cancel).await,
+            InitialTicket::Request => self.route.open("unary", &self.cancel, Route::current).await,
         }
         .map_err(ConnectRelayError::Open)?;
         self.hop = conn.hop;
@@ -771,24 +777,25 @@ impl RelayClient {
             .await
             .map_err(|_elapsed| PunchUpgradeError::TimedOut { forge })?
             .map_err(|source| PunchUpgradeError::Handshake { forge, source })?;
-        *self.route.punched_slot() = Some(PunchedPath {
+        let path = PunchedPath {
             connection,
             _endpoint: endpoint,
             forge,
-        });
-        match self.route.open("unary", &self.cancel).await {
-            Ok(conn) => {
-                *self.unary.lock().await = Some(conn);
-                Ok(forge)
-            }
-            Err(source) => {
-                *self.route.punched_slot() = None;
-                Err(PunchUpgradeError::Open {
-                    forge,
-                    source: Box::new(source),
-                })
-            }
-        }
+        };
+        let conn = self
+            .route
+            .open("unary", &self.cancel, |_| Carrier::Punched {
+                path: path.clone(),
+            })
+            .await
+            .map_err(|source| PunchUpgradeError::Open {
+                forge,
+                source: Box::new(source),
+            })?;
+        let mut unary = self.unary.lock().await;
+        *unary = Some(conn);
+        *self.route.punched_slot() = Some(path);
+        Ok(forge)
     }
 
     pub async fn raw_bytes(
@@ -842,7 +849,7 @@ impl RelayClient {
                 }
                 None => self
                     .route
-                    .open("events", &cancel)
+                    .open("events", &cancel, Route::current)
                     .await
                     .map_err(CallFailure::Open)?,
             };
@@ -922,7 +929,7 @@ impl RelayClient {
             }
             None => self
                 .route
-                .open("unary", &self.cancel)
+                .open("unary", &self.cancel, Route::current)
                 .await
                 .map_err(CallFailure::Open)?,
         };
@@ -1123,6 +1130,7 @@ impl Route {
         &self,
         prefix: &'static str,
         parent: &CancellationToken,
+        via: impl FnOnce(&Self) -> Carrier,
     ) -> Result<Conn, OpenChannelError> {
         self.check_redial(prefix)?;
         let opening = |failure| OpenChannelError { prefix, failure };
@@ -1138,7 +1146,7 @@ impl Route {
                 }
                 opening(OpenFailure::Ticket(source))
             })?;
-        self.open_with(prefix, &ticket.ticket, keypair.secret(), parent)
+        self.open_with(prefix, &ticket.ticket, keypair.secret(), parent, via(self))
             .await
     }
 
@@ -1148,11 +1156,12 @@ impl Route {
         ticket: &str,
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
+        carrier: Carrier,
     ) -> Result<Conn, OpenChannelError> {
         self.check_redial(prefix)?;
         with_deadline(
             OPEN_DEADLINE,
-            Box::pin(self.open_channel(ticket, cnf_secret, parent)),
+            Box::pin(self.open_channel(ticket, cnf_secret, parent, carrier)),
         )
         .await
         .map_err(|_elapsed| OpenFailure::TimedOut)
@@ -1165,9 +1174,10 @@ impl Route {
         ticket: &str,
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
+        carrier: Carrier,
     ) -> Result<Conn, OpenFailure> {
         let channel = fresh_channel()?;
-        let (socket, hop) = match self.current() {
+        let (socket, hop) = match carrier {
             Carrier::Relay { base_url } => {
                 let base = ws_base(&base_url, &self.account, &self.machine)?;
                 let mut socket = match &self.issuer {
