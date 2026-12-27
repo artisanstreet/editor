@@ -798,10 +798,7 @@ impl Recovery {
             );
             state.offer_rival(slot, draft, images, damaged);
         }
-        for unrecovered in self.unrecovered {
-            state.set_unrecovered(unrecovered);
-        }
-        state.recovered();
+        state.recovered(self.unrecovered);
     }
 }
 
