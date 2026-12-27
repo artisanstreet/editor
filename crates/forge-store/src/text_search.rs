@@ -95,8 +95,13 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
     let mut hits = Vec::new();
     let mut scan = rows.query(rusqlite::params_from_iter(phrase)).at(step)?;
     while let Some(row) = scan.next().at(step)? {
-        let thread_id = ThreadId::from(row.get::<_, String>(0).at(step)?);
-        if per_thread.get(&thread_id).copied().unwrap_or(0) >= HITS_PER_THREAD {
+        let thread_id = row
+            .get_ref(0)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        if per_thread.get(thread_id).copied().unwrap_or(0) >= HITS_PER_THREAD {
             continue;
         }
         let folded = row
@@ -120,6 +125,7 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
         let (snippet, matched) = snippet(text, start, end);
         let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
         let length = narrow(text.len());
+        let thread_id = ThreadId::from(thread_id);
         *per_thread.entry(thread_id.clone()).or_default() += 1;
         hits.push(TextHit {
             thread_title: row.get(4).at(step)?,
