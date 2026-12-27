@@ -1,6 +1,9 @@
 use artisan_markdown_index::MarkdownIndex;
 
 const REPLIES: &[&str] = &[
+    "[a b]: https://example.test\n\nIntro\n\n[a\u{a0}b]\n\nTail",
+    "[SS]: https://example.test\n\nIntro\n\n[ẞ]\n\nTail",
+    "| Name |\n| --- |\n| [a\\|b] |\n\nIntro\n\n[a|b]: https://example.test\n",
     "Before.\n\n[A](a.jpg)\n\n![B](b.png)\n\n**[C](c.gif)**\n\nAfter.\n",
     "Photos\n\n- [A](a.jpg)\n- ![B](b.png)\n- [C](c.gif)\n- done\n\nAfter.\n",
     "# Plan\n\nFirst we read the code.\n\nThen we *change* it, carefully.\nStill the same paragraph.\n\nTitle\n=====\n\n## Steps\n\nDone.\n",

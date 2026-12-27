@@ -18,20 +18,7 @@ impl Definition {
 }
 
 pub(crate) fn folded(text: &str) -> String {
-    let mut folded = String::with_capacity(text.len());
-    for word in text.split_whitespace() {
-        if !folded.is_empty() {
-            folded.push(' ');
-        }
-        for character in word.chars() {
-            if character == 'ı' {
-                folded.push(character);
-            } else {
-                folded.extend(character.to_uppercase().flat_map(char::to_lowercase));
-            }
-        }
-    }
-    folded
+    unicase::UniCase::new(text).to_folded_case()
 }
 
 pub(crate) fn resolve<'a>(
@@ -102,7 +89,12 @@ pub(crate) fn may_refer(text: &str, labels: &[&str], nested: bool) -> bool {
         return false;
     }
     let text = folded(text);
-    labels
-        .iter()
-        .any(|label| nested && label.contains(' ') || text.contains(label))
+    labels.iter().any(|label| {
+        text.contains(label)
+            || label.contains('|') && text.contains("\\|")
+            || label.contains(' ')
+                && (nested
+                    || text.contains("  ")
+                    || text.contains(['\t', '\n', '\r', '\u{000b}', '\u{000c}']))
+    })
 }
