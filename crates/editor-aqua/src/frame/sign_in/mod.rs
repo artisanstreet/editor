@@ -116,7 +116,10 @@ impl SignIn {
 
     #[must_use]
     fn height(&self, now: Instant) -> Option<f32> {
-        self.motion.height.map(|height| height.value(now, RESIZE))
+        self.motion
+            .height
+            .filter(Glide::running)
+            .map(|height| height.value(now, RESIZE))
     }
 
     #[must_use]
@@ -210,7 +213,8 @@ impl SignIn {
             return false;
         }
         self.sizes = Some(sizes);
-        self.resize(now, reduced) | true
+        self.resize(now, reduced || !self.motion.page.running());
+        true
     }
 
     fn resize(&mut self, now: Instant, reduced: bool) -> bool {

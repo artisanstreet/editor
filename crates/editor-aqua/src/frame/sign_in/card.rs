@@ -756,12 +756,13 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
         .build()
         .with_key(key)
         .debug_selector(key);
+    let height = if reveal < 1.0 {
+        Length::Px(reveal * feedback.height)
+    } else {
+        Length::Auto
+    };
     Container::column()
-        .style(
-            Style::new()
-                .clip(true)
-                .height(Length::Px(reveal * feedback.height)),
-        )
+        .style(Style::new().clip(true).height(height))
         .child(content)
         .build()
 }

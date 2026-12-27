@@ -762,11 +762,8 @@ fn sign_in_measures_new_validation_text_before_clipping_its_last_line() {
             .set_text(email);
         app.shell.entry.sign_in.emit()(Event::SubmitEmail);
         runtime.dispatch_wake(&mut app, window_id());
-        for _ in 0..4 {
-            sequence += 1;
-            app.ui.ui_mut().build_frame().unwrap();
-            runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
-        }
+        sequence += 1;
+        app.ui.ui_mut().build_frame().unwrap();
         let ui = app.ui.ui();
         let feedback = ui.find_debug_selector(EMAIL_FEEDBACK).unwrap();
         let bounds = ui.tree().visual_rect(feedback).unwrap();
@@ -775,6 +772,7 @@ fn sign_in_measures_new_validation_text_before_clipping_its_last_line() {
             clip.y <= bounds.y && bounds.bottom() <= clip.bottom() + 0.5,
             "Feedback {bounds:?} clipped to {clip:?}"
         );
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
         bounds.h
     };
     let missing = submit("");
