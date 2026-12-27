@@ -131,7 +131,10 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
         .set_setting(ENABLED.into(), true.into())
         .await
         .unwrap();
-    assert_eq!(store.daemon_start().await.unwrap(), start);
+    assert_eq!(
+        store.daemon_activation(None).await.unwrap().unwrap().since,
+        start
+    );
     let draft = store
         .upsert_item(NewItem {
             id: ItemId::new(),
@@ -194,6 +197,46 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn a_stale_activation_never_uses_the_next_profile() {
+    use artisan_api::daemon::{InvalidProfile, PROFILE};
+    use forge_store::daemon::ActivationError;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let old = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    store
+        .set_setting(PROFILE.into(), serde_json::json!({"name":""}))
+        .await
+        .unwrap();
+    assert!(store.daemon_activation(None).await.unwrap().is_none());
+    let current = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert!(store.daemon_activation(Some(old)).await.unwrap().is_none());
+    assert!(matches!(
+        store.daemon_activation(Some(current)).await,
+        Err(ActivationError::Profile { since, source: InvalidProfile::Name }) if since == current
+    ));
+    store
+        .set_setting(PROFILE.into(), serde_json::json!({"name":"North"}))
+        .await
+        .unwrap();
+    let active = store
+        .daemon_activation(Some(current))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.profile.name, "North");
+}
+
+#[tokio::test]
 async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -211,7 +254,7 @@ async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
         .set_setting(ENABLED.into(), false.into())
         .await
         .unwrap();
-    assert_eq!(store.daemon_start().await.unwrap(), 0);
+    assert!(store.daemon_activation(None).await.unwrap().is_none());
     let removed = store
         .remove_inactive_threads(store.now() + 1_000, std::collections::HashSet::new(), 50)
         .await
