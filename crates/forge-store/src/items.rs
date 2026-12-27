@@ -208,6 +208,7 @@ operation_error!(AgentByAddressError(StorageError), "find the agent thread {thre
 operation_error!(ItemByNativeError(StorageError), "find item {native:?} of thread {thread}", thread: ThreadId, native: String);
 operation_error!(ItemsPageError(StorageError), "page the items of thread {thread}", thread: ThreadId);
 operation_error!(ItemContextError(StorageError), "read the transcript around item {item}", item: ItemId);
+operation_error!(AgentPageError(StorageError), "page agent {agent} in thread {thread}", agent: ItemId, thread: ThreadId);
 operation_error!(TranscriptPageError(StorageError), "page the transcript of thread {thread}", thread: ThreadId);
 operation_error!(TranscriptRowsError(StorageError), "page the transcript rows of thread {thread}", thread: ThreadId);
 operation_error!(WorkPageError(StorageError), "page the work of thread {thread}", thread: ThreadId);
@@ -1272,6 +1273,25 @@ impl Store {
                 thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn agent_page(
+        &self,
+        thread: &ThreadId,
+        agent: &ItemId,
+        query: ItemsQuery,
+        view: Option<RowsView>,
+    ) -> Result<read::AgentPage, AgentPageError> {
+        let id = agent.clone();
+        self.read_transcript(thread, move |conn, thread| {
+            read::agent_page(conn, thread, &id, &query, view)
+        })
+        .await
+        .map_err(|error| AgentPageError {
+            agent: agent.clone(),
+            thread: error.thread,
+            cause: error.cause,
+        })
     }
 
     pub async fn agent_row_page(
