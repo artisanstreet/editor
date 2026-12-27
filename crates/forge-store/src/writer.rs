@@ -6,11 +6,11 @@ use crate::item_row::{self, Placement, Prior};
 use crate::read::{self, tag, to_body, to_value};
 use crate::{
     CONTINUE_AFTER_RESTART_KEY, CreateThreadError, MAX_RESTART_CONTINUATIONS, RunMoved,
-    SendRejected, SynchronizeError, project_name,
+    SendRejected, SynchronizeError,
 };
 use artisan_api::{
-    Continuation, CreateProject, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project,
-    Run, RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
+    Continuation, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project, Run, RunOutcome,
+    RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
@@ -347,21 +347,6 @@ impl Deref for Tx<'_> {
 }
 
 impl Tx<'_> {
-    pub(crate) fn create_project(&mut self, request: CreateProject) -> Result<Project> {
-        if let Some(existing) = read::project(self, &request.id)? {
-            return Ok(existing);
-        }
-        let name = request.name.unwrap_or_else(|| project_name(&request.path));
-        self.save_project(Project {
-            id: request.id,
-            path: request.path,
-            name,
-            seq: 0,
-            created_at: self.created_at(),
-            removed: false,
-        })
-    }
-
     pub(crate) fn create_thread(
         &mut self,
         request: CreateThread,
@@ -600,13 +585,7 @@ impl Tx<'_> {
         });
     }
 
-    pub(crate) fn save_project(&mut self, mut project: Project) -> Result<Project> {
-        if let Some(old) = read::project(self, &project.id)? {
-            project.seq = old.seq;
-            if project == old {
-                return Ok(old);
-            }
-        }
+    pub(crate) fn write_project(&mut self, mut project: Project) -> Result<Project> {
         project.seq = self.next_seq();
         self.sql
             .prepare_cached(include_str!("sql/state/save_project.sql"))
