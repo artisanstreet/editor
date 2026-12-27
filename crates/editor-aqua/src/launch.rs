@@ -113,7 +113,7 @@ fn fixture_configuration() -> Result<(std::path::PathBuf, f64, f64), LaunchError
 }
 
 fn launch_dimensions() -> (f64, f64) {
-    let size = crate::shell::layout::launch_size(None);
+    let size = crate::shell::layout::launch_size();
     (f64::from(size.width), f64::from(size.height))
 }
 

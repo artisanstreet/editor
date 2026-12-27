@@ -22,16 +22,11 @@ impl Size {
 }
 
 #[cfg(not(target_os = "ios"))]
-pub(crate) fn launch_size(visible: Option<Size>) -> Size {
-    let mut size = Size {
+pub(crate) fn launch_size() -> Size {
+    Size {
         width: 2.0_f32.mul_add(COLUMN_WIDTH, LAUNCH_CHAT_WIDTH),
         height: 900.0,
-    };
-    if let Some(visible) = visible {
-        size.width = size.width.min(visible.width).max(MIN_WINDOW_WIDTH);
-        size.height = size.height.min(visible.height).max(MIN_WINDOW_HEIGHT);
     }
-    size
 }
 
 pub(crate) const SETTINGS_MAX_WIDTH: f32 = 1320.0;
