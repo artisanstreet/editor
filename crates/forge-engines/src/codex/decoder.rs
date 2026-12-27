@@ -16,8 +16,9 @@ pub enum DecodeError {
 
 use super::protocol::{
     CallStatus, CodexError, CollabCall, CollabStatus, CollabTool, CompletedTurn, ExecutionStatus,
-    Frame, Item, MessagePhase, Notification, PatchKind, PlanEntry, PlanStatus, SubAgentActivity,
-    SubAgentActivityKind, ThreadInfo, ThreadStarted, TokenUsage, TurnStatus, UserInput,
+    Frame, ImageFailure, Item, MessagePhase, Notification, PatchKind, PlanEntry, PlanStatus,
+    SubAgentActivity, SubAgentActivityKind, ThreadInfo, ThreadStarted, TokenUsage, TurnStatus,
+    UserInput,
 };
 use crate::{EngineEvent, LiveKind, Outcome};
 use artisan_api::{
@@ -868,11 +869,29 @@ impl Decoder {
                 let kind = self.tool_kind(&id, ToolKind::ViewImage { path }, None, None);
                 (id, settled, kind)
             }
-            Item::ImageGeneration { id, saved_path } => {
+            Item::ImageGeneration {
+                id,
+                saved_path,
+                failure,
+            } => {
                 if !completed {
                     return;
                 }
-                if let Some(path) = saved_path.filter(|path| !path.is_empty()) {
+                if let Some(failure) = failure {
+                    let reason = match failure {
+                        ImageFailure::UsageLimitExceeded => {
+                            "ChatGPT reached the image generation limit."
+                        }
+                        ImageFailure::Unknown => "ChatGPT couldn’t generate the image.",
+                    };
+                    self.notice(
+                        &id,
+                        scope,
+                        NoticeKind::ProviderWarning,
+                        reason.to_owned(),
+                        out,
+                    );
+                } else if let Some(path) = saved_path.filter(|path| !path.is_empty()) {
                     out.push(EngineEvent::Image {
                         key: id,
                         parent: scope,

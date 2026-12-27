@@ -37,7 +37,6 @@ const READ_REQUESTS: [&str; 5] = [
 ];
 const NOTIFICATIONS: &str = include_str!("../../src/codex/schema/ServerNotification.json");
 const REQUESTS: &str = include_str!("../../src/codex/schema/ServerRequest.json");
-const MAX_EXAMPLES: usize = 48;
 const MAX_DEPTH: usize = 14;
 
 struct Examples<'a> {
@@ -52,7 +51,6 @@ impl Examples<'_> {
             return vec![Value::Null];
         }
         let mut values = self.of_unbounded(schema, name, depth + 1);
-        values.truncate(MAX_EXAMPLES);
         if values.is_empty() {
             values.push(Value::Null);
         }
@@ -293,6 +291,34 @@ fn every_notification_codex_may_send_reads_without_error() {
         read,
         BTreeSet::from(READ_NOTIFICATIONS),
         "every notification Artisan reads is checked against the schema"
+    );
+}
+
+#[test]
+fn an_image_limit_without_a_turn_failure_explains_why_the_image_is_missing() {
+    let (method, mut params) = messages(NOTIFICATIONS)
+        .into_iter()
+        .find(|(method, params)| {
+            method == "item/completed"
+                && params["item"]["type"] == "imageGeneration"
+                && params["item"]["failure"]["type"] == "usageLimitExceeded"
+        })
+        .expect("exercise the image failure branch of the ChatGPT schema");
+    let item = &mut params["item"];
+    item["savedPath"] = Value::Null;
+    item["status"] = json!("failed");
+    item["result"] = json!("private result");
+    item["revisedPrompt"] = json!("private prompt");
+    let frame = json!({"method":method, "params":params});
+    let events = root().feed(&frame.to_string()).unwrap();
+    assert!(
+        matches!(events.as_slice(),
+            [EngineEvent::Item { key, status:artisan_api::Status::Done, kind:ItemKind::Notice {
+                kind:artisan_api::NoticeKind::ProviderWarning, text
+            }, .. }] if key == frame["params"]["item"]["id"].as_str().unwrap()
+                && text.inline().is_some_and(|body|body.contains("image generation limit") && !body.contains("private"))
+        ),
+        "{events:?}"
     );
 }
 
