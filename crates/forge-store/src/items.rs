@@ -1405,6 +1405,15 @@ impl Tx<'_> {
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let requested = new.native_id.take();
         let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
+        self.apply_item(new, old, native_id)
+    }
+
+    pub(crate) fn apply_item(
+        &mut self,
+        mut new: NewItem,
+        old: Option<Item>,
+        native_id: Option<&str>,
+    ) -> Result<Item, WriteFailure> {
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
