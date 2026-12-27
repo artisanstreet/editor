@@ -192,21 +192,69 @@ pub enum AgentSnapshot {
 fn requested_items(
     conn: &rusqlite::Connection,
     ids: &[ItemId],
-) -> Result<Vec<Option<Item>>, StorageError> {
+    mut receive: impl FnMut(usize, Item),
+) -> Result<(), StorageError> {
     if ids.len() < 3 {
-        return ids.iter().map(|id| read::item(conn, id)).collect();
+        for (index, id) in ids.iter().enumerate() {
+            if let Some(item) = read::item(conn, id)? {
+                receive(index, item);
+            }
+        }
+        return Ok(());
     }
     let step = "items/requested.sql";
     let mut statement = conn
         .prepare_cached(include_str!("sql/items/requested.sql"))
         .at(step)?;
     let mut rows = statement.query([read::to_body(ids)?]).at(step)?;
-    let mut found = vec![None; ids.len()];
     while let Some(row) = rows.next().at(step)? {
         let index: usize = row.get(4).at(step)?;
-        found[index] = Some(read::item_row(row).at(step)?);
+        receive(index, read::item_row(row).at(step)?);
     }
-    Ok(found)
+    Ok(())
+}
+
+fn requested_children(
+    conn: &rusqlite::Connection,
+    ids: Vec<ItemId>,
+    found: &mut [Option<Item>],
+) -> Result<(), StorageError> {
+    let (slots, children): (Vec<_>, Vec<_>) = ids
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| found[*index].is_none())
+        .map(|(index, id)| (index, ThreadId(id.0)))
+        .unzip();
+    if children.len() < 3 {
+        for (slot, child) in slots.into_iter().zip(children) {
+            if let Some(thread) = read::thread(conn, &child)?
+                && let Some(agent) = thread.spawned_by
+            {
+                found[slot] = read::item(conn, &agent)?;
+            }
+        }
+        return Ok(());
+    }
+    let step = "items/requested_children.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/items/requested_children.sql"))
+        .at(step)?;
+    let mut rows = statement.query([read::to_body(&children)?]).at(step)?;
+    let mut positions = Vec::with_capacity(children.len());
+    let mut tasks = Vec::with_capacity(children.len());
+    while let Some(row) = rows.next().at(step)? {
+        let index: usize = row.get(0).at(step)?;
+        let child = read::json_column::<Thread>(row, 1)
+            .at(step)?
+            .map_err(StorageError::decode::<Thread>)?;
+        if let Some(agent) = child.spawned_by {
+            positions.push(slots[index]);
+            tasks.push(agent);
+        }
+    }
+    requested_items(conn, &tasks, |index, item| {
+        found[positions[index]] = Some(item);
+    })
 }
 
 impl Store {
@@ -759,15 +807,9 @@ impl Store {
         let ids: Vec<_> = ids.iter().cloned().map(ItemId).collect();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let mut found = requested_items(&tx, &ids)?;
-            for (item, id) in found.iter_mut().zip(ids) {
-                if item.is_none()
-                    && let Some(thread) = read::thread(&tx, &ThreadId(id.0))?
-                    && let Some(agent) = thread.spawned_by
-                {
-                    *item = read::item(&tx, &agent)?;
-                }
-            }
+            let mut found = vec![None; ids.len()];
+            requested_items(&tx, &ids, |index, item| found[index] = Some(item))?;
+            requested_children(&tx, ids, &mut found)?;
             tx.commit().at("end the read snapshot")?;
             Ok::<_, StorageError>(found)
         })
