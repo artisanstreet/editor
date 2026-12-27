@@ -60,23 +60,31 @@ fn delete(stubbed: &mut StubbedHost, id: &str) {
     });
 }
 
-#[test]
-fn a_thread_forge_no_longer_has_does_not_block_other_read_acknowledgements() {
+fn queue_fifth() -> (StubbedHost, [HeldRequest; 3], HeldRequest) {
     let mut forge = forge();
+    let others = ["one", "two", "three"].map(|id| {
+        read(&mut forge, id);
+        acknowledgement(&mut forge, id)
+    });
     read(&mut forge, "gone");
     let gone = acknowledgement(&mut forge, "gone");
     read(&mut forge, "kept");
+    forge.apply_published();
+    assert!(forge.forge.try_take("PATCH", "/threads/kept").is_none());
+    (forge, others, gone)
+}
+
+#[test]
+fn a_refusal_releases_a_slot_for_a_queued_read() {
+    let (mut forge, _others, gone) = queue_fifth();
     gone.fail(StatusCode::NOT_FOUND, "not_found", "no such thread");
     acknowledgement(&mut forge, "kept").respond(read_thread("kept"));
 }
 
 #[test]
-fn deleting_a_thread_cancels_its_waiting_read_acknowledgement() {
-    let mut forge = forge();
-    read(&mut forge, "held");
-    let _held = acknowledgement(&mut forge, "held");
-    delete(&mut forge, "held");
-    read(&mut forge, "kept");
+fn deleting_a_thread_releases_a_slot_for_a_queued_read() {
+    let (mut forge, _others, _gone) = queue_fifth();
+    delete(&mut forge, "gone");
     acknowledgement(&mut forge, "kept").respond(read_thread("kept"));
 }
 
