@@ -8,8 +8,8 @@ use crate::{
     content, fresh_item, read,
 };
 use artisan_api::{
-    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, RowsPage, RowsView, Run,
-    RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
+    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, ProjectId, RowsPage,
+    RowsView, Run, RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
@@ -72,7 +72,7 @@ fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), 
 
 fn check_daemon_capacity(
     conn: &rusqlite::Connection,
-    project: &artisan_api::ProjectId,
+    project: &ProjectId,
     parent: &ThreadId,
     agent: &ItemId,
 ) -> Result<(), SpawnFailure> {
@@ -200,6 +200,7 @@ operation_error!(AnswerQuestionError(AnswerFailure), "answer question {item}", i
 operation_error!(ValidateAnswersError(AnswerFailure), "check the answers to question {item}", item: ItemId);
 operation_error!(ResolveCollectionsError(ContentError), "resolve the collections of item {item}", item: ItemId);
 operation_error!(ReadItemError(StorageError), "read item {item}", item: ItemId);
+operation_error!(ReadScopedItemError(StorageError), "read item {item} in project {project}", item: ItemId, project: ProjectId);
 operation_error!(AgentLabelsError(StorageError), "read agent labels for items {items:?}", items: Vec<ItemId>);
 operation_error!(NativeIdError(StorageError), "read the engine id of item {item}", item: ItemId);
 operation_error!(AgentTargetsError(StorageError), "resolve {count} agent addresses in thread {thread}", thread: ThreadId, count: usize);
@@ -961,6 +962,22 @@ impl Store {
             .await
             .map_err(|cause| ReadItemError {
                 item,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn item_in_project(
+        &self,
+        id: &ItemId,
+        project: &ProjectId,
+    ) -> Result<Option<Item>, ReadScopedItemError> {
+        let item = id.clone();
+        let scope = project.clone();
+        self.read(move |conn| read::item_in_project(conn, &item, &scope))
+            .await
+            .map_err(|cause| ReadScopedItemError {
+                item: id.clone(),
+                project: project.clone(),
                 cause: Box::new(cause),
             })
     }

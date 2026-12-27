@@ -83,11 +83,10 @@ async fn check_reference<'a>(
     if let Some(item) = args.get("item").and_then(Value::as_str) {
         let target = hub
             .store()
-            .item(&ItemId::from(item))
+            .item_in_project(&ItemId::from(item), project)
             .await
             .map_err(forge("check the referenced item's project"))?
             .ok_or_else(outside)?;
-        check_thread(hub, project, &target.thread_id).await?;
         if name == "read_thread_item" {
             return Ok(Access::ReadItem(Box::new(target)));
         }

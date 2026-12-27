@@ -125,6 +125,37 @@ async fn thread_in(store: &Store) -> ThreadId {
 }
 
 #[tokio::test]
+async fn an_item_is_visible_only_in_its_owning_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread_in(&store).await;
+    let project = store.thread(&thread).await.unwrap().unwrap().project_id;
+    put_running(&store, &thread, "build", None, running_shell(false)).await;
+    let id = ItemId::from("build");
+    let expected = store.item(&id).await.unwrap().unwrap();
+    let before = store.read_count();
+    assert_eq!(
+        store.item_in_project(&id, &project).await.unwrap(),
+        Some(expected)
+    );
+    assert_eq!(store.read_count() - before, 1);
+    assert!(
+        store
+            .item_in_project(&id, &ProjectId::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .item_in_project(&ItemId::new(), &project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn handoff_loads_nested_options_once_and_leaves_the_result_inline() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
