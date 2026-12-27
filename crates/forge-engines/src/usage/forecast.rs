@@ -165,6 +165,7 @@ impl Series {
         let mut exhausted = vec![false; length];
         let mut measured_percent = 0.0;
         let mut measured_activity = 0.0;
+        let mut shares = Vec::new();
         for interval in intervals(readings) {
             let (from, until, used) = match interval {
                 Interval::Used { from, until, used } => (from, until, used),
@@ -177,14 +178,15 @@ impl Series {
                     continue;
                 }
             };
-            let shares = shares(from, until, activity);
+            shares.clear();
+            shares.extend(hourly_shares(from, until, activity));
             let active: f64 = shares.iter().map(|(_, _, weight)| weight).sum();
             if active > 0.0 {
                 measured_percent += used;
                 measured_activity += active;
             }
             let overlap: i64 = shares.iter().map(|(_, ms, _)| ms).sum();
-            for (hour, ms, weight) in shares {
+            for &(hour, ms, weight) in &shares {
                 let share = if active > 0.0 {
                     weight / active
                 } else {
@@ -354,15 +356,16 @@ fn intervals(readings: &[Reading]) -> impl Iterator<Item = Interval> {
     })
 }
 
-fn shares(from: Timestamp, until: Timestamp, activity: &HourlyActivity) -> Vec<(i64, i64, f64)> {
-    (from.div_euclid(HOUR)..=(until - 1).div_euclid(HOUR))
-        .map(|hour| {
-            let overlap = until.min((hour + 1) * HOUR) - from.max(hour * HOUR);
-            let weight =
-                activity.get(&hour).copied().unwrap_or(0.0) * to_f64(overlap) / to_f64(HOUR);
-            (hour, overlap, weight)
-        })
-        .collect()
+fn hourly_shares(
+    from: Timestamp,
+    until: Timestamp,
+    activity: &HourlyActivity,
+) -> impl Iterator<Item = (i64, i64, f64)> {
+    (from.div_euclid(HOUR)..=(until - 1).div_euclid(HOUR)).map(move |hour| {
+        let overlap = until.min((hour + 1) * HOUR) - from.max(hour * HOUR);
+        let weight = activity.get(&hour).copied().unwrap_or(0.0) * to_f64(overlap) / to_f64(HOUR);
+        (hour, overlap, weight)
+    })
 }
 
 fn calibration(percent: f64, activity: f64) -> Option<f64> {
