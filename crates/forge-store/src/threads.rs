@@ -73,6 +73,7 @@ operation_error!(ReadThreadPairError(StorageError), "read caller {caller} and ta
 operation_error!(ReadThreadWithGoalError(crate::ContentError), "read thread {thread} and its current goal", thread: ThreadId);
 operation_error!(ReadThreadWithRunError(StorageError), "read thread {thread} and its latest run", thread: ThreadId);
 operation_error!(ReadRunError(StorageError), "read run {run}", run: RunId);
+operation_error!(ChildLaunchRunError(StorageError), "read the last run of child {thread} or its parent {parent}", thread: ThreadId, parent: ThreadId);
 operation_error!(LatestRunError(StorageError), "read the latest run of thread {thread}", thread: ThreadId);
 operation_error!(InspectorError(crate::ContentError), "summarize thread {thread} for the inspector", thread: ThreadId);
 operation_error!(ThreadTitlesError(StorageError), "read the thread titles");
@@ -93,6 +94,12 @@ operation_error!(LastReplyError(crate::ContentError), "read the last reply of th
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
 
 operation_error!(TokenHistoryError(StorageError), "read token history through {now}", now: artisan_api::Timestamp);
+
+#[derive(Debug)]
+pub enum LaunchRun {
+    Previous(Run),
+    Parent(Run),
+}
 
 #[derive(Clone, Debug)]
 pub enum AgentReply {
@@ -822,6 +829,22 @@ impl Store {
             .await
             .map_err(|cause| LatestRunError {
                 thread,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn child_launch_run(
+        &self,
+        thread: &ThreadId,
+        parent: &ThreadId,
+    ) -> Result<Option<LaunchRun>, ChildLaunchRunError> {
+        let child = thread.clone();
+        let fallback = parent.clone();
+        self.read(move |conn| read::child_launch_run(conn, &child, &fallback))
+            .await
+            .map_err(|cause| ChildLaunchRunError {
+                thread: thread.clone(),
+                parent: parent.clone(),
                 cause: Box::new(cause),
             })
     }

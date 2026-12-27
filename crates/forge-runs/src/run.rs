@@ -7,7 +7,7 @@ use artisan_api::{
     ToolKind, UpdateThread, Usage,
 };
 use forge_engines::{EngineEvent, Input, LiveKind, Outcome, RunIo, Turn, UserInput};
-use forge_store::NewItem;
+use forge_store::{LaunchRun, NewItem};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -104,6 +104,8 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     LatestRun(#[from] forge_store::LatestRunError),
     #[error(transparent)]
+    ChildLaunchRun(#[from] forge_store::ChildLaunchRunError),
+    #[error(transparent)]
     CancelledItems(#[from] forge_store::CancelledItemsError),
     #[error(transparent)]
     Begin(#[from] forge_store::BeginRunError),
@@ -120,6 +122,7 @@ impl DriveError {
             Self::Route(_)
             | Self::ThreadGone { .. }
             | Self::LatestRun(_)
+            | Self::ChildLaunchRun(_)
             | Self::CancelledItems(_) => false,
         }
     }
@@ -465,12 +468,16 @@ async fn start(
     route: Option<&crate::daemon::Route>,
 ) -> Result<Option<Started>, DriveError> {
     let store = hub.store();
-    let previous = store.latest_run(&thread.id).await?;
-    let first_run = previous.is_none();
-    let inherited = match (&previous, &thread.parent_thread_id) {
-        (None, Some(parent)) => store.latest_run(parent).await?,
-        (Some(_) | None, _) => None,
+    let history = match &thread.parent_thread_id {
+        Some(parent) => store.child_launch_run(&thread.id, parent).await?,
+        None => store.latest_run(&thread.id).await?.map(LaunchRun::Previous),
     };
+    let (previous, inherited) = match history {
+        Some(LaunchRun::Previous(run)) => (Some(run), None),
+        Some(LaunchRun::Parent(run)) => (None, Some(run)),
+        None => (None, None),
+    };
+    let first_run = previous.is_none();
     let woken = run.continuation == Some(artisan_api::Continuation::Background);
     run.seat = match route {
         _ if woken => crate::seat::kept(hub.engines(), thread, previous.as_ref()),
