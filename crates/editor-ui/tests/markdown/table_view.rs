@@ -33,45 +33,13 @@ fn text_of(nodes: &[SemanticNode], id: NodeId) -> String {
     let Some(node) = nodes.iter().find(|node| node.node == id) else {
         return String::new();
     };
-    match node.role {
-        Role::Text => node.label.clone(),
-        Role::PasswordField
-        | Role::ComboBox
-        | Role::Option
-        | Role::Separator
-        | Role::Tooltip
-        | Role::Group
-        | Role::Button
-        | Role::Checkbox
-        | Role::Switch
-        | Role::RadioButton
-        | Role::TextArea
-        | Role::TextField
-        | Role::Heading(_)
-        | Role::List
-        | Role::ListBox
-        | Role::RadioGroup
-        | Role::ListItem
-        | Role::Tree
-        | Role::TreeItem
-        | Role::Table
-        | Role::Row
-        | Role::ColumnHeader
-        | Role::Cell
-        | Role::Slider
-        | Role::ProgressIndicator
-        | Role::TabList
-        | Role::Tab
-        | Role::Image
-        | Role::ScrollRegion
-        | Role::Dialog
-        | Role::Menu
-        | Role::MenuItem
-        | Role::Link => node
-            .children
+    if node.role == Role::Text {
+        node.label.clone()
+    } else {
+        node.children
             .iter()
             .map(|child| text_of(nodes, *child))
-            .collect(),
+            .collect()
     }
 }
 
