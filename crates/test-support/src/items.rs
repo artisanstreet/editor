@@ -345,7 +345,7 @@ fn messages() -> Vec<ItemKind> {
     ]
 }
 
-fn command_approval(command: &str, decision: Option<Decision>) -> ItemKind {
+pub fn command_approval(command: &str, decision: Option<Decision>) -> ItemKind {
     ItemKind::Tool {
         tool: shell(command),
         title: None,

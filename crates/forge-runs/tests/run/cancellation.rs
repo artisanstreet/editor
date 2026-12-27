@@ -165,26 +165,7 @@ async fn cancellation_rejects_answers_and_goal_updates_while_cleanup_is_pending(
                 key: "approval".into(),
                 parent: None,
                 status: Status::AwaitingUser,
-                kind: ItemKind::Tool {
-                    tool: ToolKind::Shell {
-                        command: "work".into(),
-                        cwd: None,
-                        background: false,
-                        watch: false,
-                    },
-                    title: None,
-                    output: None,
-                    exit_code: None,
-                    approval: Some(artisan_api::Approval {
-                        request: ApprovalRequest::Command {
-                            command: "work".into(),
-                            cwd: None,
-                        },
-                        reason: None,
-                        options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                        decision: None,
-                    }),
-                },
+                kind: test_support::items::command_approval("work", None),
             })
             .await;
             io.emit(EngineEvent::Item {
