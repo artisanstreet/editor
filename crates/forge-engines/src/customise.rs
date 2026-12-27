@@ -140,8 +140,8 @@ pub enum MaterializeError {
 pub(crate) fn materialize(
     engine: EngineId,
     home: &Path,
-    c: &Customisation,
-    offered: impl FnOnce(&[McpServer]) -> Vec<McpServer>,
+    c: Customisation,
+    offered: impl FnOnce(Vec<McpServer>) -> Vec<McpServer>,
 ) -> Result<Launch, MaterializeError> {
     if let Some(paths) = paths(engine, home) {
         if let Some(prompt) = &c.prompt {
@@ -159,7 +159,7 @@ pub(crate) fn materialize(
             }
         }
         let wanted =
-            skills::wanted(c).map_err(|source| MaterializeError::Wanted { engine, source })?;
+            skills::wanted(&c).map_err(|source| MaterializeError::Wanted { engine, source })?;
         let owned = skills::owned_roots(&c.skills_dir);
         skills::quarantine_foreign(engine, home, &c.skills_dir, &owned);
         sync_skills(engine, home, &wanted, &owned).map_err(|source| MaterializeError::Link {
@@ -168,7 +168,7 @@ pub(crate) fn materialize(
             source,
         })?;
     }
-    launch(engine, home, offered(&c.mcp_servers))
+    launch(engine, home, offered(c.mcp_servers))
         .map_err(|source| MaterializeError::Launch { engine, source })
 }
 

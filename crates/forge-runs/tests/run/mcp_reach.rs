@@ -263,7 +263,7 @@ fn start_turn(
         let started = tokio::time::Instant::now();
         let thread = ThreadId::new();
         let checks = reachability.join_first_checks(&servers, &thread).await;
-        let offered = names(&reachability.answering(&servers, &checks, &thread));
+        let offered = names(&reachability.answering(servers, &checks, &thread));
         (offered, started.elapsed())
     })
 }
@@ -523,13 +523,13 @@ async fn a_check_that_reports_after_the_deadline_stays_out_of_that_turn() {
     let checks = reachability.join_first_checks(&configured, &thread).await;
     gate.open(&reachability, true);
     assert_eq!(
-        names(&reachability.answering(&configured, &checks, &thread)),
+        names(&reachability.answering(configured.clone(), &checks, &thread)),
         ["local"],
         "a server whose check missed the turn's deadline stays out of that turn even if it answers before launch"
     );
     let next = reachability.join_first_checks(&configured, &thread).await;
     assert_eq!(
-        names(&reachability.answering(&configured, &next, &thread)),
+        names(&reachability.answering(configured, &next, &thread)),
         ["local", "up"],
         "the next turn uses the result that arrived"
     );
@@ -702,7 +702,7 @@ async fn a_first_check_that_reports_after_the_deadline_is_late_even_if_the_turn_
         tokio::spawn(async move {
             let thread = ThreadId::new();
             let checks = reachability.join_first_checks(&configured, &thread).await;
-            names(&reachability.answering(&configured, &checks, &thread))
+            names(&reachability.answering(configured, &checks, &thread))
         })
     };
     until_turns_wait(&gate, 1).await;
