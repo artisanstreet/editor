@@ -262,10 +262,6 @@ impl PickerPopupHost {
             app.tree_mut().set_focused(Some(self.owner));
         }
     }
-
-    fn is_open(&self, app: &aqua::UiApp) -> bool {
-        app.host().is_open(self.overlay)
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -638,14 +634,7 @@ impl AnimatedPickerHost {
             let node = app.tree().get(root).ok_or(PopoverError::Closed {
                 overlay: self.popup.overlay,
             })?;
-            match &node.kind {
-                aqua_ui::tree::NodeKind::Box(content) => content.paint().clone(),
-                aqua_ui::tree::NodeKind::Text(_)
-                | aqua_ui::tree::NodeKind::Media(_)
-                | aqua_ui::tree::NodeKind::Scroll(_)
-                | aqua_ui::tree::NodeKind::Canvas(_)
-                | aqua_ui::tree::NodeKind::Viewport3D(_) => node.paint().clone(),
-            }
+            node.paint().clone()
         };
         let (opacity, transform) = self.frame_values(app);
         paint.opacity = Some(opacity);
@@ -719,7 +708,7 @@ impl AnimatedPickerHost {
     }
 
     pub fn is_open(&self, app: &aqua::UiApp) -> bool {
-        self.popup.is_open(app)
+        app.host().is_open(self.popup.overlay)
     }
 
     pub fn is_animating(&self, _app: &aqua::UiApp) -> bool {
