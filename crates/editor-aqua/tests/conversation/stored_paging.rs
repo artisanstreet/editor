@@ -97,7 +97,7 @@ mod reply {
     use editor_aqua::conversation::fold::{Row, Slot};
     use editor_aqua::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
     use editor_aqua::conversation::stored::StoredConversation;
-    use editor_aqua::conversation::view::factory::{RealizedRow, RowServiceParts, RowServices};
+    use editor_aqua::conversation::view::factory::{RowServiceParts, RowServices};
     use editor_aqua::conversation::view::row_cache::RowCache;
     use editor_aqua::core::host::ScopedSourceProvider;
     use editor_aqua::core::{Core, ForgeClient, HostKind, Screen, hosts, runtime::runtime};
@@ -130,6 +130,19 @@ mod reply {
     }
 
     impl StoredReply {
+        fn services(&self) -> RowServices {
+            RowServices::new(
+                &self.scope,
+                RowServiceParts {
+                    provider: self.provider.clone(),
+                    document: SelectionDocumentId(77),
+                    stored: Rc::clone(&self.stored),
+                    ..service_parts(&self.core, &self.scope)
+                },
+            )
+            .expect("the source belongs to this row")
+        }
+
         fn wait(&self, step: &str) {
             let remaining = self
                 .deadline
@@ -154,21 +167,8 @@ mod reply {
             .unwrap();
             let (_, allocate) = source_ids(1000);
             let factory = row_factory_with(
-                RowServices::new(
-                    &self.scope,
-                    RowServiceParts {
-                        provider: self.provider.clone(),
-                        document: SelectionDocumentId(77),
-                        stored: Rc::clone(&self.stored),
-                        ..service_parts(&self.core, &self.scope)
-                    },
-                )
-                .unwrap(),
-                vec![RealizedRow {
-                    model,
-                    disclosure: editor_aqua::conversation::disclosure::RowDisclosure::default(),
-                    held: false,
-                }],
+                self.services(),
+                vec![realized(model)],
                 self.scope.clone(),
                 Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(77)))),
                 true,
@@ -193,16 +193,7 @@ mod reply {
                 .collect();
             let keys: Vec<_> = rows.iter().map(|row| row.model.row.key()).collect();
             let factory = row_factory(
-                RowServices::new(
-                    &self.scope,
-                    RowServiceParts {
-                        provider: self.provider.clone(),
-                        document: SelectionDocumentId(77),
-                        stored: Rc::clone(&self.stored),
-                        ..service_parts(&self.core, &self.scope)
-                    },
-                )
-                .unwrap(),
+                self.services(),
                 rows,
                 self.scope.clone(),
                 Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(77)))),

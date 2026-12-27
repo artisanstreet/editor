@@ -38,7 +38,6 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
         mut conversation,
     } = opened;
     let action_scope = ActionScope::new(&conversation).unwrap();
-    let provider = core.source_provider(&scope.host, scope.instance).unwrap();
     let approval = items::item(
         "approval",
         thread.clone(),
@@ -77,7 +76,20 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
     let actions = Rc::new(RefCell::new(Vec::new()));
     let observed = Rc::clone(&actions);
     let source_actions = Rc::new(RefCell::new(Vec::new()));
-    let observed_sources = Rc::clone(&source_actions);
+    let request_services = || {
+        RowServices::new(
+            &scope,
+            RowServiceParts {
+                document: SelectionDocumentId(510),
+                on_source: {
+                    let observed_sources = Rc::clone(&source_actions);
+                    Rc::new(move |action| observed_sources.borrow_mut().push(action))
+                },
+                ..service_parts(&core, &scope)
+            },
+        )
+        .expect("create a service for the mounted source")
+    };
     let row = |sending| {
         realized(RowModel {
             version: 7,
@@ -94,19 +106,7 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
     };
     let factory = |sending| {
         row_factory_with(
-            RowServices::new(
-                &scope,
-                RowServiceParts {
-                    provider: provider.clone(),
-                    document: SelectionDocumentId(510),
-                    on_source: {
-                        let observed_sources = Rc::clone(&observed_sources);
-                        Rc::new(move |action| observed_sources.borrow_mut().push(action))
-                    },
-                    ..service_parts(&core, &scope)
-                },
-            )
-            .unwrap(),
+            request_services(),
             vec![row(sending)],
             scope.clone(),
             Rc::clone(&markdown),
@@ -173,19 +173,7 @@ fn approval_pointer_dispatch_and_stored_source_are_fenced_by_item_and_host_lifet
         )
     });
     let notice_factory = row_factory(
-        RowServices::new(
-            &scope,
-            RowServiceParts {
-                provider: provider.clone(),
-                document: SelectionDocumentId(510),
-                on_source: {
-                    let observed_sources = Rc::clone(&observed_sources);
-                    Rc::new(move |action| observed_sources.borrow_mut().push(action))
-                },
-                ..service_parts(&core, &scope)
-            },
-        )
-        .unwrap(),
+        request_services(),
         vec![notice_row],
         scope.clone(),
         Rc::clone(&markdown),
