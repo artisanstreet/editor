@@ -97,7 +97,7 @@ pub(crate) fn delegated(
 }
 
 fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
-    read::setting(conn, BOARD)?.map_or_else(|| Ok(Board::default()), read::from_value)
+    Ok(read::typed_setting(conn, BOARD)?.unwrap_or_else(Board::default))
 }
 
 #[derive(Debug)]
@@ -734,8 +734,7 @@ impl Tx<'_> {
             .at("daemon/invalidate.sql")?
             .execute([project])
             .at("daemon/invalidate.sql")?;
-        if let Some(value) = read::setting(self, BOARD)? {
-            let mut board: Board = read::from_value(value)?;
+        if let Some(mut board) = read::typed_setting::<Board>(self, BOARD)? {
             board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }
