@@ -61,6 +61,22 @@
     {
       "file": "src/layout/timeline.rs",
       "reason": "Reserve measured space for each section in both directions."
+    },
+    {
+      "file": "src/layout/routing.rs",
+      "reason": "Keep routes clear of the actual header label."
+    },
+    {
+      "file": "src/layout/types.rs",
+      "reason": "Share the label center with routing and drawing."
+    },
+    {
+      "file": "src/layout/flowchart/edge_pipeline.rs",
+      "reason": "Pass the diagram kind when locating subgraph labels."
+    },
+    {
+      "file": "src/layout/flowchart/manual_layout.rs",
+      "reason": "Break visually tied rank positions by their original order."
     }
   ],
   "omitted_upstream_files": [
@@ -303,7 +319,7 @@
     {
       "path": "src/layout/flowchart/edge_pipeline.rs",
       "upstream_sha256": "374815fa4409946977a4e5799b0622f6c26ef971446acb54f5acf30f8c38d066",
-      "sha256": "1c11619cfc6f41aa5e28fcea54c73824413fb7dca02e26924950e110bca4d966",
+      "sha256": "dfcbe459b4642c872a3796368cced04710d19a622b3dfca0029cafe282c772d3",
       "modified": true
     },
     {
@@ -315,8 +331,8 @@
     {
       "path": "src/layout/flowchart/manual_layout.rs",
       "upstream_sha256": "81b7d0a2e4949bbdf2ed193e8bbb10220accb70b1fa87510f97e5396806c5ba0",
-      "sha256": "81b7d0a2e4949bbdf2ed193e8bbb10220accb70b1fa87510f97e5396806c5ba0",
-      "modified": false
+      "sha256": "4e5693a06f4029128cd516d535583cb84e561b253af19ae31618d58760650133",
+      "modified": true
     },
     {
       "path": "src/layout/flowchart/mod.rs",
@@ -459,8 +475,8 @@
     {
       "path": "src/layout/routing.rs",
       "upstream_sha256": "f8c4590a8f3dd02b043da38cea7b5273ff3508ded9c8e958f3dabf9a47e82f04",
-      "sha256": "f8c4590a8f3dd02b043da38cea7b5273ff3508ded9c8e958f3dabf9a47e82f04",
-      "modified": false
+      "sha256": "3f25d777706a607482555173c2777e3ee94816a159f4c5d9c094bdeb1b43acf3",
+      "modified": true
     },
     {
       "path": "src/layout/sankey.rs",
@@ -501,8 +517,8 @@
     {
       "path": "src/layout/types.rs",
       "upstream_sha256": "f0a6da95b0dfbb35e506f84efa6ff0d98c4d0467d9925d79c05e5be685f77b3f",
-      "sha256": "f0a6da95b0dfbb35e506f84efa6ff0d98c4d0467d9925d79c05e5be685f77b3f",
-      "modified": false
+      "sha256": "f733f27f45c27702d08ca1c0aed2016dfc1eb1b1381d6b74d6be05650cf11d75",
+      "modified": true
     },
     {
       "path": "src/layout/xychart.rs",
@@ -531,7 +547,7 @@
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "7bf594e10dda1025dd429383ec92c05a3a284917d5f30757b880c70e1184db9c",
+      "sha256": "5c9dddea7e68574b5afb6f3c7fe1386bbc33d8bcff8fd1d8b2484f9016b57607",
       "modified": true
     },
     {

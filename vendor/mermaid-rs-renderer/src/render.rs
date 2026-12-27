@@ -577,8 +577,7 @@ pub fn render_svg_with_dimensions(
                 ));
             }
             if !label_empty {
-                let label_x = subgraph.x + subgraph.width / 2.0;
-                let label_y = subgraph.y + 12.0 + subgraph.label_block.height / 2.0;
+                let (label_x, label_y) = subgraph.label_center();
                 let label_color = subgraph
                     .style
                     .text_color

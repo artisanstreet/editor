@@ -440,6 +440,37 @@ diff -ruN a/src/layout/flowchart/edge_pipeline.rs b/src/layout/flowchart/edge_pi
 
  use crate::config::LayoutConfig;
  use crate::ir::{DiagramKind, Graph};
+@@ -2136,7 +2136,7 @@
+         stage_metrics,
+     } = ctx;
+     let obstacles = build_obstacles(nodes, subgraphs, config);
+-    let label_obstacles = build_label_obstacles_for_routing(nodes, subgraphs);
++    let label_obstacles = build_label_obstacles_for_routing(graph.kind, nodes, subgraphs);
+     let routing_grid = if config.flowchart.routing.enable_grid_router && !tiny_graph {
+         build_routing_grid(&obstacles, config)
+     } else {
+diff -ruN a/src/layout/flowchart/manual_layout.rs b/src/layout/flowchart/manual_layout.rs
+--- a/src/layout/flowchart/manual_layout.rs
++++ b/src/layout/flowchart/manual_layout.rs
+@@ -681,9 +681,16 @@
+                 node_cross_spacing_half(node_id, visual_half, relationship_analysis_ref, config);
+             entries.push((node_id.clone(), desired, half, idx));
+         }
++        let order_position = |point: f32| {
++            if graph.kind == crate::ir::DiagramKind::Flowchart {
++                point.round()
++            } else {
++                point
++            }
++        };
+         entries.sort_by(|a, b| {
+-            a.1.partial_cmp(&b.1)
+-                .unwrap_or(Ordering::Equal)
++            order_position(a.1)
++                .total_cmp(&order_position(b.1))
+                 .then_with(|| a.3.cmp(&b.3))
+         });
+         let desired_mean =
 diff -ruN a/src/layout/flowchart/post_route.rs b/src/layout/flowchart/post_route.rs
 --- a/src/layout/flowchart/post_route.rs
 +++ b/src/layout/flowchart/post_route.rs
@@ -538,6 +569,36 @@ diff -ruN a/src/layout/pie.rs b/src/layout/pie.rs
 
      for (idx, (label, color)) in legend_items.into_iter().enumerate() {
          let vertical = idx as f32 * legend_item_height - legend_offset;
+diff -ruN a/src/layout/routing.rs b/src/layout/routing.rs
+--- a/src/layout/routing.rs
++++ b/src/layout/routing.rs
+@@ -2651,6 +2651,7 @@
+ }
+
+ pub(super) fn build_label_obstacles_for_routing(
++    kind: crate::ir::DiagramKind,
+     nodes: &BTreeMap<String, NodeLayout>,
+     subgraphs: &[SubgraphLayout],
+ ) -> Vec<Obstacle> {
+@@ -2687,9 +2688,15 @@
+         {
+             continue;
+         }
+-        // Approximate the header label box as rendered in flowchart/subgraph mode.
+-        let x = sub.x + 12.0 - sub_pad;
+-        let y = sub.y + 6.0 - sub_pad;
++        let (x, y) = if kind == crate::ir::DiagramKind::State {
++            (sub.x + 12.0 - sub_pad, sub.y + 6.0 - sub_pad)
++        } else {
++            let (center_x, center_y) = sub.label_center();
++            (
++                center_x - sub.label_block.width / 2.0 - sub_pad,
++                center_y - sub.label_block.height / 2.0 - sub_pad,
++            )
++        };
+         obstacles.push(Obstacle {
+             id: format!("subgraph-label:{}", sub.label),
+             x,
 diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
 --- a/src/layout/sankey.rs
 +++ b/src/layout/sankey.rs
@@ -869,6 +930,25 @@ diff -ruN a/src/layout/timeline.rs b/src/layout/timeline.rs
      let mut nodes = BTreeMap::new();
      nodes.insert(
          "__timeline_metrics_content".to_string(),
+diff -ruN a/src/layout/types.rs b/src/layout/types.rs
+--- a/src/layout/types.rs
++++ b/src/layout/types.rs
+@@ -60,6 +60,15 @@
+     pub icon: Option<String>,
+ }
+
++impl SubgraphLayout {
++    pub(crate) fn label_center(&self) -> (f32, f32) {
++        (
++            self.x + self.width / 2.0,
++            self.y + 12.0 + self.label_block.height / 2.0,
++        )
++    }
++}
++
+ #[derive(Debug, Clone)]
+ pub struct Lifeline {
+     pub id: String,
 diff -ruN a/src/layout_dump.rs b/src/layout_dump.rs
 --- a/src/layout_dump.rs
 +++ b/src/layout_dump.rs
@@ -1269,7 +1349,17 @@ diff -ruN a/src/render.rs b/src/render.rs
  use serde::Serialize;
  use std::cmp::Ordering;
  use std::collections::HashMap;
-@@ -3844,7 +3842,18 @@
+@@ -579,8 +577,7 @@
+                 ));
+             }
+             if !label_empty {
+-                let label_x = subgraph.x + subgraph.width / 2.0;
+-                let label_y = subgraph.y + 12.0 + subgraph.label_block.height / 2.0;
++                let (label_x, label_y) = subgraph.label_center();
+                 let label_color = subgraph
+                     .style
+                     .text_color
+@@ -3844,7 +3841,18 @@
          ));
      }
 
@@ -1289,7 +1379,7 @@ diff -ruN a/src/render.rs b/src/render.rs
      svg.push_str(&format!(
          "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
          layout.line_start_x,
-@@ -3854,14 +3863,7 @@
+@@ -3854,14 +3862,7 @@
          theme.primary_border_color
      ));
 
@@ -1305,7 +1395,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          let vertical = layout.direction == crate::ir::Direction::TopDown;
          let center_x = event.x + event.width / 2.0;
          let circle_x = if vertical {
-@@ -3901,7 +3903,7 @@
+@@ -3901,7 +3902,7 @@
          // Event box
          svg.push_str(&format!(
              "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" ry=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
@@ -1314,7 +1404,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          ));
 
          // Time label (bold, at top of box)
-@@ -5799,10 +5801,13 @@
+@@ -5799,10 +5800,13 @@
      svg
  }
 
@@ -1330,7 +1420,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          }
          None => {
              print!("{}", svg);
-@@ -5811,40 +5816,6 @@
+@@ -5811,40 +5815,6 @@
      Ok(())
  }
 
@@ -1371,7 +1461,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn escape_xml(input: &str) -> String {
      input
          .replace('&', "&amp;")
-@@ -5854,38 +5825,6 @@
+@@ -5854,38 +5824,6 @@
          .replace('\'', "&apos;")
  }
 
@@ -1410,7 +1500,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn link_attrs(link: &crate::ir::NodeLink) -> String {
      let url = escape_xml(&link.url);
      let mut attrs = format!("href=\"{}\" xlink:href=\"{}\"", url, url);
-@@ -5974,16 +5913,6 @@
+@@ -5974,16 +5912,6 @@
      )
  }
 
@@ -1427,7 +1517,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn shape_svg(node: &crate::layout::NodeLayout, theme: &Theme, config: &LayoutConfig) -> String {
      let stroke = node
          .style
-@@ -6607,35 +6536,4 @@
+@@ -6607,35 +6535,4 @@
          assert!(svg.contains("q0,-0.00 0.00,-0.00"));
          assert!(svg.contains("h120.00"));
      }
