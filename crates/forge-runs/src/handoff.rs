@@ -304,12 +304,10 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         ItemKind::Tool { output, .. } => {
             if let Some(output) = output {
                 let text = inline(output.text.require_full(&id)?, &id);
-                let shortened: String = text.chars().take(1250).collect();
-                output.text = if shortened.len() < text.len() {
-                    format!("{shortened}\n[tool output truncated]").into()
-                } else {
-                    shortened.into()
-                };
+                if let Some((end, _)) = text.char_indices().nth(1250) {
+                    let kept = text.split_at(end).0;
+                    output.text = format!("{kept}\n[tool output truncated]").into();
+                }
             }
             (false, "Assistant tool call and result", encode(&kind)?)
         }
