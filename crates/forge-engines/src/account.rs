@@ -58,6 +58,13 @@ pub(crate) enum RunShortError {
     },
 }
 
+fn shared_usage(engine: EngineId, home: &Path) -> Result<std::fs::File, RunShortError> {
+    let usage = crate::install::usage_lock(home)
+        .map_err(|source| RunShortError::UsageLock { engine, source })?;
+    fs2::FileExt::lock_shared(&usage).map_err(|source| RunShortError::Share { engine, source })?;
+    Ok(usage)
+}
+
 pub(crate) async fn run_short(
     engine: EngineId,
     binary: &Path,
@@ -65,9 +72,7 @@ pub(crate) async fn run_short(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, String, String), RunShortError> {
-    let usage = crate::install::usage_lock(home)
-        .map_err(|source| RunShortError::UsageLock { engine, source })?;
-    fs2::FileExt::lock_shared(&usage).map_err(|source| RunShortError::Share { engine, source })?;
+    let _usage = shared_usage(engine, home)?;
     let mut command = engine_command(engine, binary, home);
     command.args(args);
     let output = crate::process::probe(command, timeout, 1024 * 1024)
@@ -408,28 +413,17 @@ fn parse_status(
 
 async fn antigravity_sign_in(binary: &Path, home: &Path) -> SignInState {
     let engine = EngineId::Antigravity;
-    let usage = match crate::install::usage_lock(home) {
+    let _usage = match shared_usage(engine, home) {
         Ok(usage) => usage,
         Err(error) => {
             return SignInState::Failed {
                 message: format!(
                     "Couldn't check the Antigravity sign-in: {}",
-                    diagnostics::chain(&RunShortError::UsageLock {
-                        engine,
-                        source: error
-                    })
+                    diagnostics::chain(&error)
                 ),
             };
         }
     };
-    if let Err(source) = fs2::FileExt::lock_shared(&usage) {
-        return SignInState::Failed {
-            message: format!(
-                "Couldn't check the Antigravity sign-in: {}",
-                diagnostics::chain(&RunShortError::Share { engine, source })
-            ),
-        };
-    }
     crate::antigravity::sign_in(binary, home).await
 }
 
@@ -466,16 +460,7 @@ async fn opencode_sign_in_state(
             plan: None,
         });
     }
-    let integrations = opencode_list(binary, home, "integration.list")
-        .await
-        .and_then(|stdout| {
-            serde_json::from_str::<IntegrationListing>(&stdout).map_err(|source| {
-                OpenCodeListError::Decode {
-                    operation: "integration.list",
-                    source,
-                }
-            })
-        })?;
+    let integrations: IntegrationListing = opencode_list(binary, home, "integration.list").await?;
     Ok(provider_sign_in(&credentials, &integrations.data))
 }
 
@@ -591,11 +576,11 @@ pub(crate) enum OpenCodeListError {
     },
 }
 
-async fn opencode_list(
+async fn opencode_list<T: serde::de::DeserializeOwned>(
     binary: &Path,
     home: &Path,
     operation: &'static str,
-) -> Result<String, OpenCodeListError> {
+) -> Result<T, OpenCodeListError> {
     let (success, stdout, stderr) = run_short(
         EngineId::OpenCode,
         binary,
@@ -611,17 +596,14 @@ async fn opencode_list(
             stderr_bytes: stderr.len(),
         });
     }
-    Ok(stdout)
+    serde_json::from_str(&stdout).map_err(|source| OpenCodeListError::Decode { operation, source })
 }
 
 async fn opencode_credentials(
     binary: &Path,
     home: &Path,
 ) -> Result<Vec<Credential>, OpenCodeListError> {
-    let operation = "credential.list";
-    let stdout = opencode_list(binary, home, operation).await?;
-    let listing: CredentialListing = serde_json::from_str(&stdout)
-        .map_err(|source| OpenCodeListError::Decode { operation, source })?;
+    let listing: CredentialListing = opencode_list(binary, home, "credential.list").await?;
     Ok(listing.data.into_iter().map(credential).collect())
 }
 
@@ -1026,7 +1008,7 @@ impl SignIn {
             return;
         }
         let probe = check(self.engine, &binary, &self.home).await;
-        self.handle_if_generation(&Event::Checked(probe), Some(generation));
+        self.handle_guarded(&Event::Checked(probe), Some(generation), None);
     }
 
     fn login(self: &Arc<Self>, binary: &Path) {
@@ -1071,11 +1053,7 @@ impl SignIn {
     }
 
     fn handle(self: &Arc<Self>, event: &Event) {
-        self.handle_if_generation(event, None);
-    }
-
-    fn handle_if_generation(self: &Arc<Self>, event: &Event, generation: Option<u64>) {
-        self.handle_guarded(event, generation, None);
+        self.handle_guarded(event, None, None);
     }
 
     fn handle_login(self: &Arc<Self>, event: &Event, token: &CancellationToken) {

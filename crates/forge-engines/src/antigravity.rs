@@ -354,7 +354,11 @@ async fn apply_option(
     let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) else {
         return Ok(());
     };
-    let Some(option) = session.options.iter().find(|option| option.is(category)) else {
+    let Some(option) = session
+        .options
+        .iter_mut()
+        .find(|option| option.is(category))
+    else {
         return Ok(());
     };
     if option.current_value.as_deref() == Some(wanted)
@@ -371,15 +375,7 @@ async fn apply_option(
     let configured: Configured = answer("session/set_config_option", value)?;
     match configured.config_options {
         Some(options) => session.options = options,
-        None => {
-            if let Some(option) = session
-                .options
-                .iter_mut()
-                .find(|option| option.is(category))
-            {
-                option.current_value = Some(wanted.to_owned());
-            }
-        }
+        None => option.current_value = Some(wanted.to_owned()),
     }
     Ok(())
 }
@@ -825,22 +821,29 @@ pub(crate) struct Lineup {
     pub hidden: usize,
 }
 
-pub(crate) async fn probe(
+async fn start_acp(
     mut command: tokio::process::Command,
+    home: &Path,
+) -> Result<Connection, ProbeError> {
+    command
+        .arg(SERVE)
+        .args(profile_args(home))
+        .stdin(std::process::Stdio::piped());
+    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
+    Connection::initialize(process)
+        .await
+        .map_err(ProbeError::Open)
+}
+
+pub(crate) async fn probe(
+    command: tokio::process::Command,
     home: &Path,
 ) -> Result<Probed, ProbeError> {
     let scratch = crate::home::forge_records(home).join("antigravity-probe");
     if let Err(error) = std::fs::create_dir_all(&scratch) {
         tracing::warn!(path = %scratch.display(), %error, "couldn't create the Antigravity probe folder");
     }
-    command
-        .arg(SERVE)
-        .args(profile_args(home))
-        .stdin(std::process::Stdio::piped());
-    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
-    let mut connection = Connection::initialize(process)
-        .await
-        .map_err(ProbeError::Open)?;
+    let mut connection = start_acp(command, home).await?;
     let opened = connection
         .call(
             "session/new",
@@ -1114,16 +1117,8 @@ fn section(model: &str) -> &'static str {
 }
 
 pub(crate) async fn logout(binary: &Path, home: &Path) -> Result<(), ProbeError> {
-    let mut command =
-        crate::account::engine_command(artisan_api::EngineId::Antigravity, binary, home);
-    command
-        .arg(SERVE)
-        .args(profile_args(home))
-        .stdin(std::process::Stdio::piped());
-    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
-    let mut connection = Connection::initialize(process)
-        .await
-        .map_err(ProbeError::Open)?;
+    let command = crate::account::engine_command(artisan_api::EngineId::Antigravity, binary, home);
+    let mut connection = start_acp(command, home).await?;
     let result = connection.call("logout", json!({})).await;
     connection.end().await;
     result.map(drop).map_err(ProbeError::Open)
