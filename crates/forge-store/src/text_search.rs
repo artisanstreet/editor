@@ -59,7 +59,8 @@ fn indexed_phrase(wanted: &str) -> Option<String> {
 
 fn original_match(text: &str, wanted: &str, at: usize) -> Option<Range<usize>> {
     let end = at + wanted.len();
-    if text.is_ascii()
+    if text.get(..end).is_some_and(str::is_ascii)
+        && text.as_bytes().get(end).is_none_or(u8::is_ascii)
         && text
             .get(at..end)
             .is_some_and(|hit| hit.eq_ignore_ascii_case(wanted))
