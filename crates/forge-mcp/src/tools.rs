@@ -779,6 +779,31 @@ pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Re
     read_thread(hub, thread, args(arguments)?).await
 }
 
+fn page_boundary(out: &mut String, first: Option<&artisan_api::Item>, more: bool) {
+    match first {
+        Some(first) if more && first.parent_id.is_some() => {
+            writeln!(
+                out,
+                "Older items: call again with item {} and before 50.",
+                first.id
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if more => {
+            writeln!(
+                out,
+                "Older items: call again with cursor {}.",
+                first.position
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if first.parent_id.is_some() => {
+            out.push_str("That is the start of this agent's items.\n");
+        }
+        _ => out.push_str("That is the start of the thread.\n"),
+    }
+}
+
 async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String> {
     let store = hub.store();
     let found = store
@@ -860,28 +885,7 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
             .map_err(CallToolError::Render)?,
     );
     out.push_str("---\n\n");
-    match items.first() {
-        Some(first) if more && first.parent_id.is_some() => {
-            writeln!(
-                out,
-                "Older items: call again with item {} and before 50.",
-                first.id
-            )
-            .expect(STRING_WRITE);
-        }
-        Some(first) if more => {
-            writeln!(
-                out,
-                "Older items: call again with cursor {}.",
-                first.position
-            )
-            .expect(STRING_WRITE);
-        }
-        Some(first) if first.parent_id.is_some() => {
-            out.push_str("That is the start of this agent's items.\n")
-        }
-        _ => out.push_str("That is the start of the thread.\n"),
-    }
+    page_boundary(&mut out, items.first(), more);
     Ok(out)
 }
 
