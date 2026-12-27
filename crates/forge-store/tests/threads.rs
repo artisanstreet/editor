@@ -338,6 +338,31 @@ async fn a_run_without_items_keeps_only_its_own_project_busy_until_it_ends() {
 }
 
 #[tokio::test]
+async fn an_agent_call_distinguishes_a_missing_sender_from_a_missing_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let app = store.create_project(project("/work/app")).await.unwrap();
+    let caller = store.create_thread(thread(&app.id)).await.unwrap();
+    let target = store.create_thread(thread(&app.id)).await.unwrap();
+    let gone = ThreadId::new();
+    assert!(
+        store
+            .thread_pair(&gone, &target.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (sender, destination) = store.thread_pair(&caller.id, &gone).await.unwrap().unwrap();
+    assert_eq!(sender.id, caller.id);
+    assert!(destination.is_none());
+    for id in [&target.id, &caller.id] {
+        let (sender, destination) = store.thread_pair(&caller.id, id).await.unwrap().unwrap();
+        assert_eq!(sender.id, caller.id);
+        assert_eq!(&destination.unwrap().id, id);
+    }
+}
+
+#[tokio::test]
 async fn a_handoff_uses_the_parents_latest_session_even_when_another_thread_ran_more_recently() {
     use artisan_api::RunOutcome;
     let dir = tempfile::tempdir().unwrap();
