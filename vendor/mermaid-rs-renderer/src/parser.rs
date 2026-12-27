@@ -2432,10 +2432,10 @@ fn extract_gantt_timing(details: &[String]) -> (Option<String>, Option<String>) 
     let mut start: Option<String> = None;
     let mut duration: Option<String> = None;
     for detail in details {
-        if looks_like_date(detail) && start.is_none() {
+        if looks_like_duration(detail) {
+            duration.get_or_insert_with(|| detail.clone());
+        } else if looks_like_date(detail) && start.is_none() {
             start = Some(detail.clone());
-        } else if looks_like_duration(detail) && duration.is_none() {
-            duration = Some(detail.clone());
         }
     }
     (start, duration)

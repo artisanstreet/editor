@@ -453,6 +453,32 @@ diff -ruN a/src/layout/flowchart/post_route.rs b/src/layout/flowchart/post_route
  use super::path_cleanup::{
      deoverlap_flowchart_paths, detour_flowchart_paths_around_foreign_subgraphs,
      detour_flowchart_paths_around_non_endpoint_nodes, reduce_orthogonal_path_crossings,
+diff -ruN a/src/layout/gantt.rs b/src/layout/gantt.rs
+--- a/src/layout/gantt.rs
++++ b/src/layout/gantt.rs
+@@ -189,7 +189,7 @@
+     let has_dates = origin.is_some();
+
+     let mut timing: HashMap<String, (f32, f32)> = HashMap::new();
+-    let mut cursor = 0.0_f32;
++    let mut cursor = origin.unwrap_or(0.0);
+     let mut time_start = f32::MAX;
+     let mut time_end = f32::MIN;
+
+@@ -214,11 +214,10 @@
+         {
+             start = Some(*end);
+         }
+-        let fallback_base = origin.unwrap_or(0.0);
+-        let start = start.unwrap_or(fallback_base + cursor);
++        let start = start.unwrap_or(cursor);
+         let end = start + duration;
+         timing.insert(task.id.clone(), (start, end));
+-        cursor = cursor.max(end + 0.5);
++        cursor = end;
+         time_start = time_start.min(start);
+         time_end = time_end.max(end);
+         computed.push((
 diff -ruN a/src/layout/mod.rs b/src/layout/mod.rs
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
@@ -736,6 +762,20 @@ diff -ruN a/src/parser.rs b/src/parser.rs
              }
 
              if let Some((node_id, node_label, node_shape, node_classes)) = parse_node_only(&line) {
+@@ -2431,10 +2432,10 @@
+     let mut start: Option<String> = None;
+     let mut duration: Option<String> = None;
+     for detail in details {
+-        if looks_like_date(detail) && start.is_none() {
++        if looks_like_duration(detail) {
++            duration.get_or_insert_with(|| detail.clone());
++        } else if looks_like_date(detail) && start.is_none() {
+             start = Some(detail.clone());
+-        } else if looks_like_duration(detail) && duration.is_none() {
+-            duration = Some(detail.clone());
+         }
+     }
+     (start, duration)
 @@ -4613,24 +4614,6 @@
          .collect()
  }

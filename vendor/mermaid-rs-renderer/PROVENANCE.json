@@ -36,7 +36,7 @@
     },
     {
       "file": "src/parser.rs",
-      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow."
+      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates."
     },
     {
       "file": "src/error.rs",
@@ -49,6 +49,10 @@
     {
       "file": "src/layout_dump.rs",
       "reason": "write_layout_dump returns WriteLayoutDumpError instead of anyhow."
+    },
+    {
+      "file": "src/layout/gantt.rs",
+      "reason": "Use the previous task end for implicit starts on the same day scale as explicit dates."
     }
   ],
   "omitted_upstream_files": [
@@ -369,8 +373,8 @@
     {
       "path": "src/layout/gantt.rs",
       "upstream_sha256": "580a7aa6790a6f8bb29525abd0cf71f70a2da982a7cc099065d7058ed47c613c",
-      "sha256": "580a7aa6790a6f8bb29525abd0cf71f70a2da982a7cc099065d7058ed47c613c",
-      "modified": false
+      "sha256": "06c3768359c49532b8bbc4e7ebbcb33716dc1562739022db5a298a3e49296ca4",
+      "modified": true
     },
     {
       "path": "src/layout/geometry.rs",
@@ -513,7 +517,7 @@
     {
       "path": "src/parser.rs",
       "upstream_sha256": "043aa5df6e944be02e50d879a2c4c384fae4dd9a06ad540b5e8c8b55d6972dd1",
-      "sha256": "065b979d61dbadde783f86440b4ef56e07533f1ae67d90fe20747f42df3b4226",
+      "sha256": "3a31431b601bee1e47d8393190336e6f4877a40532edd0ed2a86f61cb10dfabf",
       "modified": true
     },
     {

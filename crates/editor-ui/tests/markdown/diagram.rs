@@ -267,3 +267,29 @@ fn a_tall_sequence_keeps_the_end_of_the_conversation() {
     assert!(diagram.height > 8192.0);
     assert!(diagram.summary.contains("Finished"));
 }
+
+#[test]
+fn undated_gantt_tasks_use_the_previous_end_and_keep_decimal_weeks() {
+    for date in ["2024-05-10", "2024/05/10", "2024.05.10"] {
+        let source =
+            format!("gantt\nStart :a, {date}, 1d\nNext :1.5w\nFollow :1w\nOverlap :after a, 2d");
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let next = &parsed.graph.gantt_tasks[1];
+        assert!(next.start.is_none());
+        assert_eq!(next.duration.as_deref(), Some("1.5w"));
+        let layout = compute_layout(&parsed.graph, &Theme::default(), &LayoutConfig::default());
+        let mermaid_rs_renderer::layout::DiagramData::Gantt(chart) = layout.diagram else {
+            panic!("a Gantt chart")
+        };
+        assert_eq!(chart.tasks.len(), 4);
+        for (task, (expected, days)) in chart.tasks.iter().zip([
+            (19_853.0, 1.0),
+            (19_854.0, 10.5),
+            (19_864.5, 7.0),
+            (19_854.0, 2.0),
+        ]) {
+            assert!((task.start - expected).abs() < 0.001, "{task:?}");
+            assert!((task.duration - days).abs() < 0.001, "{task:?}");
+        }
+    }
+}
