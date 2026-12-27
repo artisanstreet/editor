@@ -50,6 +50,34 @@ fn read() -> ItemKind {
     }
 }
 
+#[tokio::test]
+async fn switching_to_an_engine_without_side_queries_withdraws_the_old_suggestion() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(dir.path()).unwrap();
+    let side = SideQueries::new(store.clone());
+    let thread = ThreadId::new();
+    let first = RunId::new();
+    let next = RunId::new();
+    let shutdown = CancellationToken::new();
+    side.open_suggestion(&thread, &first, EngineId::Claude, &shutdown);
+    let previous = side.suggestion_slot(&thread, &first).unwrap();
+    side.offer_suggestion(&thread, &first, "Continue".to_owned());
+    let events = store.subscribe();
+
+    side.open_suggestion(&thread, &next, EngineId::Antigravity, &shutdown);
+
+    assert!(previous.is_cancelled());
+    assert!(side.suggestion_slot(&thread, &next).is_none());
+    assert_eq!(
+        events.try_recv().unwrap().event,
+        Event::Suggestion {
+            thread_id: thread,
+            text: None
+        }
+    );
+    side.with_suggestions(|shown| assert!(shown.is_empty()));
+}
+
 #[test]
 fn changes_make_a_note_due_and_looking_around_does_not() {
     let mut looking = Work::default();
