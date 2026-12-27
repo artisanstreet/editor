@@ -142,10 +142,27 @@ fn long_model_switches_fit_both_names_in_a_narrow_transcript() {
         app.build_frame().unwrap();
         let tree = app.tree();
         let displayed = node(&app, "compaction-shimmer");
+        let shown = tree
+            .traverse()
+            .into_iter()
+            .skip_while(|id| *id != displayed);
+        let icons: Vec<_> = shown
+            .clone()
+            .filter_map(|id| match &tree.get(id)?.kind {
+                NodeKind::Canvas(_) => tree.visual_rect(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons.len(), 2, "missing provider icon: {icons:?}");
+        for icon in icons {
+            assert!(
+                icon.w > 0.0 && (icon.w - icon.h).abs() < 1.0,
+                "squashed provider: {icon:?}"
+            );
+        }
         [&switch.from.name, &switch.to.name].map(|name| {
-            tree.traverse()
-                .into_iter()
-                .skip_while(|id| *id != displayed)
+            shown
+                .clone()
                 .find_map(|id| match &tree.get(id)?.kind {
                     NodeKind::Text(text) if text.text() == name => tree.visual_rect(id),
                     _ => None,
@@ -159,7 +176,12 @@ fn long_model_switches_fit_both_names_in_a_narrow_transcript() {
         "overlap: {from:?} {to:?}"
     );
     assert!(to.w > 0.0 && to.right() <= 260.0, "clipped: {to:?}");
-    assert!(layout(840.0, Form::Desktop)[1].w > to.w);
+    let [wide_from, wide_to] = layout(840.0, Form::Desktop);
+    assert!(wide_to.w > to.w);
+    assert!(
+        (wide_from.w - from.w).abs() < 1.0,
+        "short name truncated: {from:?} vs {wide_from:?}"
+    );
 }
 
 #[test]

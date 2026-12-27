@@ -19,6 +19,7 @@ const SHIMMER_KEY: &str = "compaction-shimmer";
 const RULE_LINE: f32 = 1.0;
 const PULSE_LENGTH: f32 = 56.0;
 const ROLE: TextRole = TextRole::Prose;
+const MODEL_MIN: f32 = 60.0;
 
 #[expect(
     clippy::disallowed_types,
@@ -93,13 +94,20 @@ fn switch_line(
     let model = |model: &NamedModel| {
         Container::new()
             .spaced(Space::S4)
-            .style(Style::new().align(AlignItems::CENTER).min_width(Length::Px(
-                IconSize::Md.px() + Space::S4.px() + Space::S32.px(),
-            )))
-            .child(IconSize::Md.glyph(
-                editor_ui::engine::engine_icon(theme, model.engine),
-                theme.colors.text.to_reference_paint(),
-            ))
+            .style(
+                Style::new()
+                    .align(AlignItems::CENTER)
+                    .min_width(Length::Px(MODEL_MIN)),
+            )
+            .child(
+                Container::new()
+                    .style(Style::new().flex_shrink(0.0))
+                    .child(IconSize::Md.glyph(
+                        editor_ui::engine::engine_icon(theme, model.engine),
+                        theme.colors.text.to_reference_paint(),
+                    ))
+                    .build(),
+            )
             .child(
                 Text::new(model.name.clone())
                     .hsl_color(theme.colors.text.to_reference_text_color())
