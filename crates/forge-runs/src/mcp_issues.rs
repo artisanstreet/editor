@@ -5,10 +5,16 @@ use std::collections::BTreeMap;
 
 pub(crate) fn configured(
     servers: Vec<String>,
-    mut answering: Vec<String>,
+    mut answering: Vec<&str>,
     statuses: &BTreeMap<String, McpAuthStatus>,
 ) -> Vec<McpServerIssue> {
-    answering.sort_unstable();
+    let all_answered = servers
+        .iter()
+        .map(String::as_str)
+        .eq(answering.iter().copied());
+    if !all_answered {
+        answering.sort_unstable();
+    }
     servers
         .into_iter()
         .filter_map(|name| {
@@ -16,7 +22,7 @@ pub(crate) fn configured(
                 Some(McpAuthStatus::NeedsSignIn) => McpServerProblem::NeedsSignIn,
                 Some(McpAuthStatus::NeedsToken) => McpServerProblem::NeedsToken,
                 Some(McpAuthStatus::SignedIn) | None => {
-                    if answering.binary_search(&name).is_ok() {
+                    if all_answered || answering.binary_search(&name.as_str()).is_ok() {
                         return None;
                     }
                     McpServerProblem::NoAnswer
