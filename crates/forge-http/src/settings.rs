@@ -8,7 +8,7 @@ use artisan_account::{CoreMachineClient, MachineCredential};
 use artisan_api::{EngineId, Event, InstallState, Seq};
 use forge_runs::Hub;
 use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
-use item::{Entry, Item, fingerprint};
+use item::{Item, Upload, fingerprint};
 use local::{Local, Remotes};
 use protocol::{Client, Outcome, RequestError};
 use serde_json::Value;
@@ -271,19 +271,13 @@ impl Sync {
             key,
         } in outgoing
         {
-            let name = item.name();
-            let (entry, standing) = match local.values.get(&item) {
-                Some(value) => (
-                    Some(Entry {
-                        item: item.clone(),
-                        value: value.clone(),
-                    }),
-                    Standing::Applied(AppliedSetting {
-                        name,
-                        fingerprint: fingerprint(value),
-                    }),
-                ),
-                None => (None, Standing::Removed),
+            let value = local.values.get(&item);
+            let standing = match value {
+                Some(value) => Standing::Applied(AppliedSetting {
+                    name: item.name(),
+                    fingerprint: fingerprint(value),
+                }),
+                None => Standing::Removed,
             };
             let print = match &standing {
                 Standing::Applied(applied) => applied.fingerprint.clone(),
@@ -293,6 +287,10 @@ impl Sync {
             if self.oversized.contains(&large) {
                 continue;
             }
+            let entry = value.map(|value| Upload {
+                item: &large.0,
+                value,
+            });
             if let Ok(edit) = cipher.edit(key.clone(), previous, entry.as_ref())? {
                 edits.push(edit);
                 standings.insert(key, standing);

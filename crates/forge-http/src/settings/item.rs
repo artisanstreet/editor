@@ -35,10 +35,12 @@ pub(super) enum Item {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Entry {
-    pub item: Item,
-    pub value: Value,
+pub(super) struct Entry<I = Item, V = Value> {
+    pub item: I,
+    pub value: V,
 }
+
+pub(super) type Upload<'a> = Entry<&'a Item, &'a Value>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EntryError {
@@ -68,7 +70,7 @@ pub(super) fn fingerprint(value: &Value) -> String {
     hex::encode(Sha256::digest(value.to_string()))
 }
 
-pub(super) fn compress(entry: &Entry) -> Result<Vec<u8>, EntryError> {
+pub(super) fn compress(entry: &Upload<'_>) -> Result<Vec<u8>, EntryError> {
     let text = serde_json::to_vec(entry).expect("invariant: account settings serialize");
     zstd::encode_all(text.as_slice(), 3).map_err(EntryError::Compress)
 }
