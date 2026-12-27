@@ -32,6 +32,34 @@ operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project 
 operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
+#[derive(Debug, thiserror::Error)]
+pub enum ActivationError {
+    #[error("read Daemon activation")]
+    Read(#[from] StorageError),
+    #[error("validate the profile for Daemon activation {since}")]
+    Profile {
+        since: Seq,
+        #[source]
+        source: artisan_api::daemon::InvalidProfile,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub since: Seq,
+    pub profile: Profile,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Conversation {
+    Missing {
+        name: String,
+    },
+    Existing {
+        last_message: Option<artisan_api::Timestamp>,
+    },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Observation {
     pub item: Item,
@@ -87,7 +115,7 @@ pub(crate) fn delegated(
 }
 
 fn read_board(conn: &rusqlite::Connection) -> Result<Board, StorageError> {
-    read::setting(conn, BOARD)?.map_or_else(|| Ok(Board::default()), read::from_value)
+    Ok(read::typed_setting(conn, BOARD)?.unwrap_or_else(Board::default))
 }
 
 #[derive(Debug)]
@@ -160,19 +188,25 @@ impl Store {
 
     pub async fn daemon_conversations(
         &self,
-    ) -> Result<
-        std::collections::BTreeMap<ProjectId, Option<artisan_api::Timestamp>>,
-        ConversationsError,
-    > {
+    ) -> Result<Vec<(ProjectId, Conversation)>, ConversationsError> {
         self.read(|conn| {
             let step = "daemon/conversations.sql";
             let mut stmt = conn
                 .prepare_cached(include_str!("sql/daemon/conversations.sql"))
                 .at(step)?;
             let rows = stmt
-                .query_map([], |row| Ok((ProjectId(row.get(0)?), row.get(1)?)))
+                .query_map([], |row| {
+                    let conversation = if row.get::<_, bool>(1)? {
+                        Conversation::Missing { name: row.get(2)? }
+                    } else {
+                        Conversation::Existing {
+                            last_message: row.get(3)?,
+                        }
+                    };
+                    Ok((ProjectId(row.get(0)?), conversation))
+                })
                 .at(step)?;
-            rows.map(|row| row.at(step)).collect()
+            rows.collect::<rusqlite::Result<_>>().at(step)
         })
         .await
         .map_err(|cause| ConversationsError {
@@ -180,17 +214,35 @@ impl Store {
         })
     }
 
-    pub async fn daemon_start(&self) -> Result<Seq, ReadBoardError> {
-        self.read(|conn| {
-            conn.query_row(include_str!("sql/daemon/start.sql"), [ENABLED], |row| {
-                row.get(0)
-            })
-            .at("daemon/start.sql")
+    pub async fn daemon_activation(
+        &self,
+        expected: Option<Seq>,
+    ) -> Result<Option<Activation>, ActivationError> {
+        self.read(move |conn| {
+            let step = "daemon/start.sql";
+            let mut stmt = conn
+                .prepare_cached(include_str!("sql/daemon/start.sql"))
+                .at(step)?;
+            let mut rows = stmt
+                .query(rusqlite::params![ENABLED, PROFILE, expected])
+                .at(step)?;
+            let Some(row) = rows.next().at(step)? else {
+                return Ok(None);
+            };
+            let since = row.get(0).at(step)?;
+            let profile = match row.get::<_, Option<String>>(1).at(step)? {
+                Some(value) => {
+                    let profile: Profile = read::from_body(&value)?;
+                    profile
+                        .validate()
+                        .map_err(|source| ActivationError::Profile { since, source })?;
+                    profile
+                }
+                None => Profile::default(),
+            };
+            Ok(Some(Activation { since, profile }))
         })
         .await
-        .map_err(|cause| ReadBoardError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn daemon_board(&self) -> Result<Board, ReadBoardError> {
@@ -718,8 +770,7 @@ impl Tx<'_> {
             .at("daemon/invalidate.sql")?
             .execute([project])
             .at("daemon/invalidate.sql")?;
-        if let Some(value) = read::setting(self, BOARD)? {
-            let mut board: Board = read::from_value(value)?;
+        if let Some(mut board) = read::typed_setting::<Board>(self, BOARD)? {
             board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }

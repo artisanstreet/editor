@@ -365,7 +365,17 @@ impl Store {
                     limit: MAX_LIVE_PROJECTS,
                 });
             }
-            Ok(tx.create_project(request)?)
+            let name = request
+                .name
+                .unwrap_or_else(|| crate::project_name(&request.path));
+            Ok(tx.write_project(Project {
+                id: request.id,
+                path: request.path,
+                name,
+                seq: 0,
+                created_at: tx.now(),
+                removed: false,
+            })?)
         })
         .await
         .map_err(|cause| CreateProjectError {
@@ -388,7 +398,7 @@ impl Store {
                 return Ok(Some(project));
             }
             project.removed = true;
-            tx.save_project(project).map(Some)
+            tx.write_project(project).map(Some)
         })
         .await
         .map_err(|cause| RemoveProjectError {

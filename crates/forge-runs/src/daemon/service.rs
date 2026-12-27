@@ -7,12 +7,15 @@ use artisan_api::{
     CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
 };
 use forge_store::daemon::{
-    ChangesError, Observation, ReadBoardError, ReminderError, UpdateBoardError,
+    Activation, ActivationError, ChangesError, Conversation, Observation, ReadBoardError,
+    ReminderError, UpdateBoardError,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
+    #[error(transparent)]
+    Activation(#[from] ActivationError),
     #[error(transparent)]
     Profile(#[from] RouteError),
     #[error(transparent)]
@@ -21,8 +24,6 @@ enum ServiceError {
     Update(#[from] UpdateBoardError),
     #[error(transparent)]
     Changes(#[from] ChangesError),
-    #[error(transparent)]
-    Projects(#[from] forge_store::ReadProjectsError),
     #[error(transparent)]
     Conversations(#[from] forge_store::daemon::ConversationsError),
     #[error(transparent)]
@@ -114,11 +115,14 @@ struct Active {
     observed: Seq,
 }
 
+fn subscribe(hub: &Hub, observing: bool) -> forge_store::Subscription {
+    hub.store()
+        .subscribe_only(move |event| wake(event, observing) != Wake::Skip)
+}
+
 impl Hub {
     pub(crate) fn start_daemon(&self) {
-        let feed = self
-            .store()
-            .subscribe_only(|event| wake(event, true) != Wake::Skip);
+        let feed = subscribe(self, false);
         let hub = self.clone();
         self.inner.tasks.spawn(async move { run(hub, feed).await });
     }
@@ -139,11 +143,13 @@ async fn finish(job: &mut Option<Job>) {
 async fn run(hub: Hub, mut feed: forge_store::Subscription) {
     let mut job = None;
     let mut active = None;
+    let mut observing = false;
     let mut due = None;
     let mut pending = Wake::Reload;
     while !hub.inner.shutdown.is_cancelled() {
         pending = queued(&feed, active.is_some(), pending);
         if pending != Wake::Skip {
+            let alternate = (pending == Wake::Reload).then(|| subscribe(&hub, !observing));
             due = match process(&hub, &mut active, pending, &mut job).await {
                 Ok(next) => next,
                 Err(error) => {
@@ -152,6 +158,12 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
                     Some(hub.store().now().saturating_add(30_000))
                 }
             };
+            if let Some(next) = alternate
+                && observing != active.is_some()
+            {
+                observing = active.is_some();
+                feed = next;
+            }
         }
         pending = tokio::select! {
             biased;
@@ -189,12 +201,10 @@ async fn process(
     }
     let through = hub.store().head();
     if pending == Wake::Reload {
-        let since = hub.store().daemon_start().await?;
-        if since == 0 {
+        let Some(Activation { since, profile }) = hub.store().daemon_activation(None).await? else {
             *state = None;
             return Ok(None);
-        }
-        let profile = hub.daemon_profile().await?;
+        };
         let observed = initialize(hub, since, &profile).await?;
         *state = Some(Active {
             since,
@@ -232,8 +242,11 @@ async fn process(
     if next.at > now {
         return Ok(Some(next.at));
     }
-    if hub.store().daemon_start().await? != active.since
-        || active.profile != hub.daemon_profile().await?
+    if hub
+        .store()
+        .daemon_activation(Some(active.since))
+        .await?
+        .is_none_or(|current| current.profile != active.profile)
     {
         return Ok(None);
     }
@@ -276,24 +289,29 @@ async fn handle(
 async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {
     hub.ensure_scratch_project().await?;
     let store = hub.store();
-    let projects = store.projects().await?;
-    let config = hub
-        .default_config()
-        .await?
-        .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
     let conversations = store.daemon_conversations().await?;
-    for project in &projects {
-        if !conversations.contains_key(&project.id) {
-            let id = project.id.conversation();
+    if conversations
+        .iter()
+        .any(|(_, conversation)| matches!(conversation, Conversation::Missing { .. }))
+    {
+        let config = hub
+            .default_config()
+            .await?
+            .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
+        for (project, conversation) in &conversations {
+            let Conversation::Missing { name } = conversation else {
+                continue;
+            };
+            let id = project.conversation();
             store
                 .create_thread(CreateThread {
                     id,
-                    project_id: project.id.clone(),
+                    project_id: project.clone(),
                     config: config.clone(),
-                    title: Some(if project.id.is_scratch() {
+                    title: Some(if project.is_scratch() {
                         profile.name.clone()
                     } else {
-                        project.name.clone()
+                        name.clone()
                     }),
                     parent_thread_id: None,
                     spawned_by: None,
@@ -308,12 +326,17 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
                 board.activation = since;
                 board.cursor = since;
             }
-            for (project, last) in conversations {
-                if let Some(at) = last {
-                    board.observe_message(&project, at);
+            let projects: std::collections::HashSet<_> =
+                conversations.iter().map(|(id, _)| id).collect();
+            for (project, conversation) in &conversations {
+                if let Conversation::Existing {
+                    last_message: Some(at),
+                } = conversation
+                {
+                    board.observe_message(project, *at);
                 }
             }
-            board.retain_projects(|id| projects.iter().any(|project| &project.id == id));
+            board.retain_projects(|id| projects.contains(id));
             board.cursor
         })
         .await?)

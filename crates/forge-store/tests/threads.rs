@@ -190,7 +190,7 @@ async fn projects_past_the_limit_are_refused_until_one_is_removed() {
             .create_project(project(&format!("/work/{index}")))
             .await
             .unwrap();
-        first.get_or_insert(made.id);
+        first.get_or_insert(made);
     }
     let error = store
         .create_project(project("/work/extra"))
@@ -200,7 +200,23 @@ async fn projects_past_the_limit_are_refused_until_one_is_removed() {
         matches!(*error.cause, CreateProjectFailure::TooMany { .. }),
         "{error:?}"
     );
-    store.remove_project(&first.unwrap()).await.unwrap();
+    let first = first.unwrap();
+    let retry = CreateProject {
+        id: first.id.clone(),
+        path: "/work/other".into(),
+        name: Some("Reassigned".into()),
+    };
+    let at_limit = store.head();
+    assert_eq!(store.create_project(retry.clone()).await.unwrap(), first);
+    assert_eq!(store.head(), at_limit);
+    let removed = store.remove_project(&first.id).await.unwrap().unwrap();
+    let after_removal = store.head();
+    assert_eq!(
+        store.remove_project(&first.id).await.unwrap().unwrap(),
+        removed
+    );
+    assert_eq!(store.create_project(retry).await.unwrap(), removed);
+    assert_eq!(store.head(), after_removal);
     store.create_project(project("/work/extra")).await.unwrap();
 }
 

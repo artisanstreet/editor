@@ -31,6 +31,48 @@ async fn conversations(store: &Store) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
+async fn startup_distinguishes_missing_empty_and_active_conversations_in_project_order() {
+    use forge_store::daemon::Conversation;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (active, _) = conversations(&store).await;
+    let (removed, _) = conversations(&store).await;
+    let missing = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/second".into(),
+            name: Some("Εργασία".into()),
+        })
+        .await
+        .unwrap();
+    let (empty, ordinary) = conversations(&store).await;
+    let message = store
+        .daemon_post(active.conversation(), ItemId::new(), "First reply".into())
+        .await
+        .unwrap();
+    store
+        .daemon_post(ordinary, ItemId::new(), "Separate thread".into())
+        .await
+        .unwrap();
+    store.remove_project(&removed).await.unwrap();
+
+    assert_eq!(
+        store.daemon_conversations().await.unwrap(),
+        [
+            (
+                active,
+                Conversation::Existing {
+                    last_message: Some(message.updated_at)
+                }
+            ),
+            (missing.id, Conversation::Missing { name: missing.name }),
+            (empty, Conversation::Existing { last_message: None }),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn observations_use_persisted_thread_keys_even_when_the_embedded_id_is_stale() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -89,7 +131,10 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
         .set_setting(ENABLED.into(), true.into())
         .await
         .unwrap();
-    assert_eq!(store.daemon_start().await.unwrap(), start);
+    assert_eq!(
+        store.daemon_activation(None).await.unwrap().unwrap().since,
+        start
+    );
     let draft = store
         .upsert_item(NewItem {
             id: ItemId::new(),
@@ -152,6 +197,46 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn a_stale_activation_never_uses_the_next_profile() {
+    use artisan_api::daemon::{InvalidProfile, PROFILE};
+    use forge_store::daemon::ActivationError;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let old = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    store
+        .set_setting(PROFILE.into(), serde_json::json!({"name":""}))
+        .await
+        .unwrap();
+    assert!(store.daemon_activation(None).await.unwrap().is_none());
+    let current = store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert!(store.daemon_activation(Some(old)).await.unwrap().is_none());
+    assert!(matches!(
+        store.daemon_activation(Some(current)).await,
+        Err(ActivationError::Profile { since, source: InvalidProfile::Name }) if since == current
+    ));
+    store
+        .set_setting(PROFILE.into(), serde_json::json!({"name":"North"}))
+        .await
+        .unwrap();
+    let active = store
+        .daemon_activation(Some(current))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.profile.name, "North");
+}
+
+#[tokio::test]
 async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -169,7 +254,7 @@ async fn disabling_daemon_preserves_its_history_during_inactive_cleanup() {
         .set_setting(ENABLED.into(), false.into())
         .await
         .unwrap();
-    assert_eq!(store.daemon_start().await.unwrap(), 0);
+    assert!(store.daemon_activation(None).await.unwrap().is_none());
     let removed = store
         .remove_inactive_threads(store.now() + 1_000, std::collections::HashSet::new(), 50)
         .await

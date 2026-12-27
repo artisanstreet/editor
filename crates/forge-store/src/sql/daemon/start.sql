@@ -1,1 +1,4 @@
-SELECT COALESCE(MAX(seq),0) FROM kv WHERE key = ?1 AND value = 'true'
+SELECT enabled.seq, profile.value
+FROM kv enabled LEFT JOIN kv profile ON profile.key = ?2
+WHERE enabled.key = ?1 AND enabled.value = 'true' AND enabled.seq != 0
+  AND (?3 IS NULL OR enabled.seq = ?3)
