@@ -209,7 +209,7 @@ fn scan_file(
             readings.extend(seen);
         }
     }
-    release_cache(reader.get_ref(), path);
+    release_cache(reader.get_ref(), path, start, length);
     if offset == start && start == stored {
         return Ok(None);
     }
@@ -220,14 +220,20 @@ fn scan_file(
 }
 
 #[cfg(target_os = "linux")]
-fn release_cache(file: &std::fs::File, path: &Path) {
-    if let Err(error) = rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::DontNeed) {
+fn release_cache(file: &std::fs::File, path: &Path, start: u64, end: u64) {
+    let page_size =
+        u64::try_from(rustix::param::page_size()).expect("invariant: Linux page sizes fit u64");
+    let page_start = start - start % page_size;
+    if let Some(len) = std::num::NonZeroU64::new(end - page_start)
+        && let Err(error) =
+            rustix::fs::fadvise(file, page_start, Some(len), rustix::fs::Advice::DontNeed)
+    {
         tracing::debug!(path = %path.display(), %error, "dropping a scanned log from the page cache");
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-const fn release_cache(_file: &std::fs::File, _path: &Path) {}
+const fn release_cache(_file: &std::fs::File, _path: &Path, _start: u64, _end: u64) {}
 
 #[must_use]
 pub(crate) fn claude_line(line: &str) -> LogLine {
