@@ -325,7 +325,7 @@ fn within(mut text: String, room: usize) -> String {
     if text.len() <= room {
         return text;
     }
-    let end = text.floor_char_boundary(room);
+    let mut end = text.floor_char_boundary(room);
     if end == 0 {
         end = text.chars().next().map_or(0, char::len_utf8);
     }
