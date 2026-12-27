@@ -29,12 +29,12 @@ fn fold_clusters(text: &str, mut mark: impl FnMut(usize, usize)) -> String {
     while let Some(start) = starts.next() {
         let end = starts.peek().copied().unwrap_or(text.len());
         mark(folded.len(), start);
-        match text
+        let cluster = text
             .get(start..end)
-            .expect("invariant: clusters start on character boundaries")
-        {
-            ascii if ascii.len() == 1 => folded.push_str(&ascii.to_ascii_lowercase()),
-            cluster => folded.push_str(&needle(cluster)),
+            .expect("invariant: clusters start on character boundaries");
+        match cluster.as_bytes() {
+            [ascii] => folded.push(char::from(ascii.to_ascii_lowercase())),
+            _ => folded.push_str(&needle(cluster)),
         }
     }
     folded
