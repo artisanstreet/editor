@@ -1,6 +1,5 @@
 use super::*;
 #[cfg(unix)]
-use artisan_api::Plan;
 #[cfg(unix)]
 use std::sync::Arc;
 

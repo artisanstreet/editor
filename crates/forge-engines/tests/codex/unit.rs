@@ -384,7 +384,6 @@ fn a_goal_is_shown_only_when_one_was_set() {
 
 #[test]
 fn a_turn_completed_that_is_not_terminal_fails_instead_of_finishing() {
-    use serde_json::json;
     for status in ["inProgress", "paused"] {
         let mut decoder = Decoder::default();
         let request = decoder.request("thread/start", json!({}));
@@ -408,7 +407,6 @@ fn a_turn_completed_that_is_not_terminal_fails_instead_of_finishing() {
 
 #[test]
 fn reversed_child_arrival_keeps_explicit_spawn_ownership() {
-    use serde_json::json;
     let mut decoder = Decoder::default();
     let request = decoder.request("thread/start", json!({}));
     decoder
@@ -454,7 +452,6 @@ fn opaque_web_actions_do_not_invent_execution_errors_or_fail_the_turn() {
 #[test]
 fn waits_and_sleeps_become_rows() {
     use artisan_api::{AgentAction, ItemKind, ToolKind};
-    use serde_json::json;
     let mut decoder = Decoder::default();
     let request = decoder.request("thread/start", json!({}));
     decoder
@@ -510,7 +507,6 @@ fn secret_questions_reject_the_whole_request_before_any_prompt_enters_chat() {
 #[test]
 fn a_question_without_options_is_asked_in_own_words() {
     use artisan_api::ItemKind;
-    use serde_json::json;
     let mut decoder = Decoder::default();
     let request = decoder.request("thread/start", json!({}));
     decoder
@@ -541,7 +537,6 @@ fn a_question_without_options_is_asked_in_own_words() {
 #[test]
 fn a_reply_codex_drops_for_a_steer_ends_empty_when_the_next_starts() {
     use artisan_api::{ItemKind, Status};
-    use serde_json::json;
     let mut decoder = Decoder::default();
     let request = decoder.request("thread/start", json!({}));
     decoder

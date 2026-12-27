@@ -59,20 +59,8 @@ fn a_wheel_notch_up_from_the_tail_leaves_the_transcript_where_the_glide_ends() {
     );
     assert!(!following_tail(&app));
     assert!(!glides.active());
-}
 
-#[test]
-fn frames_after_the_glide_never_snap_the_transcript_back_to_the_tail() {
-    let mut app = transcript();
-    let mut glides = WheelGlides::default();
-    let start = Instant::ZERO;
     let mut smooth = SmoothScroll::default();
-    assert!(enter_tail(&mut app));
-    app.build_frame().unwrap();
-    assert!(pause_tail(&mut app));
-    glides.offer(&app, &notch(-3.0), start);
-    glide_to_rest(&mut app, &mut glides, start);
-    let rested = offset(&app);
 
     for _ in 0..30 {
         let step = smooth.step(

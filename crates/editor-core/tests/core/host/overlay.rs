@@ -81,15 +81,13 @@ fn reported(
 ) -> Result<(), String> {
     let mut outcome = None;
     forge.settle("the edit reports its outcome", |_, _| {
-        if outcome.is_none() {
-            outcome = match receiver.try_recv() {
-                Ok(reported) => Some(reported),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    panic!("the edit dropped its report without sending it")
-                }
-            };
-        }
+        outcome = match receiver.try_recv() {
+            Ok(reported) => Some(reported),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                panic!("the edit dropped its report without sending it")
+            }
+        };
         outcome.is_some()
     });
     outcome.expect("invariant: settle returned once an outcome arrived")

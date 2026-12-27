@@ -20,19 +20,9 @@ fn recorded_answer(later: &[Value], rpc: &Value, request: &Value) -> Option<Answ
         .iter()
         .find_map(|line| line.get("client").filter(|client| client["id"] == *rpc))?;
     let outcome = &reply["result"]["outcome"];
-    let question = request["toolCall"]["toolCallId"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("interaction_"));
     let chosen = (outcome["outcome"] == "selected")
         .then(|| outcome["optionId"].as_str())
         .flatten();
-    if question {
-        return Some(Answer::Question {
-            answers: vec![chosen.map(|id| QuestionAnswer::Choices {
-                ids: vec![id.to_owned()].into(),
-            })],
-        });
-    }
     let Some(chosen) = chosen else {
         return Some(Answer::Approval {
             decision: Decision::Cancelled,

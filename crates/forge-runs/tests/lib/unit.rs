@@ -664,10 +664,6 @@ async fn a_thread_that_ran_on_claude_ai_continues_on_a_fresh_claude_code_session
         let asked = Arc::clone(&asked);
         Box::pin(async move {
             asked.lock().unwrap().push(turn.session_id.clone());
-            io.emit(EngineEvent::InputAccepted {
-                id: turn.input.id.clone(),
-            })
-            .await;
             io.emit(EngineEvent::Session {
                 id: "claude.ai:conversation/leaf".into(),
             })

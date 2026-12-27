@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 #[path = "daemon.rs"]
 mod daemon;
 use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};

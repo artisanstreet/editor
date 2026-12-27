@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_ime_tsf::double::TsfDouble;
 use aqua_protocol::{Instant, Machine, PixelSize, RuntimeInput, ShellEvent, WindowId};
