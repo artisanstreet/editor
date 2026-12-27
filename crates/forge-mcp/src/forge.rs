@@ -62,6 +62,8 @@ pub enum ForgeError {
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
     #[error(transparent)]
+    ReadSettings(#[from] forge_store::ReadSettingsError),
+    #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     RemoveProject(#[from] forge_store::RemoveProjectError),
@@ -151,6 +153,7 @@ impl ForgeError {
             | Self::TranscriptPage(_)
             | Self::PendingRequests(_)
             | Self::ReadSetting(_)
+            | Self::ReadSettings(_)
             | Self::ReadProjects(_)
             | Self::ReadProject(_)
             | Self::RemoveProject(_)
