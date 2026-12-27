@@ -68,7 +68,7 @@ fn scope(scope: MemoryScope) -> artisan_api::MemoryScope {
 fn summary(entry: store::MemoryEntry, updated_at: artisan_api::Timestamp) -> MemorySummary {
     MemorySummary {
         scope: scope(entry.scope),
-        name: entry.name.as_str().to_owned(),
+        name: entry.name.into(),
         kind: kind(entry.kind),
         description: entry.description,
         updated_at,
