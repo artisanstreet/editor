@@ -869,15 +869,6 @@ enum Transport {
     Silent,
 }
 
-impl std::fmt::Display for Transport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read(error) => error.fmt(f),
-            Self::Silent => f.write_str("no heartbeat"),
-        }
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn with_heartbeat<B: Send + 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,

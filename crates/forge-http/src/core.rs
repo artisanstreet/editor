@@ -153,7 +153,6 @@ impl CoreClient {
         label: &str,
         secret: &[u8; 32],
     ) -> Result<EnrollmentCreated, CoreCallError> {
-        use base64::Engine as _;
         let now = now_sec();
         let public_b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
         let body_text = enrollment_request_body(&public_b64u, label, now);
@@ -194,7 +193,6 @@ impl CoreClient {
         public: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<ConfirmedMachine, CoreCallError> {
-        use base64::Engine as _;
         let call = "enrollment confirm";
         let public_b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
         let body_text = enrollment_confirm_body(enrollment_id, account_id, &public_b64u);

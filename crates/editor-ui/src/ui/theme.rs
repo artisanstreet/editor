@@ -1021,7 +1021,6 @@ impl From<ShadowLayer> for aqua_ui::style::HslaShadowLayer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ElevationTokens {
-    hairline: ShadowLayer,
     raised: [ShadowLayer; 3],
     floating: [ShadowLayer; 2],
     overlay: [ShadowLayer; 2],
@@ -1104,10 +1103,6 @@ impl ElevationTokens {
             blur_radius: px(blur),
             spread_radius: px(spread),
         };
-        let edge = match mode {
-            ThemeMode::Light => 0.07,
-            ThemeMode::Dark => 0.10,
-        };
         let cast = |cast: Cast| {
             shadow(
                 colors.black,
@@ -1119,7 +1114,6 @@ impl ElevationTokens {
         };
         let [rest_contact, rest_ambient] = Cast::REST.map(cast);
         Self {
-            hairline: shadow(colors.gray.step(12), edge, 0.0, 0.0, 0.5),
             raised: [
                 shadow(colors.white, 0.08, -0.5, 0.0, 0.0),
                 rest_contact,

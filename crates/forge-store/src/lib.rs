@@ -273,10 +273,6 @@ pub struct RunMoved {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("item {0} not found")]
-pub struct ItemNotFound(ItemId);
-
-#[derive(Debug, thiserror::Error)]
 pub enum SendRejected {
     #[error("thread {0} not found")]
     ThreadNotFound(ThreadId),

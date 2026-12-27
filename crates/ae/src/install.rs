@@ -165,8 +165,6 @@ pub(crate) enum HandOverError {
 pub(crate) enum RememberedFeedError {
     #[error(transparent)]
     Locate(#[from] LocateError),
-    #[error(transparent)]
-    Installed(#[from] InstalledError),
     #[error("{} should name a release feed URL or `local` but holds {text:?}", path.display())]
     Unparseable { path: PathBuf, text: String },
     #[error("read {}", path.display())]

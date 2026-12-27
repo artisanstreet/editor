@@ -455,7 +455,6 @@ pub struct HostData {
     catalog_load: Projection,
     projection_generation: u64,
     pending_events: HostEffects,
-    prompt_revision: u64,
     catalog_revision: u64,
     skill_catalog: SkillCatalog,
     waiting: HashMap<ThreadId, BTreeSet<ItemId>>,
@@ -579,7 +578,6 @@ impl HostData {
             catalog_load: Projection::default(),
             projection_generation: 0,
             pending_events,
-            prompt_revision: 0,
             catalog_revision: 0,
             skill_catalog: SkillCatalog::Absent,
             waiting: HashMap::new(),
@@ -954,7 +952,6 @@ impl HostData {
     fn invalidate_prompt(&mut self) {
         self.prompt_load = Projection::default();
         self.global_prompt = None;
-        self.prompt_revision = self.prompt_revision.saturating_add(1);
     }
     pub fn remember_prompt(&mut self, prompt: artisan_api::GlobalPrompt) -> bool {
         let expected = self

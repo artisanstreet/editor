@@ -59,7 +59,6 @@ pub enum SliderCommand {
     Previous,
     Next,
 }
-impl SliderCommand {}
 
 use std::cell::RefCell;
 use std::rc::Rc;
