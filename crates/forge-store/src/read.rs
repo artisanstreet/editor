@@ -1078,11 +1078,10 @@ impl TranscriptItems {
     }
 }
 
-pub(crate) fn thread_transcript(
+fn transcript_header<'id>(
     conn: &Connection,
-    id: &ThreadId,
-    query: &ItemsQuery,
-) -> Result<Option<(Thread, TranscriptItems)>> {
+    id: &'id ThreadId,
+) -> Result<Option<(Thread, Option<NumberedThread<'id>>)>> {
     let step = "state/thread_transcript.sql";
     let header = conn
         .prepare_cached(include_str!("sql/state/thread_transcript.sql"))
@@ -1100,6 +1099,32 @@ pub(crate) fn thread_transcript(
     };
     let thread = body.decode()?;
     let numbered = number.map(|number| NumberedThread::new(id, number));
+    Ok(Some((thread, numbered)))
+}
+
+pub(crate) fn thread_with_goal(
+    conn: &Connection,
+    id: &ThreadId,
+) -> Result<Option<(Thread, Option<artisan_api::ThreadGoal>)>, ContentError> {
+    let snapshot = conn
+        .unchecked_transaction()
+        .at("begin the thread goal snapshot")?;
+    let context = match transcript_header(&snapshot, id)? {
+        Some((thread, numbered)) => Some((thread, current_goal(&snapshot, numbered)?)),
+        None => None,
+    };
+    snapshot.commit().at("finish the thread goal snapshot")?;
+    Ok(context)
+}
+
+pub(crate) fn thread_transcript(
+    conn: &Connection,
+    id: &ThreadId,
+    query: &ItemsQuery,
+) -> Result<Option<(Thread, TranscriptItems)>> {
+    let Some((thread, numbered)) = transcript_header(conn, id)? else {
+        return Ok(None);
+    };
     let page = numbered_items(conn, numbered, query, None)?;
     Ok(Some((thread, page)))
 }
