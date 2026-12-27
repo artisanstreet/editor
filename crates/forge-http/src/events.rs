@@ -794,6 +794,26 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
         Ok(())
     }
 
+    fn needs_settled_count(&self, envelope: &Envelope) -> bool {
+        let Some((_, count)) = &self.settled else {
+            return false;
+        };
+        if envelope.seq.is_some() {
+            if let Event::Thread { thread } = &envelope.event {
+                return thread.parent_thread_id.is_none()
+                    && (*count > 0
+                        || (!thread.archived
+                            && thread.settled_seq > 0
+                            && thread.settled_seq >= thread.activity_seq));
+            }
+            return *count > 0 && matches!(envelope.event, Event::ThreadRemoved { .. });
+        }
+        matches!(
+            envelope.event,
+            Event::Thread { .. } | Event::ThreadRemoved { .. }
+        )
+    }
+
     async fn deliver(&mut self, envelope: Outgoing) -> Result<Flow, ForwardError> {
         if !self.cursor.accept(&envelope) {
             return Ok(Flow::Open);
@@ -810,11 +830,7 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
         } else {
             Flow::Open
         };
-        let recount = matches!(
-            envelope.event,
-            Event::Thread { .. } | Event::ThreadRemoved { .. }
-        )
-        .then_some(envelope.seq);
+        let recount = self.needs_settled_count(&envelope).then_some(envelope.seq);
         if let Some(envelope) = self.filter.apply(envelope, self.scope, true) {
             self.sender.send(envelope).await.map_err(sent("change"))?;
         }

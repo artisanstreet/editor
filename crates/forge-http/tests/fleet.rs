@@ -6,6 +6,59 @@ use serde_json::json;
 use test_support::http::StubServer;
 
 #[tokio::test]
+async fn restoring_engine_switches_together_keeps_other_settings_and_skips_a_repeat_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let store = hub.store();
+    store
+        .set_setting("claude_enabled".into(), true.into())
+        .await
+        .unwrap();
+    let mut preferences = Preferences::default();
+    preferences.record("antigravity_enabled", &json!(false));
+    preferences.record("claude_enabled", &json!(true));
+    preferences.record("codex_enabled", &json!(true));
+    preferences.record(PROMPT, &json!("Check your work."));
+    preferences.record("summary_titles", &json!(false));
+    let fleet = Fleet {
+        revision: 1,
+        preferences,
+    };
+    let start = store.head();
+    super::apply(&hub, &fleet).await.unwrap();
+    assert_eq!(store.head() - start, 5);
+    let reads = store.read_count();
+    let commits = store.commits();
+    super::apply(&hub, &fleet).await.unwrap();
+    assert_eq!(store.read_count() - reads, 3);
+    assert_eq!(store.commits(), commits);
+    assert_eq!(
+        store.setting("antigravity_enabled").await.unwrap(),
+        Some(json!(false))
+    );
+    assert_eq!(
+        store.setting("claude_enabled").await.unwrap(),
+        Some(json!(true))
+    );
+    assert_eq!(
+        store.setting("codex_enabled").await.unwrap(),
+        Some(json!(true))
+    );
+    assert_eq!(
+        store.setting("summary_titles").await.unwrap(),
+        Some(json!(false))
+    );
+    assert_eq!(
+        store.prompt_snapshot().await.unwrap().text.as_deref(),
+        Some("Check your work.")
+    );
+}
+
+#[tokio::test]
 async fn empty_extension_maps_preserve_local_choices_without_loading_either_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(

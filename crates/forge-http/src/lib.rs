@@ -15,6 +15,7 @@ mod forwarded;
 mod gateway;
 mod generation;
 mod handshakes;
+mod json;
 mod memories;
 mod punch;
 mod push;
