@@ -499,6 +499,7 @@ pub(super) fn file_link_path(destination: &str) -> Option<std::path::PathBuf> {
     .then_some(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_drive_path(raw: &str) -> bool {
     matches!(
         raw.as_bytes(),

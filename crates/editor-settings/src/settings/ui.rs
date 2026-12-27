@@ -6,7 +6,7 @@
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button, Container, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use editor_ui::kit::bare_button;
@@ -956,7 +956,7 @@ pub(crate) fn pressable_text(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
     bare_button()
         .child(

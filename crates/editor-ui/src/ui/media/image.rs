@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc};
 
 use aqua::images::{ImageAssetError, ImageAssets, ImageHandle, ImageStatus};
 use aqua_media::decode::{self, Detail, Still};
