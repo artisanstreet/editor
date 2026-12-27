@@ -848,17 +848,18 @@ impl Store {
                 Status::Cancelled
             };
             for id in open {
-                if let Some(old) = read::item(tx, &id)?
-                    && !old.status.is_terminal()
-                {
+                let prior = Prior::for_revision(tx, &id, |old| {
+                    if old.status.is_terminal() {
+                        return Ok(false);
+                    }
                     if old.thread_id != run.thread_id {
                         return Err(WriteFailure::ItemMoved {
-                            item: id,
-                            stored: old.thread_id,
-                            requested: run.thread_id,
+                            item: id.clone(),
+                            stored: old.thread_id.clone(),
+                            requested: run.thread_id.clone(),
                         });
                     }
-                    if run.status() != RunStatus::Cancelled
+                    let leave_question_open = run.status() != RunStatus::Cancelled
                         && old.status == Status::AwaitingUser
                         && matches!(
                             old.kind,
@@ -866,19 +867,16 @@ impl Store {
                                 blocking: false,
                                 ..
                             }
-                        )
-                    {
-                        continue;
-                    }
-                    let item = Item {
-                        status: if old.status == Status::AwaitingUser {
-                            Status::Cancelled
-                        } else {
-                            status
-                        },
-                        ..old.clone()
+                        );
+                    Ok(!leave_question_open)
+                })?;
+                if let Some(prior) = prior {
+                    let next = if prior.item.status == Status::AwaitingUser {
+                        Status::Cancelled
+                    } else {
+                        status
                     };
-                    tx.save_revision(item, Prior::unplaced(old))?;
+                    tx.save_status(prior, next)?;
                 }
             }
             let current = tx.settle_thread(&run, background_work, park, &attempted)?;
