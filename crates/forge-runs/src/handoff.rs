@@ -510,6 +510,7 @@ async fn summarize(
     } = crate::run::prepare(
         hub,
         &thread,
+        crate::images::FolderMode::Existing,
         &launch,
         UserInput {
             text: compaction_prompt(),

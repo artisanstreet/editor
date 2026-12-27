@@ -203,12 +203,39 @@ fn ensure_folder(data: &Path, thread: &ThreadId) -> Result<PathBuf, FolderError>
     Ok(dir)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FolderMode {
+    Create,
+    Existing,
+}
+
+fn existing_folder(data: &Path, thread: &ThreadId) -> Result<Option<PathBuf>, FolderError> {
+    let Some(root) = Root::existing(data)? else {
+        return Ok(None);
+    };
+    let dir = thread_folder(data, thread);
+    let entry = std::fs::symlink_metadata(&dir);
+    if let Err(error) = &entry
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        return Ok(None);
+    }
+    plain_folder(thread, &dir, entry)?;
+    root.recheck()?;
+    Ok(Some(dir))
+}
+
 pub(crate) async fn grantable_folder(
     data: &Path,
     thread: &ThreadId,
-) -> Result<Result<PathBuf, FolderError>, tokio::task::JoinError> {
+    mode: FolderMode,
+) -> Result<Result<Option<PathBuf>, FolderError>, tokio::task::JoinError> {
     let (data, thread) = (data.to_path_buf(), thread.clone());
-    tokio::task::spawn_blocking(move || ensure_folder(&data, &thread)).await
+    tokio::task::spawn_blocking(move || match mode {
+        FolderMode::Create => ensure_folder(&data, &thread).map(Some),
+        FolderMode::Existing => existing_folder(&data, &thread),
+    })
+    .await
 }
 
 fn remove_entry(path: &Path) -> Result<bool, RemoveImagesError> {
