@@ -197,12 +197,20 @@ fn a_restored_computer_asks_for_claudes_sign_in_then_opens_the_workspace_by_itse
     assert!(core.account().setup_complete());
 }
 
+fn setup_titlebar() -> aqua_ui::element::Element {
+    use aqua_ui::{element::Container, style::Style};
+
+    Container::new()
+        .height(crate::ui::chrome::TITLEBAR_HEIGHT)
+        .style(Style::new().flex_shrink(0.0))
+        .build()
+}
+
 #[test]
 fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::theme::ArtisanTheme;
     use aqua_core::{InputEvent, Point, ScrollDelta};
-    use aqua_ui::{element::Container, style::Style};
 
     let directory = tempfile::tempdir().unwrap();
     let core = test_support::editor::core::test_core(directory.path());
@@ -212,12 +220,8 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     let app = &mut resources.ui;
     app.set_viewport(500.0, 480.0, 1.0);
     let screen = |entry: &Entry| {
-        let titlebar = Container::new()
-            .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-            .style(Style::new().flex_shrink(0.0))
-            .build();
         entry
-            .setup_screen(&core, &theme, titlebar, 500.0, 480.0)
+            .setup_screen(&core, &theme, setup_titlebar(), 500.0, 480.0)
             .with_key("wizard")
     };
     entry.setup.page = Page::Features;
@@ -250,7 +254,7 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
 fn every_step_shows_its_proceed_button_without_scrolling() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::{form::Form, theme::ArtisanTheme};
-    use aqua_ui::{element::Container, style::Style, tree::NodeKind};
+    use aqua_ui::tree::NodeKind;
 
     let email = "a-long-address@company.example";
     let mut state = empty_state();
@@ -284,11 +288,7 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
             let mut resources = ShellResources::new(1.0).unwrap();
             let app = &mut resources.ui;
             app.set_viewport(width, height, 1.0);
-            let titlebar = Container::new()
-                .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-                .style(Style::new().flex_shrink(0.0))
-                .build();
-            app.mount(|_| entry.setup_screen(core, &theme, titlebar, width, height))
+            app.mount(|_| entry.setup_screen(core, &theme, setup_titlebar(), width, height))
                 .unwrap();
             app.build_frame().unwrap();
             let button = [
