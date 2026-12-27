@@ -303,6 +303,24 @@ struct Queued {
     acknowledge: bool,
 }
 
+fn take_compaction(queued: &mut Vec<Queued>) -> Option<Vec<ItemId>> {
+    let first = queued.first_mut()?;
+    let rest = crate::commands::compact_argument(&first.input.text)?;
+    if rest.is_empty() && first.input.images.is_empty() {
+        let first = queued.remove(0);
+        Some(
+            first
+                .acknowledge
+                .then_some(first.input.id)
+                .into_iter()
+                .collect(),
+        )
+    } else {
+        first.input.text = rest.to_owned();
+        Some(Vec::new())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Intake {
     Open,
@@ -686,40 +704,13 @@ impl Run {
             }
             self.flush()
         } else if self.steering.is_empty() {
-            if let Some(rest) = self
-                .queued
-                .first()
-                .and_then(|queued| crate::commands::compact_argument(&queued.input.text))
-                .map(str::to_owned)
-            {
-                let first = self.queued.remove(0);
-                if !rest.is_empty() || !first.input.images.is_empty() {
-                    self.queued.insert(
-                        0,
-                        Queued {
-                            admission: first.admission,
-                            input: UserInput {
-                                id: first.input.id.clone(),
-                                text: rest,
-                                images: first.input.images,
-                            },
-                            image_bytes: first.image_bytes,
-                            reserved: first.reserved,
-                            acknowledge: false,
-                        },
-                    );
-                }
+            if let Some(acknowledges) = take_compaction(&mut self.queued) {
                 if let Some(event) = self.decoder.start_compaction() {
                     self.io.emit(event).await;
                 }
                 let request = self
                     .decoder
                     .request("thread/compact/start", json!({ "threadId": thread }));
-                let acknowledges = first
-                    .acknowledge
-                    .then_some(first.input.id)
-                    .into_iter()
-                    .collect();
                 self.phase = Phase::Compacting(Starting {
                     request,
                     acknowledges,

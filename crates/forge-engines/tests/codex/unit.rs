@@ -855,3 +855,30 @@ fn pending_compaction_reuses_the_same_item_key_when_codex_reports_context_compac
         }] if *same == key
     ));
 }
+
+#[test]
+fn compaction_defers_acceptance_until_the_remaining_text_or_image_is_delivered() {
+    for (text, images) in [("next", Vec::new()), ("", vec!["image.png".into()])] {
+        let mut queued = vec![queued_with(0)];
+        queued[0].input.text = format!("/compact {text}");
+        queued[0].input.images.clone_from(&images);
+        let id = queued[0].input.id.clone();
+        assert_eq!(super::take_compaction(&mut queued), Some(Vec::new()));
+        assert_eq!(
+            queued[0].input,
+            crate::UserInput {
+                id,
+                text: text.to_owned(),
+                images
+            }
+        );
+        assert!(queued[0].acknowledge);
+        assert_eq!(super::take_compaction(&mut queued), None);
+    }
+
+    let mut queued = vec![queued_with(0)];
+    queued[0].input.text = "/compact".to_owned();
+    let id = queued[0].input.id.clone();
+    assert_eq!(super::take_compaction(&mut queued), Some(vec![id]));
+    assert!(queued.is_empty());
+}
