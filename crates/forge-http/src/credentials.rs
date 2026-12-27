@@ -311,8 +311,8 @@ impl Sync<'_> {
 
 fn slots(engines: &Engines, engine: EngineId, entries: &[Entry]) -> Result<Vec<Slot>, InvalidSlot> {
     let mut selected = vec![Slot::primary(engine)];
-    for account in engines.status(engine).accounts {
-        selected.push(Slot::pooled(engine, account.id)?);
+    for account in engines.pooled_account_ids(engine) {
+        selected.push(Slot::pooled(engine, account)?);
     }
     for entry in entries.iter().filter(|entry| entry.slot.engine() == engine) {
         if !selected.contains(&entry.slot) {
