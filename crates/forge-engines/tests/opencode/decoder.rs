@@ -21,15 +21,17 @@ fn a_long_run_keeps_only_a_bounded_record_of_settled_tools() {
     let mut decoder = Decoder::new(Some(SESSION.to_owned()));
     for n in 0..10_000 {
         let call = format!("call_{n}");
-        decoder
-            .feed(&frame(
-                n,
-                "session.tool.input.started",
-                &json!({"sessionID": SESSION, "id": call, "name": "shell"}),
-            ))
-            .unwrap();
-        decoder.feed(&called(n)).unwrap();
-        decoder
+        let name = frame(
+            n,
+            "session.tool.input.started",
+            &json!({"sessionID": SESSION, "id": call, "name": "shell"}),
+        );
+        decoder.feed(&name).unwrap();
+        let started = decoder.feed(&called(n)).unwrap();
+        assert!(
+            matches!(started.as_slice(), [EngineEvent::Item{key,status:artisan_api::Status::Running,..}] if key==&call)
+        );
+        let finished = decoder
             .feed(&frame(
                 n,
                 "session.tool.success",
@@ -37,6 +39,10 @@ fn a_long_run_keeps_only_a_bounded_record_of_settled_tools() {
                     "content": [{"type": "text", "text": "ok"}]}),
             ))
             .unwrap();
+        assert!(
+            matches!(finished.as_slice(), [EngineEvent::Item{key,status:artisan_api::Status::Done,..}] if key==&call)
+        );
+        decoder.feed(&name).unwrap();
     }
     assert!(
         decoder.tools.len() < 16,

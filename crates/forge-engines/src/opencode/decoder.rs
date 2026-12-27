@@ -648,7 +648,9 @@ impl Decoder {
                 }
             }
             "session.tool.input.started" => {
-                if let (Some(call), Some(name)) = (data["id"].as_str(), data["name"].as_str()) {
+                if let (Some(call), Some(name)) = (data["id"].as_str(), data["name"].as_str())
+                    && !self.retired.contains(call)
+                {
                     self.tool_names.insert(call.to_owned(), name.to_owned());
                 }
             }
