@@ -16,7 +16,7 @@ pub use portable::{
 };
 
 const MAX_CATALOG_RECORDS: usize = 4096;
-const MAX_CACHED_MEASURES: usize = 128;
+const MAX_CACHED_SKILLS: usize = 128;
 const MAX_CATALOG_METADATA_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct CatalogBudget {
@@ -429,6 +429,50 @@ fn place_first_party(
     })
 }
 
+struct ParsedHeader {
+    text: Box<str>,
+    fallback: Option<String>,
+    fields: (String, String),
+}
+
+fn catalog_fields(folder: &Path, text: String, fallback: Option<&str>) -> Option<(String, String)> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, ParsedHeader>>> =
+        std::sync::OnceLock::new();
+    const MAX_BYTES: usize = 8192;
+    let inputs = folder.as_os_str().len() + text.len() + fallback.map_or(0, str::len);
+    if inputs > MAX_BYTES {
+        return skill_metadata_in(&text, fallback);
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    {
+        let cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cached.get(folder)
+            && entry.text.as_ref() == text
+            && entry.fallback.as_deref() == fallback
+        {
+            return Some(entry.fields.clone());
+        }
+    }
+    let fields = skill_metadata_in(&text, fallback)?;
+    if inputs + fields.0.len() + fields.1.len() <= MAX_BYTES {
+        let mut cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache_skill(
+            &mut cached,
+            folder,
+            ParsedHeader {
+                text: text.into_boxed_str(),
+                fallback: fallback.map(str::to_owned),
+                fields: fields.clone(),
+            },
+        );
+    }
+    Some(fields)
+}
+
 fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSkillsError> {
     let mut skills = Vec::new();
     let mut budget = CatalogBudget::default();
@@ -452,10 +496,11 @@ fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSki
                     });
                 }
             };
-            let (name, description) =
-                skill_metadata(&text).ok_or_else(|| ReadSkillsError::FirstPartyMetadata {
+            let (name, description) = catalog_fields(&folder, text, None).ok_or_else(|| {
+                ReadSkillsError::FirstPartyMetadata {
                     folder: folder_name.clone(),
-                })?;
+                }
+            })?;
             budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = first_party_id(&folder_name);
             skills.push(Managed {
@@ -483,28 +528,33 @@ fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSki
         for entry in entries {
             let entry = entry.map_err(read_managed)?;
             let folder_name = entry.file_name().to_string_lossy().into_owned();
-            if folder_name.starts_with('.') || !entry.path().is_dir() {
+            if folder_name.starts_with('.') {
                 continue;
             }
-            let text = match read_skill_header(&entry.path().join("SKILL.md")) {
+            let folder = entry.path();
+            if !folder.is_dir() {
+                continue;
+            }
+            let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    tracing::warn!(folder = %entry.path().display(), %error, "skipped a skill whose SKILL.md can't be read");
+                    tracing::warn!(folder = %folder.display(), %error, "skipped a skill whose SKILL.md can't be read");
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&text, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&folder, text, Some(&folder_name))
+            else {
                 continue;
             };
-            budget.admit(name.len() + description.len() + entry.path().as_os_str().len())?;
+            budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = user_id(&folder_name);
             users.push(Managed {
                 id: id.clone(),
                 name,
                 description,
                 origin: SkillOrigin::User,
-                folder: entry.path(),
+                folder,
                 enabled: !c.disabled_skills.contains(&id),
                 shadowed: skills
                     .iter()
@@ -606,7 +656,8 @@ fn discovered(
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&header, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&path, header, Some(&folder_name))
+            else {
                 tracing::warn!(folder = %path.display(), "invalid native skill metadata");
                 continue;
             };
@@ -710,14 +761,10 @@ struct CachedMeasure {
     value: (String, u32, u64),
 }
 
-fn cache_measure(
-    cached: &mut BTreeMap<PathBuf, CachedMeasure>,
-    folder: &Path,
-    measure: CachedMeasure,
-) {
-    if cached.len() >= MAX_CACHED_MEASURES && !cached.contains_key(folder) {
+fn cache_skill<T>(cached: &mut BTreeMap<PathBuf, T>, folder: &Path, value: T) {
+    if cached.len() >= MAX_CACHED_SKILLS && !cached.contains_key(folder) {
         let sample = RandomState::new().hash_one(folder);
-        let slot = usize::try_from(sample % MAX_CACHED_MEASURES as u64)
+        let slot = usize::try_from(sample % MAX_CACHED_SKILLS as u64)
             .expect("invariant: the sampled slot fits the skill cache");
         let victim = cached
             .keys()
@@ -726,7 +773,7 @@ fn cache_measure(
             .clone();
         cached.remove(&victim);
     }
-    cached.insert(folder.to_owned(), measure);
+    cached.insert(folder.to_owned(), value);
 }
 
 fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> {
@@ -814,7 +861,7 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
         let mut cached = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache_measure(
+        cache_skill(
             &mut cached,
             folder,
             CachedMeasure {
