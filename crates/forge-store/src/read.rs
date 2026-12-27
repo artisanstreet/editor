@@ -983,40 +983,37 @@ pub(crate) fn changes_since(
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/changes_since.sql"))
         .at("state/changes_since.sql")?;
-    let rows = statement
-        .query_map(
-            params![
-                since,
-                limit.saturating_add(1),
-                summary,
-                observed.map(ThreadId::as_str)
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, Seq>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<Seq>>(5)?,
-                ))
-            },
-        )
-        .at("state/changes_since.sql")?;
+    let step = "state/changes_since.sql";
+    let mut rows = statement
+        .query(params![
+            since,
+            limit.saturating_add(1),
+            summary,
+            observed.map(ThreadId::as_str)
+        ])
+        .at(step)?;
     let mut envelopes = Vec::new();
     let mut edits = ReplayEdits::default();
     let mut bytes = 0usize;
-    for row in rows {
-        let (seq, table, body, id, thread, position) = row.at("state/changes_since.sql")?;
-        let Some(body) = body else {
+    while let Some(row) = rows.next().at(step)? {
+        let seq = row.get::<_, Seq>(0).at(step)?;
+        let text = |column: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(column)?.as_str()?) };
+        let optional = |column: usize| -> rusqlite::Result<Option<&str>> {
+            Ok(row.get_ref(column)?.as_str_or_null()?)
+        };
+        let table = text(1).at(step)?;
+        let Some(body) = optional(2).at(step)? else {
             return Ok(None);
         };
+        let id = text(3).at(step)?;
+        let thread = optional(4).at(step)?;
+        let position = row.get::<_, Option<Seq>>(5).at(step)?;
         bytes = bytes.saturating_add(body.len());
         if envelopes.len() == limit || bytes > 16 * 1024 * 1024 {
             return Ok(None);
         }
-        let of_item = || match (&thread, position) {
-            (Some(thread), Some(position)) => (ThreadId::from(thread.as_str()), position),
+        let of_item = || match (thread, position) {
+            (Some(thread), Some(position)) => (ThreadId::from(thread), position),
             (None, _) | (_, None) => {
                 unreachable!(
                     "invariant: the {table} change at seq {seq} carries its thread and position"
@@ -1026,30 +1023,30 @@ pub(crate) fn changes_since(
         let item = || -> Result<Item> {
             let (thread_id, position) = of_item();
             Ok(Item {
-                id: ItemId::from(id.as_str()),
+                id: ItemId::from(id),
                 thread_id,
                 position,
-                ..from_body(&body)?
+                ..from_body(body)?
             })
         };
-        let event = match table.as_str() {
+        let event = match table {
             "project" => Event::Project {
-                project: from_body(&body)?,
+                project: from_body(body)?,
             },
             "thread" => Event::Thread {
-                thread: from_body(&body)?,
+                thread: from_body(body)?,
             },
             "thread_removed" => Event::ThreadRemoved {
-                thread_id: from_body(&body)?,
+                thread_id: from_body(body)?,
             },
             "item" => {
                 envelopes.push(edits.item_change(conn, item()?)?);
                 continue;
             }
             "item_state" => Event::ItemState {
-                id: ItemId::from(id.as_str()),
+                id: ItemId::from(id),
                 thread_id: of_item().0,
-                status: from_body(&body)?,
+                status: from_body(body)?,
                 holds_the_turn: Some(false),
             },
             "running_item_state" => {
@@ -1062,11 +1059,11 @@ pub(crate) fn changes_since(
                 }
             }
             "run" => Event::Run {
-                run: from_body(&body)?,
+                run: from_body(body)?,
             },
             "setting" => Event::Setting {
-                key: id,
-                value: from_body(&body)?,
+                key: id.to_owned(),
+                value: from_body(body)?,
             },
             other => {
                 unreachable!("invariant: changes_since.sql names no {other} change (seq {seq})")
