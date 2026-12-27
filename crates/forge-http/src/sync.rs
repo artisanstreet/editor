@@ -914,9 +914,16 @@ fn catalog_entry<'a>(
 }
 
 async fn stage_bundle(bundle: &mut SkillBundle) -> Result<tempfile::TempDir, InstallBundleError> {
+    let entries = std::mem::take(&mut bundle.files);
+    tokio::task::spawn_blocking(move || write_bundle(entries))
+        .await
+        .map_err(InstallBundleError::Worker)?
+}
+
+fn write_bundle(entries: Vec<SkillBundleFile>) -> Result<tempfile::TempDir, InstallBundleError> {
     use base64::Engine as _;
-    let mut files = Vec::with_capacity(bundle.files.len());
-    for file in std::mem::take(&mut bundle.files) {
+    let mut files = Vec::with_capacity(entries.len());
+    for file in entries {
         let relative = Path::new(&file.path);
         if !relative
             .components()
@@ -932,12 +939,6 @@ async fn stage_bundle(bundle: &mut SkillBundle) -> Result<tempfile::TempDir, Ins
             })?;
         files.push((file.path, bytes));
     }
-    tokio::task::spawn_blocking(move || write_bundle(files))
-        .await
-        .map_err(InstallBundleError::Worker)?
-}
-
-fn write_bundle(files: Vec<(String, Vec<u8>)>) -> Result<tempfile::TempDir, InstallBundleError> {
     let dir = tempfile::tempdir().map_err(InstallBundleError::Stage)?;
     for (relative, bytes) in files {
         let path = dir.path().join(&relative);
