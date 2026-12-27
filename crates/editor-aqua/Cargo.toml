@@ -84,7 +84,7 @@ artisan-folders = { workspace = true, features = ["desktop"] }
 base64.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "DragEvent", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "=0.6.2"
