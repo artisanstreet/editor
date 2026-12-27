@@ -1421,6 +1421,12 @@ fn bare_addresses_open_as_web_pages_and_other_schemes_are_refused() {
     };
     assert_eq!(opened("example.com/a").unwrap(), "https://example.com/a");
     assert_eq!(opened("localhost:3000").unwrap(), "http://localhost:3000");
+    assert_eq!(opened("[::1]/docs").unwrap(), "http://[::1]/docs");
+    assert_eq!(opened("[::1]:3000").unwrap(), "http://[::1]:3000");
+    assert_eq!(
+        opened("example.com/?next=https://example.org").unwrap(),
+        "https://example.com/?next=https://example.org"
+    );
     assert_eq!(
         opened("127.0.0.1:8080/x").unwrap(),
         "http://127.0.0.1:8080/x"
