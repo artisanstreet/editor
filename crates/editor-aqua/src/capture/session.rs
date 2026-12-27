@@ -36,6 +36,8 @@ pub enum SessionError {
     Screen(#[source] NoThread),
     #[error("configure the Editor layout at scale {scale}")]
     Layout { scale: f64 },
+    #[error("stop one computer")]
+    StopMachine(#[source] super::scenario::UnknownMachine),
     #[error("render the window")]
     Surface(#[source] SurfaceError),
     #[error("the window did not settle within {timeout:?}")]
@@ -564,7 +566,11 @@ impl Session {
             }
             Step::Glide(to, frames) => self.glide(*to, *frames)?,
             Step::Cut => self.cut()?,
-            Step::StopForge => self.scenario.shutdown(),
+            Step::StopForge(None) => self.scenario.shutdown(),
+            Step::StopForge(Some(machine)) => self
+                .scenario
+                .stop_machine(machine)
+                .map_err(SessionError::StopMachine)?,
             Step::Quit => return Ok(false),
         }
         Ok(true)

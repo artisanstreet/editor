@@ -56,7 +56,7 @@ pub enum Step {
     Hold(u32),
     Glide(Point, u32),
     Cut,
-    StopForge,
+    StopForge(Option<String>),
     Quit,
 }
 
@@ -140,7 +140,9 @@ fn parse_step(line: &str) -> Result<Step, StepError> {
             _ => return arguments("<x> <y> <frames>"),
         },
         "cut" => Step::Cut,
-        "stop-forge" => Step::StopForge,
+        "stop-forge" => {
+            Step::StopForge(Some(rest.trim().to_owned()).filter(|machine| !machine.is_empty()))
+        }
         "quit" => Step::Quit,
         _ => return Err(StepError::Unknown),
     })
