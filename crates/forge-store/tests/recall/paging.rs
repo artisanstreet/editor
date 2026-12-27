@@ -79,6 +79,36 @@ async fn save(store: &Store, new: NewItem) -> ItemId {
     store.upsert_item(new).await.expect("save an item").id
 }
 
+#[tokio::test]
+async fn search_resumes_on_either_side_of_the_boundary_between_text_and_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Wetlands").await;
+    for text in ["grey heron qx", "another grey heron qx"] {
+        save(&store, said(&home, text)).await;
+        save(&store, called(&home, "watch", text)).await;
+    }
+    for query in ["grey heron", "qx"] {
+        let search = |output, limit, cursor| {
+            store.recall_search(RecallScope::default(), query.into(), output, limit, cursor)
+        };
+        let all = search(true, 4, None).await.unwrap();
+        assert_eq!(all.hits.len(), 4);
+        assert!(all.next.is_none());
+        let text = search(false, 2, None).await.unwrap();
+        assert_eq!(text.hits, all.hits[..2]);
+        assert!(text.next.is_none());
+        for limit in [2, 3] {
+            let first = search(true, limit, None).await.unwrap();
+            let after = first.next.expect("the output still has matches");
+            assert_eq!(matches!(after, SearchCursor::Text(_)), limit == 2);
+            let second = search(true, limit, Some(after)).await.unwrap();
+            assert!(second.next.is_none());
+            assert_eq!([first.hits, second.hits].concat(), all.hits);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hit_that_stays_as_it_is_comes_back_exactly_once_whatever_else_changes_between_pages() {
     for seed in 1..=6_u64 {
