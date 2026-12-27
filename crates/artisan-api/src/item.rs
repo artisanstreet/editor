@@ -435,7 +435,10 @@ impl Question {
                 if ids.is_empty() {
                     return Err("no choice was selected");
                 }
-                if !self.multi_select && ids.len() > 1 {
+                if ids.len() == 1 {
+                    return Ok(());
+                }
+                if !self.multi_select {
                     return Err("question does not allow multiple choices");
                 }
                 let mut seen = std::collections::HashSet::new();
@@ -455,11 +458,19 @@ impl Question {
                 .options
                 .inline()
                 .ok_or("question choices must be loaded before validation")?;
+            let ids = ids.inline().ok_or("submitted choices must be inline")?;
+            if let [id] = ids {
+                return choices
+                    .iter()
+                    .any(|choice| choice.id == *id)
+                    .then_some(())
+                    .ok_or("unknown question choice");
+            }
             let known = choices
                 .iter()
                 .map(|option| option.id.as_str())
                 .collect::<std::collections::HashSet<_>>();
-            for id in ids.inline().ok_or("submitted choices must be inline")? {
+            for id in ids {
                 if !known.contains(id.as_str()) {
                     return Err("unknown question choice");
                 }
