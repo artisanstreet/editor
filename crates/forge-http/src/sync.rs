@@ -335,7 +335,6 @@ struct BundleInfo {
 
 #[derive(serde::Deserialize)]
 struct BundleLatest {
-    #[serde(default)]
     bundle: Option<BundleInfo>,
 }
 
@@ -347,7 +346,6 @@ struct EditorManifest {
     mcp_servers: Vec<ManifestMcpServer>,
     #[serde(default)]
     skills: Vec<ManifestSkill>,
-    #[serde(default)]
     global_prompt: Option<String>,
 }
 
@@ -355,18 +353,14 @@ struct EditorManifest {
 #[serde(deny_unknown_fields)]
 struct ManifestMcpServer {
     name: String,
-    #[serde(default)]
     command: Option<String>,
-    #[serde(default)]
     args: Option<Vec<String>>,
-    #[serde(default)]
     url: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct ManifestSkill {
     name: String,
-    #[serde(default)]
     bundle: Option<SkillBundle>,
 }
 

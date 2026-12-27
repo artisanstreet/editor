@@ -816,11 +816,8 @@ impl Answer {
     fn parse(reply: &str) -> Self {
         #[derive(Deserialize)]
         struct Raw {
-            #[serde(default)]
             suggestion: Option<String>,
-            #[serde(default)]
             note: Option<RawNote>,
-            #[serde(default)]
             title: Option<String>,
         }
         #[derive(Deserialize)]
