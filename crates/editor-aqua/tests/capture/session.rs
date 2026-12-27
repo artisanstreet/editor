@@ -175,14 +175,23 @@ fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
             &pixels.rgba[start..start + remote.len()] == remote.as_raw().as_slice()
         },
     );
-    session.capture(Path::new("desktop-live.png")).unwrap();
+    session
+        .run(&super::parse("settle\ncapture desktop-live.png").unwrap())
+        .unwrap();
     session
         .click(Point::new(515.0, offset + 260.0), Button::Left)
         .unwrap();
     assert_eq!(clicks.recv_timeout(LIVENESS).unwrap(), (515, 260));
-    click(&mut session, "desktop-options");
-    session.capture(Path::new("desktop-options.png")).unwrap();
-    click(&mut session, "desktop-back");
+    click(&mut session, "desktop-menu-more");
+    session
+        .run(
+            &super::parse(
+                "settle\nexpect-visible Fit to window\ncapture desktop-options.png\nkey escape",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    click(&mut session, "desktop-disconnect");
     assert_eq!(session.app.shell.core.screen(), &Screen::Computers);
     session.finish();
 }
