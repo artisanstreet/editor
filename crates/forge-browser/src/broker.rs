@@ -207,6 +207,26 @@ struct State {
     working_in: HashMap<ThreadId, Pin>,
 }
 
+impl State {
+    fn replace_pairings(&mut self, stored: Vec<Pairing>) -> bool {
+        let changed = self.pairings != stored;
+        let revoked: Vec<BrowserId> = self
+            .live
+            .keys()
+            .filter(|live| !stored.iter().any(|pairing| pairing.id == **live))
+            .cloned()
+            .collect();
+        for browser in &revoked {
+            self.live.remove(browser);
+            fail_calls(self, browser, None);
+        }
+        self.working_in
+            .retain(|_, pin| stored.iter().any(|pairing| pairing.id == pin.browser));
+        self.pairings = stored;
+        changed || !revoked.is_empty()
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     hub: Hub,
@@ -799,25 +819,7 @@ impl Broker {
     }
 
     fn refresh(&self, stored: Vec<Pairing>) {
-        let changed = {
-            let mut state = self.state();
-            let changed = state.pairings != stored;
-            let revoked: Vec<BrowserId> = state
-                .live
-                .keys()
-                .filter(|live| !stored.iter().any(|pairing| pairing.id == **live))
-                .cloned()
-                .collect();
-            for browser in &revoked {
-                state.live.remove(browser);
-                fail_calls(&mut state, browser, None);
-            }
-            state
-                .working_in
-                .retain(|_, pin| stored.iter().any(|pairing| pairing.id == pin.browser));
-            state.pairings = stored;
-            changed || !revoked.is_empty()
-        };
+        let changed = self.state().replace_pairings(stored);
         if changed {
             self.changed();
         }
@@ -959,7 +961,9 @@ impl Broker {
         tracing::info!(%browser, session, "browser disconnected");
         let _writing = self.0.writes.lock().await;
         match self.remember_last_seen(browser).await {
-            Ok(pairings) => self.refresh(pairings),
+            Ok(pairings) => {
+                self.state().replace_pairings(pairings);
+            }
             Err(error) => tracing::warn!(
                 %browser,
                 "remember when the browser was last seen: {}",

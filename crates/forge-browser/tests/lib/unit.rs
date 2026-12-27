@@ -383,12 +383,14 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
         })
     })
     .await;
+    let changes = forge.hub.store().subscribe_local_live();
+    forge
+        .later_by
+        .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
+    let disconnected = forge.broker.now();
     drop(pairing.socket);
     until(&forge, |browsers| {
-        browsers
-            .paired()
-            .iter()
-            .all(|paired| matches!(paired.connection, BrowserConnection::Offline { .. }))
+        browsers.paired().iter().any(|paired| matches!(paired.connection, BrowserConnection::Offline { last_seen } if last_seen >= disconnected))
     })
     .await;
     let again = hello(&forge, &browser, &pairing.device, "Helium 139").await;
@@ -404,6 +406,20 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
         })
     })
     .await;
+    let mut offline = Vec::new();
+    while let Ok(change) = changes.try_recv() {
+        if let artisan_api::Event::Browsers { browsers, .. } = &change.event {
+            for paired in browsers.paired() {
+                if let BrowserConnection::Offline { last_seen } = paired.connection {
+                    offline.push(last_seen);
+                }
+            }
+        }
+    }
+    assert!(
+        matches!(&offline[..], [last_seen] if *last_seen>=disconnected),
+        "{offline:?}"
+    );
     drop(again.socket);
     let code_is_spent = forge.broker.browsers().paired().len();
     let reused = pair(&forge, &code, None).await;
