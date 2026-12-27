@@ -243,6 +243,56 @@ fn parent_order_rejects_forward_self_and_cyclic_references() {
     ordered.validate().unwrap_err();
 }
 
+#[tokio::test]
+async fn capture_restores_idle_children_and_their_agent_lineage() {
+    for agent in [None, Some(artisan_api::ItemId::from("item-a"))] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = forge_store::Store::open(directory.path()).unwrap();
+        let mut input = fixture();
+        let child = CreateThread {
+            id: "child".into(),
+            parent_thread_id: Some(input.threads[0].id.clone()),
+            spawned_by: agent.clone(),
+            ..input.threads[0].clone()
+        };
+        let run = test_support::items::claude_run(&child.id, artisan_api::RunStatus::Done);
+        input.items.push(FixtureItem {
+            id: "child-answer".into(),
+            thread_id: child.id.clone(),
+            run_id: Some(run.id.clone()),
+            ..input.items[0].clone()
+        });
+        if agent.is_some() {
+            input.items[0].kind = serde_json::from_value(serde_json::json!({
+                "type": "agent", "description": "Check the numbers", "thread": child.id,
+                "engine": "claude", "background": false
+            }))
+            .unwrap();
+        }
+        input.threads.push(child.clone());
+        input.runs.push(run.clone());
+        let parsed = ImmutableFixture::parse(serde_json::to_vec(&input).unwrap()).unwrap();
+        let snapshot = parsed.fixture().seed(&store).await.unwrap();
+        let restored = snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == child.id)
+            .unwrap();
+        assert_eq!(restored.parent_thread_id, child.parent_thread_id);
+        assert_eq!(restored.spawned_by, agent);
+        assert_eq!(snapshot.items["child"][0].run_id.as_ref(), Some(&run.id));
+        assert_eq!(
+            snapshot
+                .runs
+                .iter()
+                .filter(|saved| saved.id == run.id)
+                .count(),
+            1
+        );
+        snapshot.verify_stable(&store, &input).await.unwrap();
+    }
+}
+
 #[test]
 fn checkpoint_digest_canonicalizes_nested_objects_and_rejects_unsorted_pending() {
     let mut first = CheckpointState {
