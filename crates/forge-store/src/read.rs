@@ -1023,15 +1023,55 @@ impl TranscriptItems {
     }
 }
 
+pub(crate) fn thread_transcript(
+    conn: &Connection,
+    id: &ThreadId,
+    query: &ItemsQuery,
+) -> Result<Option<(Thread, TranscriptItems)>> {
+    let step = "state/thread_transcript.sql";
+    let header = conn
+        .prepare_cached(include_str!("sql/state/thread_transcript.sql"))
+        .at(step)?
+        .query_row([id.as_str()], |row| {
+            Ok((
+                row.get::<_, JsonBody<Thread>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+            ))
+        })
+        .optional()
+        .at(step)?;
+    let Some((body, number)) = header else {
+        return Ok(None);
+    };
+    let thread = body.decode()?;
+    let numbered = number.map(|number| NumberedThread::new(id, number));
+    let page = numbered_items(conn, numbered, query, None)?;
+    Ok(Some((thread, page)))
+}
+
 pub(crate) fn scoped_items_page(
     conn: &Connection,
     thread_id: &ThreadId,
     query: &ItemsQuery,
     agent: Option<&ItemId>,
 ) -> Result<TranscriptItems> {
+    numbered_items(
+        conn,
+        crate::entries::numbered(conn, thread_id)?,
+        query,
+        agent,
+    )
+}
+
+fn numbered_items(
+    conn: &Connection,
+    thread: Option<NumberedThread<'_>>,
+    query: &ItemsQuery,
+    agent: Option<&ItemId>,
+) -> Result<TranscriptItems> {
     let direction = direction(query);
     let mut budget = Budget::new(page_limit(query));
-    let read = match crate::entries::numbered(conn, thread_id)? {
+    let read = match thread {
         None => (Vec::new(), false),
         Some(thread) => {
             if let Some(agent) = agent {
