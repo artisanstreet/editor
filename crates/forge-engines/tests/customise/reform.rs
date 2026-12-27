@@ -95,7 +95,7 @@ fn opencode_mcp_servers_see_the_users_folders_unless_they_name_their_own() {
         ("XDG_DATA_HOME", Some("/user/data".into())),
         ("XDG_CACHE_HOME", None),
     ]);
-    let servers = opencode_servers(&[server], true, &directories);
+    let servers = opencode_servers(&[server], true, || directories);
     assert_eq!(
         servers["notes"]["environment"],
         json!({

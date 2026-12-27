@@ -738,8 +738,9 @@ fn claude_servers(servers: &[McpServer]) -> Map<String, Value> {
 fn opencode_servers(
     servers: &[McpServer],
     enabled: bool,
-    directories: &UserDirectories,
+    directories: impl FnOnce() -> UserDirectories,
 ) -> Map<String, Value> {
+    let directories = std::cell::LazyCell::new(directories);
     servers
         .iter()
         .map(|server| {
@@ -773,7 +774,7 @@ impl Launch {
         &mut self,
         behaviour: EngineBehaviour,
         enabled: bool,
-        directories: &UserDirectories,
+        directories: impl FnOnce() -> UserDirectories,
     ) {
         match behaviour {
             EngineBehaviour::ClaudeCodeMode => self.env.push((
