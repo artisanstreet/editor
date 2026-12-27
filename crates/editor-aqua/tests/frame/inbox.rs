@@ -372,6 +372,7 @@ fn rendered(
 #[test]
 fn a_failed_message_search_says_so_and_retries() {
     use axum::http::StatusCode;
+    use editor_aqua::frame::inbox::no_search_results;
     use editor_aqua::sidebar::{
         controller::{Sidebar, TextSearchStatus},
         view::{ViewAction, dispatch},
@@ -380,6 +381,10 @@ fn a_failed_message_search_says_so_and_retries() {
     let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.search.borrow_mut().set_text("needle");
+    assert!(
+        no_search_results(&sidebar, &forge.core, true),
+        "the empty live host can show a no-results message"
+    );
     sidebar.search_text(&forge.core);
     assert_eq!(sidebar.text_search_status(), TextSearchStatus::Searching);
     forge.take("GET", "/search/text").fail(
@@ -403,9 +408,8 @@ fn a_failed_message_search_says_so_and_retries() {
         "the failure is not shown as an empty result: {texts:?}"
     );
     assert!(
-        !texts
-            .iter()
-            .any(|text| text.starts_with("No threads match"))
+        !no_search_results(&sidebar, &forge.core, true),
+        "a failed search cannot claim there are no results"
     );
     test_support::editor::ui::click(&mut app, "sidebar-search-retry");
     let retry = actions.borrow_mut().pop().expect("Retry emits an action");
