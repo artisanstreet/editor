@@ -322,22 +322,26 @@ impl Store {
         self.write(move |tx| {
             let NewMemory(entry, body) = memory;
             let project = entry.scope.project().map(str::to_owned);
-            if existing == Existing::Keep {
-                let known: bool = tx
-                    .prepare_cached(include_str!("sql/memories/exists.sql"))
-                    .at("memories/exists.sql")?
-                    .query_row(params![project, entry.name.as_str()], |row| row.get(0))
-                    .at("memories/exists.sql")?;
-                if known {
-                    return Ok(None);
+            let replaced = match existing {
+                Existing::Keep => {
+                    let known: bool = tx
+                        .prepare_cached(include_str!("sql/memories/exists.sql"))
+                        .at("memories/exists.sql")?
+                        .query_row(params![project, entry.name.as_str()], |row| row.get(0))
+                        .at("memories/exists.sql")?;
+                    if known {
+                        return Ok(None);
+                    }
+                    false
                 }
-            }
-            let replaced = tx
-                .prepare_cached(include_str!("sql/memories/forget.sql"))
-                .at("memories/forget.sql")?
-                .execute(params![project, entry.name.as_str()])
-                .at("memories/forget.sql")?
-                > 0;
+                Existing::Replace => {
+                    tx.prepare_cached(include_str!("sql/memories/forget.sql"))
+                        .at("memories/forget.sql")?
+                        .execute(params![project, entry.name.as_str()])
+                        .at("memories/forget.sql")?
+                        > 0
+                }
+            };
             if !replaced {
                 let held: usize = tx
                     .prepare_cached(include_str!("sql/memories/count.sql"))
