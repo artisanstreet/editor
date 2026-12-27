@@ -107,6 +107,29 @@ fn preferences(entries: &[(&str, Value)]) -> Preferences {
     preferences
 }
 
+#[test]
+fn comparing_an_edit_honours_pending_and_local_values_before_the_account_copy() {
+    let fleet = artisan_account::network::fleet::Fleet {
+        revision: 4,
+        preferences: preferences(&[
+            ("theme", json!("light")),
+            ("notifications", json!(true)),
+            ("suggestions", json!(true)),
+        ]),
+    };
+    let mut outbox: Outbox = serde_json::from_value(json!({
+        "refused": preferences(&[("notifications", json!(false))])
+    }))
+    .unwrap();
+    outbox.queue(preferences(&[("theme", json!("dark"))]), false);
+    assert!(outbox.matches(None, "theme", &json!("dark")));
+    assert!(!outbox.matches(Some(&fleet), "theme", &json!("light")));
+    assert!(outbox.matches(Some(&fleet), "notifications", &json!(false)));
+    assert!(!outbox.matches(Some(&fleet), "notifications", &json!(true)));
+    assert!(outbox.matches(Some(&fleet), "suggestions", &json!(true)));
+    assert!(!outbox.matches(None, "suggestions", &json!(true)));
+}
+
 #[tokio::test]
 async fn core_refusing_one_setting_still_receives_the_others_and_is_not_asked_again() {
     let account = Account::open(Core {

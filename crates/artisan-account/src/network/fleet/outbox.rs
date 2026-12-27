@@ -115,6 +115,22 @@ impl Outbox {
         }
     }
 
+    fn effective_value<'a>(&'a self, fleet: Option<&'a Fleet>, key: &str) -> Option<&'a String> {
+        self.pending
+            .update()
+            .and_then(|update| update.preferences.0.get(key))
+            .or_else(|| self.refused.0.get(key))
+            .or_else(|| fleet.and_then(|state| state.preferences.0.get(key)))
+    }
+
+    #[must_use]
+    pub fn matches(&self, fleet: Option<&Fleet>, key: &str, value: &serde_json::Value) -> bool {
+        self.effective_value(fleet, key).is_some_and(|current| {
+            let encoded = value.to_string();
+            current == &encoded
+        })
+    }
+
     pub fn queue(&mut self, mut changes: Preferences, initialize: bool) {
         changes.acknowledge(&self.refused);
         self.refused.0.retain(|key, _| !changes.0.contains_key(key));
