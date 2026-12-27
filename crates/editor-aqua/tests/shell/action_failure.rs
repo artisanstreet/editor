@@ -1,4 +1,5 @@
 use aqua_ui::element::Container;
+use editor_aqua::composer::persistence::UnkeptDrafts;
 use editor_aqua::shell::action_failure::{ActionFailureDialog, COPY, CopySubject, Effect};
 use editor_aqua::ui::theme::ArtisanTheme;
 use test_support::editor::ui::{click, mounted, painted_texts};
@@ -39,6 +40,17 @@ fn assert_on_screen(ui: &aqua::UiApp, wanted: &[&str]) {
             texts.iter().any(|text| text == wanted),
             "{wanted:?} is on screen among {texts:?}"
         );
+    }
+}
+
+fn unkept_draft() -> UnkeptDrafts {
+    UnkeptDrafts {
+        count: 1,
+        generation: 1,
+        problem: editor_aqua::core::Problem::caused_by(
+            "Artisan couldn't save your unsent draft to this device. Try again keeps it.",
+            &std::io::Error::other("the disk is full"),
+        ),
     }
 }
 
@@ -111,20 +123,12 @@ fn a_copy_the_clipboard_refuses_is_explained_and_replaces_an_earlier_notice() {
 
 #[test]
 fn drafts_the_device_could_not_keep_are_explained_and_offer_trying_again_once_per_failure() {
-    use editor_aqua::composer::persistence::UnkeptDrafts;
     use editor_aqua::shell::action_failure::KEEP_DRAFTS;
 
     let mut ui = workspace();
     let theme = ArtisanTheme::resolved();
     let mut failure = ActionFailureDialog::default();
-    let unkept = UnkeptDrafts {
-        count: 1,
-        generation: 1,
-        problem: editor_aqua::core::Problem::caused_by(
-            "Artisan couldn't save your unsent draft to this device. Try again keeps it.",
-            &std::io::Error::other("the disk is full"),
-        ),
-    };
+    let unkept = unkept_draft();
     failure.offer_drafts(Some(unkept.clone()));
     failure.mount(&mut ui, &theme);
     ui.build_frame().unwrap();
@@ -142,8 +146,6 @@ fn drafts_the_device_could_not_keep_are_explained_and_offer_trying_again_once_pe
 #[test]
 fn the_drafts_notice_closes_once_every_held_draft_is_taken_back_and_stays_closed_until_a_new_one_is_held()
  {
-    use editor_aqua::composer::persistence::UnkeptDrafts;
-
     let mut ui = workspace();
     let theme = ArtisanTheme::resolved();
     let mut failure = ActionFailureDialog::default();
@@ -197,19 +199,10 @@ fn the_drafts_notice_closes_once_every_held_draft_is_taken_back_and_stays_closed
 
 #[test]
 fn a_drafts_notice_still_open_at_sign_out_shows_again_after_signing_in() {
-    use editor_aqua::composer::persistence::UnkeptDrafts;
-
     let mut ui = workspace();
     let theme = ArtisanTheme::resolved();
     let mut failure = ActionFailureDialog::default();
-    let unkept = UnkeptDrafts {
-        count: 1,
-        generation: 1,
-        problem: editor_aqua::core::Problem::caused_by(
-            "Artisan couldn't save your unsent draft to this device. Try again keeps it.",
-            &std::io::Error::other("the disk is full"),
-        ),
-    };
+    let unkept = unkept_draft();
     failure.offer_drafts(Some(unkept.clone()));
     failure.mount(&mut ui, &theme);
     ui.build_frame().unwrap();
