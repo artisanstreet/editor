@@ -80,10 +80,12 @@ fn stale_and_closed_sessions_reject_search_selection_and_callbacks() {
     callback(Action::Down);
     assert_eq!(events.borrow().len(), 1);
     assert_eq!(old.dispatch(&mut palette, stale).effect, Effect::None);
-    assert!(!old.focus_query(&mut aqua::UiApp::new(
-        aqua_text::SharedFonts::new(),
-        aqua_text::SharedRuns::new()
-    )));
+    let (mut app, _) = palette_texts(&next, &palette, Rc::new(|_| {}));
+    assert!(
+        !old.focus_query(&mut app),
+        "a closed palette cannot steal focus"
+    );
+    assert!(next.focus_query(&mut app), "the current query is focusable");
 }
 
 fn palette_texts(
