@@ -91,19 +91,13 @@ fn every_bundled_licence_and_crate_gets_its_own_row() {
         licences[5].text,
         "Apache License 2.0 (Apache-2.0)\n\nApache text for 0.61"
     );
-}
-
-#[test]
-fn crates_that_share_a_licence_text_share_one_constant() {
-    let table = compile(&notices());
-    assert_eq!(table.matches("const TEXT_").count(), 5);
+    assert_eq!(licences[1].text, licences[3].text);
     assert_eq!(
-        table
-            .matches("::artisan_payload::licences::Licence {")
+        compile(&notices())
+            .matches("Copyright (c) the serde and tokio authors")
             .count(),
-        6
+        1
     );
-    assert_eq!(table.matches("text: TEXT_1 }").count(), 2);
 }
 
 #[test]
