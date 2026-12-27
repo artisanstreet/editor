@@ -390,6 +390,9 @@ impl PlacedSkills {
 
     pub async fn undo(self) -> Result<(), UndoSkillsError> {
         let Self { extensions, placed } = self;
+        if placed.is_empty() {
+            return Ok(());
+        }
         extensions
             .on_homes(move || undo_placed(placed))
             .await
@@ -1040,6 +1043,12 @@ impl Extensions {
         &self,
         folders: Vec<PathBuf>,
     ) -> Result<PlacedSkills, PlaceSkillsError> {
+        if folders.is_empty() {
+            return Ok(PlacedSkills {
+                extensions: self.clone(),
+                placed: Vec::new(),
+            });
+        }
         let customisation = self
             .skill_customisation()
             .await

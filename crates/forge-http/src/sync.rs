@@ -714,7 +714,9 @@ async fn apply(
     admit_bundles(manifest)?;
     let mut staged = Vec::new();
     let applied = apply_staged(hub, manifest, destinations, stamp, file, &mut staged).await;
-    drop(tokio::task::spawn_blocking(move || drop(staged)));
+    if !staged.is_empty() {
+        drop(tokio::task::spawn_blocking(move || drop(staged)));
+    }
     applied
 }
 
