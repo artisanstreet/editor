@@ -717,22 +717,21 @@ async fn sign_in(
             Err(error) => Err(::diagnostics::chain(&error)),
         },
     );
-    let message = match finished {
-        Ok(_) => Message::Finished {
-            key: task_key.clone(),
-            id,
-        },
-        Err(error) => Message::Phase {
-            key: task_key.clone(),
-            id,
-            phase: McpSignInPhase::Failed(crate::core::Problem::caused_by(
-                "Couldn't finish signing in to this MCP server.",
-                &error,
-            )),
-        },
-    };
-    sender.offer(message).await;
-    sender.offer(Message::Cleanup { key: task_key, id }).await;
+    match finished {
+        Ok(_) => sender.offer(Message::Finished { key: task_key, id }).await,
+        Err(error) => {
+            fail(
+                &sender,
+                task_key,
+                id,
+                crate::core::Problem::caused_by(
+                    "Couldn't finish signing in to this MCP server.",
+                    &error,
+                ),
+            )
+            .await;
+        }
+    }
 }
 
 impl McpSignIns {
@@ -866,9 +865,7 @@ impl McpSignIns {
         entry.cancel.cancel();
         if let Some(state) = entry.state {
             runtime().spawn(async move {
-                if let Err(error) = client.mcp_sign_in_cancel(&state).await {
-                    tracing::debug!(error = %::diagnostics::chain(&error), "cancelling an MCP sign-in");
-                }
+                cancel_started(&client, &key, &state).await;
             });
         }
         self.events.mcp(McpEvent::Changed);
