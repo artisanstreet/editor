@@ -141,6 +141,33 @@ async fn refused_with(error: &str) -> (String, String) {
 }
 
 #[tokio::test]
+#[ignore = "requires the Chromium headless shell in CHROME_HEADLESS_SHELL"]
+async fn the_longest_refusal_code_fits_the_browser_page_without_horizontal_scrolling() {
+    let code = "W".repeat(64);
+    let (response, _) = refused_with(&code).await;
+    let (_, html) = response.split_once("\r\n\r\n").unwrap();
+    assert!(html.contains(&code));
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("result.html");
+    let measure = "<script>document.body.textContent = 'Horizontal overflow ' + (document.documentElement.scrollWidth - innerWidth) + 'px'</script>";
+    std::fs::write(&page, format!("{html}{measure}")).unwrap();
+    let output = within(
+        "render the sign-in result",
+        LIMIT,
+        tokio::process::Command::new(std::env::var_os("CHROME_HEADLESS_SHELL").unwrap())
+            .kill_on_drop(true)
+            .args(["--dump-dom", "--window-size=320,550"])
+            .arg(page)
+            .output(),
+    )
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let rendered = String::from_utf8(output.stdout).unwrap();
+    assert!(rendered.contains("Horizontal overflow 0px"), "{rendered}");
+}
+
+#[tokio::test]
 async fn a_refusal_with_a_code_artisan_doesnt_know_still_shows_the_code() {
     let (page, told) = refused_with("login_required").await;
     assert!(page.contains("login_required"), "{page:?}");

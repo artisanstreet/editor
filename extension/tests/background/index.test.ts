@@ -285,6 +285,21 @@ afterAll(async () => {
   rmSync(profile, { recursive: true, force: true });
 });
 
+test("a closed passkey return stays readable at phone scale", async () => {
+  const page = await context.newPage();
+  const device = await context.newCDPSession(page);
+  await device.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 550, deviceScaleFactor: 2, mobile: true });
+  const crates = new URL("../../../crates/", import.meta.url);
+  await page.route("https://editor.test/passkey/return", (route) =>
+    route.fulfill({ path: fileURLToPath(new URL("artisan-account/src/browser/return.html", crates)) }));
+  await page.route("https://editor.test/passkey/return.ts", (route) =>
+    route.fulfill({ path: fileURLToPath(new URL("editor-web/src/passkeys/return.ts", crates)), contentType: "text/javascript" }));
+  await page.goto("https://editor.test/passkey/return");
+  await page.getByRole("status").filter({ hasText: "closed" }).waitFor({ timeout: within_ms });
+  expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+  await page.close();
+});
+
 test("an agent pairs, browses, acts, is held to its guardrails and hands a step to the user", async () => {
   const suffix = [15, 10, 5, 0].map((shift) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(forge.port >> shift) & 31]).join("");
   await options.evaluate(() => chrome.storage.local.set({ name: "Old custom name" }));

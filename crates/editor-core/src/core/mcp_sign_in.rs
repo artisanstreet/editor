@@ -475,8 +475,9 @@ impl Page {
 
     fn html(&self) -> String {
         format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
-             <style>body{{font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;\
+            "<!doctype html><html><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
+             <style>body{{font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;overflow-wrap:anywhere;\
              color:#1b1b1b;background:#fafafa}}@media(prefers-color-scheme:dark){{body{{color:#ececec;background:#141414}}}}\
              h1{{font-size:1.4rem;font-weight:600}}p{{opacity:.75;line-height:1.5}}</style></head>\
              <body><h1>{title}</h1><p>{body}</p></body></html>",
