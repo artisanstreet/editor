@@ -1296,7 +1296,7 @@ impl Store {
     ) -> Result<bool, RunnableInputError> {
         let asked = thread_id.clone();
         let thread = thread_id.clone();
-        self.read(move |conn| read::has_runnable_input(conn, &thread))
+        self.read(move |conn| read::ChildStates::new(conn).has_runnable_input(&thread))
             .await
             .map_err(|cause| RunnableInputError {
                 thread: asked,

@@ -411,17 +411,6 @@ pub(crate) fn continue_request(
     reason.map(untag).transpose()
 }
 
-pub(crate) fn has_runnable_input(conn: &Connection, thread_id: &ThreadId) -> Result<bool> {
-    conn.prepare_cached(concat!(
-        include_str!("sql/pending/ready_inputs.sql"),
-        include_str!("sql/pending/runnable_inputs.sql"),
-        include_str!("sql/pending/thread_has_input.sql")
-    ))
-    .at("pending/thread_has_input.sql")?
-    .query_row([thread_id.as_str()], |row| row.get(0))
-    .at("pending/thread_has_input.sql")
-}
-
 pub(crate) fn pending_inputs(
     conn: &Connection,
     thread_id: &ThreadId,
@@ -650,55 +639,89 @@ pub(crate) fn last_reply(
     }))
 }
 
-pub(crate) fn child_activity(
-    conn: &Connection,
-    child: &ThreadId,
-    continuing: impl FnOnce() -> Result<bool>,
-) -> Result<crate::ChildActivity> {
-    use crate::ChildActivity;
-    use artisan_api::RunStatus;
-    if has_runnable_input(conn, child)? {
-        return Ok(ChildActivity::RunnableInput);
-    }
-    let Some(run) = latest_run(conn, child)? else {
-        return Ok(ChildActivity::Cancelled);
-    };
-    if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
-        return Ok(ChildActivity::Working);
-    }
-    Ok(match run.status() {
-        RunStatus::Running => ChildActivity::Working,
-        RunStatus::Done => ChildActivity::Done,
-        RunStatus::Cancelled => ChildActivity::Cancelled,
-        RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
-            ChildActivity::Failed(run.error().map(str::to_owned))
-        }
-    })
+pub(crate) struct ChildStates<'a> {
+    conn: &'a Connection,
+    runnable: Option<rusqlite::CachedStatement<'a>>,
 }
 
-pub(crate) fn child_state_snapshot(
-    conn: &Connection,
-    child: &ThreadId,
-    waiting: bool,
-) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
-    use crate::ChildActivity;
-    let activity = if waiting {
-        ChildActivity::WaitingForUser
-    } else {
-        child_activity(conn, child, || Ok(continue_request(conn, child)?.is_some()))?
-    };
-    let reply = match activity {
-        ChildActivity::WaitingForUser | ChildActivity::RunnableInput | ChildActivity::Working => {
-            None
+impl<'a> ChildStates<'a> {
+    pub(crate) const fn new(conn: &'a Connection) -> Self {
+        Self {
+            conn,
+            runnable: None,
         }
-        ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
-            last_reply(conn, child)?
+    }
+
+    pub(crate) fn has_runnable_input(&mut self, thread: &ThreadId) -> Result<bool> {
+        let step = "pending/thread_has_input.sql";
+        let query = match &mut self.runnable {
+            Some(query) => query,
+            None => self.runnable.insert(
+                self.conn
+                    .prepare_cached(concat!(
+                        include_str!("sql/pending/ready_inputs.sql"),
+                        include_str!("sql/pending/runnable_inputs.sql"),
+                        include_str!("sql/pending/thread_has_input.sql")
+                    ))
+                    .at(step)?,
+            ),
+        };
+        query
+            .query_row([thread.as_str()], |row| row.get(0))
+            .at(step)
+    }
+
+    pub(crate) fn activity(
+        &mut self,
+        child: &ThreadId,
+        continuing: impl FnOnce() -> Result<bool>,
+    ) -> Result<crate::ChildActivity> {
+        use crate::ChildActivity;
+        use artisan_api::RunStatus;
+        if self.has_runnable_input(child)? {
+            return Ok(ChildActivity::RunnableInput);
         }
-    };
-    Ok(crate::threads::ChildStateSnapshot {
-        activity,
-        last_reply: reply,
-    })
+        let Some(run) = latest_run(self.conn, child)? else {
+            return Ok(ChildActivity::Cancelled);
+        };
+        if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
+            return Ok(ChildActivity::Working);
+        }
+        Ok(match run.status() {
+            RunStatus::Running => ChildActivity::Working,
+            RunStatus::Done => ChildActivity::Done,
+            RunStatus::Cancelled => ChildActivity::Cancelled,
+            RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
+                ChildActivity::Failed(run.error().map(str::to_owned))
+            }
+        })
+    }
+
+    pub(crate) fn snapshot(
+        &mut self,
+        child: &ThreadId,
+        waiting: bool,
+    ) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
+        use crate::ChildActivity;
+        let activity = if waiting {
+            ChildActivity::WaitingForUser
+        } else {
+            let conn = self.conn;
+            self.activity(child, || Ok(continue_request(conn, child)?.is_some()))?
+        };
+        let reply = match activity {
+            ChildActivity::WaitingForUser
+            | ChildActivity::RunnableInput
+            | ChildActivity::Working => None,
+            ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
+                last_reply(self.conn, child)?
+            }
+        };
+        Ok(crate::threads::ChildStateSnapshot {
+            activity,
+            last_reply: reply,
+        })
+    }
 }
 
 pub(crate) fn resolve_agent_task(
