@@ -160,15 +160,18 @@ impl ToolSet for ArtisanMcp {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        let core = awareness::tools();
-        let mut tools = tools::tools();
-        tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
-        core.into_iter()
-            .chain(memory::tools())
-            .chain(tools)
-            .chain(skills::tools())
-            .chain(usage::tools())
-            .collect()
+        static TOOLS: std::sync::LazyLock<Box<[Tool]>> = std::sync::LazyLock::new(|| {
+            let core = awareness::tools();
+            let mut tools = tools::tools();
+            tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
+            core.into_iter()
+                .chain(memory::tools())
+                .chain(tools)
+                .chain(skills::tools())
+                .chain(usage::tools())
+                .collect()
+        });
+        TOOLS.to_vec()
     }
 
     fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {
