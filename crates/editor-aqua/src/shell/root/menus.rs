@@ -5,19 +5,15 @@ use std::rc::Rc;
 
 impl RootViews {
     pub(super) fn warm_browser(&mut self, shell: &Shell) {
-        let returned = shell.window_active && !self.browser_lookup.window_active;
-        self.browser_lookup.window_active = shell.window_active;
-        if self.browser_lookup.browser.is_some()
-            && self.browser_lookup.browser_task.is_none()
-            && !returned
-        {
-            return;
-        }
-        let pending = self
-            .browser_lookup
-            .browser_task
-            .as_ref()
-            .map(std::sync::mpsc::Receiver::try_recv);
+        let lookup = &mut self.browser_lookup;
+        let returned = shell.window_active && !lookup.window_active;
+        lookup.window_active = shell.window_active;
+        let pending = match &lookup.browser_task {
+            Some(_) if self.menus.color_menu.is_some() => return,
+            Some(task) => Some(task.try_recv()),
+            None if lookup.browser.is_some() && !returned => return,
+            None => None,
+        };
         match pending {
             Some(Ok((browser, icon))) => {
                 let icon = icon.and_then(|icon| {
@@ -36,20 +32,20 @@ impl RootViews {
                         }
                     }
                 });
-                self.browser_lookup.browser_task = None;
-                self.browser_lookup.browser = Some(ResolvedBrowser { browser, icon });
+                lookup.browser_task = None;
+                lookup.browser = Some(ResolvedBrowser { browser, icon });
             }
             Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                self.browser_lookup.browser_task = None;
-                self.browser_lookup.browser = Some(ResolvedBrowser {
+                lookup.browser_task = None;
+                lookup.browser = Some(ResolvedBrowser {
                     browser: None,
                     icon: None,
                 });
             }
             None => match crate::shell::browser::look_up() {
                 Ok(receiver) => {
-                    self.browser_lookup.browser_task = Some(receiver);
+                    lookup.browser_task = Some(receiver);
                 }
                 Err(error) => tracing::warn!(%error, "could not start the browser lookup"),
             },

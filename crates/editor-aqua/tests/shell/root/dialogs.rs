@@ -183,3 +183,48 @@ fn every_dialog_closes_from_a_press_beside_it() {
         assert!(!window.shows(title), "pressing beside {title} closes it");
     }
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn search_uses_the_browser_named_in_the_open_menu_after_a_background_lookup() {
+    use crate::shell::browser::{Browser, Engine};
+
+    let mut window = Window::showing(|_, _| {});
+    let programs = tempfile::tempdir().unwrap();
+    let browser = |name: &str| Browser {
+        name: name.to_owned(),
+        engine: Engine::Chromium,
+        program: programs.path().join(name),
+        arguments: Vec::new(),
+        https_handler: None,
+    };
+    let lookup = &mut window.app.views.browser_lookup;
+    lookup.browser = Some(super::ResolvedBrowser {
+        browser: Some(browser("North")),
+        icon: None,
+    });
+    let (found, pending) = std::sync::mpsc::channel();
+    lookup.browser_task = Some(pending);
+    let open_menu = |window: &mut Window| {
+        window.app.views.menus.selection_menu = Some((Point::new(400.0, 300.0), "gardens".into()));
+        window.runtime.dispatch_wake(&mut window.app, window.id);
+        window.app.ui.ui_mut().build_frame().unwrap();
+    };
+    open_menu(&mut window);
+    assert!(window.shows("Search with North"));
+    found.send((Some(browser("South")), None)).unwrap();
+    window.press_control("copy-value-2");
+    let detail = window
+        .app
+        .shell
+        .failures
+        .failure()
+        .unwrap()
+        .problem()
+        .detail()
+        .unwrap();
+    assert!(detail.contains("North"), "{detail}");
+    window.press_control("dialog-close");
+    open_menu(&mut window);
+    assert!(window.shows("Search with South"));
+}
