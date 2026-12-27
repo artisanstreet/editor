@@ -721,16 +721,31 @@ fn a_quarantined_skill_being_installed_says_so_on_its_row() {
             action: SkillAction::Adopt,
         })
         .unwrap();
-    let texts = test_support::editor::ui::painted_texts(&marketplace_app(
-        &controller,
-        &core,
-        Rc::new(|_| {}),
-    ));
-    assert_eq!(
-        texts.iter().filter(|text| *text == "Installing…").count(),
-        1,
-        "{texts:?}"
-    );
+    let app = marketplace_app(&controller, &core, Rc::new(|_| {}));
+    for (id, pending) in [("pdf-tools", true), ("csv-tools", false)] {
+        let button = test_support::editor::ui::node_with_key(
+            &app,
+            &format!("marketplace-skill-{id}-install"),
+        );
+        let labels: Vec<_> = app
+            .tree()
+            .traverse()
+            .into_iter()
+            .filter(|&node| app.tree().is_within(node, button))
+            .filter_map(|node| match &app.tree().get(node)?.kind {
+                aqua_ui::tree::NodeKind::Text(text) => Some(text.text()),
+                _ => None,
+            })
+            .collect();
+        if pending {
+            assert_eq!(labels, ["Installing…"], "{id}");
+        } else {
+            assert!(
+                matches!(&labels[..], ["Install" | "Install ↵"]),
+                "{id}: {labels:?}"
+            );
+        }
+    }
 }
 
 #[test]
