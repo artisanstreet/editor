@@ -1578,19 +1578,20 @@ fn only_receipts_disappear_from_peer_messages() {
 #[test]
 fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
-    let goal = Item {
-        id: ItemId("goal".into()),
+    let goal = |position, state: &str| Item {
+        id: ItemId(format!("goal-{position}")),
         kind: ItemKind::Notice {
             kind: artisan_api::NoticeKind::Goal {
-                state: "active".into(),
+                state: state.into(),
             },
             text: "Fix every cut corner".into(),
         },
-        ..reply_in("swarm", 1)
+        ..reply_in("swarm", position)
     };
-    assert!(view.apply_item(goal, None));
+    assert!(view.apply_item(goal(1, "active"), None));
     assert!(view.apply_item(tool_in("swarm", 2, Status::Done), None));
-    assert!(view.apply_item(reply_in("swarm", 3), None));
+    assert!(view.apply_item(goal(3, "complete"), None));
+    assert!(view.apply_item(reply_in("swarm", 4), None));
     let folded = fold(&view, None, None);
     assert!(
         !folded.rows.iter().any(|row| matches!(row, Row::Notice(..))),
@@ -1598,8 +1599,17 @@ fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() 
     );
     assert_eq!(
         row_shape(&folded.rows),
-        ["work swarm#0", "reply-3"],
-        "the goal and the command share one activity group before the reply"
+        ["work swarm#0", "reply-4"],
+        "both goal events and the command share one activity group before the reply"
+    );
+    view.work_open.make_mut().insert("swarm".into(), true);
+    let expanded = expanded_rows(&view, None);
+    let [Row::Work { .. }, Row::Chain { ids, .. }, Row::Text { .. }] = expanded.as_slice() else {
+        panic!("expected a single activity chain before the reply, got {expanded:?}");
+    };
+    assert_eq!(
+        ids.iter().map(|id| id.0.as_str()).collect::<Vec<_>>(),
+        ["goal-1", "tool-2", "goal-3"]
     );
 }
 
