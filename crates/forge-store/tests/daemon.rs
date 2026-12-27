@@ -197,6 +197,62 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn history_keeps_the_newest_excerpts_and_only_the_checkpoint_overlap() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let thread = project.conversation();
+    let save = |text: String| {
+        store.upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: thread.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: text.into(),
+                phase: Phase::Final,
+            },
+        })
+    };
+    for n in 0..6 {
+        save(n.to_string()).await.unwrap();
+    }
+    let covered = store.head();
+    let long = format!("{}🧩{}", "a".repeat(3999), "b".repeat(18_000));
+    let first = save(long).await.unwrap();
+    let recent = store
+        .daemon_history(&thread, u64::MAX, 0, 24, Some(covered))
+        .await
+        .unwrap();
+    assert_eq!(
+        recent
+            .iter()
+            .map(|line| line.text.as_str())
+            .take(4)
+            .collect::<Vec<_>>(),
+        ["2", "3", "4", "5"]
+    );
+    assert_eq!(recent.len(), 5);
+    assert_eq!(recent[4].id, first.id);
+    assert_eq!(recent[4].text, "a".repeat(3999));
+    assert!(recent[4].truncated);
+
+    for n in 0..7 {
+        save(n.to_string().repeat(4000)).await.unwrap();
+    }
+    let page = store
+        .daemon_history(&thread, u64::MAX, covered, 24, None)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 6);
+    assert_eq!(page[0].text, "1".repeat(4000));
+    assert_eq!(page[5].text, "6".repeat(4000));
+    assert!(page.iter().all(|entry| !entry.truncated));
+}
+
+#[tokio::test]
 async fn only_new_human_replies_advance_the_daemon_answer() {
     use artisan_api::{SendMessage, Steer};
     use forge_store::Acceptance;
