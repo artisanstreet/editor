@@ -126,6 +126,19 @@ impl Store {
             })
     }
 
+    pub async fn switches<const N: usize>(
+        &self,
+        keys: [&'static str; N],
+    ) -> Result<[artisan_api::Switch; N], ReadSettingsError> {
+        self.read(move |conn| {
+            let values = read::setting_values(conn, keys)?;
+            Ok(std::array::from_fn(|index| {
+                artisan_api::switch_decl(keys[index]).switch(values[index].as_ref())
+            }))
+        })
+        .await
+    }
+
     pub async fn settings(
         &self,
         keys: &[&str],
