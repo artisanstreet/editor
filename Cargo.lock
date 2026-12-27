@@ -3502,6 +3502,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-support",
  "thiserror 2.0.20",
  "tokio",
  "tokio-tungstenite 0.30.0",

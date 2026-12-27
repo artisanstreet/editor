@@ -25,7 +25,7 @@ editor = ["editor-core", "items", "dep:editor-ui", "dep:editor-conversation"]
 shell = ["editor", "dep:editor-aqua", "dep:aqua-gpu-ref", "dep:aqua-protocol"]
 transcript = ["dep:serde", "dep:serde_json", "dep:thiserror"]
 logs = ["dep:tracing", "dep:tracing-error", "dep:tracing-subscriber"]
-replay = ["transcript", "items", "dep:forge-engines"]
+replay = ["transcript", "items", "tokio", "dep:forge-engines"]
 scenario = ["shell", "replay", "net", "editor-aqua/qualification", "dep:accesskit_consumer", "dep:aqua-a11y-uia", "dep:aqua-protocol", "dep:aqua-runtime", "dep:forge-runs", "dep:rusqlite", "dep:windows"]
 
 [dependencies]

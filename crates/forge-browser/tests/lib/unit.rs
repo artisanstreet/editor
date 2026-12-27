@@ -18,26 +18,7 @@ type Ws =
 mod browser_side;
 use browser_side::{Browser, Share};
 
-struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
-
-impl forge_engines::Harness for Parked {
-    fn run(
-        &self,
-        turn: forge_engines::Turn,
-        io: forge_engines::RunIo,
-    ) -> std::pin::Pin<Box<dyn Future<Output = forge_engines::Outcome> + Send>> {
-        let started = self.0.clone();
-        Box::pin(async move {
-            io.emit(forge_engines::EngineEvent::InputAccepted {
-                id: turn.input.id.clone(),
-            })
-            .await;
-            started.send(()).unwrap();
-            io.cancel.cancelled().await;
-            forge_engines::Outcome::Cancelled
-        })
-    }
-}
+use test_support::replay::Parked;
 
 struct Forge {
     _shutdown: tokio_util::sync::DropGuard,
@@ -53,15 +34,7 @@ struct Forge {
 
 async fn forge() -> Forge {
     let dir = tempfile::tempdir().unwrap();
-    let engine = artisan_api::EngineId::Claude;
-    let engine_dir = dir.path().join("engines").join(engine.to_string());
-    let entry = engine_dir
-        .join("versions")
-        .join("1.0.0")
-        .join(forge_engines::host_entry(engine).unwrap());
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    std::fs::write(entry, "").unwrap();
-    std::fs::write(engine_dir.join("current"), "1.0.0").unwrap();
+    let engine = Parked::ENGINE;
     let later_by = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let clock = Arc::clone(&later_by);
     let store = forge_store::Store::open_in(
@@ -74,8 +47,7 @@ async fn forge() -> Forge {
         },
     )
     .unwrap();
-    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
-    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Parked(started));
+    let (harness, mut running) = Parked::install(dir.path());
     let hub = forge_runs::Hub::with_harness(
         store.clone(),
         forge_engines::Engines::new(dir.path()),

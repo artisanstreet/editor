@@ -875,45 +875,49 @@ async fn an_agent_starts_and_reads_a_thread_on_another_machine_of_its_account() 
     );
 }
 
-struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
+use test_support::replay::Parked;
 
-impl forge_engines::Harness for Parked {
-    fn run(
-        &self,
-        turn: forge_engines::Turn,
-        io: forge_engines::RunIo,
-    ) -> std::pin::Pin<Box<dyn Future<Output = forge_engines::Outcome> + Send>> {
-        let started = self.0.clone();
-        Box::pin(async move {
-            io.emit(forge_engines::EngineEvent::InputAccepted {
-                id: turn.input.id.clone(),
-            })
-            .await;
-            started.send(()).unwrap();
-            io.cancel.cancelled().await;
-            forge_engines::Outcome::Cancelled
-        })
-    }
-}
-
-fn parked_desktop() -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
-    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
-    let engine_dir = dir.join("engines").join("claude");
-    let entry = engine_dir
-        .join("versions/1.0.0")
-        .join(forge_engines::host_entry(artisan_api::EngineId::Claude).unwrap());
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    std::fs::write(entry, "").unwrap();
-    std::fs::write(engine_dir.join("current"), "1.0.0").unwrap();
-    let (started, running) = tokio::sync::mpsc::unbounded_channel();
-    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Parked(started));
+async fn working_machines(
+    root: &std::path::Path,
+    prompt: &str,
+) -> (tokio::sync::mpsc::UnboundedReceiver<()>, TwoMachines) {
+    let dir = &root.join("desktop");
+    let (harness, mut running) = Parked::install(dir);
     let hub = forge_runs::Hub::with_harness(
         forge_store::Store::open(dir).unwrap(),
         forge_engines::Engines::new(dir),
         dir.to_owned(),
         Arc::new(move |_| Arc::clone(&harness)),
     );
-    (app_with(hub), running)
+    let caller = artisan_api::ThreadId::new();
+    let machines = linked_machines(
+        app_with(hub),
+        app_in(root.join("mini")),
+        Parked::ENGINE,
+        caller.clone(),
+    )
+    .await;
+    machines
+        .desktop
+        .hub
+        .send_message(
+            &caller,
+            artisan_api::SendMessage {
+                draft: None,
+                id: artisan_api::ItemId::new(),
+                text: prompt.to_owned(),
+                images: Vec::new(),
+                config: None,
+                steer: artisan_api::Steer::Queue,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, running.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    (running, machines)
 }
 
 async fn listening(app: &crate::routes::App) -> String {
@@ -940,35 +944,9 @@ async fn listening(app: &crate::routes::App) -> String {
 async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() {
     use forge_mcp::ToolSet as _;
 
-    let caller = artisan_api::ThreadId::new();
-    let (desktop, mut running) = parked_desktop();
-    let machines = linked_machines(
-        desktop,
-        test_app(),
-        artisan_api::EngineId::Claude,
-        caller.clone(),
-    )
-    .await;
-    machines
-        .desktop
-        .hub
-        .send_message(
-            &caller,
-            artisan_api::SendMessage {
-                draft: None,
-                id: artisan_api::ItemId::new(),
-                text: "Open the dashboard".to_owned(),
-                images: Vec::new(),
-                config: None,
-                steer: artisan_api::Steer::Queue,
-            },
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(WAIT, running.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (_running, machines) = working_machines(directory.path(), "Open the dashboard").await;
+    let caller = machines.caller.clone();
 
     let address = listening(&machines.mini).await;
     let code = machines.mini.browsers.pair_code().await.unwrap().code;
@@ -1033,35 +1011,9 @@ async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() 
 async fn an_agent_uses_the_apps_of_the_computer_it_names() {
     use forge_mcp::ToolSet as _;
 
-    let caller = artisan_api::ThreadId::new();
-    let (desktop, mut running) = parked_desktop();
-    let machines = linked_machines(
-        desktop,
-        test_app(),
-        artisan_api::EngineId::Claude,
-        caller.clone(),
-    )
-    .await;
-    machines
-        .desktop
-        .hub
-        .send_message(
-            &caller,
-            artisan_api::SendMessage {
-                draft: None,
-                id: artisan_api::ItemId::new(),
-                text: "Open the invoice".to_owned(),
-                images: Vec::new(),
-                config: None,
-                steer: artisan_api::Steer::Queue,
-            },
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(WAIT, running.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let (_running, machines) = working_machines(directory.path(), "Open the invoice").await;
+    let caller = machines.caller.clone();
     let set = forge_computer::ComputerMcp::new(
         machines.desktop.hub.clone(),
         forge_computer::Computers::in_wsl(
@@ -1867,17 +1819,16 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
         policy.ping_interval + policy.pong_timeout + std::time::Duration::from_millis(200),
     )
     .await;
-    let closed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             match dead_source.next().await {
-                None | Some(Ok(Ws::Close(_)) | Err(_)) => return true,
+                None | Some(Ok(Ws::Close(_)) | Err(_)) => return,
                 Some(Ok(_)) => {}
             }
         }
     })
     .await
     .expect("Forge closes a direct connection that fails to answer pings");
-    assert!(closed);
 
     shutdown.cancel();
     serving
