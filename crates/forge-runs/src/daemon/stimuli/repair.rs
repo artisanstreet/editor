@@ -78,7 +78,7 @@ pub(super) async fn target(
     else {
         return Ok(None);
     };
-    let raw = store.resolve_text(command.require_full(&item.id)?).await?;
+    let raw = store.borrow_text(command.require_full(&item.id)?).await?;
     let Some(rerun) = test_command(&raw).and_then(|command| command.rerun) else {
         return Ok(None);
     };
@@ -104,7 +104,7 @@ async fn signature(
     if command.byte_len() > 512 {
         return Ok(None);
     }
-    let text = store.resolve_text(command.require_full(&item.id)?).await?;
+    let text = store.borrow_text(command.require_full(&item.id)?).await?;
     Ok(test_command(&text).map(|command| (suite_key(&text, cwd.as_deref()), command.label)))
 }
 
