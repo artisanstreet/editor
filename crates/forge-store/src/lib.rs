@@ -130,17 +130,17 @@ pub use text_search::TextSearchError;
 pub use threads::{
     ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
     AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildActivity, ChildActivityError,
-    ChildContext, ChildContextError, ChildStateSnapshot, CreateProjectError, CreateProjectFailure,
-    InspectorError, LastReplyError, LatestRunError, LocalAgentSnapshot, LookupAgentItemError,
-    LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
-    MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
-    ReadThreadError, ReadThreadPairError, ReadThreadWithGoalError, ReadThreadWithRunError,
-    ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError,
-    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
-    SettlingAgent, SettlingAgentError, StateError, ThreadIdsError, ThreadTitlesError,
-    ThreadsPageError, TokenHistoryError, UpdateThreadError, UpsertRunError, WatchedAgent,
-    WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery,
-    WorkspaceSnapshot,
+    ChildContext, ChildContextError, ChildLaunchRunError, ChildStateSnapshot, CreateProjectError,
+    CreateProjectFailure, InspectorError, LastReplyError, LatestRunError, LaunchRun,
+    LocalAgentSnapshot, LookupAgentItemError, LookupAgentItemsError, MAX_LIVE_PROJECTS,
+    MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES, MarkUnreadError, ParentAgentsSnapshot,
+    ReadProjectError, ReadProjectsError, ReadRunError, ReadThreadError, ReadThreadPairError,
+    ReadThreadWithGoalError, ReadThreadWithRunError, ReadsGetThroughError, RemoteAgentSnapshot,
+    RemoteAgentsError, RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES,
+    SettleThreadError, SettledThreadsError, SettlingAgent, SettlingAgentError, StateError,
+    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
+    UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
+    WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{

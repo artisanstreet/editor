@@ -409,6 +409,48 @@ async fn a_handoff_uses_the_parents_latest_session_even_when_another_thread_ran_
 }
 
 #[tokio::test]
+async fn a_child_uses_its_parents_latest_seat_only_until_its_own_first_run() {
+    use artisan_api::RunOutcome;
+    use forge_store::LaunchRun;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let parent = store.create_thread(thread(&project.id)).await.unwrap();
+    let mut request = thread(&project.id);
+    request.parent_thread_id = Some(parent.id.clone());
+    let child = store.create_thread(request).await.unwrap();
+    assert!(
+        store
+            .child_launch_run(&child.id, &parent.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store
+        .upsert_run(finished_run(&parent.id, RunOutcome::Done, None))
+        .await
+        .unwrap();
+    let inherited = store
+        .upsert_run(finished_run(&parent.id, RunOutcome::Failed, None))
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let history = store.child_launch_run(&child.id, &parent.id).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert!(matches!(history, Some(LaunchRun::Parent(run)) if run.id == inherited.id));
+    let own = store
+        .upsert_run(finished_run(&child.id, RunOutcome::Done, None))
+        .await
+        .unwrap();
+    store
+        .upsert_run(finished_run(&parent.id, RunOutcome::Done, None))
+        .await
+        .unwrap();
+    let history = store.child_launch_run(&child.id, &parent.id).await.unwrap();
+    assert!(matches!(history, Some(LaunchRun::Previous(run)) if run.id == own.id));
+}
+
+#[tokio::test]
 async fn compact_state_omits_done_runs_and_transcript_tail_supplies_the_latest_run() {
     use artisan_api::{ItemId, ItemKind, ItemsQuery, PlanStep, RunOutcome, Status, StepStatus};
     use forge_store::NewItem;
