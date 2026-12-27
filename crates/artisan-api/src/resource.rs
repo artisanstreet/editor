@@ -28,7 +28,12 @@ impl std::fmt::Debug for ResourceRange {
 
 mod payload {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use serde::{Deserialize as _, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::borrow::Cow;
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Encoded<'a>(#[serde(borrow)] Cow<'a, str>);
 
     pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
@@ -37,9 +42,9 @@ mod payload {
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<u8>, D::Error> {
-        let encoded = String::deserialize(deserializer)?;
+        let Encoded(encoded) = Encoded::deserialize(deserializer)?;
         URL_SAFE_NO_PAD
-            .decode(encoded)
+            .decode(encoded.as_bytes())
             .map_err(serde::de::Error::custom)
     }
 }
