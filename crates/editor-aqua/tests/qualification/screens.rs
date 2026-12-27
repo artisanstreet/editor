@@ -97,6 +97,31 @@ fn every_listed_screen_needs_a_baseline_and_every_baseline_needs_a_listing() {
 }
 
 #[test]
+fn aliases_cannot_compare_or_overwrite_a_capture_with_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let reference = root.path().join("reference");
+    let candidate = root.path().join("candidate");
+    for path in [&reference, &candidate] {
+        save(path, "screen", [5, 5, 5, 255]);
+    }
+    let screens = required(&["screen"]);
+    let alias = candidate.join("../reference");
+    for (images, heat) in [
+        (&alias, None),
+        (&candidate, Some(alias.as_path())),
+        (&candidate, Some(candidate.as_path())),
+    ] {
+        assert!(matches!(
+            judge_directory(&strict(), &screens, &reference, images, heat),
+            Err(super::diff::DiffError::SameDirectory { .. })
+        ));
+    }
+    assert!(passed(
+        &judge_directory(&strict(), &screens, &reference, &candidate, None).unwrap()
+    ));
+}
+
+#[test]
 fn a_screen_that_passes_again_loses_its_old_heat_map() {
     let root = tempfile::tempdir().unwrap();
     let (reference, candidate, heat) = (

@@ -5,6 +5,10 @@ shift
 here=$(cd "$(dirname "$0")" && pwd)
 : "${AQUA_BIN:?AQUA_BIN is the editor-aqua binary built with --features capture}"
 reference=${AQUA_REFERENCE:-"$here/baselines/aqua"}
+if [[ "$out" -ef "$reference" ]]; then
+  echo "capture output must be separate from the baseline directory" >&2
+  exit 1
+fi
 passed=TZ:LC_ALL:LANG:ARTISAN_EDITOR_SCRIPT:ARTISAN_AQUA_CAPTURE_FIXTURE:ARTISAN_AQUA_CAPTURE_ROUTE:ARTISAN_AQUA_WIDTH:ARTISAN_AQUA_HEIGHT:ARTISAN_AQUA_SCALE:ARTISAN_AQUA_CAPTURE_DIR
 
 png_size() {

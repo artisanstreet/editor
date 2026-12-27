@@ -7,6 +7,9 @@ use std::{
 
 #[derive(Debug)]
 pub(crate) enum DiffError {
+    SameDirectory {
+        path: PathBuf,
+    },
     Read {
         path: PathBuf,
         source: std::io::Error,
@@ -43,6 +46,9 @@ pub(crate) enum DiffError {
 impl fmt::Display for DiffError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SameDirectory { path } => {
+                write!(f, "capture directories overlap at {}", path.display())
+            }
             Self::Read { path, source } => write!(f, "reading {}: {source}", path.display()),
             Self::Decode { path, source } => {
                 write!(f, "decoding {}: {source}", path.display())
@@ -476,6 +482,25 @@ pub(crate) fn judge_directory(
     candidate: &Path,
     heat_maps: Option<&Path>,
 ) -> Result<Vec<ScreenReport>, DiffError> {
+    let resolve = |path: &Path| {
+        path.canonicalize().map_err(|source| DiffError::Read {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    let baseline_dir = resolve(reference)?;
+    let candidate_dir = resolve(candidate)?;
+    if baseline_dir == candidate_dir {
+        return Err(DiffError::SameDirectory { path: baseline_dir });
+    }
+    if let Some(heat) = heat_maps
+        && heat.exists()
+    {
+        let path = resolve(heat)?;
+        if path == baseline_dir || path == candidate_dir {
+            return Err(DiffError::SameDirectory { path });
+        }
+    }
     let baselines = png_stems(reference)?;
     let mut reports = Vec::new();
     for name in required.union(&baselines) {
