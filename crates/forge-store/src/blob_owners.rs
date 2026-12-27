@@ -35,11 +35,30 @@ pub(crate) fn own(conn: &Connection, item: &Item, previous: Option<&Item>) -> Re
 }
 
 pub(crate) fn own_images(conn: &Connection, item: &Item) -> Result<()> {
-    for hash in images(&item.kind) {
-        conn.prepare_cached(include_str!("sql/blobs/own_by_item.sql"))
-            .at("blobs/own_by_item.sql")?
-            .execute(params![item.id.as_str(), hash.as_str()])
-            .at("blobs/own_by_item.sql")?;
+    let (batches, tail) = images(&item.kind).as_chunks::<8>();
+    if !batches.is_empty() {
+        let step = "blobs/own_batch.sql";
+        let mut insert = conn
+            .prepare_cached(include_str!("sql/blobs/own_batch.sql"))
+            .at(step)?;
+        for batch in batches {
+            let values =
+                std::iter::once(item.id.as_str()).chain(batch.iter().map(BlobHash::as_str));
+            insert
+                .execute(rusqlite::params_from_iter(values))
+                .at(step)?;
+        }
+    }
+    if !tail.is_empty() {
+        let step = "blobs/own_by_item.sql";
+        let mut insert = conn
+            .prepare_cached(include_str!("sql/blobs/own_by_item.sql"))
+            .at(step)?;
+        for hash in tail {
+            insert
+                .execute(params![item.id.as_str(), hash.as_str()])
+                .at(step)?;
+        }
     }
     Ok(())
 }
