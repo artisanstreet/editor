@@ -82,13 +82,11 @@ impl RootViews {
     }
 
     pub(super) fn account(&mut self, shell: &Shell) -> Option<crate::ui::chrome::account::Account> {
-        let url = if let crate::core::AccountPhase::Authenticated { profile, .. } =
-            shell.core.account().phase()
-        {
-            profile.avatar_url.as_deref()
-        } else {
-            None
-        };
+        let url = shell
+            .core
+            .account()
+            .profile()
+            .and_then(|profile| profile.avatar_url.as_deref());
         self.sidebar_views
             .avatar
             .want(url, shell.core.clock().now());
@@ -180,16 +178,13 @@ impl RootViews {
         ) {
             tracing::warn!(error = %diagnostics::chain(&error), "could not open the account menu");
         }
-        match self
-            .sidebar_views
-            .account_popup
-            .advance(ui, ctx.now().as_secs_f64())
-        {
-            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not animate the account menu");
-            }
-        }
+        Self::advance_popup(
+            self.sidebar_views
+                .account_popup
+                .advance(ui, ctx.now().as_secs_f64()),
+            ctx,
+            window,
+            "could not animate the account menu",
+        );
     }
 }

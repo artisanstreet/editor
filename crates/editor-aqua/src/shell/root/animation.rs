@@ -85,6 +85,19 @@ impl RootViews {
         ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce
     }
 
+    pub(super) fn advance_popup(
+        outcome: Result<bool, crate::ui::popover::PopoverError>,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+        failure: &'static str,
+    ) {
+        match outcome {
+            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(error=%diagnostics::chain(&error),"{failure}"),
+        }
+    }
+
     fn animate_overlays(
         &mut self,
         shell: &mut Shell,
@@ -112,25 +125,21 @@ impl RootViews {
             self.noted.note(Cause::Navigation, rebuild);
         }
         if let Some(menu) = &mut self.menus.color_menu {
-            match menu.advance(ui, ctx.now().as_secs_f64()) {
-                Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not advance color copy menu");
-                }
-            }
+            Self::advance_popup(
+                menu.advance(ui, ctx.now().as_secs_f64()),
+                ctx,
+                window,
+                "could not advance color copy menu",
+            );
         }
-        match self
-            .sidebar_views
-            .sidebar_overlays
-            .advance(ui, ctx.now().as_secs_f64())
-        {
-            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not advance sidebar overlays");
-            }
-        }
+        Self::advance_popup(
+            self.sidebar_views
+                .sidebar_overlays
+                .advance(ui, ctx.now().as_secs_f64()),
+            ctx,
+            window,
+            "could not advance sidebar overlays",
+        );
         self.sync_edges(shell, ui, ctx, window);
     }
 
@@ -173,17 +182,6 @@ impl RootViews {
             changed |= turning.changed;
         }
         changed
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    const fn turn_downloads(
-        _shell: &mut Shell,
-        _ctx: &mut AppCtx<'_>,
-        _window: AquaWindowId,
-        _now: web_time::Instant,
-        _reduced: bool,
-    ) -> bool {
-        false
     }
 
     fn tick_reveal(
@@ -247,6 +245,7 @@ impl RootViews {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
         let introducing = Self::play_intro(shell, ctx, window, reduced);
+        #[cfg(not(target_arch = "wasm32"))]
         let turning = Self::turn_downloads(shell, ctx, window, now, reduced);
         let sidebar_resizing = self.sidebar_views.sidebar.resizing();
         let revealing = self.tick_reveal(shell, ui, ctx, window);
@@ -275,6 +274,7 @@ impl RootViews {
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
             (Cause::Introduction, introducing),
+            #[cfg(not(target_arch = "wasm32"))]
             (Cause::SpeechDownload, turning),
         ];
         for (cause, fired) in causes {
@@ -288,17 +288,14 @@ impl RootViews {
             self.sync_account_menu(shell, ui, ctx, window);
         }
 
-        match self
-            .sidebar_views
-            .account_popup
-            .advance(ui, ctx.now().as_secs_f64())
-        {
-            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not animate the account menu");
-            }
-        }
+        Self::advance_popup(
+            self.sidebar_views
+                .account_popup
+                .advance(ui, ctx.now().as_secs_f64()),
+            ctx,
+            window,
+            "could not animate the account menu",
+        );
         self.schedule_sidebar(ctx, window, now);
     }
 }
