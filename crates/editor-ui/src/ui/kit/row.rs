@@ -425,8 +425,7 @@ impl RowItem {
         if let Some(face) = self.face.take() {
             button = button.child(face);
         }
-        let lit = !self.disabled;
-        if lit {
+        if !self.disabled {
             button = button.child(live::layer(
                 self.hover,
                 &self.theme,
@@ -455,16 +454,14 @@ impl RowItem {
             .role(self.role)
             .aria_selected(self.selected)
             .focusable(!self.disabled);
-        let element = match (self.disabled, lit) {
-            (true, _) => element,
-            (false, false) => element
-                .cursor(CursorIcon::Pointer)
-                .focus_visible_style(focus_ring(&self.theme)),
-            (false, true) => live::track(
+        let element = if self.disabled {
+            element
+        } else {
+            live::track(
                 element
                     .cursor(CursorIcon::Pointer)
                     .focus_visible_style(focus_ring(&self.theme)),
-            ),
+            )
         };
         match self.on_hover {
             Some(handler) => element.on_hover_change(handler),
