@@ -432,7 +432,7 @@ async fn computers_that_changed_the_same_setting_agree_even_after_a_rejected_pus
         account.reject_pushes = false;
         account.pulls.clear();
     }
-    assert_eq!(mini.sync().await, Round::Agreed);
+    assert!(matches!(mini.sync().await, Round::Agreed(_)));
     assert_eq!(core.lock().unwrap().pulls.len(), 1);
     desktop.sync().await;
     for computer in [&desktop, &mini] {
@@ -449,7 +449,7 @@ async fn a_computer_that_saved_the_cursor_before_its_failed_push_recovers_on_ret
         .hold(BTreeMap::new(), Some(advanced))
         .await
         .unwrap();
-    assert_eq!(mini.sync().await, Round::Agreed);
+    assert!(matches!(mini.sync().await, Round::Agreed(_)));
     desktop.sync().await;
     assert_eq!(desktop.setting("subagent_limit").await, Some(json!(8)));
 }
