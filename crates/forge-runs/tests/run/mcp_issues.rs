@@ -34,8 +34,15 @@ async fn launch_warnings_follow_configured_order_and_sign_in_takes_priority() {
         serde_json::json!({"wiki":"needs_token", "docs":"needs_sign_in", "mail":"signed_in", "old":"needs_token"}),
     ).await.unwrap();
     let configured = ["wiki", "notes", "mail", "docs", "boards"].map(String::from);
-    let answering = ["wiki", "docs", "notes", "boards"].map(String::from);
-    let issues = hub.mcp().issues(configured.into(), answering.into()).await;
+    let all = hub
+        .mcp()
+        .issues(
+            configured.to_vec(),
+            configured.iter().map(String::as_str).collect(),
+        )
+        .await;
+    let answering = vec!["wiki", "docs", "notes", "boards"];
+    let issues = hub.mcp().issues(configured.into(), answering).await;
     assert_eq!(
         issues
             .iter()
@@ -47,6 +54,7 @@ async fn launch_warnings_follow_configured_order_and_sign_in_takes_priority() {
             ("docs", &McpServerProblem::NeedsSignIn)
         ]
     );
+    assert_eq!(all, [issues[0].clone(), issues[2].clone()]);
     hub.shutdown();
 }
 

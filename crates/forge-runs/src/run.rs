@@ -1370,7 +1370,7 @@ async fn materialize(
     let owner = hub.clone();
     let checked_for = thread.clone();
     let runtime = tokio::runtime::Handle::current();
-    let (launch, configured, answering) = tokio::task::spawn_blocking(move || {
+    let (launch, configured) = tokio::task::spawn_blocking(move || {
         let _homes = owner.extensions().homes_lock()?;
         customisation.disabled_skills = runtime
             .block_on(owner.extensions().disabled_skills())
@@ -1393,16 +1393,17 @@ async fn materialize(
                 engine,
                 source: Box::new(source),
             })?;
-        let answering = launch
-            .mcp_servers
-            .iter()
-            .map(|server| server.name.clone())
-            .collect();
-        Ok::<_, PrepareError>((launch, configured, answering))
+        Ok::<_, PrepareError>((launch, configured))
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
-    Ok((launch, hub.mcp().issues(configured, answering).await))
+    let answering = launch
+        .mcp_servers
+        .iter()
+        .map(|server| server.name.as_str())
+        .collect();
+    let issues = hub.mcp().issues(configured, answering).await;
+    Ok((launch, issues))
 }
 
 async fn apply_launch_settings(
