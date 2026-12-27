@@ -218,12 +218,16 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     .unwrap();
     let mut state = CompareState::new(&model, fetcher(), Images::new(), SHOWN);
     let actions = Rc::new(RefCell::new(Vec::new()));
-    let frame = |app: &aqua::UiApp, role: Role, label: &str| {
-        app.tree()
+    let split_control = |app: &aqua::UiApp| {
+        let mut sliders = app
+            .tree()
             .emit_semantics()
             .into_iter()
-            .find(|node| node.role == role && node.label == label)
-            .unwrap_or_else(|| panic!("no {role:?} named {label:?}"))
+            .filter(|node| node.role == Role::Slider);
+        let slider = sliders.next().expect("the comparison exposes a slider");
+        assert!(sliders.next().is_none(), "one control adjusts both images");
+        assert_eq!(slider.label, "Split between Old and New");
+        slider
     };
     let fire = |app: &aqua::UiApp, node, kind, request| {
         app.tree().fire_action(ActionEvent {
@@ -236,7 +240,7 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
         });
     };
     let app = mount_compare(&state, &model, &actions);
-    let slider = frame(&app, Role::Slider, "Split between Old and New");
+    let slider = split_control(&app);
     assert!(slider.focusable);
     assert_eq!(
         slider
@@ -269,11 +273,33 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     for action in emitted {
         assert!(state.dispatch(action));
     }
-    let app = mount_compare(&state, &model, &actions);
-    let slider = frame(&app, Role::Slider, "Split between Old and New");
+    let mut app = mount_compare(&state, &model, &actions);
+    let slider = split_control(&app);
     assert_eq!(
         slider.numeric_range.map(|range| range.value.round()),
         Some(35.0)
+    );
+    assert!(app.focus_key("compare-frame"));
+    for (key, modifiers) in [
+        (NamedKey::Left, aqua_core::Modifiers::default()),
+        (NamedKey::Right, aqua_core::Modifiers::SHIFT),
+    ] {
+        let event = aqua_core::KeyEvent {
+            key: Key::Named(key),
+            modifiers,
+            repeat: false,
+        };
+        app.handle_input(&InputEvent::KeyDown(event));
+        app.handle_input(&InputEvent::KeyUp(event));
+    }
+    for action in actions.borrow_mut().drain(..) {
+        state.dispatch(action);
+    }
+    let app = mount_compare(&state, &model, &actions);
+    let slider = split_control(&app);
+    assert_eq!(
+        slider.numeric_range.map(|range| range.value.round()),
+        Some(31.0)
     );
     fire(&app, slider.node, ActionKind::AccessibilityActivate, None);
     assert_eq!(
