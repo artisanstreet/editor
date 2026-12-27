@@ -1,12 +1,11 @@
 use crate::core::{
-    Core, CoreEvent, EditorFiles, HostEvent, HostId, Screen, SettingsPage, SettingsSection,
-    ThreadChange,
+    Core, CoreEvent, HostEvent, HostId, Screen, SettingsPage, SettingsSection, ThreadChange,
 };
 use crate::settings::about::BuildInfo;
 use crate::shell::entry::Entry;
 use crate::shell::refresh::{Cause, Invalidation};
 use crate::shell::reveal::Reveals;
-use crate::shell::workspace::{NotificationEffects, Workspace};
+use crate::shell::workspace::NotificationEffects;
 use crate::ui::preferences::Preferences;
 use crate::ui::rich::actions::OpenReference;
 use aqua::AppCtx;
@@ -138,13 +137,13 @@ impl Shell {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(files: EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
+    pub fn new(files: crate::core::EditorFiles, images: ImageAssets) -> (Self, ShellUpdates) {
         Self::opening(files, crate::core::StartupPrefetch::empty(), images, None)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opening(
-        files: EditorFiles,
+        files: crate::core::EditorFiles,
         prefetch: crate::core::StartupPrefetch,
         images: ImageAssets,
         link: Option<Screen>,
@@ -239,15 +238,12 @@ impl Shell {
         self.audio_assets.bind(ctx, window);
         self.models.bind(ctx, window);
         self.entry.bind(ctx, window);
-        if let Some(palette) = self
-            .entry
-            .workspace()
-            .and_then(|workspace| workspace.palette.as_ref())
-            && let Some(mailbox) = palette.wake_mailbox()
-        {
-            ctx.bind_mailbox(window, mailbox);
-        }
         if let Some(workspace) = self.entry.workspace() {
+            if let Some(palette) = &workspace.palette
+                && let Some(mailbox) = palette.wake_mailbox()
+            {
+                ctx.bind_mailbox(window, mailbox);
+            }
             ctx.bind_mailbox(window, workspace.draft_wake_mailbox());
             workspace.inspector.bind(ctx, window);
             if let Some(mailbox) = workspace.conversation.wake_mailbox() {
@@ -485,12 +481,6 @@ impl Shell {
         }
     }
 
-    pub(crate) fn new_thread(&mut self) {
-        Workspace::new_thread(&mut self.core);
-    }
-    pub(crate) fn open_settings(&mut self) {
-        Workspace::open_settings(&mut self.core);
-    }
     pub fn navigate(&mut self, screen: Screen) {
         self.core.navigate(screen);
     }
