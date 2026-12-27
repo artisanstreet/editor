@@ -184,7 +184,7 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
     };
     let content = aqua::ui::Container::column()
         .child(header(theme, &palette, sheet))
-        .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))
+        .child(crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING))
         .child(entry(
             Spot::Commands,
             "Command palette",
@@ -192,7 +192,7 @@ pub fn menu(theme: &ArtisanTheme, sheet: &Sheet<'_>) -> Element {
         ))
         .child(entry(Spot::Theme, "Theme", theme_icon))
         .child(entry(Spot::Settings, "Settings", AssetId::TABLER_SETTINGS))
-        .child(crate::ui::chrome::card::double_rule(theme, MENU_PADDING))
+        .child(crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING))
         .children(limits(theme, &palette, &sheet.account.limits))
         .children(
             (!matches!(sheet.account.identity, Identity::Local { .. }))
@@ -329,7 +329,7 @@ fn limits(theme: &ArtisanTheme, palette: &Palette, engines: &[EngineLimits]) -> 
             .children(rows)
             .build()
             .with_key("artisan-account-limits"),
-        crate::ui::chrome::card::double_rule(theme, MENU_PADDING),
+        crate::ui::kit::Divider::Rule.build(theme, MENU_PADDING),
     ]
 }
 

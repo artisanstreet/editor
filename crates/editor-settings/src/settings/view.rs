@@ -2878,11 +2878,4 @@ pub fn setup_appearance(
         .collect()
 }
 
-pub fn setup_account(
-    controller: &SettingsController,
-    status: &artisan_api::EngineStatus,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    super::engine_view::setup(controller, status, theme, emit)
-}
+pub use super::engine_view::setup as setup_account;

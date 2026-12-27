@@ -23,10 +23,6 @@ type Activate<'a, T> = Option<&'a dyn Fn(&T, u64)>;
 const ENTRY: Row = Row::ListItem(Density::Regular);
 const READ: ButtonSize = ButtonSize::Sm;
 
-fn entry_height(theme: &ArtisanTheme) -> f32 {
-    ENTRY.height(theme)
-}
-
 #[derive(Debug)]
 pub enum CollectionAction<T> {
     Request(u64),
@@ -137,14 +133,14 @@ impl<T: serde::de::DeserializeOwned + Send + 'static> CollectionSource for Rows<
                 .size(READ)
                 .nested(
                     Row::radius_in(Surface::Inset),
-                    (entry_height(&self.theme) - READ.height()) / 2.0,
+                    (ENTRY.height(&self.theme) - READ.height()) / 2.0,
                 )
                 .disabled(preview.disabled)
                 .build(),
             );
         }
         Container::new()
-            .height(entry_height(&self.theme))
+            .height(ENTRY.height(&self.theme))
             .clip(true)
             .child(row.build())
             .build()
@@ -169,7 +165,7 @@ pub fn collection_list<T: serde::de::DeserializeOwned + Send + 'static>(
             )
             .build();
     };
-    let height = viewport(entry_height(theme), max_height);
+    let height = viewport(ENTRY.height(theme), max_height);
     let mut body = stack().child(
         TextRole::Title
             .text(
@@ -198,7 +194,7 @@ pub fn collection_list<T: serde::de::DeserializeOwned + Send + 'static>(
                     .width(Length::Pct(100.0)),
             ],
             true,
-            entry_height(theme),
+            ENTRY.height(theme),
             0,
         );
         let watched_browser = Rc::clone(browser);

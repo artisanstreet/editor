@@ -836,7 +836,7 @@ pub(crate) fn add_account_command(status: Option<&EngineStatus>) -> EngineComman
     }
 }
 
-pub(super) fn setup(
+pub fn setup(
     controller: &SettingsController,
     status: &EngineStatus,
     theme: &ArtisanTheme,
