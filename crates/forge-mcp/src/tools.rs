@@ -1168,56 +1168,82 @@ pub(crate) async fn call(
                 .thread
                 .as_deref()
                 .map_or_else(|| caller.clone(), thread_id);
-            #[expect(
-                clippy::useless_let_if_seq,
-                reason = "the lookup refuses an unknown thread before any change"
-            )]
-            let mut current = store
-                .thread(&thread)
-                .await
-                .map_err(forge("load the thread"))?
-                .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
-            if update.title.is_some() || update.archived.is_some() {
-                current = store
-                    .update_thread(
-                        &thread,
-                        UpdateThread {
-                            title: update.title.map(|title| title.trim().to_owned()),
-                            archived: update.archived,
-                            ..UpdateThread::default()
-                        },
-                    )
+            let missing =
+                || CallToolError::Refused(Refused(format!("There is no thread {thread}.")));
+            let vanished = || CallToolError::Vanished {
+                thread: thread.clone(),
+            };
+            let load = async || {
+                store
+                    .thread(&thread)
                     .await
-                    .map_err(forge("update the thread"))?
-                    .ok_or_else(|| CallToolError::Vanished {
-                        thread: thread.clone(),
-                    })?;
-            }
+                    .map_err(forge("load the thread"))?
+                    .ok_or_else(missing)
+            };
+            let mut current = if update.title.is_some() || update.archived.is_some() {
+                let title = update.title.map(|title| title.trim().to_owned());
+                if title
+                    .as_ref()
+                    .is_some_and(|text| text.len() > forge_store::MAX_TITLE_BYTES)
+                {
+                    load().await?;
+                }
+                Some(
+                    store
+                        .update_thread(
+                            &thread,
+                            UpdateThread {
+                                title,
+                                archived: update.archived,
+                                ..UpdateThread::default()
+                            },
+                        )
+                        .await
+                        .map_err(forge("update the thread"))?
+                        .ok_or_else(missing)?,
+                )
+            } else {
+                None
+            };
             if update.settled == Some(true) {
-                current = store
-                    .settle_thread(&thread, current.activity_seq)
-                    .await
-                    .map_err(forge("settle the thread"))?
-                    .ok_or_else(|| CallToolError::Vanished {
-                        thread: thread.clone(),
-                    })?;
+                let observed = match current {
+                    Some(edited) => edited.activity_seq,
+                    None => load().await?.activity_seq,
+                };
+                current = Some(
+                    store
+                        .settle_thread(&thread, observed)
+                        .await
+                        .map_err(forge("settle the thread"))?
+                        .ok_or_else(vanished)?,
+                );
             }
             if update.unread == Some(true) {
-                current = store
-                    .mark_unread(&thread)
-                    .await
-                    .map_err(forge("mark the thread unread"))?
-                    .ok_or_else(|| CallToolError::Vanished {
-                        thread: thread.clone(),
-                    })?;
+                current = Some(
+                    store
+                        .mark_unread(&thread)
+                        .await
+                        .map_err(forge("mark the thread unread"))?
+                        .ok_or_else(|| {
+                            if current.is_some() {
+                                vanished()
+                            } else {
+                                missing()
+                            }
+                        })?,
+                );
             }
-            let mut warnings = Vec::new();
-            if !change.is_empty() {
-                (current, warnings) = hub
-                    .reconfigure_thread(caller, &thread, change)
+            let (current, warnings) = if change.is_empty() {
+                let saved = match current {
+                    Some(edited) => edited,
+                    None => load().await?,
+                };
+                (saved, Vec::new())
+            } else {
+                hub.reconfigure_thread(caller, &thread, change)
                     .await
-                    .map_err(forge("change the thread's settings"))?;
-            }
+                    .map_err(forge("change the thread's settings"))?
+            };
             let mut out = format!("Now {}", format::thread(hub, &current));
             format::warnings(&mut out, &warnings);
             Ok(out)
