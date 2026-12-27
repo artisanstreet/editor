@@ -175,14 +175,13 @@ pub(crate) struct StdinWriter {
 
 impl StdinWriter {
     pub(crate) async fn send(&mut self, value: &serde_json::Value) -> Result<(), SendError> {
-        let mut bytes = serde_json::to_vec(value).map_err(|source| SendError::Encode {
+        let mut text = serde_json::to_string(value).map_err(|source| SendError::Encode {
             program: self.program.clone(),
             source,
         })?;
-        self.trace
-            .record(Kind::In, &String::from_utf8_lossy(&bytes));
-        bytes.push(b'\n');
-        let written = match self.stdin.write_all(&bytes).await {
+        self.trace.record(Kind::In, &text);
+        text.push('\n');
+        let written = match self.stdin.write_all(text.as_bytes()).await {
             Ok(()) => self.stdin.flush().await,
             Err(error) => Err(error),
         };
