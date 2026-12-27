@@ -5,7 +5,7 @@ async fn a_capture_cannot_reopen_a_departed_viewer_or_overwrite_a_new_session() 
     let viewer = ParticipantId::new(1);
     let (count, reported) = watch::channel(0);
     let mut viewers = Viewers {
-        canvases: Default::default(),
+        canvases: std::collections::BTreeMap::new(),
         count,
     };
     let old = viewers.reserve(viewer);
