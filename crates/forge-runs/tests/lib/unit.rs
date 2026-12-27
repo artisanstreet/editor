@@ -957,7 +957,7 @@ async fn only_potential_thread_mentions_read_titles_for_the_engine() {
             .unwrap();
         let before = store.read_count();
         let input = hub.user_input(&item, engine, None).await.unwrap();
-        let sent = images.deliver(&input).await.text;
+        let sent = images.deliver(input).await.text;
         if mentioned {
             assert!(
                 sent.starts_with(typed)
@@ -998,7 +998,7 @@ async fn only_engines_with_potential_skill_mentions_read_the_catalog() {
             .unwrap();
         let before = store.read_count();
         let input = hub.user_input(&item, engine, None).await.unwrap();
-        let sent = images.deliver(&input).await.text;
+        let sent = images.deliver(input).await.text;
         if mentioned {
             assert!(
                 sent.starts_with(typed) && sent.contains("skill `review`"),
@@ -5300,7 +5300,7 @@ async fn parent_messages_reach_the_child_verbatim_without_another_thread_read() 
         .await
         .unwrap();
     let images = images::ThreadImages::of(hub.cache_dir(), &child);
-    assert_eq!(images.deliver(&input).await.text, "/compact the example");
+    assert_eq!(images.deliver(input).await.text, "/compact the example");
     assert_eq!(store.read_count(), before);
 }
 
