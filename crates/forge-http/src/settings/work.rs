@@ -36,6 +36,39 @@ pub(super) struct Subject<'a> {
     pub key: String,
 }
 
+pub(super) fn subjects<'a>(
+    held: &'a BTreeMap<String, HeldSetting>,
+    incoming: BTreeMap<String, Incoming>,
+    local: BTreeMap<String, (&'a Item, &'a Value)>,
+) -> impl Iterator<Item = Subject<'a>> {
+    let mut held = held.iter().peekable();
+    let mut incoming = incoming.into_iter().peekable();
+    let mut local = local.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let key = [
+            held.peek().map(|(key, _)| *key),
+            incoming.peek().map(|(key, _)| key),
+            local.peek().map(|(key, _)| key),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .cloned()?;
+        Some(Subject {
+            held: held
+                .next_if(|(name, _)| *name == &key)
+                .map(|(_, saved)| saved),
+            local: local
+                .next_if(|(name, _)| *name == key)
+                .map(|(_, value)| value),
+            incoming: incoming
+                .next_if(|(name, _)| *name == key)
+                .map(|(_, change)| change),
+            key,
+        })
+    })
+}
+
 fn applied(held: Option<&HeldSetting>) -> Option<&AppliedSetting> {
     match &held?.standing {
         Standing::Applied(applied) => Some(applied),
@@ -210,3 +243,7 @@ impl Work {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/settings/work.rs"]
+mod tests;
