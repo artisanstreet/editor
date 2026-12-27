@@ -121,7 +121,8 @@ impl Editor {
             return EditOutcome::LimitReached;
         }
         let written = range.start..range.start + text.len();
-        if self.source_slice(range.clone()) != text {
+        let changed = self.source_slice(range.clone()) != text;
+        if changed {
             match self.undo.last_mut() {
                 Some(edit) if extends_undo => edit.range.end = written.end,
                 Some(_) | None => self.record(self.inverse(&range, text.len())),
@@ -149,7 +150,7 @@ impl Editor {
         self.dictation = Some(Dictation(State::Phrase(Phrase {
             range: written,
             confirmed,
-            extends_undo: true,
+            extends_undo: extends_undo || changed,
         })));
         EditOutcome::Changed
     }
