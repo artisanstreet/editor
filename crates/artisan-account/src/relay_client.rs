@@ -1343,9 +1343,14 @@ impl Conn {
         if bytes.len() <= artisan_api::TUNNEL_PLAINTEXT_BUDGET {
             return self.send(&bytes);
         }
+        let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
         for index in 0..artisan_api::chunk_count(bytes.len()) {
-            let chunk = serde_json::to_vec(&artisan_api::chunk_at(&request.id, &bytes, index))
-                .map_err(ExchangeError::Encode)?;
+            chunk.clear();
+            serde_json::to_writer(
+                &mut chunk,
+                &artisan_api::chunk_at(&request.id, &bytes, index),
+            )
+            .map_err(ExchangeError::Encode)?;
             self.send(&chunk)?;
         }
         Ok(())
