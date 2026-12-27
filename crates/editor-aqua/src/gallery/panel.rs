@@ -367,6 +367,7 @@ fn list(
     dirty: &Rc<std::cell::Cell<bool>>,
     viewport_height: f32,
 ) -> Element {
+    let height = list_height(theme, viewport_height);
     let entries = of_tab(snapshot.tab, &snapshot.query);
     let mut content = Container::column().spaced(Space::S4);
     if entries.is_empty() {
@@ -377,18 +378,20 @@ fn list(
         );
     }
     for (group, items) in groups(&entries) {
-        content = content.child(
-            Container::row()
-                .height(ButtonSize::Sm.height())
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                .child(
-                    TextRole::Caption
-                        .text(theme, group)
-                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                        .build(),
-                )
-                .build(),
-        );
+        if height > ButtonSize::Sm.height() {
+            content = content.child(
+                Container::row()
+                    .height(ButtonSize::Sm.height())
+                    .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                    .child(
+                        TextRole::Caption
+                            .text(theme, group)
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                            .build(),
+                    )
+                    .build(),
+            );
+        }
         for entry in items {
             content = content.child(row(theme, &entry, snapshot, state, actions, dirty));
         }
@@ -399,7 +402,7 @@ fn list(
             Style::new()
                 .axis(aqua_ui::style::Axis::Column)
                 .min_height(Length::Px(0.0))
-                .max_height(Length::Px(list_height(theme, viewport_height))),
+                .max_height(Length::Px(height)),
         )
         .child(content.style(Style::new().flex_shrink(0.0)).build())
         .build()

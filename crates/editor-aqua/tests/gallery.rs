@@ -205,6 +205,39 @@ fn a_resized_gallery_keeps_search_and_the_filtered_result_on_screen() {
     assert!(gallery.shown().query.is_empty());
 }
 
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "ios")))]
+#[test]
+fn the_gallery_leaves_the_window_controls_clear_in_a_short_window() {
+    let (mut opened, mut window, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    for (width, height) in [(320.0, 480.0), (720.0, 480.0), (845.0, 410.0)] {
+        window.inner_size.width = f64::from(width);
+        window.inner_size.height = f64::from(height);
+        ui.set_viewport(width, height, 1.0);
+        for (entry, key) in [
+            ("view-thread", "gallery-hide"),
+            ("design-buttons", "gallery-stage"),
+        ] {
+            assert!(gallery.activate(&mut opened.shell, entry));
+            let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+            ui.refresh(vec![root]).unwrap();
+            ui.build_frame().unwrap();
+            let close = ui
+                .find_debug_selector("artisan-desktop-titlebar-close")
+                .unwrap();
+            let bar = ui.tree().visual_rect(close).unwrap();
+            let panel = ui
+                .tree()
+                .visual_rect(test_support::editor::ui::node_with_key(ui, key))
+                .unwrap();
+            assert!(
+                panel.y >= bar.bottom(),
+                "{entry} at {width}×{height} covers Close: {panel:?} over {bar:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn resizing_the_gallery_leaves_whole_rows_above_the_footer() {
     use test_support::editor::ui::node_with_key;

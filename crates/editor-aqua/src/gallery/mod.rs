@@ -320,12 +320,22 @@ impl SectionViews for GalleryViews {
             .width(aqua_ui::style::Length::Pct(100.0))
             .height(aqua_ui::style::Length::Pct(100.0))
             .child(root);
+        let top = if cfg!(any(target_arch = "wasm32", target_os = "ios")) {
+            0.0
+        } else {
+            let bar = if shell.entry.workspace().is_some() {
+                crate::frame::strip::bar_height(&theme)
+            } else {
+                crate::ui::chrome::TITLEBAR_HEIGHT
+            };
+            crate::shell::titlebar::pinned_height(bar, window.zoom)
+        };
         if let Some(id) = shown_stage {
-            layers = layers.child(catalog::stage(&theme, id, shimmer::motion(ui)));
+            layers = layers.child(catalog::stage(&theme, id, shimmer::motion(ui), top));
         }
         layers = layers.child(panel::panel(
             &theme,
-            ui.viewport().h,
+            ui.viewport().h - top,
             &self.panel,
             &self.actions,
             &self.dirty,

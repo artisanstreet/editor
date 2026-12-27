@@ -4,7 +4,7 @@ use crate::ui::theme::ArtisanTheme;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
+pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>, top: f32) -> Element {
     let Some(entry) = inventory::find(id) else {
         unreachable!("invariant: the gallery only activates registered entries, got {id}");
     };
@@ -32,10 +32,9 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .build();
     Container::new()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
         .style(crate::ui::kit::surface::frame(theme).absolute_at(
             Some(0.0),
-            Some(0.0),
+            Some(top),
             Some(0.0),
             Some(0.0),
         ))
