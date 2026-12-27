@@ -386,56 +386,45 @@ async fn follow_generations(
 ) {
     let mut overlap = generation.watch();
     let mut peers = HashSet::new();
+    let mut reads = PeerReads::Working;
+    if overlap.borrow().overlapping() {
+        overlap.mark_changed();
+    }
     loop {
-        let overlapping = overlap.borrow_and_update().overlapping();
+        let overlapping = overlap.borrow().overlapping();
         tokio::select! {
             () = stop.cancelled() => break,
+            () = reads.due() => {}
             () = wake.peers.notified(), if overlapping => {}
             changed = overlap.changed() => if changed.is_err() { break },
         }
+        match hub.follow_peers().await {
+            Ok(members) => {
+                reads = PeerReads::Working;
+                peers.retain(|id| members.iter().any(|member| member.id == *id));
+                for member in members {
+                    if member.id != generation.member().id && peers.insert(member.id.clone()) {
+                        tasks.spawn(relay_peer(
+                            hub.clone(),
+                            member,
+                            stop.clone(),
+                            Arc::clone(&wake),
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                reads = reads.failed();
+                tracing::warn!(
+                    generation = %generation.member().id,
+                    error = diagnostics::chain(&error),
+                    retry = ?reads,
+                    "follow the other generations"
+                );
+            }
+        }
         wake.committed.notify_one();
-        follow(&hub, &generation, &mut peers, &wake, &stop, &tasks).await;
         hub.runtime_changed();
-    }
-}
-
-async fn follow(
-    hub: &Hub,
-    generation: &forge_runs::runtime::Generation,
-    peers: &mut HashSet<String>,
-    wake: &Arc<Wake>,
-    stop: &CancellationToken,
-    tasks: &TaskTracker,
-) {
-    if let Err(error) = hub.follow_peers().await {
-        tracing::warn!(
-            generation = %generation.member().id,
-            error = diagnostics::chain(&error),
-            "follow the other generations"
-        );
-    }
-    let members = match generation.registry().list_peers().await {
-        Ok(members) => members,
-        Err(error) => {
-            tracing::debug!(
-                generation = %generation.member().id,
-                error = diagnostics::chain(&error),
-                "list the generations to relay"
-            );
-            return;
-        }
-    };
-    peers.retain(|id| members.iter().any(|member| member.id == *id));
-    for member in members {
-        if member.id == generation.member().id || !peers.insert(member.id.clone()) {
-            continue;
-        }
-        tasks.spawn(relay_peer(
-            hub.clone(),
-            member,
-            stop.clone(),
-            Arc::clone(wake),
-        ));
     }
 }
 

@@ -677,31 +677,70 @@ async fn suggestions_through(
 }
 
 async fn relaying_both_ways(overlap: &Overlap) {
-    for (from, to) in [(&overlap.old, &overlap.new), (&overlap.new, &overlap.old)] {
-        let mut arriving = to.store().subscribe();
-        test_support::wait::within(
-            "live events to reach the other generation",
-            test_support::wait::LIVENESS,
-            async {
-                let mut probes = tokio::time::interval(Duration::from_millis(20));
-                loop {
-                    tokio::select! {
-                        _ = probes.tick() => from.store().publish_live(artisan_api::Event::Setting {
-                            key: "probe".into(),
-                            value: serde_json::Value::Null,
-                        }),
-                        published = arriving.recv() => if matches!(
-                            &published.expect("the store stays open").event,
-                            artisan_api::Event::Setting { key, .. } if key == "probe"
-                        ) {
-                            return;
-                        },
-                    }
+    relaying(&overlap.old, &overlap.new).await;
+    relaying(&overlap.new, &overlap.old).await;
+}
+
+async fn relaying(from: &Hub, to: &Hub) {
+    let mut arriving = to.store().subscribe();
+    test_support::wait::within(
+        "live events to reach the other generation",
+        test_support::wait::LIVENESS,
+        async {
+            let mut probes = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tokio::select! {
+                    _ = probes.tick() => from.store().publish_live(artisan_api::Event::Setting {
+                        key: "probe".into(),
+                        value: serde_json::Value::Null,
+                    }),
+                    published = arriving.recv() => if matches!(
+                        &published.expect("the store stays open").event,
+                        artisan_api::Event::Setting { key, .. } if key == "probe"
+                    ) {
+                        return;
+                    },
                 }
-            },
-        )
-        .await;
-    }
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_registry_read_does_not_strand_the_live_relay() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let (store, _) = generation_threads(data, 0).await;
+    let registry = Registry::open(data).unwrap();
+    let (old, _) = generation(data, &registry, "old", Arc::default(), Arc::default()).await;
+    let (new, _) = generation(data, &registry, "new", Arc::default(), Arc::default()).await;
+
+    let member = new.generation().unwrap().member();
+    let file = registry
+        .root()
+        .join("generations")
+        .join(&member.id)
+        .with_extension("json");
+    let registration = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let committed = store
+        .set_setting("during-handover".into(), true.into())
+        .await
+        .unwrap();
+    old.generation()
+        .unwrap()
+        .set_phase(runtime::Phase::Draining);
+    test_support::wait::eventually(
+        "the first handover sync",
+        Duration::from_secs(10),
+        || async { old.store().head() >= committed },
+    )
+    .await;
+    std::fs::write(file, registration).unwrap();
+
+    relaying(&new, &old).await;
+    runtime::request(member, &Command::Stop).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

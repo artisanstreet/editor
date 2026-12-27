@@ -492,14 +492,11 @@ impl crate::Hub {
         }
     }
 
-    pub async fn follow_peers(&self) -> Result<(), FollowPeersError> {
+    pub async fn follow_peers(&self) -> Result<Vec<Member>, FollowPeersError> {
         let Some(generation) = self.generation() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let tracked = generation.peers();
-        if tracked.is_empty() {
-            return Ok(());
-        }
         let alive = generation
             .registry()
             .list_peers()
@@ -525,7 +522,7 @@ impl crate::Hub {
                 }
             }
         }
-        Ok(())
+        Ok(alive)
     }
 
     pub async fn answer_distributed_editor_call(
