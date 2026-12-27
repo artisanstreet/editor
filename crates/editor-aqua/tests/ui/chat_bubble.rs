@@ -305,6 +305,10 @@ fn stacked_segments_carry_one_outline_across_their_joins() {
     app.build_frame().unwrap();
     let segments = ["segment-0", "segment-1", "segment-2"].map(|key| bounds(&app, key));
     let outlines = segment_outlines(&mut app, &segments);
+    assert!(
+        outlines.iter().all(|outline| !outline.is_empty()),
+        "each stacked bubble segment must paint an outline"
+    );
     for (upper, lower) in outlines.iter().zip(&outlines[1..]) {
         assert_eq!(upper.len(), lower.len());
         for ((_, upper_bottom), (lower_top, _)) in upper.iter().zip(lower) {
