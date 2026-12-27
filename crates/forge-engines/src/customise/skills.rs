@@ -5,6 +5,7 @@ use artisan_api::{CatalogSkill, EngineId, SkillEngineState, SkillEngineStatus, S
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,7 @@ pub use portable::{
 };
 
 const MAX_CATALOG_RECORDS: usize = 4096;
+const MAX_CACHED_MEASURES: usize = 128;
 const MAX_CATALOG_METADATA_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct CatalogBudget {
@@ -708,6 +710,25 @@ struct CachedMeasure {
     value: (String, u32, u64),
 }
 
+fn cache_measure(
+    cached: &mut BTreeMap<PathBuf, CachedMeasure>,
+    folder: &Path,
+    measure: CachedMeasure,
+) {
+    if cached.len() >= MAX_CACHED_MEASURES && !cached.contains_key(folder) {
+        let sample = RandomState::new().hash_one(folder);
+        let slot = usize::try_from(sample % MAX_CACHED_MEASURES as u64)
+            .expect("invariant: the sampled slot fits the skill cache");
+        let victim = cached
+            .keys()
+            .nth(slot)
+            .expect("invariant: a full skill cache contains the sampled slot")
+            .clone();
+        cached.remove(&victim);
+    }
+    cached.insert(folder.to_owned(), measure);
+}
+
 fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedMeasure>>> =
         std::sync::OnceLock::new();
@@ -793,11 +814,9 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
         let mut cached = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cached.len() >= 128 && !cached.contains_key(folder) {
-            cached.clear();
-        }
-        cached.insert(
-            folder.to_owned(),
+        cache_measure(
+            &mut cached,
+            folder,
             CachedMeasure {
                 generation,
                 value: value.clone(),
