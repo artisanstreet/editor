@@ -487,7 +487,7 @@ async fn start_services(
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<axum::Router, StartError> {
-    let machines = account_service::machines(data_dir);
+    let machines = account_service::start_machine_services(data_dir, hub.store(), shutdown, tasks);
     let desktop = Arc::new(desktop::place::Desktop::start());
     let computers = desktop::computer::computers(
         &desktop,

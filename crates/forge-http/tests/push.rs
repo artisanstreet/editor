@@ -1,4 +1,5 @@
 use super::*;
+use artisan_account::MachineCredential;
 use artisan_api::{
     Collection, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId,
     Run, RunId, RunOutcome, RunState, Seat, Status, Usage,
@@ -180,23 +181,7 @@ async fn a_question_or_project_removal_suppresses_an_earlier_completion() {
     assert_eq!(current(&store, &result).await.unwrap(), None);
 }
 
-#[tokio::test]
-async fn only_the_latest_unattended_result_reaches_a_registered_device() {
-    let data = tempfile::tempdir().unwrap();
-    let store = Store::open(data.path()).unwrap();
-    let thread = create_thread(&store).await;
-    let mut changes = store.subscribe_attention();
-    settle(&store, &thread, RunOutcome::Cancelled).await;
-    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
-    settle(&store, &thread, RunOutcome::Failed).await;
-    let previous = changes.try_recv().unwrap();
-    assert_eq!(
-        current(&store, &previous).await.unwrap(),
-        Some(Kind::Failed)
-    );
-    settle(&store, &thread, RunOutcome::Done).await;
-    let latest = changes.try_recv().unwrap();
-    assert_eq!(current(&store, &previous).await.unwrap(), None);
+async fn registered_device() -> (StubServer, CoreMachineClient, Arc<Mutex<Vec<Value>>>) {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let requests = Arc::clone(&sent);
     let server = StubServer::serve(
@@ -228,6 +213,59 @@ async fn only_the_latest_unattended_result_reaches_a_registered_device() {
     .await;
     let credentials = MachineCredential::new("owner".into(), "computer".into(), [2; 32]);
     let client = CoreMachineClient::new(server.url(), credentials).unwrap();
+    (server, client, sent)
+}
+
+#[tokio::test]
+async fn a_question_on_a_draining_store_reaches_the_device_once_during_handover() {
+    let data = tempfile::tempdir().unwrap();
+    let draining = Store::open(data.path()).unwrap();
+    let thread = create_thread(&draining).await;
+    let active = Store::join(data.path()).unwrap();
+    let (_server, client, sent) = registered_device().await;
+    let tasks = tokio_util::task::TaskTracker::new();
+    let stop = CancellationToken::new();
+    start(&draining, client.clone(), &stop, &tasks);
+    start(&active, client, &stop, &tasks);
+    draining.upsert_item(question(&thread)).await.unwrap();
+    test_support::wait::eventually(
+        "a device notification from the draining writer",
+        Duration::from_secs(15),
+        || async { !sent.lock().unwrap().is_empty() },
+    )
+    .await;
+    stop.cancel();
+    tasks.close();
+    test_support::wait::within(
+        "notification delivery to stop",
+        Duration::from_secs(5),
+        tasks.wait(),
+    )
+    .await;
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"kind":"Question","thread":thread})]
+    );
+}
+
+#[tokio::test]
+async fn only_the_latest_unattended_result_reaches_a_registered_device() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let mut changes = store.subscribe_attention();
+    settle(&store, &thread, RunOutcome::Cancelled).await;
+    assert_eq!(changes.try_recv(), Err(TryRecvError::Empty));
+    settle(&store, &thread, RunOutcome::Failed).await;
+    let previous = changes.try_recv().unwrap();
+    assert_eq!(
+        current(&store, &previous).await.unwrap(),
+        Some(Kind::Failed)
+    );
+    settle(&store, &thread, RunOutcome::Done).await;
+    let latest = changes.try_recv().unwrap();
+    assert_eq!(current(&store, &previous).await.unwrap(), None);
+    let (_server, client, sent) = registered_device().await;
     notify(&store, &client, &previous).await.unwrap();
     let before = store.read_count();
     notify(&store, &client, &latest).await.unwrap();

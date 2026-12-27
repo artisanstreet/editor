@@ -46,20 +46,22 @@ fn relay_url() -> Option<String> {
     )
 }
 
-pub(crate) fn machines(data_dir: &std::path::Path) -> forge_mcp::machines::Machines {
+pub(crate) fn start_machine_services(
+    data_dir: &std::path::Path,
+    store: &forge_store::Store,
+    shutdown: &tokio_util::sync::CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) -> forge_mcp::machines::Machines {
     let identity = match crate::sync::load_machine_identity(data_dir) {
         Ok(Some(identity)) => identity,
         Ok(None) => return forge_mcp::machines::Machines::Unenrolled,
         Err(error) => {
             tracing::warn!(
                 error = diagnostics::chain(&error),
-                "agents can reach only this machine"
+                "device notifications are off and agents can reach only this machine"
             );
             return forge_mcp::machines::Machines::Unenrolled;
         }
-    };
-    let Some(relay) = relay_url() else {
-        return forge_mcp::machines::Machines::Unenrolled;
     };
     let machine = identity.machine_id.clone();
     match artisan_account::CoreMachineClient::new(
@@ -70,12 +72,18 @@ pub(crate) fn machines(data_dir: &std::path::Path) -> forge_mcp::machines::Machi
             identity.secret,
         ),
     ) {
-        Ok(core) => forge_mcp::machines::Machines::enrolled(core, relay),
+        Ok(core) => {
+            crate::push::start(store, core.clone(), shutdown, tasks);
+            match relay_url() {
+                Some(relay) => forge_mcp::machines::Machines::enrolled(core, relay),
+                None => forge_mcp::machines::Machines::Unenrolled,
+            }
+        }
         Err(error) => {
             tracing::warn!(
                 machine = %machine,
                 error = diagnostics::chain(&error),
-                "agents can reach only this machine"
+                "device notifications are off and agents can reach only this machine"
             );
             forge_mcp::machines::Machines::Unenrolled
         }
@@ -113,11 +121,6 @@ pub(crate) async fn run(
         identity.clone(),
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
-    ));
-    tasks.spawn(crate::push::run(
-        identity.clone(),
-        app.hub.store().clone(),
-        shutdown.clone(),
     ));
     tasks.spawn(crate::settings::run(
         identity.clone(),
