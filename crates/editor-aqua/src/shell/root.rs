@@ -130,8 +130,6 @@ pub struct RootViews {
     computers: computers::Grid,
     desktop: desktop::Desktop,
     noted: Invalidation,
-    #[cfg(feature = "qualification")]
-    qualification_paint: crate::qualification::observation::PaintCollector,
     workspace_key: Option<u64>,
     rows_invalidated: Rc<Cell<bool>>,
     retained_rows: Option<u64>,
@@ -390,9 +388,9 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        frame: u64,
+        _frame: u64,
     ) -> Invalidation {
-        self.complete_frame(shell, ui, ctx, window, frame);
+        self.complete_frame(shell, ui, ctx, window);
         std::mem::take(&mut self.noted)
     }
 

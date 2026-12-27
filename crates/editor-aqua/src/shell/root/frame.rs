@@ -48,14 +48,6 @@ impl RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        #[cfg_attr(
-            not(feature = "qualification"),
-            expect(
-                unused_variables,
-                reason = "the frame number only feeds the qualification paint collector"
-            )
-        )]
-        frame: u64,
     ) {
         let lap_start = crate::shell::stopwatch::Stopwatch::start();
         let early_reveals = {
@@ -139,8 +131,6 @@ impl RootViews {
         if relayout {
             self.transcript.observations.invalidate_layout();
         }
-        #[cfg(feature = "qualification")]
-        self.qualification_paint.begin_frame(rows.scope(), frame);
         if let Some(clip) = crate::shell::wheel::keyed_node(ui, "conversation-transcript")
             .and_then(|node| ui.tree().pre_transform_rect(node))
         {
@@ -162,50 +152,14 @@ impl RootViews {
                 .painted
                 .into_iter()
                 .filter_map(|painted| {
-                    #[cfg(feature = "qualification")]
-                    let observation = std::rc::Rc::clone(&painted);
-                    let candidate = painted.capture(
+                    painted.capture(
                         &workspace.conversation,
                         &shell.core,
                         &markdown,
                         rows.scope(),
                         clip,
                         active,
-                    );
-                    #[cfg(feature = "qualification")]
-                    {
-                        let painted = observation;
-                        if painted.snapshot.active.get()
-                            && painted.bounds.w > 0.0
-                            && painted.bounds.h > 0.0
-                            && !painted.bounds.intersect(clip).is_empty()
-                        {
-                            let item = if let crate::conversation::fold::Row::Text { id, .. } =
-                                painted.snapshot.row.semantic()
-                            {
-                                Some(id.to_string())
-                            } else {
-                                None
-                            };
-                            self.qualification_paint.record(
-                                painted.serial,
-                                crate::qualification::observation::PaintedRow {
-                                    key: format!("{:?}", painted.snapshot.row.key()),
-                                    item,
-                                    item_seq: painted.snapshot.item_seq,
-                                    observed_seq: candidate
-                                        .as_ref()
-                                        .map(editor_conversation::view::transcript::ObservedRead::observed_seq),
-                                    bounds_bits: crate::qualification::observation::rect_bits(
-                                        painted.bounds,
-                                    ),
-                                    clip_bits: crate::qualification::observation::rect_bits(clip),
-                                    revealed: painted.snapshot.revealed,
-                                },
-                            );
-                        }
-                    }
-                    candidate
+                    )
                 })
                 .collect();
             crate::core::diagnostics::open_timing::gate(

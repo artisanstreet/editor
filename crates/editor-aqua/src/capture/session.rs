@@ -619,12 +619,9 @@ impl Session {
         Ok(())
     }
 
-    fn records(&self) -> &[CaptureRecord] {
-        &self.records
-    }
-
-    fn finish(mut self) {
+    fn finish(mut self) -> Vec<CaptureRecord> {
         self.scenario.shutdown();
+        self.records
     }
 }
 
@@ -635,8 +632,7 @@ pub(crate) fn run_script(
     let steps = parse(script).map_err(SessionError::Script)?;
     let mut session = Session::start(options)?;
     let result = session.run(&steps);
-    let records = session.records().to_vec();
-    session.finish();
+    let records = session.finish();
     result.map(|()| records)
 }
 
