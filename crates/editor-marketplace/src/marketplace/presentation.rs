@@ -227,7 +227,7 @@ fn skill_row(skill: &CatalogSkill) -> SkillRow {
             .engines
             .iter()
             .filter(|state| state.status == SkillEngineStatus::Native)
-            .map(|state| engine_name(state.engine))
+            .map(|state| state.engine.display_name())
             .collect();
         format!("Quarantined from {}", join_names(&engines))
     });
@@ -255,7 +255,7 @@ fn engine_mark(state: &SkillEngineState) -> EngineMark {
         SkillEngineStatus::NotPresent => (false, "Didn't have it"),
         SkillEngineStatus::Failed => (false, "Failed"),
     };
-    let mut label = format!("{} \u{b7} {status}", engine_name(state.engine));
+    let mut label = format!("{} \u{b7} {status}", state.engine.display_name());
     if let Some(reason) = &state.reason {
         label = format!("{label}\n{reason}");
     }
@@ -271,7 +271,7 @@ pub(crate) fn prompt_attention(prompt: &GlobalPrompt) -> Option<String> {
         .engines
         .iter()
         .filter(|state| state.status == PromptEngineStatus::Drifted)
-        .map(|state| engine_name(state.engine))
+        .map(|state| state.engine.display_name())
         .collect();
     if !prompt.candidates.is_empty() {
         Some("Your engines have different global prompts. Choose the one Artisan keeps.".to_owned())
@@ -304,16 +304,12 @@ pub(crate) fn found_summary(items: &[Item]) -> Option<String> {
         return None;
     }
     engines.sort_by_key(|engine| engine.as_str());
-    let names: Vec<&str> = engines.into_iter().map(engine_name).collect();
+    let names: Vec<&str> = engines.into_iter().map(EngineId::display_name).collect();
     Some(format!(
         "Quarantined {} from {} that Artisan didn't install.",
         editor_ui::locale::count(count, "skill", "skills"),
         join_names(&names),
     ))
-}
-
-const fn engine_name(engine: EngineId) -> &'static str {
-    engine.display_name()
 }
 
 fn join_names(names: &[&str]) -> String {
