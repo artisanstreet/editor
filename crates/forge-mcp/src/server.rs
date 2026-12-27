@@ -337,7 +337,11 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Op
         }
     };
     Some(match result {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id.to_json(), "result": result }),
+        Ok(result) => Value::from_iter([
+            ("jsonrpc", Value::from("2.0")),
+            ("id", id.to_json()),
+            ("result", result),
+        ]),
         Err((code, message)) => error_reply(Some(&id), code, &message),
     })
 }
