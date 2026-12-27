@@ -1,4 +1,4 @@
-use artisan_api::{Item, ItemKind, LiveTarget, Run, RunOutcome, RunState, Status, ToolKind};
+use artisan_api::{Item, ItemKind, LiveTarget, Run, RunOutcome, RunState, Status};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
@@ -71,24 +71,7 @@ pub(crate) fn turn_phase<S: BuildHasher>(
             | ItemKind::Error { .. } => {}
         }
     }
-    let running = |item: &&&Item| item.status == Status::Running;
-    let foreground = items.iter().filter(running).any(|item| match &item.kind {
-        ItemKind::Tool {
-            tool: ToolKind::Shell { background, .. },
-            ..
-        }
-        | ItemKind::Agent { background, .. } => !background,
-        ItemKind::Tool { .. } => true,
-        ItemKind::UserMessage { .. }
-        | ItemKind::AssistantMessage { .. }
-        | ItemKind::Question { .. }
-        | ItemKind::Plan { .. }
-        | ItemKind::Image { .. }
-        | ItemKind::Compaction { .. }
-        | ItemKind::Notice { .. }
-        | ItemKind::Error { .. } => false,
-    });
-    if foreground {
+    if items.iter().copied().any(super::activity::in_foreground) {
         return Phase::Working;
     }
     Phase::Thinking

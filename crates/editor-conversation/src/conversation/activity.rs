@@ -269,7 +269,7 @@ fn peer_label(recipient: &str) -> String {
     }
 }
 
-fn in_foreground(item: &Item) -> bool {
+pub(super) fn in_foreground(item: &Item) -> bool {
     item.status == Status::Running
         && match &item.kind {
             ItemKind::Tool {
