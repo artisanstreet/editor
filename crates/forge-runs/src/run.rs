@@ -1445,6 +1445,14 @@ async fn apply_launch_settings(
 
             settings.remove(rules)
         }
+        Some(launch) if model.is_some() => {
+            let (limit, value) = store
+                .setting_pair([artisan_api::SUBAGENT_LIMIT_KEY, rules])
+                .await
+                .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+            launch.subagent_limit = limit.flatten();
+            value
+        }
         isolated_or_plain => {
             if let Some(launch) = isolated_or_plain {
                 launch.subagent_limit = store.subagent_limit().await?;

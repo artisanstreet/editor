@@ -36,12 +36,16 @@ async fn model_rules_follow_the_selected_model_and_launch_limits_change_between_
             )
             .await
             .unwrap();
-        let loaded =
-            apply_launch_settings(&store, EngineId::Codex, Some(&mut launch), Some(&model))
+        for engine in [EngineId::Codex, EngineId::Antigravity] {
+            let mut configured = Launch::default();
+            let reads = store.read_count();
+            let loaded = apply_launch_settings(&store, engine, Some(&mut configured), Some(&model))
                 .await
                 .unwrap();
-        assert_eq!(loaded, rules);
-        assert_eq!(launch.subagent_limit.unwrap().get(), limit);
+            assert_eq!(loaded, rules);
+            assert_eq!(configured.subagent_limit.unwrap().get(), limit);
+            assert_eq!(store.read_count() - reads, 1);
+        }
 
         let unknown = apply_launch_settings(&store, EngineId::Codex, Some(&mut launch), None)
             .await
