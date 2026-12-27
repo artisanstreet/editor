@@ -101,7 +101,7 @@ async fn search_resumes_on_either_side_of_the_boundary_between_text_and_output()
     let home = thread(&store, EngineId::Claude, "Wetlands").await;
     for text in ["grey heron qx", "another grey heron qx"] {
         save(&store, said(&home, text)).await;
-        save(&store, called(&home, "watch", text)).await;
+        save(&store, shell(&home, "watch", text)).await;
     }
     for query in ["grey heron", "qx"] {
         let search = |output, limit, cursor| {

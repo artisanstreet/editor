@@ -322,7 +322,7 @@ async fn an_unindexed_term_still_searches_command_output_and_reports_invalid_que
     let store = Store::open(dir.path()).unwrap();
     let home = thread(&store, EngineId::Claude, "Build").await;
     let saved = store
-        .upsert_item(shell(&home, "linker crashed"))
+        .upsert_item(shell(&home, "cargo build", "linker crashed"))
         .await
         .unwrap();
     let search = |query: &str, output| {
