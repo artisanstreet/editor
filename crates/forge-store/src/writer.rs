@@ -795,7 +795,13 @@ impl Tx<'_> {
             })?;
         }
         let existing = read::item(self, &new.id)?;
-        self.admit_input(new, existing, blob_dir)
+        let (item, created) = self.admit_input(new, existing, blob_dir)?;
+        if created {
+            let thread = self.activity_thread(&item.thread_id)?;
+            self.answered_daemon(&thread, &item)?;
+            self.advance_activity(thread, item.seq)?;
+        }
+        Ok((item, created))
     }
 
     pub(crate) fn admit_input(
@@ -831,18 +837,6 @@ impl Tx<'_> {
             crate::blobs::input_images(blob_dir, images)?;
         }
         let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
-        if item.thread_id.is_daemon()
-            && matches!(
-                item.kind,
-                ItemKind::UserMessage {
-                    from_agent: None,
-                    sender: None,
-                    ..
-                }
-            )
-        {
-            self.answered_daemon(&item)?;
-        }
         Ok((item, true))
     }
 
@@ -870,10 +864,12 @@ impl Tx<'_> {
         Ok(())
     }
 
+    fn activity_thread(&self, id: &ThreadId) -> Result<Thread, WriteFailure> {
+        read::thread(self, id)?.ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })
+    }
+
     pub(crate) fn mark_activity(&mut self, id: &ThreadId, seq: Seq) -> Result<(), WriteFailure> {
-        let thread = read::thread(self, id)?
-            .ok_or_else(|| WriteFailure::ThreadNotFound { thread: id.clone() })?;
-        self.advance_activity(thread, seq)
+        self.advance_activity(self.activity_thread(id)?, seq)
     }
 
     pub(crate) fn advance_activity(

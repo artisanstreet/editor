@@ -595,13 +595,25 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(crate) fn answered_daemon(&mut self, input: &Item) -> Result<(), WriteFailure> {
-        let thread = read::thread(self, &input.thread_id)?
-            .expect("invariant: a new input belongs to an existing thread");
-        if thread.is_daemon() {
+    pub(crate) fn answered_daemon(
+        &mut self,
+        thread: &Thread,
+        input: &Item,
+    ) -> Result<(), WriteFailure> {
+        if input.thread_id.is_daemon()
+            && thread.is_daemon()
+            && matches!(
+                input.kind,
+                ItemKind::UserMessage {
+                    from_agent: None,
+                    sender: None,
+                    ..
+                }
+            )
+        {
             let mut board = read_board(self)?;
             board.observe_message(&thread.project_id, input.updated_at);
-            board.answered(thread.project_id, input.seq);
+            board.answered(thread.project_id.clone(), input.seq);
             self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
         }
         Ok(())

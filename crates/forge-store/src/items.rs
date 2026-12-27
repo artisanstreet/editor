@@ -333,19 +333,13 @@ impl Store {
         let blob_dir = self.inner.blob_dir.clone();
         let (item, thread) = (new.id.clone(), new.thread_id.clone());
         let bytes = crate::encoded::len(&new.kind);
-        self.write_carrying(bytes, move |tx| {
-            let (item, created) = tx.insert_input(new, &blob_dir)?;
-            if created {
-                tx.mark_activity(&item.thread_id, item.seq)?;
-            }
-            Ok((item, created))
-        })
-        .await
-        .map_err(|cause| InsertMessageError {
-            item,
-            thread,
-            cause: Box::new(cause),
-        })
+        self.write_carrying(bytes, move |tx| tx.insert_input(new, &blob_dir))
+            .await
+            .map_err(|cause| InsertMessageError {
+                item,
+                thread,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn send_message(
@@ -1419,7 +1413,7 @@ fn answer(
     *saved = Some(answers.into());
     item.status = Status::Done;
     let item = tx.save_item(item, Some(old))?;
-    let (input, _) = tx.insert_input(
+    let (input, created) = tx.insert_input(
         NewItem {
             id: input_id,
             thread_id: item.thread_id,
@@ -1437,7 +1431,9 @@ fn answer(
         },
         blob_dir,
     )?;
-    tx.mark_activity(&input.thread_id, input.seq)?;
+    if !created {
+        tx.mark_activity(&input.thread_id, input.seq)?;
+    }
     Ok(input)
 }
 
@@ -1605,6 +1601,7 @@ impl Tx<'_> {
             blob_dir,
         )?;
         if created {
+            self.answered_daemon(&thread, &item)?;
             if let Some(config) = message.config {
                 match config_problem(&config) {
                     Some(ConfigProblem::ContextWindow) => {
