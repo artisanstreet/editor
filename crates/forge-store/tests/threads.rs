@@ -371,6 +371,7 @@ async fn an_agent_call_distinguishes_a_missing_sender_from_a_missing_destination
             .unwrap()
             .is_none()
     );
+    assert!(store.thread_pair(&gone, &gone).await.unwrap().is_none());
     let (sender, destination) = store.thread_pair(&caller.id, &gone).await.unwrap().unwrap();
     assert_eq!(sender.id, caller.id);
     assert!(destination.is_none());

@@ -163,6 +163,9 @@ pub(crate) fn thread_pair(
     caller: &ThreadId,
     target: &ThreadId,
 ) -> Result<Option<(Thread, Option<Thread>)>> {
+    if caller == target {
+        return Ok(thread(conn, caller)?.map(|sender| (sender.clone(), Some(sender))));
+    }
     thread_with(
         conn,
         "state/thread_pair.sql",
