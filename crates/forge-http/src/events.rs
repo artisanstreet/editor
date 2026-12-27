@@ -1024,7 +1024,6 @@ fn refreshed_live_event(app: &App, scope: &Since, event: &Event) -> Option<Event
     };
     match event {
         Event::Engine { status, .. } => {
-            let revision = engines.revision();
             let current = engines.status(status.engine);
             Some(Event::Engine {
                 status: if scope.deltas {
@@ -1032,43 +1031,37 @@ fn refreshed_live_event(app: &App, scope: &Since, event: &Event) -> Option<Event
                 } else {
                     current
                 },
-                revision: scope.deltas.then_some(revision),
+                revision: None,
             })
         }
-        Event::EngineInstall { engine, .. } => {
-            let revision = engines.revision();
-            Some(Event::EngineInstall {
-                engine: *engine,
-                install: engines.install_state(*engine),
-                revision: scope.deltas.then_some(revision),
-            })
-        }
+        Event::EngineInstall { engine, .. } => Some(Event::EngineInstall {
+            engine: *engine,
+            install: engines.install_state(*engine),
+            revision: None,
+        }),
         Event::EngineUsage { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineUsage {
                 engine: *engine,
                 usage: engines.usage_limits(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
         }),
         Event::EngineDiscovery { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineDiscovery {
                 engine: *engine,
                 discovery: engines.discovery_state(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
         }),
         Event::EngineSignIn { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineSignIn {
                 engine: *engine,
                 sign_in: engines.sign_in_state(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
@@ -1105,8 +1098,9 @@ async fn send_engine_statuses(
 ) -> Result<(), SinkError> {
     let engines_rev = app.hub.engines().revision();
     if scope.engines_revision != Some(engines_rev) {
-        let revision = scope.deltas.then_some(engines_rev);
-        for engine in artisan_api::EngineId::ALL {
+        let mut remaining = artisan_api::EngineId::ALL.into_iter().peekable();
+        while let Some(engine) = remaining.next() {
+            let revision = (scope.deltas && remaining.peek().is_none()).then_some(engines_rev);
             let status = app.hub.engines().status(engine);
             let status = if scope.deltas {
                 crate::routes::compact_engine_status(status, None, false)

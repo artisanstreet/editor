@@ -159,6 +159,56 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
     .await;
 }
 
+fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
+    store.publish_live(Event::EngineSignIn {
+        engine: artisan_api::EngineId::Claude,
+        sign_in: artisan_api::SignInState::SignedOut,
+        revision: Some(rev),
+    });
+    store.publish_live(Event::EngineUsage {
+        engine: artisan_api::EngineId::Claude,
+        usage: None,
+        revision: Some(rev),
+    });
+    store.publish_live(Event::EngineDiscovery {
+        engine: artisan_api::EngineId::Claude,
+        discovery: artisan_api::DiscoveryState::Refreshing {
+            last_success_at: None,
+        },
+        revision: Some(rev),
+    });
+    store.publish_live(Event::Setting {
+        key: "after_delta".to_owned(),
+        value: serde_json::Value::Null,
+    });
+}
+
+fn check_engine_deltas(received: &[Envelope]) {
+    let revisions: Vec<_> = received
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::EngineSignIn {
+                engine: artisan_api::EngineId::Claude,
+                ..
+            } => Some(("sign in", e.event.engines_revision())),
+            Event::EngineUsage {
+                engine: artisan_api::EngineId::Claude,
+                ..
+            } => Some(("usage", e.event.engines_revision())),
+            Event::EngineDiscovery {
+                engine: artisan_api::EngineId::Claude,
+                ..
+            } => Some(("discovery", e.event.engines_revision())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        revisions,
+        [("sign in", None), ("usage", None), ("discovery", None)],
+        "a live delta cannot acknowledge the global revision of another queued change"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gate_granular_events()
 {
@@ -170,7 +220,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .send()
         .await
         .unwrap();
-    read_events(warmup, "browser listener settled", |envelope| {
+    let initial = read_events(warmup, "browser listener settled", |envelope| {
         matches!(
             &envelope.event,
             Event::Browsers { browsers, .. }
@@ -178,6 +228,20 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         )
     })
     .await;
+    let checkpoints: Vec<_> = initial
+        .iter()
+        .filter_map(|envelope| {
+            if let Event::Engine { revision, .. } = envelope.event {
+                Some(revision)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (complete, interrupted) = checkpoints.split_last().expect("full engine snapshot");
+    assert_eq!(checkpoints.len(), artisan_api::EngineId::ALL.len());
+    assert!(interrupted.iter().all(Option::is_none));
+    assert!(complete.is_some());
     let state: artisan_api::State = editor
         .http()
         .get(editor.url("/state?compact=true"))
@@ -189,19 +253,6 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let engines_rev = state.engines_revision.expect("engines_revision");
     let browsers_rev = state.browsers_revision.expect("browsers_revision");
-    let publish = |rev| {
-        store.publish_live(Event::EngineDiscovery {
-            engine: artisan_api::EngineId::Claude,
-            discovery: artisan_api::DiscoveryState::Refreshing {
-                last_success_at: None,
-            },
-            revision: Some(rev),
-        });
-        store.publish_live(Event::Setting {
-            key: "after_delta".to_owned(),
-            value: serde_json::Value::Null,
-        });
-    };
     let sentinel = |envelope: &Envelope| matches!(&envelope.event, Event::Setting { key, .. } if key == "after_delta");
 
     let delta_url = format!(
@@ -216,7 +267,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let received = read_events(stream, "delta events", |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
-            publish(engines_rev + 1);
+            publish_engine_changes(&store, engines_rev + 1);
         }
         sentinel(envelope)
     })
@@ -226,14 +277,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
             .iter()
             .any(|e| matches!(e.event, Event::Engine { .. } | Event::Browsers { .. }))
     );
-    assert!(received.iter().any(|e| matches!(
-        e.event,
-        Event::EngineDiscovery {
-            engine: artisan_api::EngineId::Claude,
-            revision: Some(_),
-            ..
-        }
-    )));
+    check_engine_deltas(&received);
 
     let legacy = editor
         .http()
@@ -243,7 +287,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let legacy_events = read_events(legacy, "legacy translated engine event", |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
-            publish(engines_rev + 2);
+            publish_engine_changes(&store, engines_rev + 2);
         }
         sentinel(envelope)
     })
