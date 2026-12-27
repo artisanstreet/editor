@@ -331,7 +331,7 @@ impl SectionViews for GalleryViews {
             crate::shell::titlebar::pinned_height(bar, window.zoom)
         };
         if let Some(id) = shown_stage {
-            layers = layers.child(catalog::stage(&theme, id, shimmer::motion(ui), top));
+            layers = layers.child(catalog::stage(&theme, id, ui, top));
         }
         layers = layers.child(panel::panel(
             &theme,

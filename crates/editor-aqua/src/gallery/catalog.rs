@@ -4,7 +4,13 @@ use crate::ui::theme::ArtisanTheme;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>, top: f32) -> Element {
+pub(crate) fn stage(theme: &ArtisanTheme, id: &str, ui: &aqua::UiApp, top: f32) -> Element {
+    let viewport = ui.viewport();
+    let padding = if crate::ui::form::Form::of(viewport.w, viewport.h - top).phone() {
+        Space::S16
+    } else {
+        Space::S32
+    };
     let Some(entry) = inventory::find(id) else {
         unreachable!("invariant: the gallery only activates registered entries, got {id}");
     };
@@ -28,7 +34,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>, top: f3
         .spaced(Space::S16)
         .style(Style::new().flex_shrink(0.0))
         .child(Container::new().style(Divider::guide(theme)).build())
-        .child(specimen(theme, id, motion))
+        .child(specimen(theme, id, super::shimmer::motion(ui)))
         .build();
     Container::new()
         .width(Length::Pct(100.0))
@@ -42,7 +48,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>, top: f3
             Container::column()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
-                .padded(Space::S32)
+                .padded(padding)
                 .spaced(Space::S16)
                 .child(header)
                 .child(

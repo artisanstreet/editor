@@ -79,7 +79,7 @@ fn row(theme: &ArtisanTheme, label: &'static str, sample: Element) -> Element {
 }
 
 pub(super) fn variants(theme: &ArtisanTheme, seconds: f64) -> Element {
-    let mut rows = Container::column().spaced(Space::S16);
+    let mut rows = Container::column().spaced(Space::S8);
     for (label, variant) in [
         ("Soft right →", Variant::Forward),
         ("Soft left ←", Variant::Reverse),
@@ -97,7 +97,7 @@ pub(super) fn comparison(theme: &ArtisanTheme, motion: Option<f64>) -> Element {
         .active(motion.is_some())
         .build(TextRole::Prose.style(theme));
     let column = Container::column()
-        .spaced(Space::S16)
+        .spaced(Space::S8)
         .child(row(theme, "Glint", current))
         .child(Container::new().style(Divider::guide(theme)).build())
         .child(variants(theme, motion.unwrap_or(0.0)));
