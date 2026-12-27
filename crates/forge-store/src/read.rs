@@ -460,6 +460,7 @@ pub(crate) fn pending_threads(
 ) -> Result<Vec<ThreadId>> {
     let mut query = conn
         .prepare_cached(concat!(
+            include_str!("sql/pending/by_sequence.sql"),
             include_str!("sql/pending/ready_inputs.sql"),
             include_str!("sql/pending/runnable_inputs.sql"),
             include_str!("sql/pending/threads.sql")
@@ -507,6 +508,7 @@ pub(crate) fn pending_inputs(
     let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
     let mut query = tx
         .prepare_cached(concat!(
+            include_str!("sql/pending/by_position.sql"),
             include_str!("sql/pending/ready_inputs.sql"),
             include_str!("sql/pending/running_inputs.sql")
         ))
@@ -844,6 +846,7 @@ impl<'a> ChildStates<'a> {
             &mut self.runnable,
             step,
             concat!(
+                include_str!("sql/pending/by_position.sql"),
                 include_str!("sql/pending/ready_inputs.sql"),
                 include_str!("sql/pending/runnable_inputs.sql"),
                 include_str!("sql/pending/thread_has_input.sql")
