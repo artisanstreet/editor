@@ -490,32 +490,18 @@ fn noticed_aside(
     at: Timestamp,
     pace: &Progress,
 ) -> Result<PathBuf, RollbackError> {
-    let pending = retained::pending_notice(database).map_err(|source| RollbackError::Notice {
+    let aside = set_aside(database, found, pace)?;
+    let notice = DatabaseRollback {
+        found: u32::try_from(found).expect("invariant: schema versions fit in u32"),
+        restored: u32::try_from(restored).expect("invariant: schema versions fit in u32"),
+        set_aside: aside.display().to_string(),
+        at,
+    };
+    retained::hold_notice(database, &notice).map_err(|source| RollbackError::Notice {
         database: database.to_owned(),
         source,
     })?;
-    match pending {
-        Some(notice)
-            if usize::try_from(notice.found).is_ok_and(|noted| noted == found)
-                && Path::new(&notice.set_aside).is_file() =>
-        {
-            Ok(PathBuf::from(notice.set_aside))
-        }
-        Some(_) | None => {
-            let aside = set_aside(database, found, pace)?;
-            let notice = DatabaseRollback {
-                found: u32::try_from(found).expect("invariant: schema versions fit in u32"),
-                restored: u32::try_from(restored).expect("invariant: schema versions fit in u32"),
-                set_aside: aside.display().to_string(),
-                at,
-            };
-            retained::hold_notice(database, &notice).map_err(|source| RollbackError::Notice {
-                database: database.to_owned(),
-                source,
-            })?;
-            Ok(aside)
-        }
-    }
+    Ok(aside)
 }
 
 fn set_aside(database: &Path, found: usize, pace: &Progress) -> Result<PathBuf, RollbackError> {

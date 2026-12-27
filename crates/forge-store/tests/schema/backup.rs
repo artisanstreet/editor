@@ -321,7 +321,7 @@ fn a_release_between_two_backups_restores_the_older_one_and_upgrades_it_itself()
 }
 
 #[test]
-fn a_rollback_cut_short_after_restoring_is_still_reported_by_the_next_forge() {
+fn retrying_a_rollback_preserves_intervening_writes_and_reports_the_fresh_copy() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
     let previous = MIGRATIONS.len() - 1;
@@ -334,9 +334,16 @@ fn a_rollback_cut_short_after_restoring_is_still_reported_by_the_next_forge() {
         migrate_to(&mut conn, MIGRATIONS.len(), &upgrade()).expect("newer Forge upgrades");
     }
 
+    let interrupted = noticed_aside(&database, MIGRATIONS.len(), previous, 0, &every())
+        .expect("save the first recovery copy");
+    remember(&open(&database), "after interruption");
+
     let Rollback::Restored { aside, .. } = back_to(&database, previous).expect("roll back") else {
         panic!("nothing was restored");
     };
+    assert_eq!(keys(&aside), ["after interruption"]);
+    assert!(keys(&interrupted).is_empty());
+    assert!(keys(&database).is_empty());
 
     let notice = retained::pending_notice(&database)
         .expect("read the pending notice")
