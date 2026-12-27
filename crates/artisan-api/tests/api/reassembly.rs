@@ -37,11 +37,13 @@ fn sequential_large_responses_sharing_a_transfer_name_both_complete() {
 #[test]
 fn chunks_arriving_out_of_order_complete_once_every_part_is_in() {
     let bytes: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
-    let chunks = crate::chunk_bytes("shuffled", &bytes);
+    let chunks = crate::chunk_bytes("shuffled \"transfer\"", &bytes);
     let mut reassembly = Reassembly::new();
     let (last, rest) = chunks.split_first().expect("several chunks");
     for chunk in rest.iter().rev() {
-        assert_eq!(reassembly.feed("unary", chunk).expect("feed"), None);
+        let frame = serde_json::to_vec(chunk).expect("encode a chunk");
+        let part = TunnelChunk::from_slice(&frame).expect("decode a chunk");
+        assert_eq!(reassembly.feed("unary", &part).expect("feed"), None);
     }
     assert_eq!(reassembly.feed("unary", last).expect("feed"), Some(bytes));
     assert_eq!(

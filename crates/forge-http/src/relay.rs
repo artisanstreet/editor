@@ -909,7 +909,7 @@ async fn handle_channel_bytes(
         Client::Verified { .. } => {}
     }
     let plaintext = channel.noise.receive_data(raw)?;
-    if let Ok(chunk) = serde_json::from_slice::<artisan_api::TunnelChunk>(&plaintext) {
+    if let Ok(chunk) = artisan_api::TunnelChunk::from_slice(&plaintext) {
         if let Some(reassembled) = connection.reassembly.feed(&id.to_string(), &chunk)? {
             dispatch_app_bytes(id, &reassembled, connection, sink).await?;
         }
@@ -1426,8 +1426,9 @@ async fn send_payload(
         return Ok(send_frame(sink, id, FrameKind::Noise, sealed).await?);
     }
     let transfer = format!("{id}:{}", next_transfer_id());
+    let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
     for index in 0..artisan_api::chunk_count(bytes.len()) {
-        let chunk = serde_json::to_vec(&artisan_api::chunk_at(&transfer, bytes, index)).map_err(
+        artisan_api::TunnelChunk::write_json(&mut chunk, &transfer, bytes, index).map_err(
             |source| ChannelError::Encode {
                 channel: id,
                 what: "tunnel chunk",

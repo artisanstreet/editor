@@ -300,6 +300,15 @@ async fn composed_and_decomposed_accents_match_each_other() {
 }
 
 #[tokio::test]
+async fn a_combining_mark_can_disqualify_the_first_ascii_match() {
+    let messages = ["CAFE and café", "CAFE\u{301} and cafe", "CAFE\u{301} only"];
+    assert_eq!(
+        matches(&messages, "cafe").await,
+        hits([(0, "CAFE"), (1, "cafe")])
+    );
+}
+
+#[tokio::test]
 async fn a_failed_search_keeps_the_query_out_of_its_error() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).expect("open the store");

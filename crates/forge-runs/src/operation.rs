@@ -230,11 +230,9 @@ impl UpdateError {
 #[derive(Debug, thiserror::Error)]
 pub enum ClearGoalError {
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    ReadGoal(#[from] forge_store::ReadThreadWithGoalError),
     #[error("thread {thread} does not exist")]
     ThreadNotFound { thread: ThreadId },
-    #[error(transparent)]
-    Inspector(#[from] forge_store::InspectorError),
     #[error("clear the goal of thread {thread}: {reason}")]
     Refused {
         thread: ThreadId,
@@ -286,8 +284,7 @@ impl ClearGoalError {
             Self::Refused { .. } => ErrorClass::Conflict,
             Self::Send { source, .. } => source.class(),
             Self::Peer { source, .. } => source.class(),
-            Self::ReadThread(_)
-            | Self::Inspector(_)
+            Self::ReadGoal(_)
             | Self::LatestRun(_)
             | Self::Prepare { .. }
             | Self::Engine { .. }

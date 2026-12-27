@@ -71,14 +71,15 @@ impl BrowserIcon {
 
 impl Serialize for BrowserIcon {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(self.rgba()))
+        serializer.collect_str(&base64::display::Base64Display::new(self.rgba(), &STANDARD))
     }
 }
 
 impl<'de> Deserialize<'de> for BrowserIcon {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        let encoded = String::deserialize(deserializer)?;
+        let encoded = crate::wire::Text::deserialize(deserializer)?;
+        let encoded = encoded.as_ref();
         if encoded.len() != Self::BYTES.div_ceil(3) * 4 {
             return Err(D::Error::custom("unexpected browser icon length"));
         }

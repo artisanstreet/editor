@@ -1354,8 +1354,9 @@ impl Conn {
         if bytes.len() <= artisan_api::TUNNEL_PLAINTEXT_BUDGET {
             return self.send(&bytes);
         }
+        let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
         for index in 0..artisan_api::chunk_count(bytes.len()) {
-            let chunk = serde_json::to_vec(&artisan_api::chunk_at(&request.id, &bytes, index))
+            TunnelChunk::write_json(&mut chunk, &request.id, &bytes, index)
                 .map_err(ExchangeError::Encode)?;
             self.send(&chunk)?;
         }
@@ -1383,7 +1384,7 @@ impl Conn {
             }
             let raw = self.next_data().await?;
             let plaintext = self.noise.receive_data(&raw)?;
-            let whole = if let Ok(chunk) = serde_json::from_slice::<TunnelChunk>(&plaintext) {
+            let whole = if let Ok(chunk) = TunnelChunk::from_slice(&plaintext) {
                 let Some(whole) = self
                     .reassembly
                     .feed(&self.channel.to_string(), &chunk)

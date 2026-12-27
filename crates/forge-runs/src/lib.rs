@@ -1042,18 +1042,13 @@ impl Hub {
 
     async fn clear_goal_here(&self, thread_id: &ThreadId) -> Result<(), ClearGoalError> {
         let store = self.store();
-        let thread =
-            store
-                .thread(thread_id)
-                .await?
-                .ok_or_else(|| ClearGoalError::ThreadNotFound {
-                    thread: thread_id.clone(),
-                })?;
-        let goal = store
-            .inspector(thread_id)
-            .await?
-            .goal
-            .ok_or_else(|| ClearGoalError::refused(thread_id, ClearGoalRefusal::NoGoal))?;
+        let (thread, goal) = store.thread_with_goal(thread_id).await?.ok_or_else(|| {
+            ClearGoalError::ThreadNotFound {
+                thread: thread_id.clone(),
+            }
+        })?;
+        let goal =
+            goal.ok_or_else(|| ClearGoalError::refused(thread_id, ClearGoalRefusal::NoGoal))?;
         let live = self.lock().get(thread_id).map(|run| {
             (
                 run.inbox.clone(),

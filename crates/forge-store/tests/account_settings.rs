@@ -88,3 +88,33 @@ async fn sync_keeps_empty_cursors_and_local_pushes_before_the_first_pull() {
         AccountSettings::default()
     );
 }
+
+#[tokio::test]
+async fn local_pushes_and_old_pages_save_entries_without_rewinding_the_pull_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut expected = BTreeMap::new();
+    for (revision, reached, cursor) in [
+        (8, Some(8), 8),
+        (9, None, 8),
+        (7, Some(7), 8),
+        (6, Some(8), 8),
+        (10, Some(10), 10),
+    ] {
+        let changes = BTreeMap::from([(
+            format!("entry-{revision}"),
+            forge_store::HeldSetting {
+                revision,
+                standing: forge_store::Standing::Removed,
+            },
+        )]);
+        expected.extend(changes.clone());
+        store
+            .hold_account_settings("alice", changes, reached)
+            .await
+            .unwrap();
+        let saved = store.account_settings("alice").await.unwrap();
+        assert_eq!(saved.cursor, Some(cursor));
+        assert_eq!(saved.held, expected);
+    }
+}

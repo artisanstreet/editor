@@ -601,8 +601,7 @@ impl ClearGoalError {
             }),
             Self::Send { source, .. } => source.wire(),
             Self::Peer { source, .. } => source.wire(),
-            Self::ReadThread(_)
-            | Self::Inspector(_)
+            Self::ReadGoal(_)
             | Self::LatestRun(_)
             | Self::Prepare { .. }
             | Self::Engine { .. }

@@ -1583,7 +1583,12 @@ async fn resource(
                 path: written.path,
                 source,
             })?;
-        return Ok(Json(page).into_response());
+        let encoded = base64::encoded_len(page.bytes.len(), false)
+            .expect("invariant: a bounded resource range fits in Base64");
+        let mut body = Vec::with_capacity(encoded + 128);
+        serde_json::to_writer(&mut body, &page)
+            .expect("invariant: a resource range contains only numbers and Base64 text");
+        return Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response());
     }
     let bytes = match app
         .hub
