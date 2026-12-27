@@ -1,6 +1,7 @@
 use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use crate::item_row::Prior;
 use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem};
 use crate::{
     AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
@@ -374,14 +375,19 @@ impl Store {
         self.write_carrying(bytes, move |tx| {
             let muted = read::thread(tx, &report.thread)?
                 .is_some_and(|parent| parent.archived || parent.settled_seq >= parent.activity_seq);
-            if report.thread.is_daemon()
+            let checked = if report.thread.is_daemon()
                 && let Some(id) = &report.acceptance.from_agent
-                && read::item(tx, id)?.is_none_or(|item| item.status.is_terminal())
             {
-                return Ok(None);
-            }
+                let source = read::item(tx, id)?;
+                if source.as_ref().is_none_or(|item| item.status.is_terminal()) {
+                    return Ok(None);
+                }
+                source
+            } else {
+                None
+            };
             if let Some(agent) = agent {
-                tx.upsert_item(agent)?;
+                tx.update_agent(agent, checked)?;
             }
             if muted {
                 return Ok(None);
@@ -468,7 +474,7 @@ impl Store {
                         }
                         item.run_id = Some(run.clone());
                         item.status = Status::Done;
-                        tx.save_item(item, Some(old))?;
+                        tx.save_revision(item, Prior::unplaced(old))?;
                     }
                 }
             }
@@ -738,7 +744,7 @@ impl Store {
             if read::continue_request(tx, &thread)? != Some(artisan_api::Continuation::Requested) {
                 return Ok(0);
             }
-            let inputs = crate::item_row::Prior::batch(
+            let inputs = Prior::batch(
                 tx,
                 "pending/undelivered_inputs.sql",
                 include_str!("sql/pending/undelivered_inputs.sql"),
@@ -836,7 +842,7 @@ impl Store {
                         },
                         ..old.clone()
                     };
-                    tx.save_item(item, Some(old))?;
+                    tx.save_revision(item, Prior::unplaced(old))?;
                 }
             }
             let current = tx.settle_thread(&run, background_work, park, &attempted)?;
@@ -863,7 +869,7 @@ impl Store {
                             status: undelivered,
                             ..old.clone()
                         };
-                        tx.save_item(input, Some(old))?;
+                        tx.save_revision(input, Prior::unplaced(old))?;
                     }
                 }
             }
@@ -1385,6 +1391,30 @@ impl Tx<'_> {
     pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
         let requested = new.native_id.take();
         let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
+        self.apply_item(new, old, native_id)
+    }
+
+    pub(crate) fn update_agent(
+        &mut self,
+        update: NewItem,
+        checked: Option<Item>,
+    ) -> Result<Item, WriteFailure> {
+        if let Some(prior) = checked
+            && prior.id == update.id
+            && update.native_id.is_none()
+        {
+            self.apply_item(update, Some(prior), None)
+        } else {
+            self.upsert_item(update)
+        }
+    }
+
+    pub(crate) fn apply_item(
+        &mut self,
+        mut new: NewItem,
+        old: Option<Item>,
+        native_id: Option<&str>,
+    ) -> Result<Item, WriteFailure> {
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1452,6 +1482,34 @@ impl Tx<'_> {
         Ok(item)
     }
 
+    fn message_target(
+        &self,
+        thread_id: &ThreadId,
+        message: &SendMessage,
+    ) -> Result<(Thread, Option<Item>), InputFailure> {
+        let step = "items/message_target.sql";
+        let mut query = self
+            .prepare_cached(include_str!("sql/items/message_target.sql"))
+            .at(step)?;
+        let mut rows = query
+            .query([thread_id.as_str(), message.id.as_str()])
+            .at(step)?;
+        let row = rows
+            .next()
+            .at(step)?
+            .ok_or_else(|| SendRejected::ThreadNotFound(thread_id.clone()))?;
+        let thread = read::json_column(row, 4)
+            .at(step)?
+            .map_err(StorageError::decode::<Thread>)?;
+        content::check_source_bytes(message.text.len() as u64)?;
+        let existing = if matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
+            None
+        } else {
+            Some(read::item_row(row).at(step)?)
+        };
+        Ok((thread, existing))
+    }
+
     fn send_message(
         &mut self,
         thread_id: ThreadId,
@@ -1459,10 +1517,9 @@ impl Tx<'_> {
         acceptance: Acceptance,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool, EngineId), InputFailure> {
-        let mut thread = read::thread(self, &thread_id)?
-            .ok_or_else(|| SendRejected::ThreadNotFound(thread_id.clone()))?;
+        let (mut thread, existing) = self.message_target(&thread_id, &message)?;
         let engine = thread.config.engine;
-        let (item, created) = self.insert_input(
+        let (item, created) = self.admit_input(
             NewItem {
                 id: message.id,
                 thread_id,
@@ -1478,6 +1535,7 @@ impl Tx<'_> {
                     sender: acceptance.sender,
                 },
             },
+            existing,
             blob_dir,
         )?;
         if created {

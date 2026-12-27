@@ -146,22 +146,22 @@ fn replacing_many_links_keeps_shared_and_unchanged_sources_through_cleanup() {
         updated_at: 1,
         kind: plan(&sources[..64]),
     };
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Inserted).unwrap();
     let other = Item {
         id: ItemId::new(),
         kind: plan(&sources[..1]),
         ..item.clone()
     };
-    own(&conn, &other).unwrap();
+    own(&conn, &other, Origin::Inserted).unwrap();
     item.kind = plan(&sources[32..]);
-    own(&conn, &item).unwrap();
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
     assert_eq!(collect(&conn, i64::MAX).unwrap(), 31);
     for (i, source) in sources.iter().enumerate() {
         assert_eq!(source_present(&conn, source).unwrap(), i == 0 || i >= 32);
     }
     item.kind = plan(&[]);
-    own(&conn, &item).unwrap();
+    own(&conn, &item, Origin::Existing).unwrap();
     assert_eq!(collect(&conn, i64::MAX).unwrap(), 64);
     assert!(source_present(&conn, &sources[0]).unwrap());
 }
@@ -240,6 +240,44 @@ fn an_empty_stored_text_requires_a_descriptor_but_no_chunks() {
         stored_diff_totals(&conn, &source).unwrap(),
         EditTotals::default()
     );
+}
+
+#[test]
+fn a_prefix_cannot_silently_start_at_the_next_chunk() {
+    let conn = database();
+    let source = ContentRef::from_text("losttail");
+    conn.execute(
+        include_str!("../../src/sql/content/insert.sql"),
+        params![source.id.as_str(), source.bytes, source.lines, 1],
+    )
+    .unwrap();
+    conn.execute(
+        include_str!("../../src/sql/content/insert_chunk.sql"),
+        params![source.id.as_str(), 4, b"tail".as_slice()],
+    )
+    .unwrap();
+    for limit in [4, 8] {
+        range(
+            &conn,
+            &source.id,
+            &ContentQuery {
+                offset: 0,
+                limit: Some(limit),
+            },
+        )
+        .expect_err("neither an empty prefix nor the later chunk can replace missing text");
+    }
+    let tail = range(
+        &conn,
+        &source.id,
+        &ContentQuery {
+            offset: 4,
+            limit: Some(4),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(tail.text, "tail");
 }
 
 #[test]

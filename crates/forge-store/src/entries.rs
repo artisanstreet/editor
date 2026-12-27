@@ -68,6 +68,21 @@ pub(crate) struct Previous<'i> {
     pub(crate) moved: bool,
 }
 
+impl Previous<'_> {
+    fn can_touch(&self, item: &Item, shown: &Item) -> bool {
+        if self.moved || self.item.kind != item.kind {
+            return false;
+        }
+        if let ItemKind::Tool {
+            approval: Some(_), ..
+        } = &item.kind
+        {
+            return self.item.transcript_view().kind == shown.kind;
+        }
+        true
+    }
+}
+
 pub(crate) fn save(
     conn: &Connection,
     thread: NumberedThread<'_>,
@@ -79,11 +94,7 @@ pub(crate) fn save(
     let shown = drawn(conn, item)?;
     if let Some(previous) = previous {
         if previous.lane == lane {
-            if !previous.moved
-                && previous.item.kind == item.kind
-                && previous.item.for_transcript().kind == item.for_transcript().kind
-                && touch(conn, key, item)?
-            {
+            if previous.can_touch(item, &shown) && touch(conn, key, item)? {
                 return Ok(());
             }
             return update(conn, key, item, &Projection::of(item, &shown.kind)?);

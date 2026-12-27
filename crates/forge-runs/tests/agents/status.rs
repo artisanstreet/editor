@@ -54,6 +54,58 @@ pub(super) async fn described_agent(
 }
 
 #[tokio::test]
+async fn restarting_watches_only_active_remote_tasks_and_reconciles_local_children() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let (parent, agent, child, _) = spawned_agent(&fixture).await;
+    let store = fixture.hub.store();
+    let mut kind = store.item(&agent).await.unwrap().unwrap().kind;
+    let peer = artisan_api::SenderMachine {
+        id: "peer".into(),
+        label: "Work \"mini\"".into(),
+    };
+    let remote = ThreadId::new();
+    let ItemKind::Agent {
+        thread, machine, ..
+    } = &mut kind
+    else {
+        panic!("expected a local task");
+    };
+    *thread = Some(remote.clone());
+    *machine = Some(peer.clone());
+    let mut update = forge_store::NewItem {
+        id: ItemId::new(),
+        thread_id: parent,
+        run_id: None,
+        parent_id: None,
+        native_id: None,
+        status: Status::AwaitingUser,
+        kind,
+    };
+    store.upsert_item(update.clone()).await.unwrap();
+    assert_eq!(store.working_local_agents().await.unwrap(), [child]);
+    assert_eq!(
+        fixture.hub.watched_remote_agents().await.unwrap(),
+        [WatchedAgent {
+            agent: update.id.clone(),
+            machine: peer,
+            thread: remote,
+            state: AgentState::WaitingForUser,
+        }]
+    );
+    update.status = Status::Done;
+    store.upsert_item(update).await.unwrap();
+    assert!(
+        fixture
+            .hub
+            .watched_remote_agents()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fixture.hub.shutdown();
+}
+
+#[tokio::test]
 async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let (_, agent, child, _) = spawned_agent(&fixture).await;
@@ -86,8 +138,8 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     fixture.hub.agent_attention(&child).await;
     assert_eq!(
         store.read_count() - before,
-        3,
-        "child, agent and waiting status"
+        1,
+        "child, agent and waiting status share one reader"
     );
     assert_eq!(
         store.item(&agent).await.unwrap().unwrap().status,

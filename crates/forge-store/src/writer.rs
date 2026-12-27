@@ -14,6 +14,7 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -671,15 +672,31 @@ impl Tx<'_> {
             status,
             ..prior.item.clone()
         };
-        Ok(self.save_native_item(item, Some(prior), None)?.seq)
+        self.save_revision(item, prior)
+    }
+
+    pub(crate) fn save_revision(&mut self, item: Item, prior: Prior) -> Result<Seq, WriteFailure> {
+        self.record_item(item, Some(prior), None, |saved| saved.seq)
     }
 
     pub(crate) fn save_native_item(
         &mut self,
-        mut item: Item,
+        item: Item,
         old: Option<Prior>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
+        self.record_item(item, old, native_id, |saved: Cow<'_, Item>| {
+            saved.into_owned()
+        })
+    }
+
+    fn record_item<T>(
+        &mut self,
+        mut item: Item,
+        old: Option<Prior>,
+        native_id: Option<&str>,
+        result: impl FnOnce(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         crate::content::normalize(
             &self.stamped(),
             &mut item,
@@ -695,7 +712,7 @@ impl Tx<'_> {
             item.seq = old.item.seq;
             item.updated_at = old.item.updated_at;
             if item == old.item {
-                return Ok(old.item);
+                return Ok(result(Cow::Owned(old.item)));
             }
             let (stored, number) = old.load(self)?;
             (
@@ -730,7 +747,7 @@ impl Tx<'_> {
         };
         let outline = read::outline_entry(self, &item)?;
         let placement = Placement::of(&item, outline, edits);
-        let rowid = item_row::save(
+        let (rowid, origin) = item_row::save(
             self,
             thread,
             &item,
@@ -738,28 +755,28 @@ impl Tx<'_> {
             native_id,
             previous.as_ref(),
         )?;
-        crate::content::own(self, &item)?;
+        crate::content::own(self, &item, origin)?;
         crate::blob_owners::own(
             self,
             &item,
             previous.as_ref().map(|previous| &previous.item),
         )?;
-        crate::recall::index(self, &item, rowid)?;
+        crate::recall::index(self, &item, rowid, origin)?;
         if question {
             self.attention.push(crate::Attention::Question {
                 thread: item.thread_id.clone(),
                 item: item.id.clone(),
             });
         }
-        let unchanged = self.events.last().filter(|_| {
-            previous
-                .as_ref()
-                .is_some_and(|old| old.row.placement == placement)
-        });
-        let change = read::item_change(self, item.clone(), unchanged)?;
+        let unchanged = self
+            .events
+            .last()
+            .filter(|_| placement.preserves_edits(previous.as_ref()));
+        let saved = result(Cow::Borrowed(&item));
+        let change = read::item_change(self, item, unchanged)?;
         self.events.push(change);
 
-        Ok(item)
+        Ok(saved)
     }
 
     pub(crate) fn insert_input(
@@ -767,17 +784,40 @@ impl Tx<'_> {
         mut new: crate::NewItem,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool), InputFailure> {
-        new.kind
-            .try_visit_texts_mut(|text| crate::content::normalize_text(&self.stamped(), text))?;
-        if let Some(existing) = read::item(self, &new.id)? {
-            let same = existing.thread_id == new.thread_id
-                && matches!((&existing.kind, &new.kind),
-                (ItemKind::UserMessage { text: a, images: ai, .. },
-                 ItemKind::UserMessage { text: b, images: bi, .. }) if a == b && ai == bi);
-            if !same {
-                return Err(SendRejected::IdConflict(new.id).into());
+        let inline = matches!(&new.kind, ItemKind::UserMessage {
+                text: text @ artisan_api::TextContent::Inline(_), ..
+            } if text.byte_len() <= crate::content::MAX_SOURCE_BYTES);
+        if !inline {
+            new.kind.try_visit_texts_mut(|text| {
+                crate::content::normalize_text(&self.stamped(), text)
+            })?;
+        }
+        let existing = read::item(self, &new.id)?;
+        self.admit_input(new, existing, blob_dir)
+    }
+
+    pub(crate) fn admit_input(
+        &mut self,
+        new: crate::NewItem,
+        existing: Option<Item>,
+        blob_dir: &std::path::Path,
+    ) -> Result<(Item, bool), InputFailure> {
+        if let Some(existing) = existing {
+            if existing.thread_id == new.thread_id
+                && let (
+                    ItemKind::UserMessage {
+                        text: previous,
+                        images: attached,
+                        ..
+                    },
+                    ItemKind::UserMessage { text, images, .. },
+                ) = (&existing.kind, &new.kind)
+                && attached == images
+                && crate::content::replay_input_text(&self.stamped(), previous, text)?
+            {
+                return Ok((existing, false));
             }
-            return Ok((existing, false));
+            return Err(SendRejected::IdConflict(new.id).into());
         }
         if let ItemKind::UserMessage { text, images, .. } = &new.kind {
             if text.byte_len() > MAX_MESSAGE_TEXT_BYTES {
@@ -1135,7 +1175,7 @@ impl Tx<'_> {
             }
             let old = item.clone();
             item.status = item.status.advance(Status::Cancelled);
-            self.save_item(item, Some(old))?;
+            self.save_revision(item, Prior::unplaced(old))?;
             cancelled += 1;
         }
         if interrupted + cancelled > 0 {
@@ -1259,7 +1299,7 @@ impl Tx<'_> {
                         status: Status::Running,
                         ..old.clone()
                     };
-                    self.save_item(input, Some(old))?;
+                    self.save_revision(input, Prior::unplaced(old))?;
                 }
             }
         } else if !self.may_carry_on(run, Some(thread))? {

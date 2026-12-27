@@ -1,6 +1,7 @@
 use super::{Approval, ApprovalRequest, FileChange, Item, ItemKind, Output, Status, ToolKind};
 use crate::activity::{Target, drawn_line, drawn_other_input};
 use crate::{Collection, ItemId, TextContent, ToolBody};
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("item {item} carries only what its transcript row draws")]
@@ -17,6 +18,10 @@ impl ToolBody {
 impl Item {
     #[must_use]
     pub fn for_transcript(&self) -> Self {
+        self.transcript_view().into_owned()
+    }
+
+    pub fn transcript_view(&self) -> Cow<'_, Self> {
         let ItemKind::Tool {
             tool,
             title,
@@ -25,15 +30,15 @@ impl Item {
             approval,
         } = &self.kind
         else {
-            return self.clone();
+            return Cow::Borrowed(self);
         };
         if approval
             .as_ref()
             .is_some_and(|approval| approval.may_be_asked(self.status))
         {
-            return self.clone();
+            return Cow::Borrowed(self);
         }
-        Self {
+        Cow::Owned(Self {
             id: self.id.clone(),
             thread_id: self.thread_id.clone(),
             position: self.position,
@@ -53,7 +58,7 @@ impl Item {
                 exit_code: *exit_code,
                 approval: approval.as_ref().map(Approval::settled),
             },
-        }
+        })
     }
 
     pub fn require_full(&self) -> Result<(), ElidedItem> {

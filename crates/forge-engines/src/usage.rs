@@ -326,6 +326,7 @@ impl Forecaster {
         self.history.record_readings(engine, &readings)?;
         self.history.prune(now)?;
         let since = now - forecast::HISTORY_WEEKS * 168 * forecast::HOUR;
+        let mut all_models = None;
         limits
             .windows
             .iter()
@@ -333,6 +334,14 @@ impl Forecaster {
                 let (Some(resets_at), Some(span)) = (window.resets_at, span(window.cadence)) else {
                     return Ok(None);
                 };
+                let period = forecast::Window {
+                    used_percent: window.used_percent,
+                    resets_at,
+                    span,
+                };
+                if period.spent_or_past(now) {
+                    return Ok(None);
+                }
                 let readings =
                     self.history
                         .readings(engine, &history::WindowKey::of(window), since)?;
@@ -340,17 +349,18 @@ impl Forecaster {
                     EngineId::Claude => window.scope.as_deref(),
                     EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
                 };
-                let activity = self.history.hourly_activity(engine, scope, since)?;
-                Ok(forecast::forecast(
-                    forecast::Window {
-                        used_percent: window.used_percent,
-                        resets_at,
-                        span,
-                    },
-                    &readings,
-                    &activity,
-                    now,
-                ))
+                let scoped;
+                let activity = match (scope, &all_models) {
+                    (Some(model), _) => {
+                        scoped = self.history.hourly_activity(engine, Some(model), since)?;
+                        &scoped
+                    }
+                    (None, Some(previous)) => previous,
+                    (None, None) => {
+                        all_models.insert(self.history.hourly_activity(engine, None, since)?)
+                    }
+                };
+                Ok(forecast::forecast(period, &readings, activity, now))
             })
             .collect()
     }

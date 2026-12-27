@@ -7,6 +7,7 @@ use artisan_api::{
     Thread, ThreadId,
 };
 use forge_store::NewItem;
+pub use forge_store::WatchedAgent;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -141,14 +142,6 @@ pub enum AgentChild {
         machine: SenderMachine,
         thread: ThreadId,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchedAgent {
-    pub agent: ItemId,
-    pub machine: SenderMachine,
-    pub thread: ThreadId,
-    pub state: AgentState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -700,9 +693,7 @@ pub enum WatchThreadError {
 #[derive(Debug, thiserror::Error)]
 pub enum SettleAgentError {
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
-    #[error(transparent)]
-    ReadItem(#[from] forge_store::ReadItemError),
+    ReadAgent(#[from] forge_store::SettlingAgentError),
     #[error(transparent)]
     LatestRun(#[from] forge_store::LatestRunError),
     #[error(transparent)]
@@ -1212,8 +1203,17 @@ impl Hub {
         &self,
         child: &ThreadId,
     ) -> Result<(AgentState, Option<String>), AgentViewError> {
+        let awaits_user = self.store().awaits_user(child).await?;
+        self.checked_child_state(child, awaits_user).await
+    }
+
+    async fn checked_child_state(
+        &self,
+        child: &ThreadId,
+        awaits_user: bool,
+    ) -> Result<(AgentState, Option<String>), AgentViewError> {
         let store = self.store();
-        if store.awaits_user(child).await? {
+        if awaits_user {
             return Ok((AgentState::WaitingForUser, None));
         }
         if self.is_live(child) || store.has_runnable_input(child).await? {
@@ -1244,7 +1244,10 @@ impl Hub {
         child: &AgentChild,
     ) -> Result<AgentInfo, AgentViewError> {
         let (info, update) = match child {
-            AgentChild::Here(child) => self.agent_view(&item, child, None).await?,
+            AgentChild::Here(child) => {
+                let state = self.child_state(child).await?;
+                self.agent_view(&item, child, None, state).await?
+            }
             AgentChild::There { machine, thread } => {
                 (self.remote_view(&item, machine, thread).await?, None)
             }
@@ -1392,9 +1395,9 @@ impl Hub {
         item: &Item,
         child: &ThreadId,
         known_config: Option<EngineConfig>,
+        (state, error): (AgentState, Option<String>),
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
         let store = self.store();
-        let (state, error) = self.child_state(child).await?;
         let result = if state.is_settled() {
             store.agent_reply(child).await?
         } else {
@@ -1806,16 +1809,14 @@ impl Hub {
     async fn settle_agent(&self, thread: &ThreadId) -> Result<(), SettleAgentError> {
         let _admission = self.inner.admission.lock().await;
         let store = self.store();
-        let Some(child) = store.thread(thread).await? else {
+        let Some(agent) = store.settling_agent(thread).await? else {
             return Ok(());
         };
-        let Some(agent) = &child.spawned_by else {
-            return Ok(());
-        };
-        let Some(item) = store.item(agent).await? else {
-            return Ok(());
-        };
-        let (info, update) = self.agent_view(&item, thread, Some(child.config)).await?;
+        let state = self.checked_child_state(thread, agent.awaits_user).await?;
+        let item = agent.item;
+        let (info, update) = self
+            .agent_view(&item, thread, Some(agent.config), state)
+            .await?;
         self.settle(&item, &info, update).await
     }
 
@@ -2040,28 +2041,7 @@ impl Hub {
     pub async fn watched_remote_agents(
         &self,
     ) -> Result<Vec<WatchedAgent>, forge_store::WorkingAgentsError> {
-        Ok(self
-            .store()
-            .working_agents()
-            .await?
-            .into_iter()
-            .filter_map(|item| {
-                let ItemKind::Agent {
-                    thread: Some(thread),
-                    machine: Some(machine),
-                    ..
-                } = item.kind
-                else {
-                    return None;
-                };
-                Some(WatchedAgent {
-                    agent: item.id,
-                    machine,
-                    thread,
-                    state: AgentState::of_status(item.status),
-                })
-            })
-            .collect())
+        self.store().watched_remote_agents().await
     }
 
     pub async fn watch_thread(
@@ -2121,23 +2101,18 @@ impl Hub {
     }
 
     pub async fn reconcile_agents(&self) {
-        let items = match self.store().working_agents().await {
-            Ok(items) => items,
+        let children = match self.store().working_local_agents().await {
+            Ok(children) => children,
             Err(error) => {
                 tracing::error!("reading working agents: {}", diagnostics::chain(&error));
                 return;
             }
         };
-        for item in items {
-            if let ItemKind::Agent {
-                thread: Some(child),
-                machine: None,
-                ..
-            } = &item.kind
-                && self
-                    .generation()
-                    .is_none_or(|generation| generation.owner(child).is_none())
-                && let Err(error) = self.settle_agent(child).await
+        for child in children {
+            if self
+                .generation()
+                .is_none_or(|generation| generation.owner(&child).is_none())
+                && let Err(error) = self.settle_agent(&child).await
             {
                 tracing::error!(thread = %child, "updating an agent: {}", diagnostics::chain(&error));
             }

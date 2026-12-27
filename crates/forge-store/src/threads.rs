@@ -81,6 +81,7 @@ operation_error!(
 );
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
 operation_error!(AwaitsUserError(StorageError), "read whether thread {thread} waits on the user", thread: ThreadId);
@@ -141,6 +142,13 @@ pub struct ChildStateSnapshot {
     pub last_reply: Option<AgentReply>,
 }
 
+#[derive(Debug)]
+pub struct SettlingAgent {
+    pub item: Item,
+    pub config: artisan_api::EngineConfig,
+    pub awaits_user: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalAgentSnapshot {
     pub thread: Thread,
@@ -176,6 +184,14 @@ pub struct WatchedLocalAgentSnapshot {
     pub task: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchedAgent {
+    pub agent: ItemId,
+    pub machine: artisan_api::SenderMachine,
+    pub thread: ThreadId,
+    pub state: artisan_api::AgentState,
+}
+
 #[derive(Clone, Debug)]
 pub struct WatchedRemoteAgentSnapshot {
     pub item: Option<Item>,
@@ -192,21 +208,69 @@ pub enum AgentSnapshot {
 fn requested_items(
     conn: &rusqlite::Connection,
     ids: &[ItemId],
-) -> Result<Vec<Option<Item>>, StorageError> {
+    mut receive: impl FnMut(usize, Item),
+) -> Result<(), StorageError> {
     if ids.len() < 3 {
-        return ids.iter().map(|id| read::item(conn, id)).collect();
+        for (index, id) in ids.iter().enumerate() {
+            if let Some(item) = read::item(conn, id)? {
+                receive(index, item);
+            }
+        }
+        return Ok(());
     }
     let step = "items/requested.sql";
     let mut statement = conn
         .prepare_cached(include_str!("sql/items/requested.sql"))
         .at(step)?;
     let mut rows = statement.query([read::to_body(ids)?]).at(step)?;
-    let mut found = vec![None; ids.len()];
     while let Some(row) = rows.next().at(step)? {
         let index: usize = row.get(4).at(step)?;
-        found[index] = Some(read::item_row(row).at(step)?);
+        receive(index, read::item_row(row).at(step)?);
     }
-    Ok(found)
+    Ok(())
+}
+
+fn requested_children(
+    conn: &rusqlite::Connection,
+    ids: Vec<ItemId>,
+    found: &mut [Option<Item>],
+) -> Result<(), StorageError> {
+    let (slots, children): (Vec<_>, Vec<_>) = ids
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| found[*index].is_none())
+        .map(|(index, id)| (index, ThreadId(id.0)))
+        .unzip();
+    if children.len() < 3 {
+        for (slot, child) in slots.into_iter().zip(children) {
+            if let Some(thread) = read::thread(conn, &child)?
+                && let Some(agent) = thread.spawned_by
+            {
+                found[slot] = read::item(conn, &agent)?;
+            }
+        }
+        return Ok(());
+    }
+    let step = "items/requested_children.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/items/requested_children.sql"))
+        .at(step)?;
+    let mut rows = statement.query([read::to_body(&children)?]).at(step)?;
+    let mut positions = Vec::with_capacity(children.len());
+    let mut tasks = Vec::with_capacity(children.len());
+    while let Some(row) = rows.next().at(step)? {
+        let index: usize = row.get(0).at(step)?;
+        let child = read::json_column::<Thread>(row, 1)
+            .at(step)?
+            .map_err(StorageError::decode::<Thread>)?;
+        if let Some(agent) = child.spawned_by {
+            positions.push(slots[index]);
+            tasks.push(agent);
+        }
+    }
+    requested_items(conn, &tasks, |index, item| {
+        found[positions[index]] = Some(item);
+    })
 }
 
 impl Store {
@@ -787,15 +851,9 @@ impl Store {
         let ids: Vec<_> = ids.iter().cloned().map(ItemId).collect();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
-            let mut found = requested_items(&tx, &ids)?;
-            for (item, id) in found.iter_mut().zip(ids) {
-                if item.is_none()
-                    && let Some(thread) = read::thread(&tx, &ThreadId(id.0))?
-                    && let Some(agent) = thread.spawned_by
-                {
-                    *item = read::item(&tx, &agent)?;
-                }
-            }
+            let mut found = vec![None; ids.len()];
+            requested_items(&tx, &ids, |index, item| found[index] = Some(item))?;
+            requested_children(&tx, ids, &mut found)?;
             tx.commit().at("end the read snapshot")?;
             Ok::<_, StorageError>(found)
         })
@@ -856,14 +914,73 @@ impl Store {
         })
     }
 
-    pub async fn working_agents(&self) -> Result<Vec<Item>, WorkingAgentsError> {
+    pub async fn settling_agent(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Option<Box<SettlingAgent>>, SettlingAgentError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            if let Some(child) = read::thread(conn, &id)?
+                && let Some(task) = child.spawned_by
+                && let Some(item) = read::item(conn, &task)?
+            {
+                Ok(Some(Box::new(SettlingAgent {
+                    item,
+                    config: child.config,
+                    awaits_user: read::awaits_user(conn, &id)?,
+                })))
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .map_err(|cause| SettlingAgentError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn working_local_agents(&self) -> Result<Vec<ThreadId>, WorkingAgentsError> {
         self.read(|conn| {
-            read::items(
+            read::many(
                 conn,
-                "state/working_agents.sql",
-                include_str!("sql/state/working_agents.sql"),
+                "state/working_local_agents.sql",
+                include_str!("sql/state/working_local_agents.sql"),
                 [],
             )
+        })
+        .await
+        .map_err(|cause| WorkingAgentsError {
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn watched_remote_agents(&self) -> Result<Vec<WatchedAgent>, WorkingAgentsError> {
+        self.read(|conn| {
+            let step = "state/watched_remote_agents.sql";
+            let mut query = conn
+                .prepare_cached(include_str!("sql/state/watched_remote_agents.sql"))
+                .at(step)?;
+            let mut rows = query.query([]).at(step)?;
+            let mut agents = Vec::new();
+            while let Some(row) = rows.next().at(step)? {
+                let thread = read::json_column(row, 1)
+                    .at(step)?
+                    .map_err(StorageError::decode::<ThreadId>)?;
+                let machine = read::json_column(row, 2)
+                    .at(step)?
+                    .map_err(StorageError::decode::<artisan_api::SenderMachine>)?;
+                let status = read::json_column(row, 3)
+                    .at(step)?
+                    .map_err(StorageError::decode::<artisan_api::Status>)?;
+                agents.push(WatchedAgent {
+                    agent: ItemId(row.get(0).at(step)?),
+                    machine,
+                    thread,
+                    state: artisan_api::AgentState::of_status(status),
+                });
+            }
+            Ok(agents)
         })
         .await
         .map_err(|cause| WorkingAgentsError {

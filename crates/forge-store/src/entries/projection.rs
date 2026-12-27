@@ -4,6 +4,7 @@ use artisan_api::activity::chain_member;
 use artisan_api::{EngineId, Item, ItemKind, RunId, TextContent};
 use artisan_markdown_index::{BuildIndexError, MarkdownIndex};
 use rusqlite::{Connection, OptionalExtension as _};
+use std::borrow::Cow;
 
 pub(crate) const VERSION: i64 = 1;
 
@@ -33,15 +34,17 @@ impl Projection {
     }
 }
 
-pub(crate) fn drawn(conn: &Connection, item: &Item) -> Result<Item, StorageError> {
-    let mut shown = item.for_transcript();
-    if let ItemKind::AssistantMessage {
-        text: TextContent::Inline(text),
-        ..
-    } = &mut shown.kind
-        && text.contains("<SYSTEM_MESSAGE>")
+pub(crate) fn drawn<'i>(conn: &Connection, item: &'i Item) -> Result<Cow<'i, Item>, StorageError> {
+    let mut shown = item.transcript_view();
+    if matches!(&shown.kind, ItemKind::AssistantMessage {
+        text: TextContent::Inline(text), ..
+    } if text.contains("<SYSTEM_MESSAGE>"))
         && let Some(run) = &item.run_id
         && ran_on_antigravity(conn, run)?
+        && let ItemKind::AssistantMessage {
+            text: TextContent::Inline(text),
+            ..
+        } = &mut shown.to_mut().kind
     {
         artisan_api::antigravity::clean_saved_reply(text);
     }

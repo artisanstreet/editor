@@ -131,6 +131,56 @@ async fn notify_once_for_a_new_question_and_skip_it_if_answered_during_discovery
 }
 
 #[tokio::test]
+async fn a_waiting_question_only_notifies_its_own_thread_in_an_active_project() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let other = create_thread(&store).await;
+    let project = store.thread(&thread).await.unwrap().unwrap().project_id;
+    let mut changes = store.subscribe_attention();
+    let item = question(&thread);
+    let mismatched = Attention::Question {
+        thread: other,
+        item: item.id.clone(),
+    };
+    store.upsert_item(item).await.unwrap();
+    let change = changes.try_recv().unwrap();
+    assert_eq!(current(&store, &mismatched).await.unwrap(), None);
+    assert_eq!(
+        current(&store, &change).await.unwrap(),
+        Some(Kind::Question)
+    );
+    store.remove_project(&project).await.unwrap();
+    assert_eq!(current(&store, &change).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_question_or_project_removal_suppresses_an_earlier_completion() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let thread = create_thread(&store).await;
+    let project = store.thread(&thread).await.unwrap().unwrap().project_id;
+    let mut changes = store.subscribe_attention();
+    settle(&store, &thread, RunOutcome::Done).await;
+    let result = changes.try_recv().unwrap();
+    assert_eq!(
+        current(&store, &result).await.unwrap(),
+        Some(Kind::Finished)
+    );
+    let mut item = question(&thread);
+    store.upsert_item(item.clone()).await.unwrap();
+    assert_eq!(current(&store, &result).await.unwrap(), None);
+    item.status = Status::Done;
+    store.upsert_item(item).await.unwrap();
+    assert_eq!(
+        current(&store, &result).await.unwrap(),
+        Some(Kind::Finished)
+    );
+    store.remove_project(&project).await.unwrap();
+    assert_eq!(current(&store, &result).await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn only_the_latest_unattended_result_reaches_a_registered_device() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::open(data.path()).unwrap();

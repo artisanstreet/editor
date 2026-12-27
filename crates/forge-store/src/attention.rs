@@ -1,6 +1,6 @@
 use crate::error::{AtStep as _, operation_error};
 use crate::{Attention, CONTINUE_AFTER_RESTART_KEY, StorageError, Store, read};
-use artisan_api::{RunOutcome, Status};
+use artisan_api::{Project, RunOutcome};
 use rusqlite::Connection;
 
 operation_error!(ReadAttentionError(StorageError), "check pending attention for {attention:?}", attention: Attention);
@@ -40,25 +40,27 @@ fn current(
     let Some(thread) = read::thread(conn, attention.thread())? else {
         return Ok(None);
     };
-    if thread.archived
-        || thread.parent_thread_id.is_some()
-        || read::project(conn, &thread.project_id)?.is_none_or(|project| project.removed)
-    {
+    if thread.archived || thread.parent_thread_id.is_some() {
         return Ok(None);
     }
     match attention {
-        Attention::Question { item, .. } => Ok(read::item(conn, item)?
-            .filter(|item| item.thread_id == thread.id && item.status == Status::AwaitingUser)
-            .map(|_| CurrentAttention::Question)),
+        Attention::Question { item, .. } => Ok(read::one::<Project>(
+            conn,
+            "pending/question_project.sql",
+            include_str!("sql/pending/question_project.sql"),
+            [
+                thread.project_id.as_str(),
+                item.as_str(),
+                thread.id.as_str(),
+            ],
+        )?
+        .filter(|project| !project.removed)
+        .map(|_| CurrentAttention::Question)),
         Attention::Stopped { run, .. } => {
-            if !thread.is_unread()
-                || thread.background_work
-                || thread.parked_until.is_some()
-                || read::awaits_user(conn, &thread.id)?
-            {
+            if !thread.is_unread() || thread.background_work || thread.parked_until.is_some() {
                 return Ok(None);
             }
-            let outcome = read::latest_run(conn, &thread.id)?
+            let outcome = read::unattended_run(conn, &thread)?
                 .filter(|latest| &latest.id == run)
                 .and_then(|latest| RunOutcome::of(latest.status()));
             if outcome == Some(RunOutcome::Interrupted) {

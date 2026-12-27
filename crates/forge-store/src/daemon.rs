@@ -460,8 +460,8 @@ impl Store {
                 return Ok(());
             }
             let id = ItemId(format!("{}-report-{}", prior.id, prior.seq));
-            tx.upsert_item(update)?;
-            tx.post_daemon(prior.thread_id, id, None, report)?;
+            let saved = tx.update_agent(update, Some(prior))?;
+            tx.post_daemon(saved.thread_id, id, None, report)?;
             Ok(())
         })
         .await
@@ -619,7 +619,7 @@ impl Tx<'_> {
             }
             return Ok(prior);
         }
-        let item = self.upsert_item(NewItem {
+        let post = NewItem {
             id,
             thread_id: thread,
             run_id,
@@ -630,7 +630,8 @@ impl Tx<'_> {
                 text: text.into(),
                 phase: Phase::Final,
             },
-        })?;
+        };
+        let item = self.apply_item(post, None, None)?;
         self.mark_activity(&item.thread_id, item.seq)?;
         Ok(item)
     }

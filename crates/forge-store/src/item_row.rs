@@ -47,6 +47,13 @@ impl Placement {
         }
     }
 
+    pub(crate) fn preserves_edits(&self, previous: Option<&Stored>) -> bool {
+        match previous {
+            None => self.edits.is_none(),
+            Some(old) => old.row.paired_edits && self.edits == old.row.placement.edits,
+        }
+    }
+
     pub(crate) fn place(&self) -> Place {
         if self.parent_id.is_some() {
             Place::Outside
@@ -76,6 +83,7 @@ pub(crate) struct StoredRow {
     rowid: i64,
     status: String,
     pub(crate) placement: Placement,
+    paired_edits: bool,
 }
 
 impl StoredRow {
@@ -87,6 +95,8 @@ impl StoredRow {
     }
 
     fn columns(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<(Self, Option<i64>)> {
+        let added = row.get::<_, Option<u64>>(at + 6)?;
+        let removed = row.get::<_, Option<u64>>(at + 7)?;
         let stored = Self {
             rowid: row.get(at + 9)?,
             status: row.get(at)?,
@@ -96,11 +106,11 @@ impl StoredRow {
                 work: row.get(at + 3)?,
                 kind_type: row.get(at + 4)?,
                 outline: row.get(at + 5)?,
-                edits: row
-                    .get::<_, Option<u64>>(at + 6)?
-                    .zip(row.get::<_, Option<u64>>(at + 7)?)
+                edits: added
+                    .zip(removed)
                     .map(|(added, removed)| EditTotals { added, removed }),
             },
+            paired_edits: added.is_some() == removed.is_some(),
         };
         Ok((stored, row.get(at + 8)?))
     }
@@ -159,6 +169,12 @@ pub(crate) struct Stored {
     pub(crate) row: StoredRow,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    Inserted,
+    Existing,
+}
+
 pub(crate) fn save(
     conn: &Connection,
     thread: NumberedThread<'_>,
@@ -166,12 +182,12 @@ pub(crate) fn save(
     placement: &Placement,
     native_id: Option<&str>,
     previous: Option<&Stored>,
-) -> Result<i64> {
-    let rowid = match previous {
-        None => insert(conn, item, placement, native_id)?,
+) -> Result<(i64, Origin)> {
+    let saved = match previous {
+        None => (insert(conn, item, placement, native_id)?, Origin::Inserted),
         Some(previous) => {
             update(conn, item, placement, &previous.row)?;
-            previous.row.rowid
+            (previous.row.rowid, Origin::Existing)
         }
     };
     let place = placement.place();
@@ -185,14 +201,11 @@ pub(crate) fn save(
         }
     });
     crate::entries::save(conn, thread, item, Lane::of(&place), replaced.as_ref())?;
-    crate::work_spans::moved(
-        conn,
-        thread,
-        item.position,
-        before.as_ref().unwrap_or(&Place::Outside),
-        &place,
-    )?;
-    Ok(rowid)
+    match before {
+        Some(old) => crate::work_spans::moved(conn, thread, item.position, &old, &place)?,
+        None => crate::work_spans::appended(conn, thread, item.position, &place)?,
+    }
+    Ok(saved)
 }
 
 fn insert(

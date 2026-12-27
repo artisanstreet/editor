@@ -101,10 +101,34 @@ async fn byte_budget_preserves_one_oversized_message_without_truncation() {
 }
 #[tokio::test]
 async fn input_admission_rejects_resource_excess_before_any_write() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let connections = forge_store::Connections::new({
+        let writes = Arc::clone(&writes);
+        move |path| {
+            let mut conn = rusqlite::Connection::open(path)?;
+            let writes = Arc::clone(&writes);
+            conn.update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table == "content" {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                }
+            }))?;
+            Ok(conn)
+        }
+    });
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            connections,
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
     let thread = thread(&store).await;
     let head = store.head();
+    let before = writes.load(Ordering::SeqCst);
     let too_large = store
         .send_message(
             thread.clone(),
@@ -122,7 +146,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
     let missing = store
         .send_message(
             thread.clone(),
-            message("missing".into(), vec![hash.clone()]),
+            message("x".repeat(65_536), vec![hash.clone()]),
             Acceptance::default(),
         )
         .await
@@ -163,6 +187,58 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
         *total.cause,
         InputFailure::Rejected(SendRejected::ImagesTooLarge { .. })
     ));
+    assert_eq!(store.head(), head);
+    assert_eq!(writes.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test]
+async fn a_large_message_retry_must_match_the_original_text_and_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let send = |input| store.send_message(thread.clone(), input, Acceptance::default());
+    let original = message("ä".repeat(16_384), Vec::new());
+    let (saved, created, _) = send(original.clone()).await.unwrap();
+    assert!(created);
+    let head = store.head();
+    let mut changed = original.clone();
+    changed.text.replace_range(..2, "ö");
+    let mut attached = original.clone();
+    attached.images.push(BlobHash("a".repeat(64)));
+    for input in [changed, attached] {
+        let error = send(input).await.unwrap_err();
+        assert!(
+            matches!(*error.cause, InputFailure::Rejected(SendRejected::IdConflict(id)) if id==original.id)
+        );
+    }
+    let (replayed, created, _) = send(original).await.unwrap();
+    assert!(!created);
+    assert_eq!(replayed, saved);
+    assert_eq!(store.head(), head);
+}
+
+#[tokio::test]
+async fn message_ids_are_global_but_a_missing_destination_is_reported_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = thread(&store).await;
+    let other = thread(&store).await;
+    let missing = ThreadId::new();
+    let input = message("same text".into(), Vec::new());
+    let send = |destination| store.send_message(destination, input.clone(), Acceptance::default());
+    let (saved, _, _) = send(first).await.unwrap();
+    let head = store.head();
+    let conflict = send(other).await.unwrap_err();
+    assert!(matches!(
+        *conflict.cause,
+        InputFailure::Rejected(SendRejected::IdConflict(id)) if id == input.id
+    ));
+    let absent = send(missing.clone()).await.unwrap_err();
+    assert!(matches!(
+        *absent.cause,
+        InputFailure::Rejected(SendRejected::ThreadNotFound(id)) if id == missing
+    ));
+    assert_eq!(store.item(&input.id).await.unwrap(), Some(saved));
     assert_eq!(store.head(), head);
 }
 

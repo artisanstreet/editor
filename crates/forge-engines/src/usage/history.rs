@@ -1,8 +1,13 @@
 use super::forecast::{HISTORY_WEEKS, HOUR, HourlyActivity, Reading};
 use artisan_api::{EngineId, Timestamp, UsageCadence, UsageWindow};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+#[cfg(test)]
+#[path = "../../tests/usage/history.rs"]
+mod tests;
 
 const RETENTION: i64 = (HISTORY_WEEKS + 1) * 168 * HOUR;
 
@@ -70,9 +75,10 @@ pub(crate) enum HistoryError {
         #[source]
         source: rusqlite::Error,
     },
-    #[error("read where the scan of {} stopped", path.display())]
-    ScannedOffset {
-        path: PathBuf,
+    #[error("read scan positions for {files} {engine} logs")]
+    ScannedOffsets {
+        engine: EngineId,
+        files: usize,
         #[source]
         source: rusqlite::Error,
     },
@@ -154,22 +160,41 @@ impl History {
         transaction.commit().map_err(record)
     }
 
-    pub(crate) fn scanned_offset(&self, path: &Path) -> Result<u64, HistoryError> {
-        let offset: Option<i64> = self
-            .connection()
-            .prepare_cached(include_str!("sql/scanned_offset.sql"))
-            .and_then(|mut query| {
-                query
-                    .query_row(params![path.to_string_lossy()], |row| row.get(0))
-                    .optional()
-            })
-            .map_err(|source| HistoryError::ScannedOffset {
-                path: path.to_owned(),
-                source,
-            })?;
-        Ok(offset.map_or(0, |offset| {
-            u64::try_from(offset).expect("invariant: scan offsets are stored from u64 file lengths")
-        }))
+    pub(crate) fn scanned_offsets<'a>(
+        &self,
+        engine: EngineId,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Result<Vec<u64>, HistoryError> {
+        let paths = paths.map(Path::to_string_lossy).collect::<Vec<_>>();
+        let (sql, arg) = match paths.as_slice() {
+            [path] => (
+                include_str!("sql/scanned_offset.sql"),
+                Cow::Borrowed(path.as_ref()),
+            ),
+            _ => (
+                include_str!("sql/scanned_offsets.sql"),
+                Cow::Owned(
+                    serde_json::to_string(&paths)
+                        .expect("invariant: a list of log path strings serializes to JSON"),
+                ),
+            ),
+        };
+        let read = |source| HistoryError::ScannedOffsets {
+            engine,
+            files: paths.len(),
+            source,
+        };
+        let connection = self.connection();
+        let mut query = connection.prepare_cached(sql).map_err(read)?;
+        let mut rows = query.query([arg]).map_err(read)?;
+        let mut offsets = vec![0; paths.len()];
+        while let Some(row) = rows.next().map_err(read)? {
+            let index: usize = row.get(0).map_err(read)?;
+            let offset: i64 = row.get(1).map_err(read)?;
+            offsets[index] = u64::try_from(offset)
+                .expect("invariant: scan offsets are stored from u64 file lengths");
+        }
+        Ok(offsets)
     }
 
     pub(crate) fn record_scan(

@@ -281,7 +281,7 @@ fn index_item(
             .query_row([item.id.as_str()], |row| row.get(0))
             .at("recall/rowid.sql")?
     };
-    match super::index(conn, item, rowid) {
+    match super::index(conn, item, rowid, crate::item_row::Origin::Existing) {
         Ok(()) => Ok(Indexed::Searchable),
         Err(ContentError::Storage(StorageError::Decode { kind, source })) => {
             tracing::warn!(
