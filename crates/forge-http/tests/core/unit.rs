@@ -219,4 +219,9 @@ async fn machine_journey_against_stub_core() {
         matches!(stranger, CoreCallError::Refused { status, .. } if status == reqwest::StatusCode::FORBIDDEN),
         "{stranger:?}"
     );
+    let diagnostic = diagnostics::chain(&stranger).to_string();
+    assert!(diagnostic.contains("relay peer"));
+    assert!(diagnostic.contains("403"));
+    assert!(!diagnostic.contains("unknown relay peer"));
+    assert!(!format!("{stranger:?}").contains("unknown relay peer"));
 }

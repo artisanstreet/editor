@@ -308,7 +308,6 @@ impl RelayTurnError {
                 | crate::core::CoreCallError::Proof { .. }
                 | crate::core::CoreCallError::Encode { .. }
                 | crate::core::CoreCallError::Reach { .. }
-                | crate::core::CoreCallError::ReadRefusal { .. }
                 | crate::core::CoreCallError::Decode { .. } => None,
             },
         }

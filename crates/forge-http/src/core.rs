@@ -51,18 +51,10 @@ pub enum CoreCallError {
         #[source]
         source: reqwest::Error,
     },
-    #[error("Core answered {call} with {status}: {body}")]
+    #[error("Core answered {call} with {status}")]
     Refused {
         call: &'static str,
         status: reqwest::StatusCode,
-        body: String,
-    },
-    #[error("read Core's {status} refusal of {call}")]
-    ReadRefusal {
-        call: &'static str,
-        status: reqwest::StatusCode,
-        #[source]
-        source: reqwest::Error,
     },
     #[error("read Core's answer to {call}")]
     Decode {
@@ -118,19 +110,7 @@ impl CoreClient {
         let response = response.map_err(|source| CoreCallError::Reach { call, source })?;
         let status = response.status();
         if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .map_err(|source| CoreCallError::ReadRefusal {
-                    call,
-                    status,
-                    source,
-                })?;
-            return Err(CoreCallError::Refused {
-                call,
-                status,
-                body: body.trim().to_owned(),
-            });
+            return Err(CoreCallError::Refused { call, status });
         }
         response
             .json()
