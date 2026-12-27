@@ -745,6 +745,16 @@ fn claude_servers(servers: &[McpServer]) -> Map<String, Value> {
         .collect()
 }
 
+#[derive(Serialize)]
+struct OpenCodeConfig {
+    mcp: OpenCodeMcp,
+}
+
+#[derive(Serialize)]
+struct OpenCodeMcp {
+    servers: Map<String, Value>,
+}
+
 fn opencode_servers(
     servers: &[McpServer],
     enabled: bool,
@@ -801,9 +811,13 @@ impl Launch {
             EngineBehaviour::OpenCodeCodeMode => {
                 if !self.mcp_servers.is_empty() {
                     let servers = opencode_servers(&self.mcp_servers, enabled, directories);
-                    let config = json!({ "mcp": { "servers": servers } });
+                    let config = OpenCodeConfig {
+                        mcp: OpenCodeMcp { servers },
+                    };
+                    let content = serde_json::to_string(&config)
+                        .expect("invariant: the OpenCode server map contains only JSON values with string keys");
                     self.env
-                        .push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string()));
+                        .push(("OPENCODE_CONFIG_CONTENT".to_owned(), content));
                 }
             }
         }
