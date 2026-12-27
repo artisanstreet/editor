@@ -30,7 +30,7 @@ fn mcp_credentials_are_written_readable_only_by_this_user() {
         (EngineId::Codex, ".codex/config.toml"),
     ] {
         let home = root.path().join(engine.as_str());
-        launch(engine, &home, &servers()).unwrap();
+        launch(engine, &home, servers()).unwrap();
         let path = home.join(file);
         assert!(fs::read_to_string(&path).unwrap().contains("docs-secret"));
         assert_eq!(
@@ -46,10 +46,10 @@ fn mcp_credentials_are_written_readable_only_by_this_user() {
 fn an_unchanged_readable_mcp_file_is_made_private() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("codex");
-    launch(EngineId::Codex, &home, &servers()).unwrap();
+    launch(EngineId::Codex, &home, servers()).unwrap();
     let path = home.join(".codex/config.toml");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    launch(EngineId::Codex, &home, &servers()).unwrap();
+    launch(EngineId::Codex, &home, servers()).unwrap();
     assert_eq!(
         mode(&path),
         0o600,
@@ -60,7 +60,7 @@ fn an_unchanged_readable_mcp_file_is_made_private() {
 #[test]
 fn engines_launch_with_their_own_memory_off_and_other_codex_features_kept() {
     let root = tempfile::tempdir().unwrap();
-    let claude = launch(EngineId::Claude, &root.path().join("claude"), &[]).unwrap();
+    let claude = launch(EngineId::Claude, &root.path().join("claude"), Vec::new()).unwrap();
     assert!(
         claude
             .env
@@ -76,7 +76,7 @@ fn engines_launch_with_their_own_memory_off_and_other_codex_features_kept() {
         "[features]\nmemories = true\nimage_generation = true\n",
     )
     .unwrap();
-    launch(EngineId::Codex, &home, &servers()).unwrap();
+    launch(EngineId::Codex, &home, servers()).unwrap();
     let config: toml::Table =
         toml::from_str(&fs::read_to_string(home.join(".codex/config.toml")).unwrap()).unwrap();
     assert_eq!(config["features"]["memories"].as_bool(), Some(false));
@@ -95,7 +95,7 @@ fn codex_suppresses_unstable_feature_warnings_unless_explicitly_enabled() {
         if let Some(base) = base {
             fs::write(&path, base).unwrap();
         }
-        launch(EngineId::Codex, root.path(), &[]).unwrap();
+        launch(EngineId::Codex, root.path(), Vec::new()).unwrap();
         let config: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             config["suppress_unstable_features_warning"].as_bool(),

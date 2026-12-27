@@ -168,7 +168,7 @@ pub(crate) fn materialize(
             source,
         })?;
     }
-    launch(engine, home, &offered(&c.mcp_servers))
+    launch(engine, home, offered(&c.mcp_servers))
         .map_err(|source| MaterializeError::Launch { engine, source })
 }
 
@@ -608,11 +608,12 @@ fn codex_server(server: &McpServer) -> toml::Table {
     entry
 }
 
-fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch, LaunchError> {
+fn launch(engine: EngineId, home: &Path, servers: Vec<McpServer>) -> Result<Launch, LaunchError> {
     let mut launch = Launch {
-        mcp_servers: servers.to_vec(),
+        mcp_servers: servers,
         ..Launch::default()
     };
+    let servers = &launch.mcp_servers;
     match engine {
         EngineId::Claude => {
             let (key, value) = CLAUDE_MEMORY_OFF;
