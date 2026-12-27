@@ -6009,6 +6009,81 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn renaming_before_the_session_arrives_skips_the_title_query() {
+    #[derive(Default)]
+    struct LateSession {
+        started: Notify,
+        resume: Arc<Notify>,
+        queries: AtomicU64,
+    }
+
+    impl Harness for LateSession {
+        fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+            self.started.notify_one();
+            let resume = Arc::clone(&self.resume);
+            Box::pin(async move {
+                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+                    .await;
+                tokio::time::timeout(test_support::wait::LIVENESS, resume.notified())
+                    .await
+                    .unwrap();
+                io.emit(EngineEvent::Session {
+                    id: "late session".to_owned(),
+                })
+                .await;
+                Outcome::done()
+            })
+        }
+
+        fn side_query(
+            &self,
+            turn: Turn,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>>
+        {
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move {
+                Err(forge_engines::SideQueryError::Unsupported {
+                    engine: turn.engine,
+                })
+            })
+        }
+    }
+
+    let harness = Arc::new(LateSession::default());
+    let adapter: Arc<dyn Harness> = Arc::<LateSession>::clone(&harness);
+    let fixture =
+        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
+    let hub = &fixture.hub;
+    hub.store()
+        .set_setting(SUGGESTIONS_KEY.to_owned(), false.into())
+        .await
+        .unwrap();
+    hub.send_message(&fixture.thread_id, message("repair the sidebar"))
+        .await
+        .unwrap();
+    tokio::time::timeout(test_support::wait::LIVENESS, harness.started.notified())
+        .await
+        .unwrap();
+    hub.update_thread(
+        &fixture.thread_id,
+        artisan_api::UpdateThread {
+            title: Some("Sidebar".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    harness.resume.notify_one();
+    let runs = fixture.settled().await;
+    fixture.quiescent().await;
+    assert_eq!(runs[0].session_id.as_deref(), Some("late session"));
+    assert_eq!(fixture.thread().await.title.as_deref(), Some("Sidebar"));
+    assert_eq!(harness.queries.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_late_background_title_preserves_a_manual_rename() {
     let harness = Arc::new(BackgroundTitle {
         session: "codex-session".to_owned(),

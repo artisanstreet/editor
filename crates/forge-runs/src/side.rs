@@ -432,6 +432,9 @@ impl Hub {
         thread: artisan_api::Thread,
         messages: Vec<artisan_api::Item>,
     ) {
+        if thread.parent_thread_id.is_some() || !self.inner.side.is_untitled(&thread.id) {
+            return;
+        }
         self.inner.side.start_titling(&thread.id);
         let hub = self.clone();
         self.inner.tasks.spawn(async move {
@@ -447,7 +450,7 @@ impl Hub {
         thread: &artisan_api::Thread,
         messages: Vec<artisan_api::Item>,
     ) -> Result<(), NameThreadError> {
-        if !self.enabled(SUMMARY_TITLES_KEY).await || thread.parent_thread_id.is_some() {
+        if !self.enabled(SUMMARY_TITLES_KEY).await || !self.inner.side.is_untitled(&thread.id) {
             return Ok(());
         }
         let mut text = prompt(Parts {
@@ -506,6 +509,9 @@ impl Hub {
         )
         .await
         .map_err(prepare_failed)?;
+        if !self.inner.side.is_untitled(&thread.id) {
+            return Ok(());
+        }
         let reply = (self.inner.harness_for)(engine)
             .side_query(turn, self.inner.shutdown.child_token())
             .await
