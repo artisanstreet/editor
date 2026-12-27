@@ -367,7 +367,7 @@ impl ThreadImages {
         }
     }
 
-    pub(crate) async fn deliver(&self, message: &Message) -> UserInput {
+    pub(crate) async fn deliver(&self, message: Message) -> UserInput {
         let copies = if message.stored.is_empty() {
             Vec::new()
         } else {
@@ -385,9 +385,9 @@ impl ThreadImages {
             }
         };
         UserInput {
-            id: message.id.clone(),
-            text: with_image_paths(message.text.clone(), &copies),
-            images: message.stored.clone(),
+            id: message.id,
+            text: with_image_paths(message.text, &copies),
+            images: message.stored,
         }
     }
 }

@@ -825,12 +825,10 @@ async fn execute(
     let preparing = async {
         let mut input = UserInput::default();
         for item in pending {
-            let next = images
-                .deliver(
-                    &hub.user_input(item, engine, thread.parent_thread_id.as_ref())
-                        .await?,
-                )
-                .await;
+            let message = hub
+                .user_input(item, engine, thread.parent_thread_id.as_ref())
+                .await?;
+            let next = images.deliver(message).await;
             if !input.text.is_empty() && !next.text.is_empty() {
                 input.text.push_str("\n\n");
             }
@@ -942,7 +940,7 @@ async fn execute(
                             continue;
                         }
                         delivered.insert(message.id().clone());
-                        let input = images.deliver(&message).await;
+                        let input = images.deliver(message).await;
                         match steer {
                             artisan_api::Steer::Queue => Input::Steer(input),
                             artisan_api::Steer::Interrupt => Input::InterruptSteer(input),
