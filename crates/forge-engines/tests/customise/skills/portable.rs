@@ -23,8 +23,11 @@ fn a_skill_keeps_its_files_and_runnable_scripts_on_another_computer() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let mut packed = pack_skills(first.path()).unwrap().0;
     let portable = packed.remove("deploy").unwrap().unwrap();
+    let payload = serde_json::Value::from(portable.clone());
+    assert_eq!(payload, serde_json::to_value(&portable).unwrap());
+    let received: PortableSkill = serde_json::from_value(payload).unwrap();
     let second = tempfile::tempdir().unwrap();
-    portable
+    received
         .unpack("deploy", &second.path().join("deploy"))
         .unwrap();
     let mut copied = pack_skills(second.path()).unwrap().0;

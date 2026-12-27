@@ -242,9 +242,7 @@ impl Local {
             let item = Item::Skill { name };
             match packed {
                 Ok(skill) => {
-                    let value =
-                        serde_json::to_value(skill).expect("invariant: packed skills serialize");
-                    self.values.insert(item, value);
+                    self.values.insert(item, skill.into());
                 }
                 Err(error) => {
                     tracing::debug!(

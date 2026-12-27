@@ -144,6 +144,28 @@ pub fn pack_skills(skills_dir: &Path) -> Result<PackedSkills, PackSkillError> {
     Ok(PackedSkills(skills))
 }
 
+impl From<PortableSkill> for serde_json::Value {
+    fn from(skill: PortableSkill) -> Self {
+        let mut files = serde_json::Map::with_capacity(skill.0.len());
+        for (
+            path,
+            PortableFile {
+                content,
+                executable,
+            },
+        ) in skill.0
+        {
+            let mut fields = serde_json::Map::with_capacity(1 + usize::from(executable));
+            fields.insert("content".to_owned(), Self::String(content));
+            if executable {
+                fields.insert("executable".to_owned(), Self::Bool(true));
+            }
+            files.insert(path, Self::Object(fields));
+        }
+        Self::Object(files)
+    }
+}
+
 impl PortableSkill {
     fn named(&self, name: &str) -> bool {
         self.0
