@@ -1651,7 +1651,7 @@ impl Hub {
             text
         };
         let text = if has_mention_start(&text, '@') {
-            match self.store().thread_titles().await {
+            match self.store().thread_titles(Some(&text)).await {
                 Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
                 Err(error) => {
                     tracing::warn!(

@@ -964,18 +964,31 @@ impl Store {
             })
     }
 
-    pub async fn thread_titles(&self) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+    pub async fn thread_titles(
+        &self,
+        message: Option<&str>,
+    ) -> Result<Vec<(ThreadId, String)>, ThreadTitlesError> {
+        const MAX_FILTER_BYTES: usize = 1024;
+        let filter = message
+            .filter(|text| text.len() <= MAX_FILTER_BYTES)
+            .map(str::to_owned);
         self.read(move |conn| {
-            let mut statement = conn
-                .prepare_cached(include_str!("sql/state/titles.sql"))
-                .at("state/titles.sql")?;
+            let (step, sql) = match filter {
+                Some(_) => (
+                    "state/mentioned_titles.sql",
+                    include_str!("sql/state/mentioned_titles.sql"),
+                ),
+                None => ("state/titles.sql", include_str!("sql/state/titles.sql")),
+            };
+            let mut statement = conn.prepare_cached(sql).at(step)?;
+            let message = filter.as_deref().map(str::as_bytes);
+
             let rows = statement
-                .query_map([], |row| {
+                .query_map(rusqlite::params_from_iter(message), |row| {
                     Ok((ThreadId::from(row.get::<_, String>(0)?), row.get(1)?))
                 })
-                .at("state/titles.sql")?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
-                .at("state/titles.sql")
+                .at(step)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().at(step)
         })
         .await
         .map_err(|cause| ThreadTitlesError {
