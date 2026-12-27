@@ -97,11 +97,9 @@ impl Entry {
             }) => waiting(progress(*received, *total)),
             Some(InstallState::Verifying { .. }) => waiting("Verifying…".into()),
             Some(InstallState::Failed { .. }) => retry(),
-            Some(InstallState::Installed { .. }) => Download {
-                tone: Tone::Secondary,
-                content: Content::IconLabel(Icon::Check, "Installed".into()),
-                ready: false,
-            },
+            Some(InstallState::Installed { .. }) => {
+                unreachable!("invariant: installed engine {engine} uses enable or connect")
+            }
             Some(InstallState::Absent) | None if failed => retry(),
             Some(InstallState::Absent) | None if busy => waiting("Installing…".into()),
             Some(InstallState::Absent) | None => Download {

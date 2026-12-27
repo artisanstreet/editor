@@ -1,4 +1,4 @@
-use super::{Action, ArtisanTheme, Body, Core, Element, Entry, Progress, Rc, Space, ui};
+use super::{Action, ArtisanTheme, Body, Core, Entry, Progress, Rc, Space, ui};
 use crate::settings::view::{self, ViewAction};
 use crate::shell::entry::setup::{Feature, Mode, Permissions};
 use crate::ui::{
@@ -49,7 +49,7 @@ impl Entry {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn speech_proceed(&self, core: &Core, theme: &ArtisanTheme) -> Element {
+    fn speech_proceed(&self, core: &Core, theme: &ArtisanTheme) -> super::Element {
         use view::VoiceSetup;
         let choice = self.controller.voice_setup(core);
         let label = match choice {
