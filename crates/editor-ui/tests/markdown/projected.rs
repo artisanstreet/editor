@@ -52,7 +52,7 @@ fn message(source: &str, vocabulary: &Arc<MessageVocabulary>, images: usize) -> 
 }
 
 fn normal_leaves(document: &ProjectedDocument) -> Vec<NormalLeaf> {
-    (0..document.len())
+    (0..document.shape.len())
         .map(|row| document.normalize(row).expect("a normal leaf"))
         .collect()
 }

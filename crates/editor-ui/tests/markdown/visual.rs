@@ -187,7 +187,7 @@ fn only_the_link_label_gets_gradient_ink_across_formatting_changes() {
         vec![0],
         "",
     );
-    let styled = prepared.styled_spans_for(&theme, BodyTone::Foreground, None, None);
+    let (_, _, styled) = prepared.styled_spans_for(&theme, BodyTone::Foreground, None, None);
     let gradient_text: String = styled
         .iter()
         .filter(|span| span.gradient == Some(link_gradient(&theme)))

@@ -108,7 +108,7 @@ impl PreparedInline {
         tone: BodyTone,
         heading: Option<u8>,
         table_header: Option<bool>,
-    ) -> Vec<StyledSpan> {
+    ) -> (TextStyle, Oklch, Vec<StyledSpan>) {
         let mut base = TextStyle {
             families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
             size_px: theme.typography.size(ProseTypography::BODY_SIZE_PX),
@@ -188,11 +188,11 @@ impl PreparedInline {
         if cursor < self.source.text.len() {
             spans.push(styled_span(
                 slice(&self.source.text, cursor..),
-                base,
+                base.clone(),
                 base_color,
             ));
         }
-        spans
+        (base, base_color, spans)
     }
 
     pub fn link_action(&self, id: u64, scope: Option<ResourceScope>) -> Option<LinkAction> {
@@ -563,31 +563,7 @@ pub(crate) fn interactive_leaf(
     if !prepared.links.is_empty() && on_link.is_none() {
         return Err(LeafError::Links);
     }
-    let styled = prepared.styled_spans_for(theme, tone, heading, table_header);
-    let mut base = TextStyle {
-        families: vec![FontFamily::Named(theme.typography.sans.family.to_owned())],
-        size_px: theme.typography.size(ProseTypography::BODY_SIZE_PX),
-        line_height_px: theme.typography.size(ProseTypography::BODY_LINE_PX),
-        weight: ProseTypography::BODY_WEIGHT,
-        letter_spacing_em: Some(theme.typography.tracking_em),
-        ..TextStyle::default()
-    };
-    if let Some(level) = heading {
-        let spec = ProseTypography::heading(level);
-        base.families = vec![FontFamily::Named(
-            theme.typography.heading.family.to_owned(),
-        )];
-        base.size_px = theme.typography.size(spec.size_px);
-        base.line_height_px = theme.typography.size(spec.line_px);
-        base.weight = ProseTypography::HEADING_WEIGHT;
-    }
-    if let Some(header) = table_header {
-        base.size_px = theme.typography.size(ProseTypography::TABLE_SIZE_PX);
-        base.line_height_px = theme.typography.size(ProseTypography::TABLE_LINE_PX);
-        if header {
-            base.weight = ProseTypography::STRONG_WEIGHT;
-        }
-    }
+    let (base, base_color, styled) = prepared.styled_spans_for(theme, tone, heading, table_header);
     let source = &prepared.source;
     let interactions = prepared.interactions.clone();
     let mut paints = Vec::new();
@@ -598,14 +574,6 @@ pub(crate) fn interactive_leaf(
             light
         };
         let asset = editor_assets::get(*id);
-        let base_color = if heading.is_some() || table_header == Some(true) {
-            theme.colors.text
-        } else {
-            match tone {
-                BodyTone::Muted => theme.colors.text_muted,
-                BodyTone::Foreground => theme.colors.text,
-            }
-        };
         paints.push(aqua_ui::tree::TextInlinePaint {
             bytes: *offset..*offset + '\u{2003}'.len_utf8(),
             content: aqua_ui::tree::TextInlinePaintContent::Svg {
@@ -654,14 +622,6 @@ pub(crate) fn interactive_leaf(
             });
         }
     }
-    let base_color = if heading.is_some() || table_header == Some(true) {
-        theme.colors.text
-    } else {
-        match tone {
-            BodyTone::Muted => theme.colors.text_muted,
-            BodyTone::Foreground => theme.colors.text,
-        }
-    };
     let mut element = ui::Text::new(source.text.to_string())
         .text_style(base)
         .hsl_color(base_color.to_reference_text_color())
