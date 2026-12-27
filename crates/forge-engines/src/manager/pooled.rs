@@ -107,6 +107,14 @@ impl Engines {
         lock(&self.slot(engine).pooled).clone()
     }
 
+    #[must_use]
+    pub fn pooled_account_ids(&self, engine: EngineId) -> Vec<AccountId> {
+        self.pooled_accounts(engine)
+            .iter()
+            .map(|account| account.id.clone())
+            .collect()
+    }
+
     fn pooled_account(
         &self,
         engine: EngineId,
