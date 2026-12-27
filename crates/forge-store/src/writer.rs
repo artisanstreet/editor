@@ -778,9 +778,23 @@ impl Tx<'_> {
         mut new: crate::NewItem,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool), InputFailure> {
-        new.kind
-            .try_visit_texts_mut(|text| crate::content::normalize_text(&self.stamped(), text))?;
+        let inline = if let ItemKind::UserMessage {
+            text: text @ artisan_api::TextContent::Inline(_),
+            ..
+        } = &mut new.kind
+            && text.byte_len() <= crate::content::MAX_SOURCE_BYTES
+        {
+            Some(text)
+        } else {
+            new.kind.try_visit_texts_mut(|text| {
+                crate::content::normalize_text(&self.stamped(), text)
+            })?;
+            None
+        };
         if let Some(existing) = read::item(self, &new.id)? {
+            if let Some(text) = inline {
+                crate::content::normalize_text(&self.stamped(), text)?;
+            }
             let same = existing.thread_id == new.thread_id
                 && matches!((&existing.kind, &new.kind),
                 (ItemKind::UserMessage { text: a, images: ai, .. },
