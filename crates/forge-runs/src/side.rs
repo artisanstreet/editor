@@ -285,7 +285,7 @@ pub(crate) struct SideQueries {
     suggestions: Mutex<HashMap<ThreadId, Suggested>>,
     attention: Mutex<HashMap<ThreadId, Attention>>,
     untitled: Mutex<HashSet<ThreadId>>,
-    titling: Mutex<HashSet<ThreadId>>,
+    titling: Mutex<HashMap<ThreadId, CancellationToken>>,
 }
 
 fn held<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -378,7 +378,7 @@ impl SideQueries {
             suggested.cancel.cancel();
         }
         held(&self.attention).remove(thread);
-        held(&self.untitled).remove(thread);
+        self.titled(thread);
     }
 
     pub(crate) fn weigh(&self, thread: &ThreadId, work: &Work) {
@@ -408,14 +408,28 @@ impl SideQueries {
 
     pub(crate) fn titled(&self, thread: &ThreadId) {
         held(&self.untitled).remove(thread);
+        let request = held(&self.titling).get(thread).cloned();
+        if let Some(request) = request {
+            request.cancel();
+        }
     }
 
     fn is_untitled(&self, thread: &ThreadId) -> bool {
         held(&self.untitled).contains(thread)
     }
 
-    fn start_titling(&self, thread: &ThreadId) {
-        held(&self.titling).insert(thread.clone());
+    fn start_titling(
+        &self,
+        thread: &ThreadId,
+        shutdown: &CancellationToken,
+    ) -> Option<CancellationToken> {
+        let mut titling = held(&self.titling);
+        match titling.entry(thread.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => None,
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                Some(entry.insert(shutdown.child_token()).clone())
+            }
+        }
     }
 
     fn stop_titling(&self, thread: &ThreadId) {
@@ -423,7 +437,7 @@ impl SideQueries {
     }
 
     pub(crate) fn is_titling(&self, thread: &ThreadId) -> bool {
-        held(&self.titling).contains(thread)
+        held(&self.titling).contains_key(thread)
     }
 }
 
@@ -436,11 +450,21 @@ impl Hub {
         if thread.parent_thread_id.is_some() || !self.inner.side.is_untitled(&thread.id) {
             return;
         }
-        self.inner.side.start_titling(&thread.id);
+        let Some(cancel) = self
+            .inner
+            .side
+            .start_titling(&thread.id, &self.inner.shutdown)
+        else {
+            return;
+        };
         let hub = self.clone();
         self.inner.tasks.spawn(async move {
-            if let Err(error) = hub.name_thread(&thread, messages).await {
-                tracing::warn!(thread = %thread.id, "generating an early title: {}", diagnostics::chain(&error));
+            if let Err(error) = hub.name_thread(&thread, messages, cancel.clone()).await {
+                if cancel.is_cancelled() && matches!(error, NameThreadError::Query { .. }) {
+                    tracing::debug!(thread = %thread.id, "title query stopped: {}", diagnostics::chain(&error));
+                } else {
+                    tracing::warn!(thread = %thread.id, "generating an early title: {}", diagnostics::chain(&error));
+                }
             }
             hub.inner.side.stop_titling(&thread.id);
         });
@@ -450,6 +474,7 @@ impl Hub {
         &self,
         thread: &artisan_api::Thread,
         messages: Vec<artisan_api::Item>,
+        cancel: CancellationToken,
     ) -> Result<(), NameThreadError> {
         if !self.enabled(SUMMARY_TITLES_KEY).await || !self.inner.side.is_untitled(&thread.id) {
             return Ok(());
@@ -509,11 +534,11 @@ impl Hub {
         )
         .await
         .map_err(prepare_failed)?;
-        if !self.inner.side.is_untitled(&thread.id) {
+        if cancel.is_cancelled() {
             return Ok(());
         }
         let reply = (self.inner.harness_for)(engine)
-            .side_query(turn, self.inner.shutdown.child_token())
+            .side_query(turn, cancel)
             .await
             .map_err(|source| NameThreadError::Query {
                 thread: thread.id.clone(),

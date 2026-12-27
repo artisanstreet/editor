@@ -5874,6 +5874,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
 
 struct BackgroundTitle {
     session: String,
+    request: Mutex<Option<CancellationToken>>,
     release_title: Arc<Notify>,
     title_started: Arc<Notify>,
     named: Arc<Notify>,
@@ -5897,6 +5898,7 @@ impl Harness for BackgroundTitle {
         turn: Turn,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<forge_engines::SideReply, forge_engines::SideQueryError>> {
+        *self.request.lock().unwrap() = Some(cancel.clone());
         let release = Arc::clone(&self.release_title);
         let started = Arc::clone(&self.title_started);
         Box::pin(async move {
@@ -5939,6 +5941,7 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
     for stopped in [false, true] {
         let harness = Arc::new(BackgroundTitle {
             session: "codex-session".to_owned(),
+            request: Mutex::default(),
             release_title: Arc::new(Notify::new()),
             title_started: Arc::new(Notify::new()),
             named: Arc::new(Notify::new()),
@@ -6083,10 +6086,10 @@ async fn renaming_before_the_session_arrives_skips_the_title_query() {
     assert_eq!(harness.queries.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_late_background_title_preserves_a_manual_rename() {
+async fn titling_fixture() -> (Fixture, Arc<BackgroundTitle>) {
     let harness = Arc::new(BackgroundTitle {
         session: "codex-session".to_owned(),
+        request: Mutex::default(),
         release_title: Arc::new(Notify::new()),
         title_started: Arc::new(Notify::new()),
         named: Arc::new(Notify::new()),
@@ -6106,6 +6109,41 @@ async fn a_late_background_title_preserves_a_manual_rename() {
     )
     .await
     .unwrap();
+    (fixture, harness)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_cancels_the_pending_title_query_but_keeps_the_turn_running() {
+    let (fixture, harness) = titling_fixture().await;
+    let request = harness.request.lock().unwrap().take().unwrap();
+    assert!(!request.is_cancelled());
+    fixture
+        .hub
+        .update_thread(
+            &fixture.thread_id,
+            artisan_api::UpdateThread {
+                title: Some("Sidebar".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        request.is_cancelled(),
+        "the obsolete title request is still running"
+    );
+    assert!(fixture.hub.is_live(&fixture.thread_id));
+    fixture.hub.cancel(&fixture.thread_id).await.unwrap();
+    fixture.settled().await;
+    fixture.quiescent().await;
+    assert!(harness.names.lock().unwrap().is_empty());
+    assert_eq!(fixture.thread().await.title.as_deref(), Some("Sidebar"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_background_title_preserves_a_manual_rename() {
+    let (fixture, harness) = titling_fixture().await;
     fixture
         .hub
         .store()
