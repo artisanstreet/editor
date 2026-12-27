@@ -461,3 +461,22 @@ fn sequence_validation_distinguishes_activation_markers_from_misspelled_actors()
         );
     }
 }
+
+#[test]
+fn entity_diagrams_keep_attribute_types_names_and_primary_keys_before_outlining() {
+    let source =
+        "erDiagram\n    ORDERS {\n        uuid order_id PK\n        decimal price_paid\n    }";
+    let parsed = parse_mermaid_strict(source).unwrap();
+    for fast_text_metrics in [true, false] {
+        let theme = diagram_theme(ArtisanTheme::for_mode(ThemeMode::Dark));
+        let config = LayoutConfig {
+            fast_text_metrics,
+            ..LayoutConfig::default()
+        };
+        let layout = compute_layout(&parsed.graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        for label in ["uuid", "order_id", "PK", "decimal", "price_paid"] {
+            assert!(svg.contains(&format!(">{label}<")), "lost {label} in {svg}");
+        }
+    }
+}

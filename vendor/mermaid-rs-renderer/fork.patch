@@ -513,6 +513,15 @@ diff -ruN a/src/layout/gantt.rs b/src/layout/gantt.rs
 diff -ruN a/src/layout/mod.rs b/src/layout/mod.rs
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
+@@ -19,7 +19,7 @@
+ mod sankey;
+ mod sequence;
+ mod subgraphs;
+-mod text;
++pub(crate) mod text;
+ mod timeline;
+ mod treemap;
+ pub(crate) mod types;
 @@ -58,7 +58,7 @@
  use std::borrow::Cow;
  use std::cmp::Ordering;
@@ -522,6 +531,16 @@ diff -ruN a/src/layout/mod.rs b/src/layout/mod.rs
 
  // Label placement padding (resolved per diagram kind).
  // Minimum padding around the entire layout bounding box.
+@@ -454,6 +454,9 @@
+         let label_empty = label.lines.len() == 1 && label.lines[0].trim().is_empty();
+         let (mut width, mut height) =
+             shape_size(node.shape, &label, &effective_config, theme, graph.kind);
++        if graph.kind == crate::ir::DiagramKind::Er {
++            width = width.max(er_table(&label, theme.font_size).width);
++        }
+         if graph.kind == crate::ir::DiagramKind::State
+             && label_empty
+             && matches!(
 diff -ruN a/src/layout/pie.rs b/src/layout/pie.rs
 --- a/src/layout/pie.rs
 +++ b/src/layout/pie.rs
@@ -785,6 +804,126 @@ diff -ruN a/src/layout/sankey.rs b/src/layout/sankey.rs
          let (color_start, _) = &node_colors[edge.from_idx];
          let (color_end, _) = &node_colors[edge.to_idx];
          let gradient_id = format!("sankey-grad-{edge_idx}");
+diff -ruN a/src/layout/text.rs b/src/layout/text.rs
+--- a/src/layout/text.rs
++++ b/src/layout/text.rs
+@@ -556,3 +556,116 @@
+         assert_eq!(block.lines.len(), 1);
+     }
+ }
++
++pub(crate) fn is_divider_line(line: &str) -> bool {
++    line.trim() == "---"
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct ErAttribute {
++    pub(crate) name: String,
++    pub(crate) data_type: String,
++    pub(crate) keys: Vec<String>,
++}
++
++fn parse_er_attributes(lines: &[String]) -> (String, Vec<ErAttribute>) {
++    let mut title = lines
++        .first()
++        .map(|s| s.trim().to_string())
++        .unwrap_or_default();
++    let mut attrs = Vec::new();
++    let mut in_body = false;
++    for line in lines.iter().skip(1) {
++        if is_divider_line(line) {
++            in_body = true;
++            continue;
++        }
++        if !in_body {
++            if !line.trim().is_empty() {
++                title = line.trim().to_string();
++            }
++            continue;
++        }
++        let trimmed = line.trim();
++        if trimmed.is_empty() {
++            continue;
++        }
++        let mut keys = Vec::new();
++        let mut parts: Vec<String> = Vec::new();
++        for token in trimmed.split_whitespace() {
++            let cleaned = token
++                .trim_matches(|ch: char| ch == ',' || ch == ';')
++                .to_ascii_uppercase();
++            if cleaned == "PK" || cleaned == "FK" || cleaned == "UK" {
++                keys.push(cleaned);
++                continue;
++            }
++            if cleaned.contains(',') {
++                let mut handled = false;
++                for piece in cleaned.split(',') {
++                    if piece == "PK" || piece == "FK" || piece == "UK" {
++                        keys.push(piece.to_string());
++                        handled = true;
++                    }
++                }
++                if handled {
++                    continue;
++                }
++            }
++            parts.push(token.to_string());
++        }
++        if parts.is_empty() {
++            continue;
++        }
++        let (data_type, name) = if parts.len() >= 2 {
++            (parts[0].clone(), parts[1..].join(" "))
++        } else {
++            (String::new(), parts[0].clone())
++        };
++        attrs.push(ErAttribute {
++            name,
++            data_type,
++            keys,
++        });
++    }
++    (title, attrs)
++}
++
++pub(crate) fn er_badge_width(text: &str, font_size: f32) -> f32 {
++    fallback_text_width(text, font_size * 0.72) + (font_size * 0.45).max(4.0) * 2.0
++}
++
++pub(crate) struct ErTable {
++    pub(crate) title: String,
++    pub(crate) attrs: Vec<ErAttribute>,
++    pub(crate) padding: f32,
++    pub(crate) type_width: f32,
++    pub(crate) width: f32,
++}
++
++pub(crate) fn er_table(label: &TextBlock, font_size: f32) -> ErTable {
++    let (title, attrs) = parse_er_attributes(&label.lines);
++    let padding = (font_size * 0.8).max(10.0);
++    let mut type_width = 0.0_f32;
++    let mut name_width = 0.0_f32;
++    for attr in &attrs {
++        let badges = attr
++            .keys
++            .iter()
++            .take(2)
++            .map(|key| er_badge_width(key, font_size) + font_size * 0.4)
++            .sum::<f32>();
++        name_width = name_width.max(badges + fallback_text_width(&attr.name, font_size));
++        if !attr.data_type.is_empty() {
++            type_width = type_width.max(fallback_text_width(&attr.data_type, font_size) + padding);
++        }
++    }
++    let width = 3.0 * padding + name_width + type_width;
++    ErTable {
++        title,
++        attrs,
++        padding,
++        type_width,
++        width,
++    }
++}
 diff -ruN a/src/layout/timeline.rs b/src/layout/timeline.rs
 --- a/src/layout/timeline.rs
 +++ b/src/layout/timeline.rs
@@ -1401,7 +1540,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
 diff -ruN a/src/render.rs b/src/render.rs
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -1,6 +1,5 @@
+@@ -1,16 +1,15 @@
  use crate::config::LayoutConfig;
 -#[cfg(feature = "png")]
 -use crate::config::RenderConfig;
@@ -1409,7 +1548,10 @@ diff -ruN a/src/render.rs b/src/render.rs
  use crate::layout::label_placement::{
      edge_endpoint_label_position, edge_label_padding, endpoint_label_padding,
  };
-@@ -10,7 +9,6 @@
++use crate::layout::text::{ErTable, er_badge_width, er_table, is_divider_line};
+ use crate::layout::{
+     C4BoundaryLayout, C4Layout, C4RelLayout, C4ShapeLayout, DiagramData, ErrorLayout,
+     GitGraphLayout, JourneyLayout, Layout, PieData, SankeyLayout, TextBlock,
  };
  use crate::text_metrics;
  use crate::theme::{Theme, adjust_color, parse_color_to_hsl};
@@ -1417,7 +1559,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  use serde::Serialize;
  use std::cmp::Ordering;
  use std::collections::HashMap;
-@@ -579,8 +577,7 @@
+@@ -579,8 +578,7 @@
                  ));
              }
              if !label_empty {
@@ -1427,7 +1569,7 @@ diff -ruN a/src/render.rs b/src/render.rs
                  let label_color = subgraph
                      .style
                      .text_color
-@@ -3844,7 +3841,18 @@
+@@ -3844,7 +3842,18 @@
          ));
      }
 
@@ -1447,7 +1589,7 @@ diff -ruN a/src/render.rs b/src/render.rs
      svg.push_str(&format!(
          "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"3\"/>",
          layout.line_start_x,
-@@ -3854,14 +3862,7 @@
+@@ -3854,14 +3863,7 @@
          theme.primary_border_color
      ));
 
@@ -1463,7 +1605,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          let vertical = layout.direction == crate::ir::Direction::TopDown;
          let center_x = event.x + event.width / 2.0;
          let circle_x = if vertical {
-@@ -3901,7 +3902,7 @@
+@@ -3901,7 +3903,7 @@
          // Event box
          svg.push_str(&format!(
              "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" ry=\"5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
@@ -1472,7 +1614,202 @@ diff -ruN a/src/render.rs b/src/render.rs
          ));
 
          // Time label (bold, at top of box)
-@@ -5799,10 +5800,13 @@
+@@ -5428,10 +5430,6 @@
+     text
+ }
+
+-fn is_divider_line(line: &str) -> bool {
+-    line.trim() == "---"
+-}
+-
+ fn divider_lines_svg(node: &crate::layout::NodeLayout, theme: &Theme, line_height: f32) -> String {
+     if !node.label.lines.iter().any(|line| is_divider_line(line)) {
+         return String::new();
+@@ -5462,76 +5460,6 @@
+     svg
+ }
+
+-#[derive(Debug, Clone)]
+-struct ErAttribute {
+-    name: String,
+-    data_type: String,
+-    keys: Vec<String>,
+-}
+-
+-fn parse_er_attributes(lines: &[String]) -> (String, Vec<ErAttribute>) {
+-    let mut title = lines
+-        .first()
+-        .map(|s| s.trim().to_string())
+-        .unwrap_or_default();
+-    let mut attrs = Vec::new();
+-    let mut in_body = false;
+-    for line in lines.iter().skip(1) {
+-        if is_divider_line(line) {
+-            in_body = true;
+-            continue;
+-        }
+-        if !in_body {
+-            if !line.trim().is_empty() {
+-                title = line.trim().to_string();
+-            }
+-            continue;
+-        }
+-        let trimmed = line.trim();
+-        if trimmed.is_empty() {
+-            continue;
+-        }
+-        let mut keys = Vec::new();
+-        let mut parts: Vec<String> = Vec::new();
+-        for token in trimmed.split_whitespace() {
+-            let cleaned = token
+-                .trim_matches(|ch: char| ch == ',' || ch == ';')
+-                .to_ascii_uppercase();
+-            if cleaned == "PK" || cleaned == "FK" || cleaned == "UK" {
+-                keys.push(cleaned);
+-                continue;
+-            }
+-            if cleaned.contains(',') {
+-                let mut handled = false;
+-                for piece in cleaned.split(',') {
+-                    if piece == "PK" || piece == "FK" || piece == "UK" {
+-                        keys.push(piece.to_string());
+-                        handled = true;
+-                    }
+-                }
+-                if handled {
+-                    continue;
+-                }
+-            }
+-            parts.push(token.to_string());
+-        }
+-        if parts.is_empty() {
+-            continue;
+-        }
+-        let (data_type, name) = if parts.len() >= 2 {
+-            (parts[0].clone(), parts[1..].join(" "))
+-        } else {
+-            (String::new(), parts[0].clone())
+-        };
+-        attrs.push(ErAttribute {
+-            name,
+-            data_type,
+-            keys,
+-        });
+-    }
+-    (title, attrs)
+-}
+-
+ fn er_badge_svg(
+     x: f32,
+     y: f32,
+@@ -5542,10 +5470,7 @@
+     font_family: &str,
+ ) -> (String, f32) {
+     let font_family = normalize_font_family(font_family);
+-    let pad_x = (font_size * 0.45).max(4.0);
+-    let text_width = text_metrics::measure_text_width(text, font_size * 0.72, &font_family)
+-        .unwrap_or(font_size * 0.9);
+-    let width = text_width + pad_x * 2.0;
++    let width = er_badge_width(text, font_size);
+     let height = (font_size * 0.9).max(10.0);
+     let rect_y = y - height / 2.0;
+     let rx = (height / 2.0).max(4.0);
+@@ -5571,7 +5496,13 @@
+     theme: &Theme,
+     config: &LayoutConfig,
+ ) -> String {
+-    let (title, attrs) = parse_er_attributes(&node.label.lines);
++    let ErTable {
++        title,
++        attrs,
++        padding: pad_x,
++        type_width,
++        ..
++    } = er_table(&node.label, theme.font_size);
+     let font_size = theme.font_size;
+     let line_height = font_size * config.label_line_height;
+     let header_height = if attrs.is_empty() {
+@@ -5645,60 +5576,7 @@
+         return svg;
+     }
+
+-    let pad_x = (font_size * 0.8).max(10.0);
+-    let mut max_type_width = 0.0f32;
+-    let mut max_name_width = 0.0f32;
+-    let mut max_badge_width = 0.0f32;
+-    for attr in &attrs {
+-        if !attr.data_type.is_empty()
+-            && let Some(width) =
+-                text_metrics::measure_text_width(&attr.data_type, font_size, &theme.font_family)
+-        {
+-            max_type_width = max_type_width.max(width);
+-        }
+-        if let Some(width) =
+-            text_metrics::measure_text_width(&attr.name, font_size, &theme.font_family)
+-        {
+-            max_name_width = max_name_width.max(width);
+-        }
+-        if !attr.keys.is_empty() {
+-            let mut row_badge_width = 0.0f32;
+-            for key in attr.keys.iter().take(2) {
+-                let text_width =
+-                    text_metrics::measure_text_width(key, font_size * 0.72, &theme.font_family)
+-                        .unwrap_or(font_size * 0.9);
+-                let badge_width = text_width + (font_size * 0.45).max(4.0) * 2.0;
+-                row_badge_width += badge_width + font_size * 0.4;
+-            }
+-            if row_badge_width > 0.0 {
+-                row_badge_width -= font_size * 0.4;
+-            }
+-            max_badge_width = max_badge_width.max(row_badge_width);
+-        }
+-    }
+-
+-    let type_col_pad = font_size * 0.9;
+-    let available = (w - pad_x * 2.0).max(font_size * 4.0);
+-    let mut type_col_width = if max_type_width > 0.0 {
+-        (max_type_width + type_col_pad * 2.0).min(available * 0.45)
+-    } else {
+-        0.0
+-    };
+-    let min_name_width = (max_name_width + font_size * 0.6).min(available * 0.7);
+-    let min_type_width = if max_type_width > 0.0 {
+-        (font_size * 2.8).max(36.0)
+-    } else {
+-        0.0
+-    };
+-    if type_col_width < min_type_width {
+-        type_col_width = min_type_width;
+-    }
+-    let mut col_x = x + w - pad_x - type_col_width;
+-    let min_col_x = x + pad_x + max_badge_width + min_name_width;
+-    if col_x < min_col_x {
+-        col_x = min_col_x;
+-    }
+-    let show_type_col = type_col_width > 0.0 && col_x < x + w - pad_x - 8.0;
++    let col_x = x + w - pad_x - type_width;
+
+     svg.push_str(&format!(
+         "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.6\"/>",
+@@ -5709,7 +5587,7 @@
+         grid_color
+     ));
+
+-    if show_type_col {
++    if type_width > 0.0 {
+         svg.push_str(&format!(
+             "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.45\"/>",
+             col_x,
+@@ -5778,7 +5656,7 @@
+             Some(name_text_color),
+         ));
+
+-        if show_type_col && !attr.data_type.is_empty() {
++        if !attr.data_type.is_empty() {
+             let type_label = TextBlock {
+                 lines: vec![attr.data_type.clone()],
+                 width: 0.0,
+@@ -5799,10 +5677,13 @@
      svg
  }
 
@@ -1488,7 +1825,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          }
          None => {
              print!("{}", svg);
-@@ -5811,40 +5815,6 @@
+@@ -5811,40 +5692,6 @@
      Ok(())
  }
 
@@ -1529,7 +1866,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn escape_xml(input: &str) -> String {
      input
          .replace('&', "&amp;")
-@@ -5854,38 +5824,6 @@
+@@ -5854,38 +5701,6 @@
          .replace('\'', "&apos;")
  }
 
@@ -1568,7 +1905,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn link_attrs(link: &crate::ir::NodeLink) -> String {
      let url = escape_xml(&link.url);
      let mut attrs = format!("href=\"{}\" xlink:href=\"{}\"", url, url);
-@@ -5974,16 +5912,6 @@
+@@ -5974,16 +5789,6 @@
      )
  }
 
@@ -1585,7 +1922,7 @@ diff -ruN a/src/render.rs b/src/render.rs
  fn shape_svg(node: &crate::layout::NodeLayout, theme: &Theme, config: &LayoutConfig) -> String {
      let stroke = node
          .style
-@@ -6607,35 +6535,4 @@
+@@ -6607,35 +6412,4 @@
          assert!(svg.contains("q0,-0.00 0.00,-0.00"));
          assert!(svg.contains("h120.00"));
      }

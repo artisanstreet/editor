@@ -3,6 +3,7 @@ use crate::error::WriteOutputSvgError;
 use crate::layout::label_placement::{
     edge_endpoint_label_position, edge_label_padding, endpoint_label_padding,
 };
+use crate::layout::text::{ErTable, er_badge_width, er_table, is_divider_line};
 use crate::layout::{
     C4BoundaryLayout, C4Layout, C4RelLayout, C4ShapeLayout, DiagramData, ErrorLayout,
     GitGraphLayout, JourneyLayout, Layout, PieData, SankeyLayout, TextBlock,
@@ -5429,10 +5430,6 @@ fn text_lines_svg(
     text
 }
 
-fn is_divider_line(line: &str) -> bool {
-    line.trim() == "---"
-}
-
 fn divider_lines_svg(node: &crate::layout::NodeLayout, theme: &Theme, line_height: f32) -> String {
     if !node.label.lines.iter().any(|line| is_divider_line(line)) {
         return String::new();
@@ -5463,76 +5460,6 @@ fn divider_lines_svg(node: &crate::layout::NodeLayout, theme: &Theme, line_heigh
     svg
 }
 
-#[derive(Debug, Clone)]
-struct ErAttribute {
-    name: String,
-    data_type: String,
-    keys: Vec<String>,
-}
-
-fn parse_er_attributes(lines: &[String]) -> (String, Vec<ErAttribute>) {
-    let mut title = lines
-        .first()
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let mut attrs = Vec::new();
-    let mut in_body = false;
-    for line in lines.iter().skip(1) {
-        if is_divider_line(line) {
-            in_body = true;
-            continue;
-        }
-        if !in_body {
-            if !line.trim().is_empty() {
-                title = line.trim().to_string();
-            }
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut keys = Vec::new();
-        let mut parts: Vec<String> = Vec::new();
-        for token in trimmed.split_whitespace() {
-            let cleaned = token
-                .trim_matches(|ch: char| ch == ',' || ch == ';')
-                .to_ascii_uppercase();
-            if cleaned == "PK" || cleaned == "FK" || cleaned == "UK" {
-                keys.push(cleaned);
-                continue;
-            }
-            if cleaned.contains(',') {
-                let mut handled = false;
-                for piece in cleaned.split(',') {
-                    if piece == "PK" || piece == "FK" || piece == "UK" {
-                        keys.push(piece.to_string());
-                        handled = true;
-                    }
-                }
-                if handled {
-                    continue;
-                }
-            }
-            parts.push(token.to_string());
-        }
-        if parts.is_empty() {
-            continue;
-        }
-        let (data_type, name) = if parts.len() >= 2 {
-            (parts[0].clone(), parts[1..].join(" "))
-        } else {
-            (String::new(), parts[0].clone())
-        };
-        attrs.push(ErAttribute {
-            name,
-            data_type,
-            keys,
-        });
-    }
-    (title, attrs)
-}
-
 fn er_badge_svg(
     x: f32,
     y: f32,
@@ -5543,10 +5470,7 @@ fn er_badge_svg(
     font_family: &str,
 ) -> (String, f32) {
     let font_family = normalize_font_family(font_family);
-    let pad_x = (font_size * 0.45).max(4.0);
-    let text_width = text_metrics::measure_text_width(text, font_size * 0.72, &font_family)
-        .unwrap_or(font_size * 0.9);
-    let width = text_width + pad_x * 2.0;
+    let width = er_badge_width(text, font_size);
     let height = (font_size * 0.9).max(10.0);
     let rect_y = y - height / 2.0;
     let rx = (height / 2.0).max(4.0);
@@ -5572,7 +5496,13 @@ fn render_er_node(
     theme: &Theme,
     config: &LayoutConfig,
 ) -> String {
-    let (title, attrs) = parse_er_attributes(&node.label.lines);
+    let ErTable {
+        title,
+        attrs,
+        padding: pad_x,
+        type_width,
+        ..
+    } = er_table(&node.label, theme.font_size);
     let font_size = theme.font_size;
     let line_height = font_size * config.label_line_height;
     let header_height = if attrs.is_empty() {
@@ -5646,60 +5576,7 @@ fn render_er_node(
         return svg;
     }
 
-    let pad_x = (font_size * 0.8).max(10.0);
-    let mut max_type_width = 0.0f32;
-    let mut max_name_width = 0.0f32;
-    let mut max_badge_width = 0.0f32;
-    for attr in &attrs {
-        if !attr.data_type.is_empty()
-            && let Some(width) =
-                text_metrics::measure_text_width(&attr.data_type, font_size, &theme.font_family)
-        {
-            max_type_width = max_type_width.max(width);
-        }
-        if let Some(width) =
-            text_metrics::measure_text_width(&attr.name, font_size, &theme.font_family)
-        {
-            max_name_width = max_name_width.max(width);
-        }
-        if !attr.keys.is_empty() {
-            let mut row_badge_width = 0.0f32;
-            for key in attr.keys.iter().take(2) {
-                let text_width =
-                    text_metrics::measure_text_width(key, font_size * 0.72, &theme.font_family)
-                        .unwrap_or(font_size * 0.9);
-                let badge_width = text_width + (font_size * 0.45).max(4.0) * 2.0;
-                row_badge_width += badge_width + font_size * 0.4;
-            }
-            if row_badge_width > 0.0 {
-                row_badge_width -= font_size * 0.4;
-            }
-            max_badge_width = max_badge_width.max(row_badge_width);
-        }
-    }
-
-    let type_col_pad = font_size * 0.9;
-    let available = (w - pad_x * 2.0).max(font_size * 4.0);
-    let mut type_col_width = if max_type_width > 0.0 {
-        (max_type_width + type_col_pad * 2.0).min(available * 0.45)
-    } else {
-        0.0
-    };
-    let min_name_width = (max_name_width + font_size * 0.6).min(available * 0.7);
-    let min_type_width = if max_type_width > 0.0 {
-        (font_size * 2.8).max(36.0)
-    } else {
-        0.0
-    };
-    if type_col_width < min_type_width {
-        type_col_width = min_type_width;
-    }
-    let mut col_x = x + w - pad_x - type_col_width;
-    let min_col_x = x + pad_x + max_badge_width + min_name_width;
-    if col_x < min_col_x {
-        col_x = min_col_x;
-    }
-    let show_type_col = type_col_width > 0.0 && col_x < x + w - pad_x - 8.0;
+    let col_x = x + w - pad_x - type_width;
 
     svg.push_str(&format!(
         "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.6\"/>",
@@ -5710,7 +5587,7 @@ fn render_er_node(
         grid_color
     ));
 
-    if show_type_col {
+    if type_width > 0.0 {
         svg.push_str(&format!(
             "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"{}\" stroke-width=\"1.0\" stroke-opacity=\"0.45\"/>",
             col_x,
@@ -5779,7 +5656,7 @@ fn render_er_node(
             Some(name_text_color),
         ));
 
-        if show_type_col && !attr.data_type.is_empty() {
+        if !attr.data_type.is_empty() {
             let type_label = TextBlock {
                 lines: vec![attr.data_type.clone()],
                 width: 0.0,

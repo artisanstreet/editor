@@ -32,7 +32,7 @@
     },
     {
       "file": "src/render.rs",
-      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme."
+      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme. Use the measured entity table for type labels and badges."
     },
     {
       "file": "src/parser.rs",
@@ -81,6 +81,14 @@
     {
       "file": "src/validator.rs",
       "reason": "Share header, declaration and sequence message parsing with the diagram parser."
+    },
+    {
+      "file": "src/layout/mod.rs",
+      "reason": "Reserve measured width for entity columns."
+    },
+    {
+      "file": "src/layout/text.rs",
+      "reason": "Compute entity table widths from the same glyph estimates as other diagrams."
     }
   ],
   "omitted_upstream_files": [
@@ -449,7 +457,7 @@
     {
       "path": "src/layout/mod.rs",
       "upstream_sha256": "2e2ffb1df1d4cd0f893173ad2a86a69acd6868ae8d56f53c4f4f982c5ee91e60",
-      "sha256": "aae7d4d8a75773af3fd4ddf87890264de7c88f535a73954552f2db210cd5f787",
+      "sha256": "202d58aecd7b9921eda83163aab2cffb732e65bc506b3dafe0186a1081828de5",
       "modified": true
     },
     {
@@ -503,8 +511,8 @@
     {
       "path": "src/layout/text.rs",
       "upstream_sha256": "dd2e6d8c74588e5e3cc2c769d61b4bb6e28b8e90c26e7d42b0b15a8e7ba7f172",
-      "sha256": "dd2e6d8c74588e5e3cc2c769d61b4bb6e28b8e90c26e7d42b0b15a8e7ba7f172",
-      "modified": false
+      "sha256": "61f399019f94a1c1c0e61c8731bf3d468a2db710fcd882852124cb5b0468c74d",
+      "modified": true
     },
     {
       "path": "src/layout/timeline.rs",
@@ -551,7 +559,7 @@
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "5c9dddea7e68574b5afb6f3c7fe1386bbc33d8bcff8fd1d8b2484f9016b57607",
+      "sha256": "1bc51551681cd3343c1b9ae0613a83e4fdfb1862de61d564a3156116cfd9a653",
       "modified": true
     },
     {
