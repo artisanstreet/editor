@@ -316,7 +316,10 @@ pub fn wait_for_draft(
     editor_aqua::core::runtime::runtime().block_on(async {
         tokio::time::timeout(crate::wait::LIVENESS, async {
             while !session.read(&until) {
-                changed.changed().await.unwrap();
+                changed
+                    .changed()
+                    .await
+                    .expect("draft updates stay open while the session is held");
             }
         })
         .await
