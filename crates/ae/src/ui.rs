@@ -185,28 +185,26 @@ pub(crate) fn task<T, E: std::error::Error>(
 }
 
 pub(crate) fn table(header: &[&str], rows: &[Vec<String>]) -> String {
-    let mut widths: Vec<usize> = header.iter().map(|cell| cell.chars().count()).collect();
-    for row in rows {
-        for (index, cell) in row.iter().enumerate() {
-            if let Some(width) = widths.get_mut(index) {
-                *width = (*width).max(cell.chars().count());
-            }
-        }
-    }
-    let line = |cells: Vec<String>| {
+    fn line(cells: &[impl AsRef<str>], widths: &[usize]) -> String {
         let mut text = String::new();
         for (index, cell) in cells.iter().enumerate() {
-            if index + 1 == cells.len() {
-                text.push_str(cell);
-            } else {
+            let cell = cell.as_ref();
+            text.push_str(cell);
+            if index + 1 < cells.len() {
                 let pad = widths[index] - cell.chars().count();
-                text.push_str(cell);
-                text.push_str(&" ".repeat(pad + 2));
+                text.extend(std::iter::repeat_n(' ', pad + 2));
             }
         }
-        text.trim_end().to_owned()
-    };
-    let mut lines = vec![line(header.iter().map(|cell| (*cell).to_owned()).collect())];
-    lines.extend(rows.iter().map(|row| line(row.clone())));
+        text.truncate(text.trim_end().len());
+        text
+    }
+    let mut widths: Vec<_> = header.iter().map(|cell| cell.chars().count()).collect();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let mut lines = vec![line(header, &widths)];
+    lines.extend(rows.iter().map(|row| line(row, &widths)));
     lines.join("\n")
 }

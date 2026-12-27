@@ -98,7 +98,7 @@ pub(crate) fn run(command: EngineCommand, json: bool) -> Result<crate::report::R
         match command {
             EngineCommand::List => {
                 forge_http::credentials::apply(&data, &engines, None).await;
-                list(&engines, json).await?;
+                list(&engines, json).await;
                 return Ok(crate::report::Reply::Reported);
             }
             EngineCommand::Versions { engine } => {
@@ -257,7 +257,7 @@ fn pick_engine(
     }
 }
 
-async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
+async fn list(engines: &Engines, json: bool) {
     let progress = if json {
         None
     } else {
@@ -275,7 +275,7 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
         .collect();
     if json {
         crate::report::engines(statuses);
-        return Ok(());
+        return;
     }
     let rows: Vec<Vec<String>> = statuses
         .iter()
@@ -294,11 +294,7 @@ async fn list(engines: &Engines, json: bool) -> Result<(), EngineError> {
             }))
         })
         .collect();
-    ui::print(format_args!(
-        "{}",
-        ui::table(&["ENGINE", "VERSION", "ACCOUNT"], &rows)
-    ));
-    Ok(())
+    ui::print(ui::table(&["ENGINE", "VERSION", "ACCOUNT"], &rows));
 }
 
 fn pick_engines(engines: &Engines) -> Result<Vec<EngineId>, AskError> {
