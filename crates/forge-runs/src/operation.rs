@@ -201,8 +201,6 @@ pub enum ContinueRefusal {
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
-    #[error(transparent)]
     Store(#[from] forge_store::UpdateThreadError),
     #[error("hand the update of thread {thread} to the generation running it")]
     Peer {
@@ -224,7 +222,7 @@ impl UpdateError {
         match self {
             Self::Store(store) => error::update_thread(&store.cause),
             Self::Peer { source, .. } => source.class(),
-            Self::ReadThread(_) | Self::Route { .. } => ErrorClass::Internal,
+            Self::Route { .. } => ErrorClass::Internal,
         }
     }
 }

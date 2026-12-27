@@ -591,7 +591,7 @@ impl UpdateError {
         match self {
             Self::Store(store) => update_thread(&store.thread, &store.cause),
             Self::Peer { source, .. } => source.wire(),
-            Self::ReadThread(_) | Self::Route { .. } => Failure::Internal,
+            Self::Route { .. } => Failure::Internal,
         }
     }
 }
