@@ -831,6 +831,40 @@ pub(crate) fn typed_setting<T: DeserializeOwned>(
     )
 }
 
+pub(crate) fn setting_values<const N: usize>(
+    conn: &Connection,
+    keys: [&str; N],
+) -> Result<[Option<serde_json::Value>; N]> {
+    let mut values = [const { None }; N];
+    let (step, sql) = match N {
+        2 => ("settings/pair.sql", include_str!("sql/settings/pair.sql")),
+        3 => (
+            "settings/triple.sql",
+            include_str!("sql/settings/triple.sql"),
+        ),
+        _ => {
+            for (slot, key) in values.iter_mut().zip(keys) {
+                *slot = setting(conn, key)?;
+            }
+            return Ok(values);
+        }
+    };
+    let mut statement = conn.prepare_cached(sql).at(step)?;
+    let mut rows = statement.query(rusqlite::params_from_iter(keys)).at(step)?;
+    let row = rows
+        .next()
+        .at(step)?
+        .expect("invariant: scalar setting lookups always return a row");
+    for (index, value) in values.iter_mut().enumerate() {
+        *value = row
+            .get::<_, Option<JsonBody<serde_json::Value>>>(index)
+            .at(step)?
+            .map(JsonBody::decode)
+            .transpose()?;
+    }
+    Ok(values)
+}
+
 pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
     typed_setting(conn, key)
 }

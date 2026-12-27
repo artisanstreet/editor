@@ -911,8 +911,23 @@ impl Tx<'_> {
         let previous = thread.activity_seq;
         thread.activity_seq = seq;
         if remember_config {
-            self.save_setting("default_engine_config".into(), to_value(&thread.config)?)?;
-            self.remember_model_config(&thread.config)?;
+            let default_key = "default_engine_config";
+            let harness_key = artisan_api::HARNESS_CONFIGS_KEY;
+            let [default, harnesses, models] = if thread.config.model.is_some() {
+                read::setting_values(
+                    self,
+                    [default_key, harness_key, artisan_api::MODEL_CONFIGS_KEY],
+                )?
+            } else {
+                let [default, harnesses] = read::setting_values(self, [default_key, harness_key])?;
+                [default, harnesses, None]
+            };
+            self.save_setting_over(
+                default_key.to_owned(),
+                to_value(&thread.config)?,
+                default.as_ref(),
+            )?;
+            self.remember_model_config_over(&thread.config, ModelSettings { harnesses, models })?;
         }
         self.write_thread(thread, Some(previous))?;
         if let Some(draft) = draft {
