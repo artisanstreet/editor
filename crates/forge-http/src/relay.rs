@@ -1528,8 +1528,11 @@ async fn dispatch_request(
             );
         }
     };
-    if let Ok(body) = serde_json::from_slice::<Value>(&bytes)
-        && (mime.starts_with("application/json") || body.is_object() || body.is_array())
+    if mime
+        .split(';')
+        .next()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+        && let Ok(body) = serde_json::from_slice::<Value>(&bytes)
     {
         return artisan_api::TunnelResponse {
             id: request.id.clone(),

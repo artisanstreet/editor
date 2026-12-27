@@ -148,6 +148,9 @@ async fn tunneled_downloads_preserve_bytes_and_content_type() {
     for (mime, bytes) in [
         ("image/webp", b"\xfb\xff".as_slice()),
         ("application/octet-stream", b""),
+        ("application/octet-stream", b"[ 1,  2 ]\n"),
+        ("text/plain", br#"{ "value": true }"#),
+        ("application/jsonl", b"[ 1 ]\n"),
         ("text/plain", b" null\n"),
     ] {
         let app =
