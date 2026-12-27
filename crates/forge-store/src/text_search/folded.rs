@@ -1,13 +1,18 @@
 use icu_casemap::CaseMapper;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
+use std::borrow::Cow;
 use std::ops::Range;
 
-pub(crate) fn needle(text: &str) -> String {
-    let folded = CaseMapper::new().fold_string(text);
-    DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(&folded)
-        .into_owned()
+pub(crate) fn needle(text: &str) -> Cow<'_, str> {
+    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    match CaseMapper::new().fold_string(text) {
+        Cow::Borrowed(value) => nfd.normalize(value),
+        Cow::Owned(value) => Cow::Owned(match nfd.normalize(&value) {
+            Cow::Borrowed(_) => value,
+            Cow::Owned(decomposed) => decomposed,
+        }),
+    }
 }
 
 pub(crate) fn text(text: &str) -> String {
