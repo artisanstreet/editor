@@ -317,7 +317,7 @@ fn back_up(
     let mut backup = tempfile::Builder::new()
         .prefix(&format!("{name}.{stamp}."))
         .tempfile_in(backups)?;
-    std::io::Write::write_all(&mut backup, text)?;
+    io::Write::write_all(&mut backup, text)?;
     backup.as_file().sync_all()?;
     backup.keep().map_err(|error| error.error)?;
     Ok(())
