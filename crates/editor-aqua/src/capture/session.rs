@@ -38,6 +38,8 @@ pub enum SessionError {
     Layout { scale: f64 },
     #[error("render the window")]
     Surface(#[source] SurfaceError),
+    #[error("the expected label {label:?} is outside the captured viewport or missing")]
+    MissingLabel { label: String },
     #[error("the window did not settle within {timeout:?}")]
     Unsettled { timeout: Duration },
     #[error("the capture path {} has no file name", path.display())]
@@ -555,6 +557,31 @@ impl Session {
             Step::Type(text) => self.type_text(text)?,
             Step::Key(keystroke) => self.key(keystroke)?,
             Step::Settle(timeout) => self.settle(*timeout)?,
+            Step::ExpectVisible(label) => {
+                let (width, height) = self.options.logical;
+                let visible = self
+                    .app
+                    .ui
+                    .ui()
+                    .tree()
+                    .emit_semantics()
+                    .into_iter()
+                    .any(|node| {
+                        node.label == *label
+                            && node.bounds.is_some_and(|rect| {
+                                !rect.is_empty()
+                                    && rect.x >= 0.0
+                                    && rect.y >= 0.0
+                                    && f64::from(rect.x + rect.w) <= width
+                                    && f64::from(rect.y + rect.h) <= height
+                            })
+                    });
+                if !visible {
+                    return Err(SessionError::MissingLabel {
+                        label: label.clone(),
+                    });
+                }
+            }
             Step::Capture(path) => self.capture(path)?,
             Step::Film(dir) => self.roll(dir)?,
             Step::Hold(frames) => {
