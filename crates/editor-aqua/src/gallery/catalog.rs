@@ -169,7 +169,7 @@ fn triggers(theme: &ArtisanTheme) -> Element {
 }
 
 fn keys(theme: &ArtisanTheme) -> Element {
-    use crate::ui::kit::{Key as KeyCap, KeyFace, KeySize};
+    use crate::ui::kit::{Key as KeyCap, KeyFace, KeySize, surface::band::Sides};
     let key = |id: &'static str, label: &'static str| {
         KeyCap::new(
             id,
@@ -183,9 +183,13 @@ fn keys(theme: &ArtisanTheme) -> Element {
         .spaced(Space::S8)
         .child(
             key("specimen-key-enter", "Enter").build().style(
-                Style::new()
-                    .width(Length::Auto)
-                    .padding_insets(aqua_core::Insets::hv(Space::S12.px(), 0.0)),
+                Sides {
+                    top: 0.0,
+                    right: Space::S12.px(),
+                    bottom: 0.0,
+                    left: Space::S12.px(),
+                }
+                .apply_padding(Style::new().width(Length::Auto)),
             ),
         )
         .child(
