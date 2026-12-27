@@ -1415,17 +1415,17 @@ impl Tx<'_> {
     ) -> Result<bool, WriteFailure> {
         if !thread.archived && (thread.is_daemon() || thread.is_drone()) {
             for id in attempted {
-                if let Some(old) = read::item(self, id)?
-                    && old.thread_id == run.thread_id
-                    && old.status == Status::Done
-                    && matches!(old.kind, ItemKind::UserMessage { .. })
-                {
+                if let Some(prior) = Prior::for_revision(self, id, |old| {
+                    Ok(old.thread_id == run.thread_id
+                        && old.status == Status::Done
+                        && matches!(old.kind, ItemKind::UserMessage { .. }))
+                })? {
                     let input = Item {
                         run_id: None,
                         status: Status::Running,
-                        ..old.clone()
+                        ..prior.item.clone()
                     };
-                    self.save_revision(input, Prior::unplaced(old))?;
+                    self.save_revision(input, prior)?;
                 }
             }
         } else if !self.may_carry_on(run, Some(thread))? {
