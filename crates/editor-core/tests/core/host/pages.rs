@@ -617,3 +617,29 @@ fn an_older_forge_refusing_a_thread_shows_the_generic_failure() {
         "Couldn't load this thread. Forge on Stub didn't recognise it."
     );
 }
+
+#[test]
+fn restoring_a_long_thread_list_continues_after_the_last_visible_row() {
+    for next in [
+        None,
+        Some(artisan_api::ThreadCursor {
+            activity_seq: 201,
+            id: ThreadId("t201".into()),
+        }),
+    ] {
+        let mut state = empty_state();
+        state.threads = (201..=500)
+            .map(|seq| thread(&format!("t{seq}"), seq, seq, false))
+            .collect();
+        state.threads_next = next;
+        let mut forge = StubbedHost::start(state, axum::Router::new());
+        assert_eq!(ids(&forge, false).last().unwrap(), "t301");
+        let request = start_loading(&mut forge, false, ThreadPageDirection::Older);
+        let query = request.query().unwrap();
+        assert!(query.contains("before_activity=301"), "{query}");
+        assert!(query.contains("before_id=t301"), "{query}");
+        request.respond(page(vec![thread("t300", 300, 300, false)]));
+        settle(&mut forge, false);
+        assert_eq!(ids(&forge, false).last().unwrap(), "t300");
+    }
+}
