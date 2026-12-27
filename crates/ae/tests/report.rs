@@ -34,6 +34,11 @@ fn argument_and_runtime_errors_are_distinguishable_without_parsing_prose() {
             "engine_not_installed",
             1,
         ),
+        (
+            &["devices", "revoke", "", "--yes", "--json"][..],
+            "invalid_arguments",
+            2,
+        ),
         (&["account", "confirm", "--json", "--yes"][..], "confirm", 1),
         (&["account", "--json", "sync"][..], "sync", 1),
     ] {
