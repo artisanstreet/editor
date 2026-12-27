@@ -1226,8 +1226,8 @@ impl Store {
             })
     }
 
-    pub async fn stream_seed(&self) -> Result<read::StreamSeed, StreamSeedError> {
-        self.read(read::stream_seed)
+    pub async fn stream_seed(&self, since: Seq) -> Result<read::StreamSeed, StreamSeedError> {
+        self.read(move |conn| read::stream_seed(conn, since))
             .await
             .map_err(|cause| StreamSeedError {
                 cause: Box::new(cause),

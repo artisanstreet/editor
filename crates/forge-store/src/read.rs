@@ -301,13 +301,17 @@ pub struct StreamSeed {
     pub turn_holders: Vec<artisan_api::PendingItem>,
 }
 
-pub(crate) fn stream_seed(conn: &Connection) -> Result<StreamSeed> {
-    let active_runs = many(
-        conn,
-        "state/live_runs.sql",
-        include_str!("sql/state/live_runs.sql"),
-        [crate::threads::LIVE_RUNS],
-    )?;
+pub(crate) fn stream_seed(conn: &Connection, since: Seq) -> Result<StreamSeed> {
+    let active_runs = if since == 0 {
+        Vec::new()
+    } else {
+        many(
+            conn,
+            "state/seed_runs.sql",
+            include_str!("sql/state/seed_runs.sql"),
+            params![crate::threads::LIVE_RUNS, since.min(i64::MAX as u64)],
+        )?
+    };
     let waiting = items_awaiting_user(conn)?;
     let turn_holders = items_holding_the_turn(conn)?;
     Ok(StreamSeed {
@@ -1501,6 +1505,10 @@ pub(crate) fn threads_page(
         newer: newer && more,
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/read/stream_seed.rs"]
+mod stream_seed_tests;
 
 #[cfg(test)]
 #[path = "../tests/read/waiting_query.rs"]
