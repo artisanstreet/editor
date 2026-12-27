@@ -485,11 +485,35 @@ impl Question {
                 let ids = ids
                     .inline()
                     .ok_or("saved choice identities must be loaded before formatting")?;
-                let mut labels = std::collections::HashMap::new();
                 let choices = self
                     .options
                     .inline()
                     .ok_or("question choices must be loaded before formatting")?;
+                let render = |index: usize, option: &QuestionOption, duplicate: bool| {
+                    if duplicate {
+                        format!(
+                            "{} (option {} of {})",
+                            option.label,
+                            index + 1,
+                            choices.len()
+                        )
+                    } else {
+                        option.label.clone()
+                    }
+                };
+                if let [id] = ids {
+                    let (index, selected) = choices
+                        .iter()
+                        .enumerate()
+                        .rfind(|(_, option)| option.id == *id)
+                        .ok_or("unknown question choice")?;
+                    let duplicate = choices
+                        .iter()
+                        .enumerate()
+                        .any(|(other, option)| other != index && option.label == selected.label);
+                    return Ok(render(index, selected, duplicate));
+                }
+                let mut labels = std::collections::HashMap::new();
                 let options = choices
                     .iter()
                     .enumerate()
@@ -502,16 +526,7 @@ impl Question {
                     .map(|id| {
                         let (index, option) =
                             options.get(id.as_str()).ok_or("unknown question choice")?;
-                        Ok(if labels[option.label.as_str()] > 1 {
-                            format!(
-                                "{} (option {} of {})",
-                                option.label,
-                                index + 1,
-                                self.options.len()
-                            )
-                        } else {
-                            option.label.clone()
-                        })
+                        Ok(render(*index, option, labels[option.label.as_str()] > 1))
                     })
                     .collect::<Result<Vec<_>, &'static str>>()
                     .map(|labels| labels.join(", "))
