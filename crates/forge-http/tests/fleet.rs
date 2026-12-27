@@ -45,6 +45,62 @@ async fn empty_extension_maps_preserve_local_choices_without_loading_either_cata
 }
 
 #[tokio::test]
+async fn restoring_unsorted_servers_keeps_private_and_unmentioned_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::new(
+        forge_store::Store::open(dir.path()).unwrap(),
+        forge_engines::Engines::new(dir.path()),
+        dir.path().to_owned(),
+    );
+    let public = |name: &str| McpServer {
+        name: name.into(),
+        url: Some("https://example.org/mcp".into()),
+        ..McpServer::default()
+    };
+    let private = McpServer {
+        name: "docs".into(),
+        command: "local-docs".into(),
+        ..McpServer::default()
+    };
+    let local = json!([
+        public("wiki"),
+        private,
+        public("calendar"),
+        public("docs"),
+        public("mail")
+    ]);
+    hub.store()
+        .set_setting("mcp_servers".into(), local)
+        .await
+        .unwrap();
+    let changed = McpServer {
+        disabled: true,
+        ..public("wiki")
+    };
+    super::apply_servers(
+        &hub,
+        std::collections::BTreeMap::from([
+            ("boards".into(), Some(public("boards"))),
+            ("docs".into(), None),
+            ("mail".into(), None),
+            ("wiki".into(), Some(changed.clone())),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hub.store().setting("mcp_servers").await.unwrap(),
+        Some(json!([
+            public("boards"),
+            public("calendar"),
+            private,
+            public("docs"),
+            changed
+        ]))
+    );
+}
+
+#[tokio::test]
 async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt_revision() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Hub::new(
