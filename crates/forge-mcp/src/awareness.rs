@@ -676,15 +676,15 @@ async fn find_files(
     arguments: Value,
 ) -> Result<Option<Value>> {
     let mut args = arguments;
-    if let Some(path) = optional::<String>(&args, "path")? {
-        args["paths"] = json!([path]);
-    }
-    let paths: Vec<String> = serde_json::from_value(
-        args.get("paths")
-            .cloned()
-            .ok_or(AwarenessError::Missing { field: "paths" })?,
-    )
-    .map_err(AwarenessError::Arguments)?;
+    let paths: Vec<String> = match optional::<String>(&args, "path")? {
+        Some(path) => vec![path],
+        None => serde_json::from_value(
+            args.get_mut("paths")
+                .ok_or(AwarenessError::Missing { field: "paths" })?
+                .take(),
+        )
+        .map_err(AwarenessError::Arguments)?,
+    };
     if paths.is_empty() || paths.len() > 32 {
         return Err(AwarenessError::Paths { count: paths.len() });
     }
