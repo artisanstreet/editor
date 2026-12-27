@@ -418,12 +418,7 @@ struct Connection {
     reassembly: Reassembly,
     admissions: tokio::task::JoinSet<Admission>,
     outbound: Outbound,
-    machine_secret: [u8; 32],
-    account: String,
-    machine: String,
-    core: crate::core::CoreClient,
-    app: crate::routes::App,
-    stun_server: String,
+    peer: Peer,
 }
 
 impl Connection {
@@ -670,12 +665,7 @@ async fn serve_frames(
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        machine_secret: peer.machine_secret,
-        account: peer.account,
-        machine: peer.machine,
-        core: peer.core,
-        app: peer.app,
-        stun_server: peer.stun_server,
+        peer,
     };
     let ping_interval = match carrier {
         Carrier::Relay => Some(RELAY_PING_INTERVAL),
@@ -799,9 +789,9 @@ async fn handle_control(
         ServerFrame::Challenge { nonce } => {
             use base64::Engine as _;
             let signature = artisan_account::sign_relay_admission(
-                &connection.machine_secret,
-                &connection.account,
-                &connection.machine,
+                &connection.peer.machine_secret,
+                &connection.peer.account,
+                &connection.peer.machine,
                 &nonce,
             );
             send_control(
@@ -830,8 +820,8 @@ async fn handle_frame(
             let admission = connection.carrier.admission(channel, &frame.payload)?;
             connection.forget(channel);
             let ctx = ChannelCtx {
-                account: connection.account.clone(),
-                machine: connection.machine.clone(),
+                account: connection.peer.account.clone(),
+                machine: connection.peer.machine.clone(),
                 channel: channel.to_string(),
             };
             let noise = NoiseChannel::responder(&fresh_static(channel)?, None, ctx)?;
@@ -935,9 +925,9 @@ fn spawn_admission(
     admission: PeerAdmission,
     connection: &mut Connection,
 ) {
-    let core = connection.core.clone();
-    let machine = connection.machine.clone();
-    let secret = connection.machine_secret;
+    let core = connection.peer.core.clone();
+    let machine = connection.peer.machine.clone();
+    let secret = connection.peer.machine_secret;
     let client_key = *confirm.client_key();
     connection.admissions.spawn(async move {
         let verified = core
@@ -967,16 +957,16 @@ async fn admit(
         return Ok(false);
     };
     let peer = admission.verified?;
-    if peer.account_id != connection.account {
+    if peer.account_id != connection.peer.account {
         return Err(ChannelError::ForeignAccount {
             channel: id,
             admitted: peer.account_id,
-            expected: connection.account.clone(),
+            expected: connection.peer.account.clone(),
         });
     }
     let reply = channel
         .noise
-        .emit_responder_confirm(&connection.machine_secret)?;
+        .emit_responder_confirm(&connection.peer.machine_secret)?;
     channel.client = Client::Verified {
         remote_desktop: peer.remote_desktop,
         account: peer.account_id,
@@ -1034,7 +1024,7 @@ async fn dispatch_app_bytes(
             let auth = crate::routes::TunnelAuth {
                 account: account.clone(),
             };
-            let router = crate::routes::router(connection.app.clone()).layer(axum::Extension(
+            let router = crate::routes::router(connection.peer.app.clone()).layer(axum::Extension(
                 crate::desktop::Access::for_tunnel(
                     connection.carrier == Carrier::Relay,
                     *remote_desktop,
@@ -1073,14 +1063,7 @@ async fn punch(
     connection: &mut Connection,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    let peer = Peer {
-        machine_secret: connection.machine_secret,
-        account: connection.account.clone(),
-        machine: connection.machine.clone(),
-        core: connection.core.clone(),
-        app: connection.app.clone(),
-        stun_server: connection.stun_server.clone(),
-    };
+    let peer = connection.peer.clone();
     let channel = connection
         .channels
         .get_mut(&id)
@@ -1256,7 +1239,7 @@ async fn subscribe(
         channel: id,
         outbound: connection.outbound.clone(),
     };
-    let app = connection.app.clone();
+    let app = connection.peer.app.clone();
     let tx = connection.outbound.tx.clone();
     let pump = tokio::spawn(async move {
         tokio::select! {
