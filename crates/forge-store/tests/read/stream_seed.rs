@@ -17,11 +17,11 @@ fn the_stream_cursor_filters_the_existing_window_without_backfilling_from_older_
             id: RunId::new(),
             thread_id: ThreadId::new(),
             engine: EngineId::Claude,
-            config: None,
+            config: Some(artisan_api::EngineConfig::new(EngineId::Claude)),
             model: None,
             state: RunState::Running,
             usage: Usage::default(),
-            session_id: None,
+            session_id: Some("session".into()),
             seq,
             input_cutoff: 0,
             started_at: 100,
@@ -46,6 +46,11 @@ fn the_stream_cursor_filters_the_existing_window_without_backfilling_from_older_
             .collect::<Vec<_>>(),
         [2]
     );
+    let run = &seed.active_runs[0];
+    assert!(run.config.is_none() && run.session_id.is_none());
+    let saved = super::run(&conn, &run.id).unwrap().unwrap();
+    assert!(saved.config.is_some());
+    assert_eq!(saved.session_id.as_deref(), Some("session"));
     let all = super::stream_seed(&conn, u64::MAX).unwrap();
     assert_eq!(all.active_runs.len(), crate::threads::LIVE_RUNS);
 }
