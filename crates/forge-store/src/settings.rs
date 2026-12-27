@@ -242,10 +242,9 @@ impl Store {
                 .or(previous)
                 .unwrap_or_else(|| artisan_api::EngineConfig::new(engine));
             if let Some(model) = &config.model
-                && let Some(saved) =
-                    artisan_api::saved_model_config(&tx.remembered_model_configs()?, engine, model)
+                && let Some(saved) = tx.remembered_model_config(engine, model)?
             {
-                config.clone_from(saved);
+                config = saved;
             }
             config.permissions = permissions;
             tx.save_setting_over(
@@ -270,8 +269,7 @@ impl Store {
     ) -> Result<artisan_api::EngineConfig, SetDefaultModelError> {
         let chosen = model.id.clone();
         self.write(move |tx| {
-            let remembered = tx.remembered_model_configs()?;
-            let saved = artisan_api::saved_model_config(&remembered, engine, &model.id).cloned();
+            let saved = tx.remembered_model_config(engine, &model.id)?;
             let default = read::setting(tx, "default_engine_config")?;
             let mut config = match saved {
                 Some(config) => config,
