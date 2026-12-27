@@ -10,6 +10,7 @@ use forge_store::{
     LatestRunError, NewItem, ReadThreadError, ResolveCollectionsError, ResolveTextError,
     TranscriptPageError, UpsertItemError,
 };
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use tokio_util::sync::CancellationToken;
@@ -290,24 +291,19 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         });
     }
     let encode = |kind: &ItemKind| {
-        serde_json::to_string(kind).map_err(|source| ContextError::Encode {
-            item: id.clone(),
-            source,
-        })
-    };
-    let inline = |text: &artisan_api::TextContent| -> String {
-        text.inline()
-            .unwrap_or_else(|| {
-                unreachable!("invariant: item {id}'s texts were resolved inline above")
+        serde_json::to_string(kind)
+            .map(Cow::Owned)
+            .map_err(|source| ContextError::Encode {
+                item: id.clone(),
+                source,
             })
-            .to_owned()
     };
     let (user, label, text) = match &mut kind {
-        ItemKind::UserMessage { text, .. } => (true, "User", inline(text)),
-        ItemKind::AssistantMessage { text, .. } => (false, "Assistant", inline(text)),
+        ItemKind::UserMessage { text, .. } => (true, "User", inline(text, &id)),
+        ItemKind::AssistantMessage { text, .. } => (false, "Assistant", inline(text, &id)),
         ItemKind::Tool { output, .. } => {
             if let Some(output) = output {
-                let text = inline(output.text.require_full(&id)?);
+                let text = inline(output.text.require_full(&id)?, &id);
                 let shortened: String = text.chars().take(1250).collect();
                 output.text = if shortened.len() < text.len() {
                     format!("{shortened}\n[tool output truncated]").into()
@@ -323,8 +319,8 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         ItemKind::Compaction {
             summary: Some(summary),
             ..
-        } => (false, "Previous checkpoint", inline(summary)),
-        ItemKind::Error { message, .. } => (false, "Error", inline(message)),
+        } => (false, "Previous checkpoint", inline(summary, &id)),
+        ItemKind::Error { message, .. } => (false, "Error", inline(message, &id)),
         ItemKind::Image { .. } => (false, "Image", encode(&kind)?),
         ItemKind::Notice { .. } | ItemKind::Compaction { summary: None, .. } => return Ok(None),
     };
@@ -335,6 +331,14 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         user,
         text: format!("[{label}] ({status:?}):\n{}\n", bounded(&text, ENTRY_BYTES)),
     }))
+}
+
+fn inline<'a>(text: &'a artisan_api::TextContent, id: &ItemId) -> Cow<'a, str> {
+    Cow::Borrowed(
+        text.inline().unwrap_or_else(|| {
+            unreachable!("invariant: item {id}'s texts were resolved inline above")
+        }),
+    )
 }
 
 fn recent(entries: &[Entry]) -> String {
@@ -606,9 +610,12 @@ fn render(summary: &str, tail: &str) -> String {
     )
 }
 
-fn bounded(text: &str, budget: usize) -> String {
+fn bounded(text: &str, budget: usize) -> Cow<'_, str> {
+    if text.len() <= budget {
+        return Cow::Borrowed(text);
+    }
     let prefix = text.split_at(text.floor_char_boundary(budget)).0;
-    bounded_prefix(prefix.to_owned(), text.len() as u64, budget)
+    Cow::Owned(bounded_prefix(prefix.to_owned(), text.len() as u64, budget))
 }
 
 fn bounded_prefix(mut prefix: String, total: u64, budget: usize) -> String {
