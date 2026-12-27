@@ -147,20 +147,35 @@ export const adopt_popup = (registry: Registry, opener: number, tab: number, now
     Option.map((parent) => AgentTab.make({ ...parent, tab, name: Option.none(), last_used: now })),
   );
 
+const idle =
+  (registry: Registry, now: number, in_view: ReadonlyArray<number>) => (entry: AgentTab) => {
+    const current = activity(registry, entry.tab);
+    return (
+      !entry.keep_open &&
+      !in_view.includes(entry.tab) &&
+      current.running === 0 &&
+      !current.waiting &&
+      now - entry.last_used >= idle_after_ms
+    );
+  };
+
+export const is_idle = (
+  registry: Registry,
+  tab: number,
+  now: number,
+  in_view: ReadonlyArray<number>,
+) =>
+  pipe(
+    get(registry, tab),
+    Option.filter(Schema.is(AgentTab)),
+    Option.exists(idle(registry, now, in_view)),
+  );
+
 export const idle_tabs = (registry: Registry, now: number, in_view: ReadonlyArray<number>): ReadonlyArray<number> =>
   pipe(
     Array.fromIterable(HashMap.values(registry.entries)),
     Array.filter(Schema.is(AgentTab)),
-    Array.filter((entry) => {
-      const current = activity(registry, entry.tab);
-      return (
-        !entry.keep_open &&
-        !in_view.includes(entry.tab) &&
-        current.running === 0 &&
-        !current.waiting &&
-        now - entry.last_used >= idle_after_ms
-      );
-    }),
+    Array.filter(idle(registry, now, in_view)),
     Array.map((entry) => entry.tab),
   );
 
