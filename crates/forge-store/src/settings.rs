@@ -95,10 +95,6 @@ operation_error!(
     ReadPromptError(StorageError),
     "read the global prompt and its version"
 );
-operation_error!(
-    PromptVersionError(StorageError),
-    "read the versioned global prompt"
-);
 operation_error!(ReadDraftError(StorageError), "read draft {scope}", scope: String);
 operation_error!(SetDraftError(SettingFailure), "save draft {scope}", scope: String);
 operation_error!(SetMcpSecretError(StorageError), "save a secret of MCP server {server}", server: String);
@@ -459,14 +455,6 @@ impl Store {
         self.read(read::prompt_snapshot)
             .await
             .map_err(|cause| ReadPromptError {
-                cause: Box::new(cause),
-            })
-    }
-
-    pub async fn prompt_version(&self) -> Result<u64, PromptVersionError> {
-        self.read(read::prompt_version)
-            .await
-            .map_err(|cause| PromptVersionError {
                 cause: Box::new(cause),
             })
     }

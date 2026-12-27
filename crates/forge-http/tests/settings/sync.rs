@@ -119,7 +119,7 @@ impl Computer {
     }
 
     async fn write_prompt(&self, text: &str) {
-        let base_version = self.hub().store().prompt_version().await.unwrap();
+        let base_version = self.hub().store().prompt_snapshot().await.unwrap().version;
         self.hub()
             .extensions()
             .save_global_prompt(SavePrompt {
@@ -294,6 +294,32 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
     desktop.sync().await;
     mini.sync().await;
     assert_eq!(core.lock().unwrap().head, settled);
+}
+
+#[tokio::test]
+async fn applying_an_earlier_sync_plan_cannot_replace_a_newer_local_prompt() {
+    let server = serve(Core::default()).await;
+    let computer = Computer::new(server.url(), 1);
+    computer.write_prompt("Initial").await;
+    let local = Local::read(computer.hub(), &mut Remotes::default())
+        .await
+        .unwrap();
+    computer.write_prompt("Edited during sync").await;
+    let result = local
+        .apply(
+            computer.hub(),
+            &Item::Prompt,
+            Some(json!("From another computer")),
+        )
+        .await;
+    assert_eq!(
+        computer.setting("global_prompt").await,
+        Some(json!("Edited during sync"))
+    );
+    assert!(matches!(
+        result,
+        Err(local::ApplyError::PromptChanged { .. })
+    ));
 }
 
 #[tokio::test]

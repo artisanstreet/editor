@@ -63,7 +63,9 @@ pub(crate) enum ApplyError {
     #[error(transparent)]
     MapEntry(#[from] forge_store::SetMapEntryError),
     #[error(transparent)]
-    PromptVersion(#[from] forge_store::PromptVersionError),
+    ReadPrompt(#[from] forge_store::ReadPromptError),
+    #[error("local prompt changed to version {current} during account sync")]
+    PromptChanged { current: u64 },
     #[error(transparent)]
     Prompt(Box<forge_runs::SaveGlobalPromptError>),
     #[error(transparent)]
@@ -340,7 +342,14 @@ impl Local {
             }
             Item::Prompt => {
                 let text = value.map_or_else(|| Ok(String::new()), serde_json::from_value)?;
-                let base_version = store.prompt_version().await?;
+                let current = store.prompt_snapshot().await?;
+                let planned = self.values.get(item).and_then(Value::as_str);
+                if current.text.as_deref().filter(|text| !text.is_empty()) != planned {
+                    return Err(ApplyError::PromptChanged {
+                        current: current.version,
+                    });
+                }
+                let base_version = current.version;
                 hub.extensions()
                     .save_global_prompt(artisan_api::SavePrompt { base_version, text })
                     .await
