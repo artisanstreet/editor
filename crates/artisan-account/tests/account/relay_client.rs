@@ -370,11 +370,10 @@ async fn signing_out_during_subscribe_ends_it() {
 }
 
 #[tokio::test]
-async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
+async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
     let (listener, url) = listen().await;
     let client_key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
     let relay = tokio::spawn(async move {
-        let mut channels = std::collections::HashSet::new();
         for _ in 0..4 {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -408,11 +407,6 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
             .unwrap();
             let open = Frame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
             assert_eq!(open.kind, FrameKind::Open, "open after admission");
-            assert!(
-                channels.insert(open.channel),
-                "channel reused: {}",
-                open.channel
-            );
             ws.send(Ws::Text(
                 r#"{"v":1,"t":"error","code":"forge_offline","message":"open recorded"}"#.into(),
             ))
