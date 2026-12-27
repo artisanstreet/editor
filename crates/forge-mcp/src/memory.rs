@@ -1,6 +1,6 @@
 use crate::server::Tool;
 use crate::tools::{CallToolError, forge};
-use artisan_api::{ProjectId, ThreadId};
+use artisan_api::{ProjectId, Thread};
 use forge_runs::{Hub, Refused};
 use forge_store::memories::{
     Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope, NewMemory,
@@ -97,16 +97,16 @@ pub(crate) fn tools() -> Vec<Tool> {
 
 pub(crate) async fn call(
     hub: &Hub,
-    caller: &ThreadId,
+    caller: &Thread,
     name: &str,
     arguments: &mut Value,
 ) -> Result<Option<String>> {
     let text = match name {
         "remember" => remember(hub, caller, arguments.take()).await?,
-        "forget" => forget(hub, caller, arguments.take()).await?,
-        "search_memories" => search(hub, caller, arguments.take()).await?,
-        "memory_history" => history(hub, caller, arguments.take()).await?,
-        "recall" => recall(hub, caller, arguments.take()).await?,
+        "forget" => forget(hub, &caller.project_id, arguments.take()).await?,
+        "search_memories" => search(hub, &caller.project_id, arguments.take()).await?,
+        "memory_history" => history(hub, &caller.project_id, arguments.take()).await?,
+        "recall" => recall(hub, &caller.project_id, arguments.take()).await?,
         _ => return Ok(None),
     };
     Ok(Some(text))
@@ -121,25 +121,16 @@ fn refuse(error: impl std::fmt::Display) -> CallToolError {
     Refused(format!("{error}.")).into()
 }
 
-async fn project_of(hub: &Hub, caller: &ThreadId) -> Result<ProjectId> {
-    hub.store()
-        .thread(caller)
-        .await
-        .map_err(forge("read the caller's thread"))?
-        .map(|thread| thread.project_id)
-        .ok_or_else(|| CallToolError::Vanished {
-            thread: caller.clone(),
-        })
+impl Reach {
+    fn resolve(self, project: &ProjectId) -> MemoryScope {
+        match self {
+            Self::Global => MemoryScope::Global,
+            Self::Project => MemoryScope::Project(project.clone()),
+        }
+    }
 }
 
-async fn scope_of(hub: &Hub, caller: &ThreadId, reach: Reach) -> Result<MemoryScope> {
-    Ok(match reach {
-        Reach::Global => MemoryScope::Global,
-        Reach::Project => MemoryScope::Project(project_of(hub, caller).await?),
-    })
-}
-
-async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+async fn remember(hub: &Hub, caller: &Thread, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Remember {
         name: String,
@@ -152,7 +143,7 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
         scope: Reach,
     }
     let asked: Remember = args(arguments)?;
-    let scope = scope_of(hub, caller, asked.scope).await?;
+    let scope = asked.scope.resolve(&caller.project_id);
     let memory = NewMemory::new(
         scope,
         &asked.name,
@@ -164,11 +155,11 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
     let name = memory.entry().name.clone();
     let origin = if asked.inferred {
         MemoryOrigin::Inferred {
-            thread: caller.clone(),
+            thread: caller.id.clone(),
         }
     } else {
         MemoryOrigin::Stated {
-            thread: caller.clone(),
+            thread: caller.id.clone(),
         }
     };
     match hub.store().remember_from(memory, origin).await {
@@ -183,7 +174,7 @@ async fn remember(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Stri
     }
 }
 
-async fn forget(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+async fn forget(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Forget {
         name: String,
@@ -192,7 +183,7 @@ async fn forget(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String
     }
     let asked: Forget = args(arguments)?;
     let name = MemoryName::parse(&asked.name).map_err(refuse)?;
-    let scope = scope_of(hub, caller, asked.scope).await?;
+    let scope = asked.scope.resolve(project);
     let forgotten = hub
         .store()
         .forget(&scope, &name)
@@ -205,18 +196,17 @@ async fn forget(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String
     })
 }
 
-async fn recall(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Recall {
         #[serde(default)]
         names: Vec<String>,
     }
     let asked: Recall = args(arguments)?;
-    let project = project_of(hub, caller).await?;
     if asked.names.is_empty() {
         let index = hub
             .store()
-            .memory_index(&project)
+            .memory_index(project)
             .await
             .map_err(forge("list the memories"))?;
         return Ok(render_index(&index));
@@ -234,7 +224,7 @@ async fn recall(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String
         .map_err(refuse)?;
     let groups = hub
         .store()
-        .read_memories(&project, &names)
+        .read_memories(project, &names)
         .await
         .map_err(forge("read the memory"))?;
     let mut found = Vec::new();
@@ -326,7 +316,7 @@ fn render_revisions(revisions: &[Revision], history: bool) -> String {
     text
 }
 
-async fn search(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+async fn search(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Search {
         query: String,
@@ -335,16 +325,15 @@ async fn search(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String
     if asked.query.trim().is_empty() || asked.query.chars().count() > 512 {
         return Err(refuse("Search using 1 to 512 characters"));
     }
-    let project = project_of(hub, caller).await?;
     let found = hub
         .store()
-        .search_memories(&project, &asked.query, 8)
+        .search_memories(project, &asked.query, 8)
         .await
         .map_err(forge("search current memories"))?;
     Ok(render_revisions(&found, false))
 }
 
-async fn history(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<String> {
+async fn history(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct History {
         name: String,
@@ -353,7 +342,7 @@ async fn history(hub: &Hub, caller: &ThreadId, arguments: Value) -> Result<Strin
     }
     let asked: History = args(arguments)?;
     let name = MemoryName::parse(&asked.name).map_err(refuse)?;
-    let scope = scope_of(hub, caller, asked.scope).await?;
+    let scope = asked.scope.resolve(project);
     let found = hub
         .store()
         .memory_history(&scope, &name)
