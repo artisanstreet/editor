@@ -193,14 +193,22 @@ class ClientOnly(DevLauncher):
         for directory in copies.values():
             directory.mkdir()
             (directory / "Artisan Editor Dev.exe").write_bytes(b"MZold")
+        for name in ("unrelated", "shared"):
+            copies[name] = self.windows_temp / f"artisan-editor-dev-{name}"
+            copies[name].mkdir()
+            (copies[name] / "work.txt").write_bytes(b"keep")
+        (copies["shared"] / "Artisan Editor Dev.exe").write_bytes(b"MZold")
         an_hour_ago = time.time() - 3600
-        for name in ("closed", "running"):
+        for name in ("closed", "running", "unrelated", "shared"):
             os.utime(copies[name], (an_hour_ago, an_hour_ago))
         copies["running"].chmod(0o555)
         self.addCleanup(copies["running"].chmod, 0o755)
         result, _ = self.run_dev("--client-only")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(copies["closed"].exists())
+        for name in ("unrelated", "shared"):
+            self.assertEqual((copies[name] / "work.txt").read_bytes(), b"keep")
+        self.assertFalse((copies["shared"] / "Artisan Editor Dev.exe").exists())
         self.assertTrue((copies["running"] / "Artisan Editor Dev.exe").exists())
         self.assertTrue((copies["starting"] / "Artisan Editor Dev.exe").exists())
         launched = [path for path in self.windows_temp.iterdir() if path not in copies.values()]

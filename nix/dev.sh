@@ -169,8 +169,8 @@ if [[ "$client_only" == true ]]; then
     windows_temp="$(powershell.exe -NoProfile -NonInteractive -Command '[IO.Path]::GetTempPath()' | tr -d '\r')"
     clients="$(wslpath -u "$windows_temp")"
     while IFS= read -r -d '' previous; do
-        if rm -f "$previous/Artisan Editor Dev.exe" 2>/dev/null; then
-            rm -rf "$previous"
+        if rm "$previous/Artisan Editor Dev.exe" 2>/dev/null; then
+            rmdir --ignore-fail-on-non-empty "$previous"
         fi
     done < <(find "$clients" -maxdepth 1 -type d -name 'artisan-editor-dev-*' -mmin +1 -print0)
     directory="$(mktemp -d "$clients/artisan-editor-dev-XXXXXXXX")"
