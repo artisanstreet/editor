@@ -159,6 +159,40 @@ fn a_request_travels_whole_while_its_card_can_be_drawn_and_keeps_its_decision_af
 }
 
 #[test]
+fn reusing_a_command_row_follows_approval_visibility_across_status_changes() {
+    let statuses = [
+        Status::AwaitingUser,
+        Status::Running,
+        Status::Done,
+        Status::Failed,
+        Status::Declined,
+        Status::Cancelled,
+    ];
+    for decision in [None, Some(Decision::AllowOnce), Some(Decision::DenyOnce)] {
+        let items = statuses.map(|status| {
+            call(
+                status,
+                shell("make\nmake test"),
+                "building",
+                Some(asked(
+                    command_request("make\nmake test"),
+                    "Writes files",
+                    decision,
+                )),
+            )
+        });
+        for before in &items {
+            for after in &items {
+                assert_eq!(
+                    after.can_reuse_transcript_kind(before),
+                    before.transcript_view().kind == after.transcript_view().kind
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_item_with_only_its_request_left_out_is_not_whole() {
     for (request, reason) in [
         (command_request("make"), ""),
