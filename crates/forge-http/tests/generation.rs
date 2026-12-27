@@ -1005,11 +1005,15 @@ async fn waiting_for_a_thread_on_the_new_generation_ends_when_the_old_one_stores
         }
     });
     test_support::wait::eventually(
-        "the wait to have read the thread's state",
-        test_support::wait::LIVENESS,
-        || async { overlap.new.store().read_count() >= before + 4 },
+        "the watch to request the thread context and idle activity",
+        Duration::from_secs(10),
+        || async { overlap.new.store().read_count() >= before + 2 },
     )
     .await;
+    assert!(
+        !watching.is_finished(),
+        "the peer is still waiting for a change"
+    );
     overlap
         .old
         .store()
