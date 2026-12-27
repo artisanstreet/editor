@@ -27,6 +27,6 @@ SELECT json_object(
     'priced', count(cost), 'cost_usd', sum(cost)
 )
 FROM ranked
-LEFT JOIN threads ON ordinal = 1 AND threads.id = ranked.thread_id
+LEFT JOIN threads ON threads.id = CASE WHEN ordinal = 1 THEN ranked.thread_id END
     AND json_extract(threads.body, '$.parent_thread_id') IS NULL
 GROUP BY bucket, engine, account, pooled, model
