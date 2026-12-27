@@ -563,6 +563,46 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
     }
 }
 
+#[tokio::test]
+async fn a_daemon_message_waits_for_routing_even_when_the_configured_engine_is_off() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let thread = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let engine = thread.config.engine;
+    store
+        .set_setting(engine.enabled_setting().into(), false.into())
+        .await
+        .unwrap();
+    let daemon = store
+        .create_thread(CreateThread {
+            id: thread.project_id.conversation(),
+            project_id: thread.project_id,
+            config: thread.config,
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let accepted = hub
+        .send_message(&daemon.id, message("Check the build"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_count() - before,
+        1,
+        "only the destination thread is loaded"
+    );
+    assert_eq!(accepted.thread_id, daemon.id);
+    assert!(matches!(
+        hub.send_message(&thread.id, message("Check the build")).await,
+        Err(SendError::EngineDisabled { engine: refused, .. }) if refused == engine
+    ));
+    hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_runs_and_the_reply_is_stored() {
     let fixture = fixture(Arc::new(|turn, io| {
