@@ -6,6 +6,36 @@ fn statuses(stub: &tests::Stub) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn a_prompt_only_bundle_is_independent_of_damaged_skill_preferences() {
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": MANIFEST_FORMAT,
+        "global_prompt": "Use the local guide."
+    }))
+    .unwrap();
+    let (base, stub, _server) = stub_server(false, Some(manifest)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let invalid = serde_json::json!({"local.review":true});
+    hub.store()
+        .set_setting("disabled_skills".into(), invalid.clone())
+        .await
+        .unwrap();
+    let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ConfigOutcome::Updated { .. }));
+    assert_eq!(
+        hub.store().prompt_snapshot().await.unwrap().text.as_deref(),
+        Some("Use the local guide.")
+    );
+    assert_eq!(
+        hub.store().setting("disabled_skills").await.unwrap(),
+        Some(invalid)
+    );
+    assert_eq!(statuses(&stub), [serde_json::json!("applied")]);
+}
+
+#[tokio::test]
 async fn a_bundle_cannot_overwrite_an_edit_made_after_comparing_the_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path());
