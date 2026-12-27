@@ -17,7 +17,7 @@ qualification = []
 artisan-markdown-index.workspace = true
 tempfile.workspace = true
 fs2.workspace = true
-artisan-api.workspace = true
+artisan-api = { workspace = true, features = ["folded"] }
 artisan-paths.workspace = true
 diagnostics.workspace = true
 forge-content.workspace = true
@@ -34,7 +34,6 @@ tracing.workspace = true
 thiserror.workspace = true
 webp.workspace = true
 icu_casemap.workspace = true
-icu_normalizer.workspace = true
 memchr = "2.8.3"
 notify.workspace = true
 

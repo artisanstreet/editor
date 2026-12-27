@@ -10,6 +10,8 @@ mod engine;
 mod event;
 mod extensions;
 mod failure;
+#[cfg(feature = "folded")]
+pub mod folded;
 mod ids;
 mod image;
 mod item;

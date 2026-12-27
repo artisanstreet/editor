@@ -3,14 +3,16 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 use std::ops::Range;
 
-pub(crate) fn needle(text: &str) -> String {
+#[must_use]
+pub fn needle(text: &str) -> String {
     let folded = CaseMapper::new().fold_string(text);
     DecomposingNormalizerBorrowed::new_nfd()
         .normalize(&folded)
         .into_owned()
 }
 
-pub(crate) fn text(text: &str) -> String {
+#[must_use]
+pub fn text(text: &str) -> String {
     fold_clusters(text, |_, _| ())
 }
 
@@ -41,13 +43,14 @@ fn fold_clusters(text: &str, mut mark: impl FnMut(usize, usize)) -> String {
 }
 
 #[derive(Debug)]
-pub(crate) struct Folded {
+pub struct Folded {
     text: String,
     clusters: Vec<(usize, usize)>,
 }
 
 impl Folded {
-    pub(crate) fn new(original: &str) -> Self {
+    #[must_use]
+    pub fn new(original: &str) -> Self {
         let mut clusters = Vec::new();
         let text = fold_clusters(original, |folded, start| clusters.push((folded, start)));
         clusters.push((text.len(), original.len()));
@@ -55,14 +58,14 @@ impl Folded {
     }
 
     fn original(&self, folded: usize) -> Option<usize> {
-        self.clusters
-            .binary_search_by_key(&folded, |(at, _)| *at)
-            .ok()
-            .and_then(|index| self.clusters.get(index))
-            .map(|(_, original)| *original)
+        match self.clusters.binary_search_by_key(&folded, |(at, _)| *at) {
+            Ok(index) => self.clusters.get(index).map(|(_, original)| *original),
+            Err(_) => None,
+        }
     }
 
-    pub(crate) fn find(&self, needle: &str) -> Option<Range<usize>> {
+    #[must_use]
+    pub fn find(&self, needle: &str) -> Option<Range<usize>> {
         if needle.is_empty() {
             return None;
         }

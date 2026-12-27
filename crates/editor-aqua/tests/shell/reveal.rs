@@ -41,4 +41,6 @@ fn the_match_folds_full_unicode_case_and_canonical_equivalence() {
     assert_eq!(find_ignoring_case("café", "cafe"), None);
     assert_eq!(find_ignoring_case("Straße", "s"), Some(0..1));
     assert_eq!(find_ignoring_case("Straße", ""), None);
+    assert_eq!(find_ignoring_case("sß", "ss"), Some(1..3));
+    assert_eq!(find_ignoring_case("ß", "s"), None);
 }

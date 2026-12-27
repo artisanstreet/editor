@@ -2,16 +2,14 @@ use crate::RecallIndex;
 use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use artisan_api::folded::{self, Folded};
 use artisan_api::{
     ItemId, ProjectId, SearchCoverage, Seq, TextHit, TextSearchPage, TextSearchQuery, ThreadId,
     Timestamp,
 };
-use folded::Folded;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::ops::Range;
-
-pub(crate) mod folded;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
