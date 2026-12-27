@@ -1,4 +1,4 @@
-use super::forecast::{HISTORY_WEEKS, HOUR, HourlyActivity, Reading};
+use super::forecast::{self, HISTORY_WEEKS, HOUR, HourlyActivity, Reading};
 use artisan_api::{EngineId, Timestamp, UsageCadence, UsageWindow};
 use rusqlite::{Connection, params};
 use std::borrow::Cow;
@@ -252,18 +252,20 @@ impl History {
         transaction.commit().map_err(record)
     }
 
-    pub(crate) fn readings(
+    pub(super) fn forecast_input(
         &self,
         engine: EngineId,
         key: &WindowKey,
+        window: forecast::Window,
         since: Timestamp,
-    ) -> Result<Vec<Reading>, HistoryError> {
+        now: Timestamp,
+    ) -> Result<forecast::Input, HistoryError> {
         let load = |source| HistoryError::LoadReadings { engine, source };
         let connection = self.connection();
         let mut query = connection
             .prepare_cached(include_str!("sql/readings.sql"))
             .map_err(load)?;
-        query
+        let newest = query
             .query_map(params![engine.as_str(), key.0, since], |row| {
                 Ok(Reading {
                     at: row.get(0)?,
@@ -271,8 +273,8 @@ impl History {
                     resets_at: row.get(2)?,
                 })
             })
-            .and_then(Iterator::collect)
-            .map_err(load)
+            .map_err(load)?;
+        forecast::input(window, newest, now).map_err(load)
     }
 
     pub(crate) fn hourly_activity(

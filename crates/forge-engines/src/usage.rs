@@ -342,9 +342,16 @@ impl Forecaster {
                 if period.spent_or_past(now) {
                     return Ok(None);
                 }
-                let readings =
-                    self.history
-                        .readings(engine, &history::WindowKey::of(window), since)?;
+                let readings = match self.history.forecast_input(
+                    engine,
+                    &history::WindowKey::of(window),
+                    period,
+                    since,
+                    now,
+                )? {
+                    forecast::Input::Predicted(prediction) => return Ok(Some(prediction)),
+                    forecast::Input::History(readings) => readings,
+                };
                 let scope = match engine {
                     EngineId::Claude => window.scope.as_deref(),
                     EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
