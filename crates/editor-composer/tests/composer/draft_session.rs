@@ -1335,3 +1335,30 @@ fn a_remote_image_joins_local_text_only_after_uploads_are_done() {
         }
     }
 }
+
+#[test]
+fn a_concurrent_image_merge_cannot_leave_the_draft_too_large_to_send() {
+    use artisan_api::MAX_MESSAGE_IMAGES;
+    for size in [MAX_MESSAGE_IMAGES - 2, MAX_MESSAGE_IMAGES - 1] {
+        let image = |index: usize| BlobHash(format!("{index:064x}"));
+        let mut base = typed("Review");
+        base.images = (0..size).map(image).collect();
+        let mut state = loaded(1, &base);
+        let mut local = base.clone();
+        local.add_image(image(size));
+        type_in(&mut state, local.clone());
+        write(&mut state);
+        let mut remote = base;
+        remote.add_image(image(size + 1));
+        refused_write(&mut state, 2, &remote);
+        if size + 2 == MAX_MESSAGE_IMAGES {
+            assert_eq!(write(&mut state).1.images.len(), MAX_MESSAGE_IMAGES);
+        } else {
+            assert!(state.conflict());
+            assert_eq!(state.body(), &local);
+            assert!(state.next_operation().is_none());
+            state.use_remote();
+            assert_eq!(state.body(), &remote);
+        }
+    }
+}
