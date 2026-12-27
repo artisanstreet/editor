@@ -10,6 +10,10 @@ use super::{
     resolve_node_style,
 };
 
+impl SankeyLayout {
+    pub(crate) const LABEL_FONT_SIZE: f32 = 14.0;
+}
+
 pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &LayoutConfig) -> Layout {
     const SANKEY_MIN_WIDTH: f32 = 560.0;
     const SANKEY_MAX_WIDTH: f32 = 640.0;
@@ -143,13 +147,22 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
         .map(|&rank| rank as f32 * (SANKEY_NODE_WIDTH + gap_x))
         .collect();
     let node_h: Vec<_> = totals.iter().map(|total| total * scale).collect();
+    let row_height = |idx: usize| node_h[idx].max(SankeyLayout::LABEL_FONT_SIZE * 2.7);
+    let column_height = |column: &[usize]| {
+        column.iter().copied().map(row_height).sum::<f32>()
+            + gap_y(column.len()) * column.len().saturating_sub(1) as f32
+    };
+    let chart_height = columns
+        .iter()
+        .map(|column| column_height(column))
+        .fold(SANKEY_HEIGHT, f32::max);
     let mut node_y = vec![0.0f32; node_count];
     for column in &columns {
-        let height: f32 = column.iter().map(|&idx| node_h[idx]).sum();
-        let mut top = (space(column.len()) - height).max(0.0) / 2.0;
+        let mut top = (chart_height - column_height(column)) / 2.0;
         for &idx in column {
-            node_y[idx] = top;
-            top += node_h[idx] + gap_y(column.len());
+            let row = row_height(idx);
+            node_y[idx] = top + (row - node_h[idx]) / 2.0;
+            top += row + gap_y(column.len());
         }
     }
 
@@ -290,10 +303,10 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
         edges,
         subgraphs: Vec::new(),
         width: sankey_width,
-        height: SANKEY_HEIGHT,
+        height: chart_height,
         diagram: DiagramData::Sankey(SankeyLayout {
             width: sankey_width,
-            height: SANKEY_HEIGHT,
+            height: chart_height,
             node_width: SANKEY_NODE_WIDTH,
             nodes: sankey_nodes,
             links: sankey_links,

@@ -397,33 +397,88 @@ fn continued_timeline_events_stay_under_their_own_section_and_period() {
     }
 }
 
-#[test]
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "the bounded test surface has positive integer dimensions within f32 precision"
+    reason = "the test diagrams fit in a small positive integer viewport"
+)]
+fn render_chart(source: &str, mode: ThemeMode) -> (Layout, aqua_media::vector::RasterizedVector) {
+    let parsed = parse_mermaid_strict(source).unwrap();
+    let theme = diagram_theme(ArtisanTheme::for_mode(mode));
+    let config = LayoutConfig::default();
+    let layout = compute_layout(&parsed.graph, &theme, &config);
+    let svg = outline_text(&render_svg(&layout, &theme, &config)).unwrap();
+    let raster = rasterize(
+        &VectorSource::Svg(Arc::new(SvgSource {
+            source: svg.into(),
+            tint: None,
+        })),
+        layout.width.ceil() as u32,
+        layout.height.ceil() as u32,
+        VectorBudget::default(),
+    )
+    .unwrap();
+    (layout, raster)
+}
+
+#[test]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "all pixels in the test surface fit within f32 precision"
+)]
+fn sankey_names_and_values_remain_visible_beside_their_own_streams() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        for flows in [
+            "East,Market,10\nWest,Market,10",
+            "East,Market,1\nWest,Market,99\nSouth,Market,1",
+        ] {
+            let (layout, raster) = render_chart(&format!("sankey\n{flows}"), mode);
+            let mermaid_rs_renderer::layout::DiagramData::Sankey(chart) = layout.diagram else {
+                panic!("a Sankey chart")
+            };
+            assert_eq!(chart.nodes.len(), flows.lines().count() + 1);
+            let width = raster.width as usize;
+            for node in chart.nodes {
+                let middle = node.y + node.height / 2.0;
+                for (top, bottom) in [(middle - 17.0, middle), (middle, middle + 17.0)] {
+                    let visible = raster.pixels.as_chunks::<4>().0.iter().enumerate().any(
+                        |(index, pixel)| {
+                            let x = (index % width) as f32;
+                            let y = (index / width) as f32;
+                            let offset = if node.rank == 0 {
+                                x - node.x - node.width
+                            } else {
+                                node.x - x
+                            };
+                            (3.0..68.0).contains(&offset)
+                                && (top..bottom).contains(&y)
+                                && pixel[3] > 235
+                                && match mode {
+                                    ThemeMode::Dark => pixel[..3].iter().all(|c| *c > 210),
+                                    ThemeMode::Light => pixel[..3].iter().all(|c| *c < 54),
+                                }
+                        },
+                    );
+                    assert!(
+                        visible,
+                        "missing text beside {} from {top} to {bottom}",
+                        node.label
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "all pixels in the test surface fit within f32 precision"
 )]
 fn timeline_text_stands_out_against_the_card_in_both_color_modes() {
-    let parsed = parse_mermaid_strict("timeline\n2026 : Milestone").unwrap();
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
-        let theme = diagram_theme(ArtisanTheme::for_mode(mode));
-        let config = LayoutConfig::default();
-        let layout = compute_layout(&parsed.graph, &theme, &config);
-        let svg = render_svg(&layout, &theme, &config);
-        let source = outline_text(&svg).unwrap();
-        let width = layout.width.ceil() as u32;
-        let height = layout.height.ceil() as u32;
-        let raster = rasterize(
-            &VectorSource::Svg(Arc::new(SvgSource {
-                source: source.into(),
-                tint: None,
-            })),
-            width,
-            height,
-            VectorBudget::default(),
-        )
-        .unwrap();
+        let (layout, raster) = render_chart("timeline\n2026 : Milestone", mode);
+        let width = raster.width;
         let mermaid_rs_renderer::layout::DiagramData::Timeline(chart) = layout.diagram else {
             panic!("a timeline")
         };
