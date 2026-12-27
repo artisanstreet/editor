@@ -228,10 +228,7 @@ impl RootViews {
             .conversation
             .reveal(workspace.conversation.clock().now());
         let Some(node) =
-            ui.tree()
-                .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-                    crate::conversation::view::TRANSCRIPT_FRAME,
-                )))
+            crate::shell::wheel::keyed_node(ui, crate::conversation::view::TRANSCRIPT_FRAME)
         else {
             return false;
         };

@@ -1,3 +1,4 @@
+use crate::ui::scroll_edge::keyed;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -586,11 +587,6 @@ impl ThreadNavigation {
         self.interaction.available = false;
         self.interaction.reset();
     }
-}
-
-fn keyed(ui: &aqua::UiApp, key: &str) -> Option<aqua_core::NodeId> {
-    let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
-    ui.tree().sole_node_with_key(hash)
 }
 
 fn scroll_descendant(ui: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core::NodeId> {
