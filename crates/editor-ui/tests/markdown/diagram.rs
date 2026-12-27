@@ -443,3 +443,21 @@ fn timeline_text_stands_out_against_the_card_in_both_color_modes() {
         assert!(range > 340, "the glyphs and the card blend together");
     }
 }
+
+#[test]
+fn sequence_validation_distinguishes_activation_markers_from_misspelled_actors() {
+    for header in ["", "---\ntitle: Flow\n---\n"] {
+        let source = format!(
+            "{header}sequenceDiagram\nparticipant Client\nparticipant Worker\nClient->>+Worker: Start\nWorker-->>-Client: Done"
+        );
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let [open, close] = parsed.graph.sequence_activations.as_slice() else {
+            panic!("a paired activation")
+        };
+        assert_eq!(open.participant, "Worker");
+        assert_eq!(close.participant, open.participant);
+        assert!(
+            matches!(parse_mermaid_strict(&source.replace("+Worker:", "+Workre:")),Err(mermaid_rs_renderer::ParseError::UnknownParticipant{name,line,..}) if name=="Workre" && line==4+u32::try_from(header.lines().count()).unwrap())
+        );
+    }
+}

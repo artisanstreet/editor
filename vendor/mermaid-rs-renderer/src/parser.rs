@@ -1064,7 +1064,7 @@ fn parse_state_container_header(line: &str) -> Option<(Option<String>, String, S
     Some((Some(id.clone()), id, tail))
 }
 
-fn parse_sequence_participant(
+pub(crate) fn parse_sequence_participant(
     line: &str,
 ) -> Option<(String, Option<String>, crate::ir::NodeShape)> {
     let lowered = line.to_ascii_lowercase();
@@ -1181,7 +1181,7 @@ fn ensure_sequence_node(
     }
 }
 
-fn parse_sequence_message(
+pub(crate) fn parse_sequence_message(
     line: &str,
 ) -> Option<(
     String,
@@ -1192,10 +1192,13 @@ fn parse_sequence_message(
 )> {
     let tokens = [
         "-->>+", "->>+", "-->+", "->+", "-->>-", "->>-", "-->-", "->-", "<--+", "<-+", "<--", "<-",
-        "-->>", "->>", "-->", "->",
+        "-->>", "->>", "-->", "->", "--x", "-x", "--)", "-)",
     ];
+    let endpoints = line
+        .split_once(':')
+        .map_or(line, |(endpoints, _)| endpoints);
     for token in tokens {
-        if let Some(pos) = line.find(token) {
+        if let Some(pos) = endpoints.find(token) {
             let left = line[..pos].trim();
             let right_part = line[pos + token.len()..].trim();
             if left.is_empty() || right_part.is_empty() {
@@ -1215,7 +1218,7 @@ fn parse_sequence_message(
             };
             let activation = if token.ends_with('+') {
                 Some(crate::ir::SequenceActivationKind::Activate)
-            } else if token.ends_with('-') {
+            } else if !token.starts_with('<') && token.ends_with('-') {
                 Some(crate::ir::SequenceActivationKind::Deactivate)
             } else {
                 None
@@ -5205,15 +5208,18 @@ fn parse_sequence_diagram(input: &str) -> Result<ParseOutput> {
                 end_decoration: None,
                 style,
             });
-            if let Some(kind) = activation
-                && let Some(last) = graph.edges.len().checked_sub(1)
-            {
-                let participant = graph.edges[last].to.clone();
+            if let Some(kind) = activation {
+                let index = graph.edges.len() - 1;
+                let edge = &graph.edges[index];
+                let participant = match kind {
+                    crate::ir::SequenceActivationKind::Activate => &edge.to,
+                    crate::ir::SequenceActivationKind::Deactivate => &edge.from,
+                };
                 graph
                     .sequence_activations
                     .push(crate::ir::SequenceActivation {
-                        participant,
-                        index: last,
+                        participant: participant.clone(),
+                        index,
                         kind,
                     });
             }

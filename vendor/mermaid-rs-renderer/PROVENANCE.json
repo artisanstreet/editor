@@ -36,7 +36,7 @@
     },
     {
       "file": "src/parser.rs",
-      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates. Accept continuations only within a timeline period."
+      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates. Accept continuations only within a timeline period. Read activation markers as part of arrows and close the sender on return."
     },
     {
       "file": "src/error.rs",
@@ -77,6 +77,10 @@
     {
       "file": "src/layout/flowchart/manual_layout.rs",
       "reason": "Break visually tied rank positions by their original order."
+    },
+    {
+      "file": "src/validator.rs",
+      "reason": "Share header, declaration and sequence message parsing with the diagram parser."
     }
   ],
   "omitted_upstream_files": [
@@ -541,7 +545,7 @@
     {
       "path": "src/parser.rs",
       "upstream_sha256": "043aa5df6e944be02e50d879a2c4c384fae4dd9a06ad540b5e8c8b55d6972dd1",
-      "sha256": "f6974cae5574d398e88e9608bbff6a6c9e3c39ab4ba136d4f1d919d7d4bbe53e",
+      "sha256": "f529967ea92b830d9e9d0e8c37cbc56142e759c1cdd61a44c842c2163fac80c0",
       "modified": true
     },
     {
@@ -571,7 +575,7 @@
     {
       "path": "src/validator.rs",
       "upstream_sha256": "5666cab595214a3a2b60eb069248416effa26bdec9b38c4743cec54d1f2c83ef",
-      "sha256": "9ceea60b584bc8472ead14c434be793e19e423961e6879f11ed57a3291211b2c",
+      "sha256": "a29f0814b0db60d95042ed7ffabb938c69003e0b087d0f4ff21a3df87b9e9033",
       "modified": true
     }
   ],

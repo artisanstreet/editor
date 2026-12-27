@@ -1173,7 +1173,50 @@ diff -ruN a/src/parser.rs b/src/parser.rs
              }
 
              if let Some((node_id, node_label, node_shape, node_classes)) = parse_node_only(&line) {
-@@ -2104,22 +2105,7 @@
+@@ -1063,7 +1064,7 @@
+     Some((Some(id.clone()), id, tail))
+ }
+
+-fn parse_sequence_participant(
++pub(crate) fn parse_sequence_participant(
+     line: &str,
+ ) -> Option<(String, Option<String>, crate::ir::NodeShape)> {
+     let lowered = line.to_ascii_lowercase();
+@@ -1180,7 +1181,7 @@
+     }
+ }
+
+-fn parse_sequence_message(
++pub(crate) fn parse_sequence_message(
+     line: &str,
+ ) -> Option<(
+     String,
+@@ -1191,10 +1192,13 @@
+ )> {
+     let tokens = [
+         "-->>+", "->>+", "-->+", "->+", "-->>-", "->>-", "-->-", "->-", "<--+", "<-+", "<--", "<-",
+-        "-->>", "->>", "-->", "->",
++        "-->>", "->>", "-->", "->", "--x", "-x", "--)", "-)",
+     ];
++    let endpoints = line
++        .split_once(':')
++        .map_or(line, |(endpoints, _)| endpoints);
+     for token in tokens {
+-        if let Some(pos) = line.find(token) {
++        if let Some(pos) = endpoints.find(token) {
+             let left = line[..pos].trim();
+             let right_part = line[pos + token.len()..].trim();
+             if left.is_empty() || right_part.is_empty() {
+@@ -1214,7 +1218,7 @@
+             };
+             let activation = if token.ends_with('+') {
+                 Some(crate::ir::SequenceActivationKind::Activate)
+-            } else if token.ends_with('-') {
++            } else if !token.starts_with('<') && token.ends_with('-') {
+                 Some(crate::ir::SequenceActivationKind::Deactivate)
+             } else {
+                 None
+@@ -2104,22 +2108,7 @@
      let (lines, init_config) = preprocess_input(input)?;
 
      let mut current_section: Option<String> = None;
@@ -1197,7 +1240,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
 
      for raw_line in lines {
          let line = raw_line.trim();
-@@ -2142,53 +2128,40 @@
+@@ -2142,53 +2131,40 @@
              continue;
          }
          if lower.starts_with("section") {
@@ -1277,7 +1320,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
 
      Ok(ParseOutput { graph, init_config })
  }
-@@ -2431,10 +2404,10 @@
+@@ -2431,10 +2407,10 @@
      let mut start: Option<String> = None;
      let mut duration: Option<String> = None;
      for detail in details {
@@ -1291,7 +1334,7 @@ diff -ruN a/src/parser.rs b/src/parser.rs
          }
      }
      (start, duration)
-@@ -4613,24 +4586,6 @@
+@@ -4613,24 +4589,6 @@
          .collect()
  }
 
@@ -1316,7 +1359,32 @@ diff -ruN a/src/parser.rs b/src/parser.rs
  fn parse_state_diagram(input: &str) -> Result<ParseOutput> {
      let mut graph = Graph::new();
      graph.kind = DiagramKind::State;
-@@ -5300,9 +5255,10 @@
+@@ -5250,15 +5208,18 @@
+                 end_decoration: None,
+                 style,
+             });
+-            if let Some(kind) = activation
+-                && let Some(last) = graph.edges.len().checked_sub(1)
+-            {
+-                let participant = graph.edges[last].to.clone();
++            if let Some(kind) = activation {
++                let index = graph.edges.len() - 1;
++                let edge = &graph.edges[index];
++                let participant = match kind {
++                    crate::ir::SequenceActivationKind::Activate => &edge.to,
++                    crate::ir::SequenceActivationKind::Deactivate => &edge.from,
++                };
+                 graph
+                     .sequence_activations
+                     .push(crate::ir::SequenceActivation {
+-                        participant,
+-                        index: last,
++                        participant: participant.clone(),
++                        index,
+                         kind,
+                     });
+             }
+@@ -5300,9 +5261,10 @@
      // subgraph node sets overlap and their boxes are forced to overlap.
      // Membership in the current stack chain (ancestors) is fine: that is how
      // nested subgraphs are represented here.
@@ -1907,7 +1975,199 @@ diff -ruN a/src/text_metrics.rs b/src/text_metrics.rs
 diff -ruN a/src/validator.rs b/src/validator.rs
 --- a/src/validator.rs
 +++ b/src/validator.rs
-@@ -628,8 +628,7 @@
+@@ -40,8 +40,8 @@
+     // 1. %%{init: ...}%% directive JSON well-formedness.
+     check_init_directive(&lines)?;
+
+-    // 2-3. Subgraph / end balance.
+-    check_subgraph_balance(&lines)?;
++    let (kind, start) = detect_balance_kind(&lines);
++    check_subgraph_balance(&lines, kind, start)?;
+
+     // 4. Lines beginning with an arrow.
+     check_leading_arrow(&lines)?;
+@@ -49,12 +49,9 @@
+     // 5. click directives with unbalanced quotes.
+     check_click_quotes(&lines)?;
+
+-    // 6. Sequence-diagram arrows that reference a participant
+-    //    name never declared (only when the diagram declares at
+-    //    least one participant explicitly — otherwise mermaid's
+-    //    auto-creation semantics apply and no error is raised).
+-    check_sequence_participants(&lines)?;
+-
++    if kind == BalanceKind::Sequence {
++        check_sequence_participants(&lines, start)?;
++    }
+     Ok(())
+ }
+
+@@ -139,8 +136,11 @@
+ /// [`ParseError::UnexpectedToken`]; a non-empty stack at EOF
+ /// yields [`ParseError::UnclosedSubgraph`] with the line of the
+ /// outermost unclosed opening.
+-fn check_subgraph_balance(lines: &[&str]) -> Result<(), ParseError> {
+-    let kind = detect_balance_kind(lines);
++fn check_subgraph_balance(
++    lines: &[&str],
++    kind: BalanceKind,
++    start: usize,
++) -> Result<(), ParseError> {
+     let expected = match kind {
+         BalanceKind::Flowchart => "matching subgraph",
+         BalanceKind::Sequence => "matching alt/opt/loop/par/rect/critical/break/box",
+@@ -148,7 +148,7 @@
+         BalanceKind::Other => return Ok(()),
+     };
+     let mut open_stack: Vec<u32> = Vec::new();
+-    for (idx, raw) in lines.iter().enumerate() {
++    for (idx, raw) in lines.iter().enumerate().skip(start) {
+         let line_no = u32_from_index(idx);
+         let trimmed = raw.trim();
+         if trimmed.is_empty() || trimmed.starts_with("%%") {
+@@ -195,10 +195,10 @@
+ /// Classify the diagram from its header line (the first
+ /// non-empty, non-comment line after any `--- ... ---`
+ /// frontmatter block) for `end`-balance purposes.
+-fn detect_balance_kind(lines: &[&str]) -> BalanceKind {
++fn detect_balance_kind(lines: &[&str]) -> (BalanceKind, usize) {
+     let mut in_frontmatter = false;
+     let mut seen_any = false;
+-    for raw in lines {
++    for (idx, raw) in lines.iter().enumerate() {
+         let t = raw.trim();
+         if t.is_empty() || t.starts_with("%%") {
+             continue;
+@@ -220,17 +220,17 @@
+         }
+         let lower = t.to_ascii_lowercase();
+         if lower.starts_with("flowchart") || lower.starts_with("graph") {
+-            return BalanceKind::Flowchart;
++            return (BalanceKind::Flowchart, idx + 1);
+         }
+         if lower.starts_with("sequencediagram") {
+-            return BalanceKind::Sequence;
++            return (BalanceKind::Sequence, idx + 1);
+         }
+         if lower.starts_with("block-beta") || lower == "block" || lower.starts_with("block ") {
+-            return BalanceKind::Block;
++            return (BalanceKind::Block, idx + 1);
+         }
+-        return BalanceKind::Other;
++        return (BalanceKind::Other, idx + 1);
+     }
+-    BalanceKind::Other
++    (BalanceKind::Other, lines.len())
+ }
+
+ /// True if the trimmed sequence-diagram line opens a frame
+@@ -321,23 +321,24 @@
+ /// typo as [`ParseError::UnknownParticipant`] is far more useful
+ /// than silently auto-creating a second actor with the wrong
+ /// name.
+-fn check_sequence_participants(lines: &[&str]) -> Result<(), ParseError> {
+-    if !looks_like_sequence_diagram(lines) {
+-        return Ok(());
++fn check_sequence_participants(lines: &[&str], start: usize) -> Result<(), ParseError> {
++    let mut declared = Vec::new();
++    for raw in &lines[start..] {
++        if let Some((id, alias, _)) = crate::parser::parse_sequence_participant(raw.trim()) {
++            declared.push(id);
++            declared.extend(alias);
++        }
+     }
+-    let declared = collect_declared_participants(lines);
+     if declared.is_empty() {
+-        // No explicit declarations: auto-creation applies, no
+-        // error surface.
+         return Ok(());
+     }
+-    for (idx, raw) in lines.iter().enumerate() {
++    for (idx, raw) in lines.iter().enumerate().skip(start) {
+         let line_no = u32_from_index(idx);
+         let trimmed = raw.trim();
+         if trimmed.is_empty() || trimmed.starts_with("%%") {
+             continue;
+         }
+-        if let Some((left, right)) = split_sequence_arrow(trimmed) {
++        if let Some((left, right, ..)) = crate::parser::parse_sequence_message(trimmed) {
+             for name in [left.trim(), right.trim()] {
+                 // Skip empty (defensive) and metadata tokens.
+                 if name.is_empty() {
+@@ -435,72 +436,6 @@
+     }
+ }
+
+-/// True when the input's first non-empty, non-comment line
+-/// begins with `sequenceDiagram` (case-insensitive).
+-fn looks_like_sequence_diagram(lines: &[&str]) -> bool {
+-    for raw in lines {
+-        let t = raw.trim();
+-        if t.is_empty() || t.starts_with("%%") {
+-            continue;
+-        }
+-        return t.to_ascii_lowercase().starts_with("sequencediagram");
+-    }
+-    false
+-}
+-
+-/// Extract the set of names declared via `participant NAME`,
+-/// `participant NAME as ALIAS`, or `actor NAME ...`.
+-///
+-/// Both the raw name and the alias (if present) are added, so an
+-/// arrow can refer to either form.
+-fn collect_declared_participants(lines: &[&str]) -> Vec<String> {
+-    let mut declared: Vec<String> = Vec::new();
+-    for raw in lines {
+-        let t = raw.trim();
+-        let (keyword, rest) = if let Some(r) = t.strip_prefix("participant ") {
+-            ("participant", r)
+-        } else if let Some(r) = t.strip_prefix("actor ") {
+-            ("actor", r)
+-        } else {
+-            continue;
+-        };
+-        let _ = keyword;
+-        // Supported shapes: "NAME", "NAME as ALIAS".
+-        let rest = rest.trim();
+-        if let Some((name, alias_part)) = rest.split_once(" as ") {
+-            let name = name.trim().to_string();
+-            let alias = alias_part.trim().to_string();
+-            if !name.is_empty() {
+-                declared.push(name);
+-            }
+-            if !alias.is_empty() {
+-                declared.push(alias);
+-            }
+-        } else if !rest.is_empty() {
+-            declared.push(rest.to_string());
+-        }
+-    }
+-    declared
+-}
+-
+-/// If `trimmed` is a sequence-diagram arrow line, return the
+-/// source and target names. Otherwise `None`.
+-///
+-/// Matches the common arrow shapes: `->`, `-->`, `->>`, `-x`,
+-/// `--x`, `-)`, `--)`. Message text after a `:` is stripped.
+-fn split_sequence_arrow(trimmed: &str) -> Option<(&str, &str)> {
+-    // Strip any trailing `: message` payload.
+-    let before_colon = trimmed.split_once(':').map_or(trimmed, |(a, _)| a);
+-    // Longer patterns first so `-->` wins over `->`.
+-    const PATTERNS: &[&str] = &["-->>", "--x", "--)", "-->", "->>", "->", "-x", "-)"];
+-    for pat in PATTERNS {
+-        if let Some((lhs, rhs)) = before_colon.split_once(pat) {
+-            return Some((lhs, rhs));
+-        }
+-    }
+-    None
+-}
+-
+ /// Return up to three declared names whose lowercase form shares
+ /// a prefix with `target` or differs only by case, as
+ /// "did-you-mean" suggestions. Deterministic order (source
+@@ -628,8 +563,7 @@
 
      #[test]
      fn block_beta_named_group_end_passes() {
