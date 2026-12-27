@@ -2,7 +2,7 @@ use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use crate::item_row::Prior;
-use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem};
+use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem, saved_item};
 use crate::{
     AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
     content, fresh_item, read,
@@ -13,6 +13,7 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub(crate) const TRANSCRIPT_UNCHANGED: &str = concat!(
@@ -317,9 +318,25 @@ fn pending_turn(
 
 impl Store {
     pub async fn upsert_item(&self, new: NewItem) -> Result<Item, UpsertItemError> {
+        self.upsert_with(new, saved_item).await
+    }
+
+    pub async fn record_engine_item(&self, new: NewItem) -> Result<ItemStatus, UpsertItemError> {
+        self.upsert_with(new, |saved| ItemStatus {
+            status: saved.status,
+            is_agent: matches!(saved.kind, ItemKind::Agent { .. }),
+        })
+        .await
+    }
+
+    async fn upsert_with<T: Send + 'static>(
+        &self,
+        new: NewItem,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, UpsertItemError> {
         let (item, thread) = (new.id.clone(), new.thread_id.clone());
         let bytes = crate::encoded::len(&new.kind);
-        self.write_carrying(bytes, move |tx| tx.upsert_item(new))
+        self.write_carrying(bytes, move |tx| tx.upsert_with(new, result))
             .await
             .map_err(|cause| UpsertItemError {
                 item,
@@ -1602,10 +1619,18 @@ impl Tx<'_> {
         Ok(saved)
     }
 
-    pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+    pub(crate) fn upsert_item(&mut self, new: NewItem) -> Result<Item, WriteFailure> {
+        self.upsert_with(new, saved_item)
+    }
+
+    fn upsert_with<T>(
+        &mut self,
+        mut new: NewItem,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         let requested = new.native_id.take();
         let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
-        self.apply_item(new, old, native_id)
+        self.apply_with(new, old, native_id, result)
     }
 
     pub(crate) fn update_agent(
@@ -1625,10 +1650,20 @@ impl Tx<'_> {
 
     pub(crate) fn apply_item(
         &mut self,
-        mut new: NewItem,
+        new: NewItem,
         old: Option<Item>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
+        self.apply_with(new, old, native_id, saved_item)
+    }
+
+    fn apply_with<T>(
+        &mut self,
+        mut new: NewItem,
+        old: Option<Item>,
+        native_id: Option<&str>,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1664,7 +1699,7 @@ impl Tx<'_> {
                 }
             });
         }
-        let item = if let Some(old) = old {
+        if let Some(old) = old {
             if old.thread_id != new.thread_id {
                 return Err(WriteFailure::ItemMoved {
                     item: new.id,
@@ -1686,14 +1721,13 @@ impl Tx<'_> {
                 updated_at: old.updated_at,
                 kind,
             };
-            let item = self.save_item(item, Some(old))?;
-            self.set_native_id(&item.id, native_id)?;
-            item
+            let saved = self.record_item(item, Some(Prior::unplaced(old)), None, result)?;
+            self.set_native_id(&new.id, native_id)?;
+            Ok(saved)
         } else {
             let created_at = self.created_at();
-            self.save_native_item(fresh_item(new, created_at), None, native_id)?
-        };
-        Ok(item)
+            self.record_item(fresh_item(new, created_at), None, native_id, result)
+        }
     }
 
     fn message_target(
