@@ -922,7 +922,7 @@ async fn handle_channel_bytes(
         Client::Verified { .. } => {}
     }
     let plaintext = channel.noise.receive_data(raw)?;
-    if let Ok(chunk) = serde_json::from_slice::<artisan_api::TunnelChunk>(&plaintext) {
+    if let Ok(chunk) = artisan_api::TunnelChunk::from_slice(&plaintext) {
         if let Some(reassembled) = connection.reassembly.feed(&id.to_string(), &chunk)? {
             dispatch_app_bytes(id, &reassembled, connection, sink).await?;
         }

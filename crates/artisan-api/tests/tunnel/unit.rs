@@ -27,7 +27,7 @@ fn chunks_round_trip_and_fit_the_noise_plaintext_cap() {
 
 #[test]
 fn corrupt_envelopes_fail_loudly() {
-    let bad = TunnelChunk {
+    let bad: TunnelChunk = TunnelChunk {
         transfer: "t".into(),
         index: 0,
         total: 1,
