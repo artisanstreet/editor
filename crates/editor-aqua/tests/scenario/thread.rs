@@ -432,3 +432,88 @@ fn a_screen_reader_scrolls_back_through_the_transcript_and_it_stays_there() {
                 .is_some_and(|scroll| scroll.y < 0.05)
     });
 }
+
+#[test]
+fn messages_queued_with_shift_wait_for_each_turn_and_can_be_edited_or_removed() {
+    let queue = |editor: &mut test_support::scenario::Editor| {
+        editor.press(Key::Named(NamedKey::Enter), Modifiers::SHIFT);
+        editor.settle("the message to join the queue", |view| {
+            view.find(Role::Button, "Remove queued message").is_some()
+                && view
+                    .find(Role::MultilineTextInput, COMPOSER)
+                    .is_some_and(|composer| {
+                        !composer.disabled && composer.value.as_deref().is_none_or(str::is_empty)
+                    })
+        });
+    };
+    let mut editor = Scenario::replaying(EngineId::Claude, "queued-messages")
+        .thread("thread-a", "Parser")
+        .open(Opening::Thread("thread-a"));
+    let first_turn = editor.engine().gate("first-turn");
+    editor.click(Role::MultilineTextInput, COMPOSER);
+    editor.type_text("Refactor the parser");
+    editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
+    editor.settle("the turn to work", |view| {
+        view.shows("Refactored the parser.") && view.find(Role::Button, "Stop").is_some()
+    });
+    editor.type_text("Add a test for it");
+    queue(&mut editor);
+    editor.click(Role::Button, "Edit queued message");
+    editor.settle("the queued message to return to the composer", |view| {
+        view.find(Role::Button, "Remove queued message").is_none()
+            && view
+                .find(Role::MultilineTextInput, COMPOSER)
+                .is_some_and(|composer| composer.value.as_deref() == Some("Add a test for it"))
+    });
+    queue(&mut editor);
+    editor.click(Role::Button, "Remove queued message");
+    editor.settle("the queued message to go", |view| {
+        !view.shows("Add a test for it")
+    });
+    let stop_edge = |editor: &mut test_support::scenario::Editor| {
+        editor.settle("the stop button to show", |view| {
+            view.find(Role::Button, "Stop").is_some()
+        });
+        editor.view(|view| {
+            view.find(Role::Button, "Stop")
+                .and_then(|stop| stop.bounds)
+                .map(|bounds| bounds.x1)
+                .expect("the stop button has bounds")
+        })
+    };
+    let resting = stop_edge(&mut editor);
+    editor.click(Role::MultilineTextInput, COMPOSER);
+    editor.type_text(&"Check every parser error message ".repeat(6));
+    queue(&mut editor);
+    let beside_long_message = stop_edge(&mut editor);
+    assert!(
+        (resting - beside_long_message).abs() < 0.5,
+        "a long queued message leaves the composer in place, it moved from {resting} to {beside_long_message}"
+    );
+    editor.click(Role::Button, "Remove queued message");
+    editor.settle("the long queued message to go", |view| {
+        view.find(Role::Button, "Remove queued message").is_none()
+    });
+    editor.click(Role::MultilineTextInput, COMPOSER);
+    editor.type_text("Add a test for it");
+    queue(&mut editor);
+    editor.type_text("Rename the module");
+    queue(&mut editor);
+    assert_eq!(
+        editor.engine().launches(),
+        1,
+        "queued messages wait while the turn works"
+    );
+    drop(first_turn);
+    editor.settle("both queued messages to run in order", |view| {
+        view.shows("Added the test.")
+            && view.shows("Renamed the module.")
+            && view.find(Role::Button, "Stop").is_none()
+            && view.find(Role::Button, "Remove queued message").is_none()
+    });
+    assert_eq!(
+        editor.engine().launches(),
+        3,
+        "each queued message runs a turn of its own"
+    );
+}

@@ -99,6 +99,7 @@ fn lean_wire_omits_default_fields_and_round_trips() {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     };
     let encoded_thread = serde_json::to_value(&thread).expect("encode thread");
     assert_omitted(

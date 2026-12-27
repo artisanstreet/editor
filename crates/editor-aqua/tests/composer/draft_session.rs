@@ -754,6 +754,7 @@ fn submission() -> editor_aqua::composer::draft_session::Submission {
             draft: None,
             steer: artisan_api::Steer::Queue,
         },
+        timing: editor_aqua::composer::draft_session::Timing::Now,
     }
 }
 

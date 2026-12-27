@@ -274,9 +274,10 @@ const fn open_thread(change: ThreadChange) -> &'static [Section] {
         ],
         ThreadChange::Config => &[Section::Composer, Section::SidePanel, Section::Sidebar],
         ThreadChange::Usage => &[Section::SidePanel],
-        ThreadChange::Tools | ThreadChange::Suggestion | ThreadChange::Editing => {
-            &[Section::Composer]
-        }
+        ThreadChange::Tools
+        | ThreadChange::Suggestion
+        | ThreadChange::Editing
+        | ThreadChange::Queued => &[Section::Composer],
         ThreadChange::Sending => &[Section::Transcript, Section::Composer],
     }
 }

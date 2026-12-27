@@ -144,7 +144,11 @@ pub(crate) fn composer_card(
             .question_pages
             .current_question(&composer.questionnaire)
             .cloned();
-        composer.placeholder(host, question.as_ref())
+        composer.placeholder(
+            host,
+            question.as_ref(),
+            crate::composer::view::by_touch(theme),
+        )
     };
     let card = if let Some(history) = workspace.history_footer(core, host, theme) {
         history

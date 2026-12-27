@@ -26,6 +26,7 @@ pub enum EditorEvent {
         caret: Option<usize>,
     },
     Submitted,
+    ShiftSubmitted,
     List(super::editor::ListKey),
     PastedFiles {
         images: Vec<aqua_ui::input::PasteImage>,
@@ -347,7 +348,13 @@ impl EditorController {
                 let command = key.modifiers.contains(Modifiers::CONTROL)
                     || key.modifiers.contains(Modifiers::LOGO);
                 match key.key {
-                    Key::Named(NamedKey::Enter) => Some(state.enter(shift)),
+                    Key::Named(NamedKey::Enter) => Some(state.enter(if shift {
+                        super::editor::Enter::Shift
+                    } else if key.modifiers.contains(Modifiers::ALT) {
+                        super::editor::Enter::Alt
+                    } else {
+                        super::editor::Enter::Plain
+                    })),
                     Key::Named(NamedKey::Tab) if !shift => Some(state.tab()),
                     Key::Named(NamedKey::Escape) => Some(state.dismiss()),
                     Key::Named(NamedKey::Left | NamedKey::Right)
@@ -482,6 +489,7 @@ impl EditorController {
             pending_event = match outcome {
                 CommandOutcome::Edit(EditOutcome::Changed) => Some(EditorEvent::Changed),
                 CommandOutcome::Submitted => Some(EditorEvent::Submitted),
+                CommandOutcome::ShiftSubmitted => Some(EditorEvent::ShiftSubmitted),
                 CommandOutcome::List(key) => Some(EditorEvent::List(key)),
                 CommandOutcome::Edit(_) | CommandOutcome::Propagate | CommandOutcome::Ignored => {
                     None

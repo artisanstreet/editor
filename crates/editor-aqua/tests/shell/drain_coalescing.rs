@@ -65,6 +65,7 @@ fn seeded_workspace(
                     spawned_by: None,
                     parked_until: None,
                     background_work: false,
+                    queued: Vec::new(),
                 },
             );
         }

@@ -1,7 +1,7 @@
 use super::{
     attachment::{Attachments, PendingUpload, Source},
     draft_body::{DraftBody, DraftPath, SavedFile},
-    draft_session::{DraftSession, LostKey, Submission, Unrecovered},
+    draft_session::{DraftSession, LostKey, Submission, Timing, Unrecovered},
     file_upload::FileUploads,
     image_marks,
     mentions::Mentions,
@@ -49,6 +49,11 @@ enum TurnUpdate {
         item: ItemId,
         text: Result<String, editor_core::client::CopyContentError>,
     },
+    Queued {
+        instance: HostInstance,
+        generation: u64,
+        message: Result<Box<SendMessage>, editor_core::client::CallError>,
+    },
 }
 
 #[derive(Debug)]
@@ -58,6 +63,9 @@ enum TurnCall {
     ClearGoal,
     Unpark(RunId, artisan_api::Timestamp),
     Compact,
+    SendQueued(ItemId, Steer),
+    RemoveQueued(ItemId),
+    TakeQueued(ItemId),
 }
 
 impl TurnCall {
@@ -68,6 +76,9 @@ impl TurnCall {
             Self::ClearGoal => TurnAction::ClearGoal,
             Self::Unpark(..) => TurnAction::Unpark,
             Self::Compact => TurnAction::Compact,
+            Self::SendQueued(..) => TurnAction::SendQueued,
+            Self::RemoveQueued(_) => TurnAction::RemoveQueued,
+            Self::TakeQueued(_) => TurnAction::TakeQueued,
         }
     }
 }
@@ -79,6 +90,9 @@ enum TurnAction {
     ClearGoal,
     Unpark,
     Compact,
+    SendQueued,
+    RemoveQueued,
+    TakeQueued,
     Permissions,
 }
 struct TurnCompletion {
@@ -145,7 +159,7 @@ fn open_draft(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendState {
     Idle,
-    AwaitingAttachments,
+    AwaitingAttachments(Timing),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,7 +460,12 @@ impl Composer {
                     self.reclaim = ReclaimCancelled::Idle;
                 }
             }
-            TurnCall::ClearGoal | TurnCall::Unpark(..) | TurnCall::Compact => {}
+            TurnCall::ClearGoal
+            | TurnCall::Unpark(..)
+            | TurnCall::Compact
+            | TurnCall::SendQueued(..)
+            | TurnCall::RemoveQueued(_)
+            | TurnCall::TakeQueued(_) => {}
         }
         let thread = thread.clone();
         let client = host.client.clone();
@@ -461,6 +480,12 @@ impl Composer {
                 TurnCall::Unpark(run, due) => client.cancel_restart(&thread, &run, due).await,
                 TurnCall::Continue => client.continue_turn(&thread).await,
                 TurnCall::ClearGoal => client.clear_goal(&thread).await,
+                TurnCall::SendQueued(item, steer) => {
+                    client.send_queued(&thread, &item, steer).await.map(drop)
+                }
+                TurnCall::RemoveQueued(item) | TurnCall::TakeQueued(item) => {
+                    client.remove_queued(&thread, &item).await
+                }
                 TurnCall::Compact => client
                     .send_message(
                         &thread,
@@ -534,6 +559,20 @@ impl Composer {
         for update in self.turn_completions.drain() {
             let completion = match update {
                 TurnUpdate::Action(completion) => completion,
+                TurnUpdate::Queued {
+                    instance,
+                    generation,
+                    message,
+                } => {
+                    if self.target_generation == generation
+                        && let Some(host) = core
+                            .host(self.target.host())
+                            .filter(|host| host.instance() == instance)
+                    {
+                        self.finish_editing_queued(host, message);
+                    }
+                    continue;
+                }
                 TurnUpdate::Draft {
                     instance,
                     generation,
@@ -570,6 +609,9 @@ impl Composer {
                 TurnAction::ClearGoal
                 | TurnAction::Unpark
                 | TurnAction::Compact
+                | TurnAction::SendQueued
+                | TurnAction::RemoveQueued
+                | TurnAction::TakeQueued
                 | TurnAction::Permissions => {}
             }
             match &completion.error {
@@ -1203,6 +1245,71 @@ impl Composer {
         self.restore_cancelled_drafts()
     }
 
+    pub(crate) fn send_queued(&mut self, host: &HostData, item: ItemId) {
+        let steer = self.steer(host);
+        self.turn_action(host, TurnCall::SendQueued(item, steer));
+    }
+
+    pub(crate) fn remove_queued(&mut self, host: &HostData, item: ItemId) {
+        self.turn_action(host, TurnCall::RemoveQueued(item));
+    }
+
+    pub(crate) fn edit_queued(&self, host: &HostData, item: ItemId) {
+        let ComposerTarget::Thread { thread, .. } = &self.target else {
+            return;
+        };
+        if !self.matches_host(host) || !self.draft_editable() {
+            return;
+        }
+        let thread = thread.clone();
+        let client = host.client.clone();
+        let instance = host.instance();
+        let generation = self.target_generation;
+        let delivery = self.turn_completions.sender();
+        runtime().spawn(async move {
+            let message = client.queued_message(&thread, &item).await.map(Box::new);
+            delivery
+                .offer(TurnUpdate::Queued {
+                    instance,
+                    generation,
+                    message,
+                })
+                .await;
+        });
+    }
+
+    fn finish_editing_queued(
+        &mut self,
+        host: &HostData,
+        message: Result<Box<SendMessage>, editor_core::client::CallError>,
+    ) {
+        let message = match message {
+            Ok(message) => *message,
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "read a queued message to edit it");
+                self.notice = turn_problem(TurnAction::TakeQueued, &error);
+                return;
+            }
+        };
+        if !self.draft_editable() {
+            self.notice = Some(editor_core::Problem::new(
+                "Wait for the message to finish sending before editing a queued one.",
+            ));
+            return;
+        }
+        if self.config.is_none() {
+            self.config = message.config;
+        }
+        self.merge_cancelled_draft(DraftBody {
+            text: message.text,
+            images: message.images,
+            ..DraftBody::default()
+        });
+        self.restore_revision = None;
+        self.save_edit();
+        self.turn_action(host, TurnCall::TakeQueued(message.id));
+    }
+
     fn finish_cancelled_draft(
         &mut self,
         item: &ItemId,
@@ -1662,6 +1769,7 @@ impl Composer {
         &self,
         host: &HostData,
         question: Option<&artisan_api::Question>,
+        by_touch: bool,
     ) -> &'static str {
         match (&self.target, self.questionnaire.writing_answer(), question) {
             (_, true, None) => "Loading question…",
@@ -1673,6 +1781,11 @@ impl Composer {
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"
+            }
+            (ComposerTarget::Thread { thread, .. }, false, _)
+                if host.can_queue(thread) && !by_touch =>
+            {
+                "Steer the run, or Shift+Enter to queue"
             }
             (ComposerTarget::Thread { thread, .. }, false, _) if host.has_live_run(thread) => {
                 "Steer the run"
@@ -1752,6 +1865,14 @@ impl Composer {
         }
     }
 
+    pub(crate) fn can_queue(&self, host: &HostData) -> bool {
+        matches!(
+            &self.target,
+            ComposerTarget::Thread { thread, .. }
+                if !self.questionnaire.writing_answer() && host.can_queue(thread)
+        )
+    }
+
     fn steer(&self, host: &HostData) -> Steer {
         match &self.target {
             ComposerTarget::Thread { thread, .. }
@@ -1775,10 +1896,10 @@ impl Composer {
         }
     }
 
-    pub(crate) fn refuse(&mut self, refusal: SendRefusal) {
+    pub(crate) fn refuse(&mut self, refusal: SendRefusal, timing: Timing) {
         self.send_state = match refusal {
             SendRefusal::ImageUploading | SendRefusal::FileUploading => {
-                SendState::AwaitingAttachments
+                SendState::AwaitingAttachments(timing)
             }
             SendRefusal::Empty
             | SendRefusal::NoDraft
@@ -1864,30 +1985,58 @@ impl Composer {
         Ok((images, config))
     }
 
-    pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
-        if self.send_state != SendState::AwaitingAttachments
-            || self
-                .session
-                .as_ref()
-                .is_some_and(DraftLease::awaiting_inline_image)
+    pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> Option<Timing> {
+        let SendState::AwaitingAttachments(timing) = self.send_state else {
+            return None;
+        };
+        if self
+            .session
+            .as_ref()
+            .is_some_and(DraftLease::awaiting_inline_image)
             || self.uploads.blocking(&self.target) == Some(SendRefusal::FileUploading)
             || self
                 .attachments
                 .as_ref()
                 .is_some_and(Attachments::uploading)
         {
-            return false;
+            return None;
         }
         self.send_state = SendState::Idle;
         if self.uploads.blocking(&self.target).is_some() {
-            return false;
+            return None;
         }
         self.attachments
             .as_ref()
             .is_none_or(|attachments| attachments.ready_hashes().is_some())
+            .then_some(timing)
     }
 
     pub fn send(&mut self, host: &HostData) -> Result<LocalSend, SendRefusal> {
+        let receipt = host.send_receipt();
+        let attempt = receipt.attempt();
+        let accepted = self.submit(host, Timing::Now, Some(receipt))?;
+        Ok(local_send(&accepted, attempt))
+    }
+
+    pub fn send_after_turn(&mut self, host: &HostData) -> Result<(), SendRefusal> {
+        self.submit(host, Timing::AfterTurn, None).map(drop)
+    }
+
+    pub(crate) fn failed_timing(&self) -> Option<Timing> {
+        self.session.as_ref()?.read(|state| {
+            state
+                .outgoing_submission()
+                .filter(|_| state.send_failed())
+                .map(|failed| failed.timing)
+        })
+    }
+
+    fn submit(
+        &mut self,
+        host: &HostData,
+        timing: Timing,
+        receipt: Option<editor_core::SendReceipt>,
+    ) -> Result<Submission, SendRefusal> {
         let (images, config) = self.readiness(host)?;
         self.refused = None;
         self.send_state = SendState::Idle;
@@ -1935,25 +2084,23 @@ impl Composer {
         self.save();
         let session = self.session.as_ref().ok_or(SendRefusal::NoDraft)?;
         let gate = host.post_gate(&thread);
-        let receipt = host.send_receipt();
-        let attempt = receipt.attempt();
         let accepted = session.submit(
             Submission {
                 message,
                 create,
                 thread,
+                timing,
             },
             gate,
-            Some(receipt),
+            receipt,
         )?;
-        let sent = local_send(&accepted, attempt);
         self.sending_images = self
             .thumbnails()
             .into_iter()
             .map(|thumbnail| thumbnail.image)
             .collect();
         self.clear_input();
-        Ok(sent)
+        Ok(accepted)
     }
 
     #[must_use]
@@ -2136,12 +2283,24 @@ fn turn_problem(
                 RunFailure::AlreadyWorking { .. } | RunFailure::NothingToContinue { .. },
             )),
         )
-        | (TurnAction::ClearGoal, Some(Failure::Run(RunFailure::NoGoal { .. }))) => return None,
+        | (TurnAction::ClearGoal, Some(Failure::Run(RunFailure::NoGoal { .. })))
+        | (
+            TurnAction::SendQueued | TurnAction::RemoveQueued,
+            Some(Failure::Run(RunFailure::NotQueued { .. })),
+        ) => return None,
+        (TurnAction::TakeQueued, Some(Failure::Run(RunFailure::NotQueued { .. }))) => {
+            return Some(editor_core::Problem::new(
+                "The queued message was already sent.",
+            ));
+        }
         (TurnAction::Stop, _) => "Couldn't stop the run.",
         (TurnAction::Continue, _) => "Couldn't continue.",
         (TurnAction::ClearGoal, _) => "Couldn't clear the goal.",
         (TurnAction::Unpark, _) => "Couldn't cancel the pickup.",
         (TurnAction::Compact, _) => "Couldn't compact the conversation.",
+        (TurnAction::SendQueued, _) => "Couldn't send the queued message.",
+        (TurnAction::RemoveQueued, _) => "Couldn't remove the queued message.",
+        (TurnAction::TakeQueued, _) => "Couldn't edit the queued message.",
         (TurnAction::Permissions, _) => "Couldn't change access.",
     };
     Some(editor_core::Problem::calling_forge(headline, error))

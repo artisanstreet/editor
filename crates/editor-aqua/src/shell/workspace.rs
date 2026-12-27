@@ -638,6 +638,7 @@ impl Workspace {
                     ThreadChange::Config
                     | ThreadChange::Reading
                     | ThreadChange::Parked
+                    | ThreadChange::Queued
                     | ThreadChange::Usage
                     | ThreadChange::Tools
                     | ThreadChange::Suggestion
@@ -827,6 +828,7 @@ impl Workspace {
                             ThreadChange::Activity
                             | ThreadChange::Reading
                             | ThreadChange::Parked
+                            | ThreadChange::Queued
                             | ThreadChange::BackgroundWork
                             | ThreadChange::Run
                             | ThreadChange::Usage

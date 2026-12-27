@@ -131,6 +131,7 @@ fn preserved(id: &str) -> editor_aqua::composer::draft_session::Submission {
             draft: None,
             steer: artisan_api::Steer::Queue,
         },
+        timing: editor_aqua::composer::draft_session::Timing::Now,
     }
 }
 
@@ -355,6 +356,7 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
                         draft: None,
                         steer: artisan_api::Steer::Queue,
                     },
+                    timing: editor_aqua::composer::draft_session::Timing::Now,
                 },
                 None,
                 None,
@@ -426,6 +428,7 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
                         draft: None,
                         steer: artisan_api::Steer::Queue,
                     },
+                    timing: editor_aqua::composer::draft_session::Timing::Now,
                 },
                 None,
                 None,
@@ -1233,6 +1236,7 @@ fn message(
             draft: None,
             steer: artisan_api::Steer::Queue,
         },
+        timing: editor_aqua::composer::draft_session::Timing::Now,
     }
 }
 
@@ -2419,6 +2423,7 @@ fn known_thread(id: &artisan_api::ThreadId) -> artisan_api::Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 

@@ -3,7 +3,8 @@ use super::controller::SendRefusal;
 use super::draft_body::DraftBody;
 use super::draft_session::{
     AdoptImageError, AdoptedImage, AdoptionKey, ArrivedImage, DraftSession, KeptDraft,
-    KeptLostImage, LostKey, Operation, PostMessageError, SAVE_DELAY, Submission, Unrecovered,
+    KeptLostImage, LostKey, Operation, PostMessageError, SAVE_DELAY, Submission, Timing,
+    Unrecovered,
 };
 use super::spool::{
     BesideSlot, DraftSpool, Holder, KeepSpooledDraftError, KeptBesideError, Serving, Slot,
@@ -1610,15 +1611,21 @@ async fn post(client: &ForgeClient, request: &Submission) -> Result<(), PostMess
                 source,
             })?;
     }
-    client
-        .send_message(&request.thread, &request.message)
-        .await
-        .map(drop)
-        .map_err(|source| PostMessageError::Send {
-            thread: request.thread.clone(),
-            message: request.message.id.clone(),
-            source,
-        })
+    let sent = match request.timing {
+        Timing::Now => client
+            .send_message(&request.thread, &request.message)
+            .await
+            .map(drop),
+        Timing::AfterTurn => client
+            .queue_message(&request.thread, &request.message)
+            .await
+            .map(drop),
+    };
+    sent.map_err(|source| PostMessageError::Send {
+        thread: request.thread.clone(),
+        message: request.message.id.clone(),
+        source,
+    })
 }
 
 #[cfg(test)]

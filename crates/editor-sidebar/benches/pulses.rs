@@ -75,6 +75,7 @@ fn computer(threads: usize) -> Computer {
                     spawned_by: None,
                     parked_until: None,
                     background_work: false,
+                    queued: Vec::new(),
                 }
             })
             .map(|thread| (thread.id.clone(), thread))

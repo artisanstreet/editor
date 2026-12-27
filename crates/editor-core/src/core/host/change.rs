@@ -11,6 +11,7 @@ pub enum ThreadChange {
     Reading,
     Parked,
     BackgroundWork,
+    Queued,
     Lineage,
     Run,
     Usage,
@@ -94,6 +95,7 @@ impl ThreadChange {
             spawned_by,
             parked_until,
             background_work,
+            queued,
         } = new;
         [
             (Self::Project, old.project_id != *project_id),
@@ -122,6 +124,7 @@ impl ThreadChange {
                 Self::BackgroundWork,
                 old.background_work != *background_work,
             ),
+            (Self::Queued, old.queued != *queued),
         ]
         .into_iter()
         .filter_map(|(change, changed)| changed.then_some(change))
@@ -179,6 +182,7 @@ impl ThreadChange {
             | Self::Reading
             | Self::Parked
             | Self::BackgroundWork
+            | Self::Queued
             | Self::Lineage
             | Self::Run
             | Self::Waiting => true,

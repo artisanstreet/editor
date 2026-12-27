@@ -24,6 +24,8 @@ mod model;
 mod pairing;
 #[path = "pending.rs"]
 mod pending;
+#[path = "queued.rs"]
+mod queued;
 #[path = "read.rs"]
 mod read;
 #[path = "recall.rs"]

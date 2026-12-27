@@ -2,6 +2,8 @@ use super::{
     AnswerCompletion, ComposerAction, ComposerDrain, ComposerEffect, ComposerOwner, ComposerVisible,
 };
 
+use crate::composer::draft_session::Timing;
+
 impl ComposerOwner {
     pub fn answer_wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
         self.answers.wake_mailbox()
@@ -115,11 +117,12 @@ impl ComposerOwner {
         let voice_changed = self.drain_voice(core, &mut effects);
         #[cfg(target_arch = "wasm32")]
         let voice_changed = false;
-        if landed {
-            effects.extend(
-                self.dispatch_with_change(core, ComposerAction::Send, None)
-                    .0,
-            );
+        if let Some(timing) = landed {
+            let action = match timing {
+                Timing::Now => ComposerAction::Send,
+                Timing::AfterTurn => ComposerAction::Queue,
+            };
+            effects.extend(self.dispatch_with_change(core, action, None).0);
         }
         {
             let mut composer = self.controller.borrow_mut();

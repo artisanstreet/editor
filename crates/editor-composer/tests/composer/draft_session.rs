@@ -95,6 +95,7 @@ fn submission(id: &str, text: &str) -> Submission {
         },
         create: None,
         thread: ThreadId::from("thread"),
+        timing: Timing::Now,
     }
 }
 

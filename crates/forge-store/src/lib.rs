@@ -19,6 +19,7 @@ mod items;
 pub mod memories;
 mod pairing;
 mod progress;
+mod queued;
 mod read;
 mod readers;
 mod recall;
@@ -93,6 +94,9 @@ pub use pairing::{
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
+pub use queued::{
+    QueueMessageError, Queueing, ReadQueuedError, ReleaseQueuedError, RemoveQueuedError,
+};
 pub use read::{
     AgentPage, Carried, ItemContext, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure,
     TranscriptItems, WAITING_ITEMS,
@@ -290,6 +294,8 @@ pub struct ItemNotFound(ItemId);
 pub enum SendRejected {
     #[error("thread {0} not found")]
     ThreadNotFound(ThreadId),
+    #[error("message {0} is not queued")]
+    NotQueued(ItemId),
     #[error("message id {0} was already used with different content or thread")]
     IdConflict(ItemId),
     #[error("the message text is {bytes} bytes; the limit is 32 MiB")]

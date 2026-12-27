@@ -216,6 +216,7 @@ const MIGRATIONS: &[&[Step]] = &[
         Step::Rust(entries::place),
         sql!("migrations/v45_b.sql"),
     ],
+    &[sql!("migrations/v46.sql")],
 ];
 
 pub(crate) const fn version() -> usize {

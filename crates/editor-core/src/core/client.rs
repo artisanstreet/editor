@@ -1099,6 +1099,53 @@ impl ForgeClient {
         .await
     }
 
+    pub async fn queue_message(
+        &self,
+        thread: &ThreadId,
+        message: &SendMessage,
+    ) -> Result<artisan_api::Queued, CallError> {
+        self.call(self.json(
+            reqwest::Method::POST,
+            &format!("/threads/{thread}/queue"),
+            message,
+        ))
+        .await
+    }
+
+    pub async fn queued_message(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+    ) -> Result<SendMessage, CallError> {
+        self.call(self.request(
+            reqwest::Method::GET,
+            &format!("/threads/{thread}/queue/{item}"),
+        ))
+        .await
+    }
+
+    pub async fn remove_queued(&self, thread: &ThreadId, item: &ItemId) -> Result<(), CallError> {
+        self.call_empty(self.request(
+            reqwest::Method::DELETE,
+            &format!("/threads/{thread}/queue/{item}"),
+        ))
+        .await
+    }
+
+    pub async fn send_queued(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        steer: artisan_api::Steer,
+    ) -> Result<Item, CallError> {
+        self.call(self.json(
+            reqwest::Method::POST,
+            &format!("/threads/{thread}/queue/{item}/send"),
+            &artisan_api::SendQueued { steer },
+        ))
+        .await
+    }
+
     pub async fn clear_goal(&self, thread: &ThreadId) -> Result<(), CallError> {
         self.call_empty(self.request(
             reqwest::Method::POST,

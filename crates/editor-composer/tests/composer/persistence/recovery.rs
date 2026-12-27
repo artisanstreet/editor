@@ -300,6 +300,7 @@ fn removing_the_pairing_keeps_a_fresh_draft_its_unanswered_message_and_unfinishe
                 },
                 create: None,
                 thread: ThreadId("thread".into()),
+                timing: Timing::Now,
             },
             None,
             None,
@@ -358,6 +359,7 @@ fn a_send_that_fails_before_the_pairing_is_removed_keeps_the_text_typed_after_it
                 },
                 create: None,
                 thread: ThreadId("thread".into()),
+                timing: Timing::Now,
             },
             None,
             None,
@@ -965,6 +967,7 @@ fn sending(text: &str, id: &str, create: Option<artisan_api::CreateThread>) -> S
         },
         create,
         thread: ThreadId("thread".into()),
+        timing: Timing::Now,
     }
 }
 

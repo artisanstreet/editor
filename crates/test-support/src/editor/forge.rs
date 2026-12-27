@@ -237,6 +237,7 @@ pub fn empty_state() -> State {
         desktop_place: artisan_api::desktop::shared::Place::Unreported,
         platform: artisan_api::platform::Platform::Unreported,
         protocol: artisan_api::PROTOCOL_VERSION,
+        queues_messages: true,
         projects: Vec::new(),
         threads: Vec::new(),
         threads_next: None,

@@ -3,6 +3,8 @@ use super::{
     choose_axis_config,
 };
 
+use crate::composer::controller::Composer;
+use crate::composer::draft_session::Timing;
 use crate::composer::model_hover::ModelTarget;
 
 impl ComposerOwner {
@@ -190,7 +192,25 @@ impl ComposerOwner {
                 }
                 composer.add_paths(paths);
             }
-            ComposerAction::Editor(EditorEvent::Submitted) | ComposerAction::Send => {
+            ComposerAction::Editor(EditorEvent::ShiftSubmitted) | ComposerAction::Queue
+                if composer.can_queue(host) =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.voice.borrow().active() {
+                    return effects;
+                }
+                queue(&mut composer, host, &mut effects);
+                effects.push(ComposerEffect::FocusEditor);
+            }
+            ComposerAction::SendQueued(item) => composer.send_queued(host, item),
+            ComposerAction::RemoveQueued(item) => composer.remove_queued(host, item),
+            ComposerAction::EditQueued(item) => {
+                composer.edit_queued(host, item);
+                effects.push(ComposerEffect::FocusEditor);
+            }
+            ComposerAction::Editor(EditorEvent::Submitted | EditorEvent::ShiftSubmitted)
+            | ComposerAction::Queue
+            | ComposerAction::Send => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.voice.borrow().active() {
                     return effects;
@@ -217,7 +237,7 @@ impl ComposerOwner {
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
-                        Err(refusal) => composer.refuse(refusal),
+                        Err(refusal) => composer.refuse(refusal, Timing::Now),
                     }
                 }
                 effects.push(ComposerEffect::FocusEditor);
@@ -420,10 +440,11 @@ impl ComposerOwner {
             ComposerAction::RemoveUpload(key) => composer.remove_upload(key),
             ComposerAction::OpenImage(key) => effects.push(ComposerEffect::OpenImage(key)),
             ComposerAction::RetryDraft => {
-                let resend = composer.session.as_ref().is_some_and(|session| {
-                    session.read(super::super::draft_session::DraftSession::send_failed)
-                });
-                if resend {
+                let failed = composer.failed_timing();
+                if failed == Some(Timing::AfterTurn) && composer.can_queue(host) {
+                    composer.reconcile();
+                    queue(&mut composer, host, &mut effects);
+                } else if failed.is_some() {
                     composer.reconcile();
                     let instance = host.instance();
                     let host_id = host.id.clone();
@@ -433,7 +454,7 @@ impl ComposerOwner {
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
-                        Err(refusal) => composer.refuse(refusal),
+                        Err(refusal) => composer.refuse(refusal, Timing::Now),
                     }
                 } else if let Some(session) = &composer.session {
                     session.retry();
@@ -558,6 +579,13 @@ impl ComposerOwner {
     }
 }
 
+fn queue(composer: &mut Composer, host: &editor_core::HostData, effects: &mut Vec<ComposerEffect>) {
+    match composer.send_after_turn(host) {
+        Ok(()) => effects.push(ComposerEffect::EditorChanged),
+        Err(refusal) => composer.refuse(refusal, Timing::AfterTurn),
+    }
+}
+
 fn begin_send(
     core: &mut editor_core::Core,
     host: &editor_core::HostId,
@@ -586,7 +614,7 @@ fn begin_send(
 
 fn adopt_config(
     core: &mut editor_core::Core,
-    composer: &super::super::controller::Composer,
+    composer: &Composer,
     host_id: &editor_core::HostId,
     instance: editor_core::HostInstance,
     config: artisan_api::EngineConfig,

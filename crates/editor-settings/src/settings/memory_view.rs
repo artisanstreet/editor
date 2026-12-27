@@ -48,6 +48,7 @@ fn editor(
         EditorEvent::Changed
         | EditorEvent::SelectionChanged { .. }
         | EditorEvent::Submitted
+        | EditorEvent::ShiftSubmitted
         | EditorEvent::List(_)
         | EditorEvent::PastedFiles { .. } => {}
     })

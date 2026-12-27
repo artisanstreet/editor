@@ -160,6 +160,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     };
     let state = artisan_api::State {
         projects: vec![project],

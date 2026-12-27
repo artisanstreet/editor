@@ -60,7 +60,7 @@ pub(super) fn editor(
     emit: Rc<dyn Fn(ViewAction)>,
 ) -> Element {
     EditorController::from_shared(state, move |event| match event {
-        EditorEvent::Submitted => emit(submit.clone()),
+        EditorEvent::Submitted | EditorEvent::ShiftSubmitted => emit(submit.clone()),
         EditorEvent::Changed => emit(ViewAction::AccountEdited),
         EditorEvent::PresentationChanged => emit(ViewAction::AccountPresentationChanged),
         EditorEvent::SelectionChanged { .. }

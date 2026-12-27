@@ -1175,9 +1175,10 @@ fn card_typing(
                     .build()
                     .with_key("send"),
                 0.0,
-                None,
+                Vec::new(),
             ),
             dictation: None,
+            queue: None,
             questionnaires: None,
             attachments,
             mention_overlay: None,

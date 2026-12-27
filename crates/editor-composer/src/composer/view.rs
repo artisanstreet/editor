@@ -26,6 +26,7 @@ pub use motion::ModelUpdate;
 mod popups;
 mod project;
 mod questionnaire;
+mod queue;
 mod surface;
 mod switch_dialog;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,6 +40,7 @@ use self::model_menu::{
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
 pub use self::questionnaire::questionnaire;
+pub use self::queue::by_touch;
 
 const MODEL_TRIGGER_WIDTH: f32 = 360.0;
 const MENTION_DETAIL_WIDTH: f32 = 180.0;
@@ -83,6 +85,10 @@ pub enum ComposerAction {
         hovered: bool,
     },
     Send,
+    Queue,
+    SendQueued(artisan_api::ItemId),
+    RemoveQueued(artisan_api::ItemId),
+    EditQueued(artisan_api::ItemId),
     Stop,
     Continue,
     ToggleModel,
@@ -189,7 +195,7 @@ pub(crate) fn primary(
     now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
-    voice: Option<Element>,
+    beside: Vec<Element>,
 ) -> Element {
     let (label, id, action) = match face {
         Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
@@ -218,7 +224,15 @@ pub(crate) fn primary(
     let button = match action {
         Some(action) => key
             .disabled(disabled)
-            .on_activate(move |_| dispatch(action.clone()))
+            .on_activate(move |event| {
+                dispatch(
+                    if action == ComposerAction::Send && queue::shifted(&event) {
+                        ComposerAction::Queue
+                    } else {
+                        action.clone()
+                    },
+                );
+            })
             .build_with_glyph(content),
         None => key
             .build_with_glyph(content)
@@ -229,7 +243,7 @@ pub(crate) fn primary(
         theme,
         button.debug_selector(id),
         swap.solar_level(now),
-        voice,
+        beside,
     )
 }
 
@@ -465,6 +479,7 @@ pub(crate) struct CardParts {
     attach: Option<Element>,
     primary: Element,
     dictation: Option<Element>,
+    queue: Option<Element>,
     questionnaires: Option<Element>,
     attachments: Option<Element>,
     mention_overlay: Option<Element>,
@@ -484,6 +499,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
     let extras: Vec<Element> = [
         parts.thread_error,
         parts.draft_error,
+        parts.queue,
         parts.questionnaires,
         parts.attachments,
         parts.dictation,

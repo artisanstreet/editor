@@ -157,6 +157,7 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     };
     let run = Run {
         config: None,
@@ -289,6 +290,7 @@ fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     };
     let mut state = empty_state();
     state.projects.push(Project {
@@ -396,6 +398,7 @@ mod withdrawal {
             spawned_by: None,
             parked_until: None,
             background_work: false,
+            queued: Vec::new(),
         }
     }
 

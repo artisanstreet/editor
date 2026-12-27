@@ -11,6 +11,6 @@ pub use aqua_text::navigation::{
     word_range_at,
 };
 pub use editor::{
-    CommandOutcome, EditOutcome, Editor, ListKey, Mode, PasteOutcome, StyledToken, StyledTokenizer,
-    TokenGlyph, TokenRange,
+    CommandOutcome, EditOutcome, Editor, Enter, ListKey, Mode, PasteOutcome, ShiftEnter,
+    StyledToken, StyledTokenizer, TokenGlyph, TokenRange,
 };

@@ -28,6 +28,15 @@ pub enum Command {
         message: Box<SendMessage>,
         acceptance: Box<Acceptance>,
     },
+    Queue {
+        thread: ThreadId,
+        message: Box<SendMessage>,
+    },
+    SendQueued {
+        thread: ThreadId,
+        item: ItemId,
+        steer: artisan_api::Steer,
+    },
     Answer {
         item: ItemId,
         answer: Answer,
@@ -62,6 +71,8 @@ impl Command {
             Self::Retire => "retire",
             Self::Stop => "stop",
             Self::Accept { .. } => "accept",
+            Self::Queue { .. } => "queue",
+            Self::SendQueued { .. } => "send_queued",
             Self::Answer { .. } => "answer",
             Self::Cancel { .. } => "cancel",
             Self::Continue { .. } => "continue",
@@ -375,6 +386,22 @@ impl crate::Hub {
             } => encode(
                 name,
                 self.accept_here(&thread, *message, *acceptance)
+                    .await
+                    .map_err(|error| ControlError::Accept(Box::new(error)))?,
+            ),
+            Command::Queue { thread, message } => encode(
+                name,
+                self.queue_here(&thread, *message)
+                    .await
+                    .map_err(|error| ControlError::Accept(Box::new(error)))?,
+            ),
+            Command::SendQueued {
+                thread,
+                item,
+                steer,
+            } => encode(
+                name,
+                self.send_queued_here(&thread, &item, steer)
                     .await
                     .map_err(|error| ControlError::Accept(Box::new(error)))?,
             ),

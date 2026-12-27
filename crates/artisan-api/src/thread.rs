@@ -49,6 +49,8 @@ pub struct Thread {
     pub parked_until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<crate::QueuedMessage>,
 }
 
 impl Thread {

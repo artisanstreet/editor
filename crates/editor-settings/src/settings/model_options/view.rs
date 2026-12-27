@@ -173,6 +173,7 @@ impl View<'_> {
                     | EditorEvent::SelectionChanged { .. }
                     | EditorEvent::List(_)
                     | EditorEvent::Submitted
+                    | EditorEvent::ShiftSubmitted
                     | EditorEvent::PastedFiles { .. } => {}
                 },
             )

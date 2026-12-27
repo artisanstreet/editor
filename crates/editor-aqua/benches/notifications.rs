@@ -66,6 +66,7 @@ fn thread(id: &ThreadId) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 

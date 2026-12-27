@@ -1,9 +1,10 @@
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
-    composer_card, draft_error, goal_label, host_tab, model_menu, model_options, model_trigger,
-    primary, project_tab,
+    Primary, composer_card, draft_error, goal_label, host_tab, model_menu, model_options,
+    model_trigger, primary, project_tab, queue,
 };
+use crate::composer::controller::ComposerTarget;
 use crate::composer::model_hover::ModelTarget;
 use aqua_core::Role;
 use aqua_ui::{
@@ -17,6 +18,7 @@ use editor_ui::{
     form::Form,
     kit::{Radius, Space, Spaced, TextRole, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
+    text::editor::ShiftEnter,
     theme::{ArtisanTheme, Oklch},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -35,7 +37,7 @@ pub(super) fn action_card(
     theme: &ArtisanTheme,
     send: Element,
     solar: f32,
-    voice: Option<Element>,
+    beside: Vec<Element>,
 ) -> Element {
     let faces = Faces::at(solar);
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
@@ -59,7 +61,7 @@ pub(super) fn action_card(
                 .radius(Length::Px(ACTION_CARD_RADIUS))
                 .clip(true),
         )
-        .children(voice)
+        .children(beside)
         .child(send)
         .build();
     Container::new()
@@ -299,18 +301,24 @@ impl ComposerOwner {
         let suggestion = {
             let composer = self.controller.borrow();
             match &composer.target {
-                super::super::controller::ComposerTarget::Thread { thread, .. }
+                ComposerTarget::Thread { thread, .. }
                     if composer.matches_host(host)
                         && !composer.questionnaire.writing_answer()
                         && !host.is_working(thread) =>
                 {
                     host.suggestion(thread).map(str::to_owned)
                 }
-                super::super::controller::ComposerTarget::Thread { .. }
-                | super::super::controller::ComposerTarget::NewThread { .. } => None,
+                ComposerTarget::Thread { .. } | ComposerTarget::NewThread { .. } => None,
             }
         };
         self.editor.set_suggestion(suggestion);
+        self.editor.state().borrow_mut().set_shift_enter(
+            if self.controller.borrow().can_queue(host) {
+                ShiftEnter::Submit
+            } else {
+                ShiftEnter::Newline
+            },
+        );
         let card = self.card(
             theme,
             host,
@@ -327,10 +335,10 @@ impl ComposerOwner {
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
             let project = match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
+                ComposerTarget::NewThread { .. } => {
                     project_tab(theme, &controller, host, Rc::clone(&self.dispatch))
                 }
-                super::super::controller::ComposerTarget::Thread { .. } => None,
+                ComposerTarget::Thread { .. } => None,
             };
             let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
             let model = self.model(theme, &controller, host);
@@ -385,7 +393,7 @@ impl ComposerOwner {
             })
         });
         let fallback = match &controller.target {
-            super::super::controller::ComposerTarget::NewThread { .. } => host
+            ComposerTarget::NewThread { .. } => host
                 .settings
                 .default_engine_config()
                 .filter(|selected| {
@@ -394,7 +402,7 @@ impl ComposerOwner {
                         .is_some_and(|config| config.engine == selected.engine)
                 })
                 .map_or("No model", |selected| selected.engine.display_name()),
-            super::super::controller::ComposerTarget::Thread { .. } => "No model",
+            ComposerTarget::Thread { .. } => "No model",
         };
         model_trigger(
             theme,
@@ -404,10 +412,8 @@ impl ComposerOwner {
             fallback,
             Some(Rc::clone(&self.dispatch)),
             match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
-                    theme.form != Form::Narrow
-                }
-                super::super::controller::ComposerTarget::Thread { .. } => true,
+                ComposerTarget::NewThread { .. } => theme.form != Form::Narrow,
+                ComposerTarget::Thread { .. } => true,
             },
         )
     }
@@ -496,6 +502,25 @@ impl ComposerOwner {
             super::super::mentions::image_tokens(text, &thumbnails, muted)
         })));
         drop(pending);
+        let queue = match &controller.target {
+            ComposerTarget::Thread { thread, .. } => queue::queue(
+                theme,
+                host.queued(thread),
+                if host.has_live_run(thread) {
+                    queue::Pace::AfterTurn
+                } else {
+                    queue::Pace::Paused
+                },
+                controller.draft_editable(),
+                &self.dispatch,
+            ),
+            ComposerTarget::NewThread { .. } => None,
+        };
+        let queue_button = (queue::by_touch(theme)
+            && matches!(face, Primary::Send | Primary::InterruptSteer)
+            && !disabled
+            && controller.can_queue(host))
+        .then(|| queue::button(theme, Rc::clone(&self.dispatch)));
         let edges = self.prompt_edges(theme);
         let prompt = match pending_message {
             Some(_) => self.pending_editor.prompt_with_scroll_key(
@@ -541,9 +566,10 @@ impl ComposerOwner {
                     now,
                     disabled,
                     Rc::clone(&self.dispatch),
-                    voice,
+                    voice.into_iter().chain(queue_button).collect(),
                 ),
                 dictation,
+                queue,
                 questionnaires,
                 attachments,
                 mention_overlay,

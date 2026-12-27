@@ -84,6 +84,7 @@ fn thread(id: String, project: &ProjectId, seq: u64) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 

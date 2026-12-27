@@ -2,7 +2,7 @@ use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use crate::item_row::Prior;
-use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem, saved_item};
+use crate::writer::{InputFailure, Tx, WriteFailure, saved_item};
 use crate::{
     AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
     content, fresh_item, read,
@@ -926,6 +926,9 @@ impl Store {
                 }
             }
             let run = tx.settle_run(run, current)?;
+            if run.status() == RunStatus::Done {
+                tx.deliver_next_queued(&run.thread_id)?;
+            }
             Ok((run, parked))
         })
         .await
@@ -1758,7 +1761,7 @@ impl Tx<'_> {
         Ok((thread, existing))
     }
 
-    fn send_message(
+    pub(crate) fn send_message(
         &mut self,
         thread_id: ThreadId,
         message: SendMessage,
@@ -1789,21 +1792,18 @@ impl Tx<'_> {
         if created {
             self.answered_daemon(&thread, &item)?;
             if let Some(config) = message.config {
-                match config_problem(&config) {
-                    Some(ConfigProblem::ContextWindow) => {
-                        return Err(SendRejected::InvalidConfig.into());
-                    }
-                    Some(ConfigProblem::TooLarge { bytes }) => {
-                        return Err(SendRejected::ConfigTooLarge { bytes }.into());
-                    }
-                    None => {}
-                }
+                crate::writer::check_config(&config)?;
                 thread.config = config;
             }
             if thread.title.is_none() {
                 thread.title = acceptance.title;
             }
-            self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;
+            self.accept_command(
+                thread,
+                item.seq,
+                acceptance.remember_config,
+                message.draft.as_ref(),
+            )?;
         }
         Ok((item, created, engine))
     }

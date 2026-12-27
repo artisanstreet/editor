@@ -136,6 +136,7 @@ fn bypassing() -> super::Submission {
         },
         create: None,
         thread: ThreadId("thread".into()),
+        timing: crate::composer::draft_session::Timing::Now,
     }
 }
 
@@ -767,7 +768,10 @@ fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
             "sending while the image uploads shows no error"
         );
         assert!(
-            composer.send_state == super::SendState::AwaitingAttachments,
+            composer.send_state
+                == super::SendState::AwaitingAttachments(
+                    crate::composer::draft_session::Timing::Now
+                ),
             "the message waits for its image"
         );
         assert!(composer.editor.borrow().text().ends_with(" please"));
