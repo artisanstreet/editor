@@ -180,11 +180,11 @@ impl Invalid {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Envelope {
+enum Envelope<'a> {
     Request {
         id: RequestId,
-        method: String,
-        params: Value,
+        method: &'a str,
+        params: &'a Value,
     },
     Notification,
     Response,
@@ -194,8 +194,8 @@ enum Envelope {
     },
 }
 
-impl Envelope {
-    fn parse(message: &Value) -> Self {
+impl<'a> Envelope<'a> {
+    fn parse(message: &'a Value) -> Self {
         let Some(object) = message.as_object() else {
             return Self::Invalid {
                 id: None,
@@ -222,9 +222,9 @@ impl Envelope {
         Self::classify(object, id)
     }
 
-    fn classify(object: &Map<String, Value>, id: Option<RequestId>) -> Self {
+    fn classify(object: &'a Map<String, Value>, id: Option<RequestId>) -> Self {
         let method = match object.get("method") {
-            Some(Value::String(method)) => method.clone(),
+            Some(Value::String(method)) => method.as_str(),
             None if id.is_some()
                 && (object.contains_key("result") || object.contains_key("error")) =>
             {
@@ -238,8 +238,8 @@ impl Envelope {
             }
         };
         let params = match object.get("params") {
-            None => Value::Null,
-            Some(params @ (Value::Object(_) | Value::Array(_))) => params.clone(),
+            None => &Value::Null,
+            Some(params @ (Value::Object(_) | Value::Array(_))) => params,
             Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
                 return Self::Invalid {
                     id,
@@ -333,7 +333,7 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Op
         tokio::select! {
             biased;
             () = caller.finished() => Err((ENDED_CODE, ENDED.to_owned())),
-            result = dispatch(set, &caller.thread, &method, &params) => result,
+            result = dispatch(set, &caller.thread, method, params) => result,
         }
     };
     Some(match result {
