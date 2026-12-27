@@ -297,3 +297,65 @@ fn undated_gantt_tasks_use_the_previous_end_and_keep_decimal_weeks() {
         }
     }
 }
+
+#[test]
+fn sankey_columns_and_both_ends_of_each_flow_fit_without_overlapping() {
+    for flows in [
+        "A,C,10\nB,C,10",
+        "A,B,4\nA,C,6",
+        "A,B,3\nC,D,5",
+        "A,B,6\nA,C,4\nB,D,6\nC,D,4",
+    ] {
+        let source = format!("sankey\n{flows}");
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let layout = compute_layout(
+            &parsed.graph,
+            &Theme::mermaid_default(),
+            &LayoutConfig::default(),
+        );
+        let mermaid_rs_renderer::layout::DiagramData::Sankey(chart) = layout.diagram else {
+            panic!("a Sankey chart")
+        };
+        assert_eq!(chart.links.len(), flows.lines().count());
+        for (idx, node) in chart.nodes.iter().enumerate() {
+            for other in &chart.nodes[..idx] {
+                assert!(
+                    node.rank != other.rank
+                        || node.y >= other.y + other.height
+                        || other.y >= node.y + node.height,
+                    "{node:?} overlaps {other:?}"
+                );
+            }
+            let mut full_side = 0.0_f32;
+            for outbound in [false, true] {
+                let mut spans = chart
+                    .links
+                    .iter()
+                    .filter_map(|flow| {
+                        let (id, center) = if outbound {
+                            (&flow.source, flow.start.1)
+                        } else {
+                            (&flow.target, flow.end.1)
+                        };
+                        (id == &node.id).then_some((
+                            center - flow.thickness / 2.0,
+                            center + flow.thickness / 2.0,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut top = node.y;
+                for (begin, end) in spans {
+                    assert!(
+                        (begin - top).abs() < 0.001
+                            && end <= node.y + node.height + 0.001
+                            && end > begin
+                    );
+                    top = end;
+                }
+                full_side = full_side.max(top - node.y);
+            }
+            assert!((full_side - node.height).abs() < 0.001);
+        }
+    }
+}

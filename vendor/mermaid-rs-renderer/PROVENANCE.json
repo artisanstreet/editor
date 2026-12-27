@@ -53,6 +53,10 @@
     {
       "file": "src/layout/gantt.rs",
       "reason": "Use the previous task end for implicit starts on the same day scale as explicit dates."
+    },
+    {
+      "file": "src/layout/sankey.rs",
+      "reason": "Fit all nodes in each rank and stack both ends of incoming and outgoing links."
     }
   ],
   "omitted_upstream_files": [
@@ -457,8 +461,8 @@
     {
       "path": "src/layout/sankey.rs",
       "upstream_sha256": "82e1bf2cd29b4f41e3a342ea5c482695b363cde456e6dc3656c0f458cc2f6c22",
-      "sha256": "82e1bf2cd29b4f41e3a342ea5c482695b363cde456e6dc3656c0f458cc2f6c22",
-      "modified": false
+      "sha256": "d7b88501e625ce8bf66afba7f4f29f2f3f1946e3e47d41c296ee53615c87536c",
+      "modified": true
     },
     {
       "path": "src/layout/sequence.rs",
