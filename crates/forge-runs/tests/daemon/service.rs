@@ -24,8 +24,7 @@ pub(super) async fn board_when(
 
 pub(super) async fn ready(fixture: &Fixture) -> ProjectId {
     let store = fixture.hub.store();
-    let enabled = store.daemon_start().await.unwrap();
-    assert_ne!(enabled, 0);
+    let enabled = store.daemon_activation(None).await.unwrap().unwrap().since;
     board_when(fixture, |board| board.activation == enabled).await;
     store
         .thread(&fixture.thread_id)

@@ -32,6 +32,24 @@ operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project 
 operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
+#[derive(Debug, thiserror::Error)]
+pub enum ActivationError {
+    #[error("read Daemon activation")]
+    Read(#[from] StorageError),
+    #[error("validate the profile for Daemon activation {since}")]
+    Profile {
+        since: Seq,
+        #[source]
+        source: artisan_api::daemon::InvalidProfile,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub since: Seq,
+    pub profile: Profile,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Conversation {
     Missing {
@@ -196,17 +214,35 @@ impl Store {
         })
     }
 
-    pub async fn daemon_start(&self) -> Result<Seq, ReadBoardError> {
-        self.read(|conn| {
-            conn.query_row(include_str!("sql/daemon/start.sql"), [ENABLED], |row| {
-                row.get(0)
-            })
-            .at("daemon/start.sql")
+    pub async fn daemon_activation(
+        &self,
+        expected: Option<Seq>,
+    ) -> Result<Option<Activation>, ActivationError> {
+        self.read(move |conn| {
+            let step = "daemon/start.sql";
+            let mut stmt = conn
+                .prepare_cached(include_str!("sql/daemon/start.sql"))
+                .at(step)?;
+            let mut rows = stmt
+                .query(rusqlite::params![ENABLED, PROFILE, expected])
+                .at(step)?;
+            let Some(row) = rows.next().at(step)? else {
+                return Ok(None);
+            };
+            let since = row.get(0).at(step)?;
+            let profile = match row.get::<_, Option<String>>(1).at(step)? {
+                Some(value) => {
+                    let profile: Profile = read::from_body(&value)?;
+                    profile
+                        .validate()
+                        .map_err(|source| ActivationError::Profile { since, source })?;
+                    profile
+                }
+                None => Profile::default(),
+            };
+            Ok(Some(Activation { since, profile }))
         })
         .await
-        .map_err(|cause| ReadBoardError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn daemon_board(&self) -> Result<Board, ReadBoardError> {

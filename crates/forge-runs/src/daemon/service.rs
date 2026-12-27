@@ -7,12 +7,15 @@ use artisan_api::{
     CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
 };
 use forge_store::daemon::{
-    ChangesError, Conversation, Observation, ReadBoardError, ReminderError, UpdateBoardError,
+    Activation, ActivationError, ChangesError, Conversation, Observation, ReadBoardError,
+    ReminderError, UpdateBoardError,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
+    #[error(transparent)]
+    Activation(#[from] ActivationError),
     #[error(transparent)]
     Profile(#[from] RouteError),
     #[error(transparent)]
@@ -200,12 +203,10 @@ async fn process(
     }
     let through = hub.store().head();
     if pending == Wake::Reload {
-        let since = hub.store().daemon_start().await?;
-        if since == 0 {
+        let Some(Activation { since, profile }) = hub.store().daemon_activation(None).await? else {
             *state = None;
             return Ok(None);
-        }
-        let profile = hub.daemon_profile().await?;
+        };
         let observed = initialize(hub, since, &profile).await?;
         *state = Some(Active {
             since,
@@ -243,8 +244,11 @@ async fn process(
     if next.at > now {
         return Ok(Some(next.at));
     }
-    if hub.store().daemon_start().await? != active.since
-        || active.profile != hub.daemon_profile().await?
+    if hub
+        .store()
+        .daemon_activation(Some(active.since))
+        .await?
+        .is_none_or(|current| current.profile != active.profile)
     {
         return Ok(None);
     }
