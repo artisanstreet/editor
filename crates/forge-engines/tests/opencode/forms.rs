@@ -157,11 +157,11 @@ fn a_choice_sends_the_value_of_the_option_picked_even_when_labels_repeat() {
         .unwrap();
     let picked = Answer::Question {
         answers: vec![Some(QuestionAnswer::Choices {
-            ids: vec!["option-0".to_owned()].into(),
+            ids: vec!["option-1".to_owned()].into(),
         })],
     };
     assert_eq!(
         sent(decoder.answer("call_1", &picked)),
-        json!({ "answer": { "target": "prod-eu" } })
+        json!({ "answer": { "target": "prod-us" } })
     );
 }
