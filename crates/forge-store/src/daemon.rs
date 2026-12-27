@@ -460,8 +460,8 @@ impl Store {
                 return Ok(());
             }
             let id = ItemId(format!("{}-report-{}", prior.id, prior.seq));
-            tx.upsert_item(update)?;
-            tx.post_daemon(prior.thread_id, id, None, report)?;
+            let saved = tx.update_agent(update, Some(prior))?;
+            tx.post_daemon(saved.thread_id, id, None, report)?;
             Ok(())
         })
         .await
