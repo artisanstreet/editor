@@ -312,7 +312,8 @@ fn flatten_link(
     }
 }
 
-pub(super) fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
+#[must_use]
+pub fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut cursor = 0;
     while cursor < text.len() {
@@ -342,11 +343,17 @@ pub(super) fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
             continue;
         }
         let tail = slice(text, start..);
-        let mut end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
-            .unwrap_or(tail.len());
+        let mut end = tail.len();
         let mut balance = [0isize; 3];
-        for ch in slice(tail, ..end).chars() {
+        let enclosed = slice(text, ..start).ends_with('(');
+        for (at, ch) in tail.char_indices() {
+            if ch.is_whitespace()
+                || matches!(ch, '<' | '>' | '"' | '\'' | '`')
+                || (enclosed && ch == ')' && balance[0] == 0)
+            {
+                end = at;
+                break;
+            }
             for (index, (open, close)) in [('(', ')'), ('[', ']'), ('{', '}')].iter().enumerate() {
                 if ch == *open {
                     balance[index] -= 1;
