@@ -1,11 +1,13 @@
 #[cfg(unix)]
 mod tests {
+    use crate::forge_binary;
     use artisan_paths::App;
     use std::net::TcpStream;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
     use std::time::Duration;
+    use test_support::executable::combined_output as said;
     use test_support::net::PortReservation;
     use test_support::sandbox::{artisan_install, artisan_street, forge_runtime, isolate};
 
@@ -17,14 +19,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     const SYSTEMD: &str = "#!/bin/sh\nexit 0\n";
 
-    fn forge_binary() -> PathBuf {
-        let forge = test_support::built_binary!("ae").with_file_name("forge");
-        assert!(
-            forge.is_file(),
-            "{} is missing; build it first (`cargo build -p forge`)",
-            forge.display()
-        );
-        forge
+    fn non_listening_forge() -> String {
+        format!(
+            "#!/bin/sh\nexec '{}' --listen 192.0.2.1:9 \"$@\"\n",
+            forge_binary().display()
+        )
     }
 
     fn script(path: &Path, text: &str) {
@@ -293,19 +292,36 @@ mod tests {
             (status, said)
         }
 
-        fn stage_forge(&self, forge: &Path) -> String {
-            let stage = self.root.path().join("stage").join(std::env::consts::OS);
+        fn stage_ae(&self) -> (String, PathBuf) {
+            let source = self.root.path().join("stage");
+            let stage = source.join(std::env::consts::OS);
             std::fs::create_dir_all(&stage).expect("create the stage");
             test_support::executable::install(
                 &test_support::built_binary!("ae"),
                 &stage.join("ae"),
             );
-            test_support::executable::install(forge, &stage.join(App::Forge.binary_name()));
-            self.root
-                .path()
-                .join("stage")
-                .to_string_lossy()
-                .into_owned()
+            (
+                source.to_string_lossy().into_owned(),
+                stage.join(App::Forge.binary_name()),
+            )
+        }
+
+        fn stage_script(&self, body: &str) -> (String, PathBuf) {
+            let (source, forge) = self.stage_ae();
+            script(&forge, body);
+            (source, forge)
+        }
+
+        fn install_staged(&self, place: &str, source: &str) -> Output {
+            self.ae(&[
+                "install", "--editor", "none", "--forge", place, "--yes", "--from", source,
+            ])
+        }
+
+        fn stage_forge(&self, forge: &Path) -> String {
+            let (source, path) = self.stage_ae();
+            test_support::executable::install(forge, &path);
+            source
         }
 
         fn logs(&self) -> String {
@@ -434,27 +450,11 @@ mod tests {
             "the previous Forge starts: {}",
             String::from_utf8_lossy(&started.stderr)
         );
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        script(&stage.join(App::Forge.binary_name()), BROKEN_FORGE);
+        let (stage, _) = sandbox.stage_script(BROKEN_FORGE);
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "here",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("here", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(!update.status.success(), "the update fails: {said}");
         assert!(
             said.contains("the previous Forge is back in place and running"),
@@ -473,44 +473,22 @@ mod tests {
         let sandbox = Sandbox::new();
         let earlier = sandbox.root.path().join("data/artisan/bin/ae");
         script(&earlier, "#!/bin/sh\necho the earlier ae\n");
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        script(&stage.join(App::Forge.binary_name()), BROKEN_FORGE);
-        let install = || {
-            sandbox.ae(&[
-                "install",
-                "--editor",
-                "none",
-                "--forge",
-                "here",
-                "--yes",
-                "--from",
-                &sandbox.root.path().join("stage").to_string_lossy(),
-            ])
-        };
+        let (stage, binary) = sandbox.stage_script(BROKEN_FORGE);
+        let install = || sandbox.install_staged("here", &stage);
 
         let failed = install();
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&failed.stdout),
-            String::from_utf8_lossy(&failed.stderr)
-        );
+        let said = said(&failed);
         assert!(!failed.status.success(), "the install fails: {said}");
         assert!(
             earlier.is_file(),
             "a failed install leaves the earlier one runnable: {said}"
         );
 
-        test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
+        test_support::executable::install(&forge_binary(), &binary);
         let installed = install();
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&installed.stdout),
-            String::from_utf8_lossy(&installed.stderr)
-        );
+        let said = self::said(&installed);
         assert!(installed.status.success(), "the install succeeds: {said}");
         assert!(
             !earlier.exists(),
@@ -561,33 +539,11 @@ mod tests {
         std::fs::write(&database, released_database())
             .expect("give the released Forge its database");
         sandbox.start_installed();
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        script(
-            &stage.join(App::Forge.binary_name()),
-            &format!(
-                "#!/bin/sh\nexec '{}' --listen 192.0.2.1:9 \"$@\"\n",
-                forge_binary().display()
-            ),
-        );
+        let (stage, _) = sandbox.stage_script(&non_listening_forge());
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "here",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("here", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(!update.status.success(), "the update fails: {said}");
         assert!(
             said.contains("the previous Forge is back in place and running"),
@@ -640,9 +596,7 @@ mod tests {
                 .join(App::Forge.binary_name()),
         );
 
-        let update = sandbox.ae(&[
-            "install", "--editor", "none", "--forge", "here", "--yes", "--from", &stage,
-        ]);
+        let update = sandbox.install_staged("here", &stage);
 
         let said = said(&update);
         let left: Vec<String> = std::fs::read_dir(&data)
@@ -689,13 +643,7 @@ mod tests {
         update_where_files_cannot_be_cloned(
             |new_forge| {
                 std::fs::remove_file(new_forge).expect("take the new Forge out of the release");
-                script(
-                    new_forge,
-                    &format!(
-                        "#!/bin/sh\nexec '{}' --listen 192.0.2.1:9 \"$@\"\n",
-                        forge_binary().display()
-                    ),
-                );
+                script(new_forge, &non_listening_forge());
             },
             |sandbox, database, update, said| {
                 assert!(!update.status.success(), "the update fails: {said}");
@@ -807,33 +755,11 @@ mod tests {
         if let Some(before) = before {
             std::fs::write(&database, before).expect("leave the database the release had");
         }
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        script(
-            &stage.join(App::Forge.binary_name()),
-            &format!(
-                "#!/bin/sh\nexec '{}' --listen 192.0.2.1:9 \"$@\"\n",
-                forge_binary().display()
-            ),
-        );
+        let (stage, _) = sandbox.stage_script(&non_listening_forge());
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "here",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("here", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(!update.status.success(), "the update fails: {said}");
         assert!(
             said.contains("the previous Forge is back in place and running"),
@@ -875,27 +801,11 @@ mod tests {
             .expect("give the released Forge its database");
         sandbox.start_installed();
         std::fs::write(&database, "not a database").expect("damage the database file");
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
+        let stage = sandbox.stage_forge(&forge_binary());
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "here",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("here", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(!update.status.success(), "the update fails: {said}");
         assert!(said.contains("storage version"), "{said}");
         assert!(
@@ -917,27 +827,11 @@ mod tests {
         std::fs::create_dir_all(scratch.parent().expect("scratch folder")).expect("create scratch");
         std::fs::write(&scratch, "user work").expect("save work before upgrading");
         std::fs::write(data.join("forge.log"), "legacy diagnostics\n").expect("save a legacy log");
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
+        let stage = sandbox.stage_forge(&forge_binary());
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "keep",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("keep", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(update.status.success(), "the update succeeds: {said}");
         assert!(
             sandbox.forge_install_dir().join("version").is_file(),
@@ -987,27 +881,11 @@ mod tests {
             r#"{"entries":[{"name":"forge","aside":".old-0-forge"}],"before":{"Forge":{"database":"Nothing"}}}"#,
         )
         .expect("the cut-short install had recorded the move");
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
+        let stage = sandbox.stage_forge(&forge_binary());
 
-        let update = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "keep",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let update = sandbox.install_staged("keep", &stage);
 
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&update.stdout),
-            String::from_utf8_lossy(&update.stderr)
-        );
+        let said = said(&update);
         assert!(update.status.success(), "the update succeeds: {said}");
         assert!(
             said.contains("Put back the Forge files an interrupted install left half replaced"),
@@ -1058,14 +936,6 @@ mod tests {
             sandbox.listening(),
             "the exec-capable staging location serves the replacement"
         );
-    }
-
-    fn said(output: &Output) -> String {
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
     }
 
     fn install_from_nowhere(sandbox: &Sandbox) -> Output {
@@ -1212,21 +1082,9 @@ mod tests {
         let forge = App::Forge.dir_under(&artisan_street(sandbox.root.path()));
         let version = forge.join("version");
         std::fs::create_dir(&version).expect("leave a version that doesn't read as a file");
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        test_support::executable::install(&forge_binary(), &stage.join(App::Forge.binary_name()));
+        let stage = sandbox.stage_forge(&forge_binary());
 
-        let repaired = sandbox.ae(&[
-            "install",
-            "--editor",
-            "none",
-            "--forge",
-            "keep",
-            "--yes",
-            "--from",
-            &sandbox.root.path().join("stage").to_string_lossy(),
-        ]);
+        let repaired = sandbox.install_staged("keep", &stage);
 
         assert!(
             repaired.status.success(),
@@ -1347,24 +1205,12 @@ mod tests {
         );
     }
 
-    fn ae_only_stage(sandbox: &Sandbox) -> String {
-        let stage = sandbox.root.path().join("stage").join(std::env::consts::OS);
-        std::fs::create_dir_all(&stage).expect("create the stage");
-        test_support::executable::install(&test_support::built_binary!("ae"), &stage.join("ae"));
-        sandbox
-            .root
-            .path()
-            .join("stage")
-            .to_string_lossy()
-            .into_owned()
-    }
-
     #[test]
     fn an_installer_run_for_another_one_never_deletes_an_ae_that_isnt_artisans() {
         let sandbox = Sandbox::new();
         let theirs = sandbox.root.path().join("home/.local/bin/ae");
         script(&theirs, "#!/bin/sh\necho my own ae\n");
-        let stage = ae_only_stage(&sandbox);
+        let (stage, _) = sandbox.stage_ae();
 
         let applied = sandbox.ae(&[
             "install", "--apply", "--editor", "none", "--forge", "none", "--from", &stage,
@@ -1439,7 +1285,7 @@ mod tests {
         let chosen = sandbox.root.path().join("custom Artisan install");
         let old = artisan_street(sandbox.root.path()).join("location");
         std::fs::write(&old, format!("{}\n", chosen.display())).expect("write legacy location");
-        let stage = ae_only_stage(&sandbox);
+        let (stage, _) = sandbox.stage_ae();
         let output = install_ae_only(&sandbox, &stage, true);
         assert!(output.status.success(), "{}", said(&output));
         let stored = sandbox.root.path().join("config/artisan-street/location");
@@ -1465,7 +1311,7 @@ mod tests {
         std::fs::create_dir_all(link.parent().expect("the link has a folder"))
             .expect("create ~/.local/bin");
         std::os::unix::fs::symlink(&dotfiles, &link).expect("link the dotfile ae");
-        let stage = ae_only_stage(&sandbox);
+        let (stage, _) = sandbox.stage_ae();
 
         let applied = install_ae_only(&sandbox, &stage, false);
 
@@ -1508,7 +1354,7 @@ mod tests {
         let sandbox = Sandbox::new();
         let theirs = sandbox.root.path().join("home/.local/bin/ae");
         script(&theirs, THEIRS);
-        let stage = ae_only_stage(&sandbox);
+        let (stage, _) = sandbox.stage_ae();
         let handed_over = |found: &str| {
             sandbox.ae(&[
                 "install",
@@ -1564,7 +1410,7 @@ mod tests {
         std::fs::create_dir_all(blocker.parent().expect("install prefix"))
             .expect("create the installation prefix");
         std::fs::write(&blocker, "in the way of ae's folder").expect("block ae's folder");
-        let stage = ae_only_stage(&sandbox);
+        let (stage, _) = sandbox.stage_ae();
 
         let failed = install_ae_only(&sandbox, &stage, true);
 

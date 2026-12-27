@@ -8,6 +8,7 @@ use serde_json::json;
 use std::path::Path;
 use std::process::Output;
 use std::sync::{Arc, Mutex};
+use test_support::executable::combined_output as said;
 
 const ACCOUNT: &str = "acct_test00000000000000000001";
 const OTHER_ACCOUNT: &str = "acct_test00000000000000000002";
@@ -159,14 +160,6 @@ fn listed(id: &str) -> serde_json::Value {
         "id": id, "label": "server", "created_at": "2029-01-01T00:00:00.000Z",
         "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "x"},
     })
-}
-
-fn said(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
 }
 
 #[expect(
