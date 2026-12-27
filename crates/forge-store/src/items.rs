@@ -1471,6 +1471,34 @@ impl Tx<'_> {
         Ok(item)
     }
 
+    fn message_target(
+        &self,
+        thread_id: &ThreadId,
+        message: &SendMessage,
+    ) -> Result<(Thread, Option<Item>), InputFailure> {
+        let step = "items/message_target.sql";
+        let mut query = self
+            .prepare_cached(include_str!("sql/items/message_target.sql"))
+            .at(step)?;
+        let mut rows = query
+            .query([thread_id.as_str(), message.id.as_str()])
+            .at(step)?;
+        let row = rows
+            .next()
+            .at(step)?
+            .ok_or_else(|| SendRejected::ThreadNotFound(thread_id.clone()))?;
+        let thread = read::json_column(row, 4)
+            .at(step)?
+            .map_err(StorageError::decode::<Thread>)?;
+        content::check_source_bytes(message.text.len() as u64)?;
+        let existing = if matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
+            None
+        } else {
+            Some(read::item_row(row).at(step)?)
+        };
+        Ok((thread, existing))
+    }
+
     fn send_message(
         &mut self,
         thread_id: ThreadId,
@@ -1478,10 +1506,9 @@ impl Tx<'_> {
         acceptance: Acceptance,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool, EngineId), InputFailure> {
-        let mut thread = read::thread(self, &thread_id)?
-            .ok_or_else(|| SendRejected::ThreadNotFound(thread_id.clone()))?;
+        let (mut thread, existing) = self.message_target(&thread_id, &message)?;
         let engine = thread.config.engine;
-        let (item, created) = self.insert_input(
+        let (item, created) = self.admit_input(
             NewItem {
                 id: message.id,
                 thread_id,
@@ -1497,6 +1524,7 @@ impl Tx<'_> {
                     sender: acceptance.sender.clone(),
                 },
             },
+            existing,
             blob_dir,
         )?;
         if created {

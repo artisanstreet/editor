@@ -786,7 +786,17 @@ impl Tx<'_> {
                 crate::content::normalize_text(&self.stamped(), text)
             })?;
         }
-        if let Some(existing) = read::item(self, &new.id)? {
+        let existing = read::item(self, &new.id)?;
+        self.admit_input(new, existing, blob_dir)
+    }
+
+    pub(crate) fn admit_input(
+        &mut self,
+        new: crate::NewItem,
+        existing: Option<Item>,
+        blob_dir: &std::path::Path,
+    ) -> Result<(Item, bool), InputFailure> {
+        if let Some(existing) = existing {
             if existing.thread_id == new.thread_id
                 && let (
                     ItemKind::UserMessage {
