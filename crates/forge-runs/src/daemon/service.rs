@@ -362,7 +362,7 @@ async fn observe(
         if let ItemKind::AssistantMessage { text, .. } = &item.kind
             && thread.is_daemon()
         {
-            let text = briefing::compact(&hub.store().resolve_text(text).await?, 700);
+            let text = briefing::compact(&hub.store().borrow_text(text).await?, 700);
             if !text.is_empty() && text != "On it." {
                 entries.push((
                     input_cutoff,

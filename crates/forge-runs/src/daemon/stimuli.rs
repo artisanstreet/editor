@@ -268,7 +268,7 @@ impl Batch {
         }
         let raw = hub
             .store()
-            .resolve_text(command.require_full(&item.id)?)
+            .borrow_text(command.require_full(&item.id)?)
             .await?;
         let Some(TestCommand { label: command, .. }) = test_command(&raw) else {
             return Ok(None);
@@ -427,7 +427,7 @@ async fn propose(
     {
         test_evidence(
             &hub.store()
-                .resolve_text(output.text.require_full(&item.id)?)
+                .borrow_text(output.text.require_full(&item.id)?)
                 .await?,
         )
     } else {
@@ -503,7 +503,7 @@ async fn recovered(
                 && command.byte_len() <= 512
                 && suite_key(
                     &hub.store()
-                        .resolve_text(command.require_full(&item.id)?)
+                        .borrow_text(command.require_full(&item.id)?)
                         .await?,
                     cwd.as_deref(),
                 ) == *suite

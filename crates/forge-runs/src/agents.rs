@@ -489,7 +489,7 @@ pub enum AgentViewError {
     #[error(transparent)]
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    Context(#[from] forge_store::ChildContextError),
     #[error(transparent)]
     Snapshot(#[from] forge_store::AgentSnapshotError),
     #[error(transparent)]
@@ -681,7 +681,7 @@ pub enum WatchThreadError {
     #[error("thread {thread} does not exist")]
     NoThread { thread: ThreadId },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    Context(#[from] forge_store::ChildContextError),
     #[error(transparent)]
     View(#[from] AgentViewError),
 }
@@ -1195,8 +1195,9 @@ impl Hub {
     ) -> Result<AgentInfo, AgentViewError> {
         let (info, update) = match child {
             AgentChild::Here(child) => {
-                let state = self.child_state(child).await?;
-                self.agent_view(&item, child, None, state).await?
+                let context = self.store().child_context(child).await?;
+                let state = self.checked_child_state(child, context.awaits_user).await?;
+                self.agent_view(&item, child, context.config, state).await?
             }
             AgentChild::There { machine, thread } => {
                 (self.remote_view(&item, machine, thread).await?, None)
@@ -1334,18 +1335,13 @@ impl Hub {
         &self,
         item: &Item,
         child: &ThreadId,
-        known_config: Option<EngineConfig>,
+        config: Option<EngineConfig>,
         (state, error): (AgentState, Option<String>),
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let store = self.store();
         let result = if state.is_settled() {
-            store.agent_reply(child).await?
+            self.store().agent_reply(child).await?
         } else {
             None
-        };
-        let config = match known_config {
-            Some(config) => Some(config),
-            None => store.thread(child).await?.map(|thread| thread.config),
         };
         self.describe_local_agent(item, child, config, (state, error), result, None)
             .await
@@ -1538,11 +1534,15 @@ impl Hub {
                 }
             }
         }
+        let targets: std::sync::Arc<[_]> = targets.into();
         let deadline = tokio::time::Instant::now() + timeout.min(LONGEST_WAIT);
         let mut changes = self.inner.agents.subscribe_keys(watch_keys);
         loop {
             changes.mark_seen();
-            let snapshots = self.store().agent_snapshots(targets.clone()).await?;
+            let snapshots = self
+                .store()
+                .agent_snapshots(std::sync::Arc::clone(&targets))
+                .await?;
             let mut agents = Vec::with_capacity(found.len());
             for ((fallback_item, child), snapshot) in found.iter().zip(snapshots) {
                 match (child, snapshot) {
@@ -1989,21 +1989,29 @@ impl Hub {
         thread: &ThreadId,
         watch: PeerWatch,
     ) -> Result<PeerAgent, WatchThreadError> {
-        if self.store().thread(thread).await?.is_none() {
-            return Err(WatchThreadError::NoThread {
-                thread: thread.clone(),
-            });
-        }
-        let deadline = tokio::time::Instant::now()
-            + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
         let mut changes = self
             .inner
             .agents
             .subscribe_keys(vec![AgentWatchKey::Thread(thread.clone())]);
+        changes.mark_seen();
+        let forge_store::ChildContext {
+            config: Some(_),
+            awaits_user,
+        } = self.store().child_context(thread).await?
+        else {
+            return Err(WatchThreadError::NoThread {
+                thread: thread.clone(),
+            });
+        };
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
+        let mut observed = self.checked_child_state(thread, awaits_user).await?;
         loop {
-            changes.mark_seen();
-            let (state, error) = self.child_state(thread).await?;
-            if Some(state) != watch.after || tokio::time::Instant::now() >= deadline {
+            let (state, error) = observed;
+            if Some(state) != watch.after
+                || self.inner.shutdown.is_cancelled()
+                || tokio::time::Instant::now() >= deadline
+            {
                 let result = if state.is_settled() {
                     self.store()
                         .last_reply(thread)
@@ -2025,6 +2033,8 @@ impl Hub {
                     tokio::time::sleep_until(deadline).await;
                 },
             }
+            changes.mark_seen();
+            observed = self.child_state(thread).await?;
         }
     }
 

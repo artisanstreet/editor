@@ -523,7 +523,7 @@ impl crate::WatchThreadError {
     pub fn wire(&self) -> Failure {
         match self {
             Self::NoThread { thread } => thread_missing(thread),
-            Self::ReadThread(_) | Self::View(_) => Failure::Internal,
+            Self::Context(_) | Self::View(_) => Failure::Internal,
         }
     }
 }

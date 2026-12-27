@@ -108,7 +108,7 @@ async fn restarting_watches_only_active_remote_tasks_and_reconciles_local_childr
 #[tokio::test]
 async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let (_, agent, child, _) = spawned_agent(&fixture).await;
+    let (parent, agent, child, _) = spawned_agent(&fixture).await;
     let store = fixture.hub.store();
     store
         .upsert_item(forge_store::NewItem {
@@ -144,6 +144,32 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     assert_eq!(
         store.item(&agent).await.unwrap().unwrap().status,
         Status::AwaitingUser
+    );
+    let before = store.read_count();
+    let status = fixture
+        .hub
+        .agent_status(&parent, agent.as_str())
+        .await
+        .unwrap();
+    assert_eq!(status.state, AgentState::WaitingForUser);
+    assert_eq!(store.read_count() - before, 2, "task and child context");
+    let before = store.read_count();
+    let peer = fixture
+        .hub
+        .watch_thread(
+            &child,
+            artisan_api::PeerWatch {
+                after: Some(AgentState::Working),
+                wait_seconds: 20,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer.state, AgentState::WaitingForUser);
+    assert_eq!(
+        store.read_count() - before,
+        1,
+        "the question comes with the thread"
     );
     fixture.hub.shutdown();
 }
@@ -480,6 +506,36 @@ async fn wait_agents_batches_reads_ignores_unrelated_transitions_and_cleans_up_w
         "scoped watch channels must be cleaned up when no waiters remain"
     );
     fixture.hub.shutdown();
+}
+
+#[tokio::test]
+async fn a_peer_wait_ends_on_shutdown_even_when_the_thread_stays_idle() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let watch = hub.watch_thread(
+        &fixture.thread_id,
+        artisan_api::PeerWatch {
+            after: Some(AgentState::Cancelled),
+            wait_seconds: 20,
+        },
+    );
+    let stop = async {
+        test_support::wait::eventually(
+            "the peer to subscribe to the idle thread",
+            test_support::wait::LIVENESS,
+            || async { hub.inner.agents.scoped_channel_count() == 1 },
+        )
+        .await;
+        hub.shutdown();
+    };
+    let (seen, ()) = test_support::wait::within(
+        "the peer to receive the idle state during shutdown",
+        Duration::from_secs(5),
+        async { tokio::join!(watch, stop) },
+    )
+    .await;
+    assert_eq!(seen.unwrap().state, AgentState::Cancelled);
+    assert_eq!(hub.inner.agents.scoped_channel_count(), 0);
 }
 
 #[tokio::test]

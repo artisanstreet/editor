@@ -222,6 +222,24 @@ pub(crate) fn item(conn: &Connection, id: &ItemId) -> Result<Option<Item>> {
         .at("items/by_id.sql")
 }
 
+pub(crate) fn settling_task(
+    conn: &Connection,
+    task: &ItemId,
+    child: &ThreadId,
+) -> Result<Option<(Item, bool)>> {
+    let step = "items/settling_agent.sql";
+    conn.prepare_cached(concat!(
+        include_str!("sql/items/waiting.sql"),
+        include_str!("sql/items/settling_agent.sql")
+    ))
+    .at(step)?
+    .query_row([task.as_str(), child.as_str()], |row| {
+        Ok((item_row(row)?, row.get(4)?))
+    })
+    .optional()
+    .at(step)
+}
+
 pub(crate) fn item_for_update<'a>(
     conn: &Connection,
     id: &ItemId,
@@ -525,6 +543,27 @@ pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> 
         ),
         [thread.as_str()],
     )
+}
+
+pub(crate) fn child_context(conn: &Connection, child: &ThreadId) -> Result<crate::ChildContext> {
+    let step = "state/child_context.sql";
+    let (thread, awaits_user) = conn
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/child_context.sql")
+        ))
+        .at(step)?
+        .query_row([child.as_str()], |row| {
+            Ok((row.get::<_, Option<JsonBody<Thread>>>(0)?, row.get(1)?))
+        })
+        .at(step)?;
+    Ok(crate::ChildContext {
+        config: thread
+            .map(JsonBody::decode)
+            .transpose()?
+            .map(|thread| thread.config),
+        awaits_user,
+    })
 }
 
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {

@@ -82,6 +82,7 @@ operation_error!(
 operation_error!(LookupAgentItemError(StorageError), "look up agent by task or thread {id}", id: String);
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(ChildContextError(StorageError), "read configuration and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
@@ -143,6 +144,12 @@ pub enum ChildActivity {
     Done,
     Cancelled,
     Failed(Option<String>),
+}
+
+#[derive(Debug)]
+pub struct ChildContext {
+    pub config: Option<artisan_api::EngineConfig>,
+    pub awaits_user: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -977,17 +984,18 @@ impl Store {
 
     pub async fn agent_snapshots(
         &self,
-        targets: Vec<AgentSnapshotTarget>,
+        targets: impl Into<std::sync::Arc<[AgentSnapshotTarget]>>,
     ) -> Result<Vec<AgentSnapshot>, AgentSnapshotError> {
+        let targets = targets.into();
         self.read(move |conn| {
             let tx = conn.unchecked_transaction().at("begin a read snapshot")?;
             let mut children = read::ChildStates::new(&tx);
             let mut snapshots = Vec::with_capacity(targets.len());
-            for target in targets {
+            for target in targets.iter() {
                 match target {
                     AgentSnapshotTarget::Local { item_id, child } => {
-                        let (item, thread, waiting) = children.watched_agent(&item_id, &child)?;
-                        let state = children.snapshot(&child, waiting)?;
+                        let (item, thread, waiting) = children.watched_agent(item_id, child)?;
+                        let state = children.snapshot(child, waiting)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
@@ -1001,7 +1009,7 @@ impl Store {
                         })));
                     }
                     AgentSnapshotTarget::Remote { item_id } => {
-                        let item = read::item(&tx, &item_id)?;
+                        let item = read::item(&tx, item_id)?;
                         let task = item
                             .as_ref()
                             .map(|item| read::resolve_agent_task(&tx, item))
@@ -1028,6 +1036,19 @@ impl Store {
         })
     }
 
+    pub async fn child_context(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildContext, ChildContextError> {
+        let id = thread.clone();
+        self.read(move |conn| read::child_context(conn, &id))
+            .await
+            .map_err(|cause| ChildContextError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn child_run_activity(
         &self,
         thread: &ThreadId,
@@ -1051,12 +1072,12 @@ impl Store {
         self.read(move |conn| {
             if let Some(child) = read::thread(conn, &id)?
                 && let Some(task) = child.spawned_by
-                && let Some(item) = read::item(conn, &task)?
+                && let Some((item, awaits_user)) = read::settling_task(conn, &task, &id)?
             {
                 Ok(Some(Box::new(SettlingAgent {
                     item,
                     config: child.config,
-                    awaits_user: read::awaits_user(conn, &id)?,
+                    awaits_user,
                 })))
             } else {
                 Ok(None)

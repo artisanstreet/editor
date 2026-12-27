@@ -459,6 +459,9 @@ async fn sync_records_joining_and_catching_up_then_leaves_the_writer_free() {
         .await
         .unwrap();
     assert_eq!(store.read_count() - before, round_reads);
+    let before = store.read_count();
+    install_engines(desktop.hub()).await;
+    assert_eq!(store.read_count() - before, 1, "one idle provisioning read");
     assert_eq!(store.commits(), commits);
     assert_eq!(store.account_settings("alice").await.unwrap(), settled);
 }
