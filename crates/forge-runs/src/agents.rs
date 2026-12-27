@@ -80,11 +80,29 @@ impl ConfigChange {
     }
 }
 
+struct AgentHarness {
+    engine: EngineId,
+    install: InstallState,
+    listing: forge_engines::CachedListing,
+    sign_in: SignInState,
+}
+
+impl AgentHarness {
+    fn load(engines: &forge_engines::Engines, engine: EngineId) -> Self {
+        Self {
+            engine,
+            install: engines.install_state(engine),
+            listing: engines.cached_listing(engine),
+            sign_in: engines.sign_in_state(engine),
+        }
+    }
+}
+
 fn reconfigure(
     current: &EngineConfig,
     acting: Permissions,
     change: ConfigChange,
-    status: &artisan_api::EngineStatus,
+    status: &AgentHarness,
 ) -> Result<(EngineConfig, Vec<String>), Refused> {
     let asked = change.permissions;
     let (mut config, mut warnings) = resolve(
@@ -161,7 +179,7 @@ pub struct RemoteAgent {
 fn resolve(
     parent: &EngineConfig,
     request: &SpawnAgent,
-    status: &artisan_api::EngineStatus,
+    status: &AgentHarness,
 ) -> Result<(EngineConfig, Vec<String>), Refused> {
     let engine = status.engine;
     let name = engine.display_name();
@@ -180,17 +198,18 @@ fn resolve(
     }
     let mut warnings = Vec::new();
     let same = engine == parent.engine;
-    let known = |id: &str| status.models.iter().find(|model| model.id == id);
+    let known = |id: &str| status.listing.models.iter().find(|model| model.id == id);
     let fallback = || {
         status
-            .default_model
+            .listing
+            .default
             .as_deref()
             .and_then(known)
-            .or_else(|| status.models.first())
+            .or_else(|| status.listing.models.first())
     };
     let mut config = EngineConfig::new(engine);
     let model = match request.model.as_deref() {
-        Some(id) if status.models.is_empty() || known(id).is_some() => Some(id.to_owned()),
+        Some(id) if status.listing.models.is_empty() || known(id).is_some() => Some(id.to_owned()),
         Some(id) => {
             let chosen = fallback().map(|model| model.id.clone());
             warnings.push(format!(
@@ -838,7 +857,7 @@ impl Hub {
             resolve(
                 &self.acting_config(thread),
                 request,
-                &self.engines().status(engine),
+                &AgentHarness::load(self.engines(), engine),
             )
             .map_err(refused)?
         };
@@ -985,8 +1004,12 @@ impl Hub {
         }
         let engine = request.harness.unwrap_or(from.config.engine);
         let acting = self.acting_config(&from);
-        let (config, warnings) =
-            resolve(&acting, &request, &self.engines().status(engine)).map_err(refused)?;
+        let (config, warnings) = resolve(
+            &acting,
+            &request,
+            &AgentHarness::load(self.engines(), engine),
+        )
+        .map_err(refused)?;
         let title = Some(request.task.trim().to_owned()).filter(|title| !title.is_empty());
         let thread = store
             .create_thread(CreateThread {
@@ -1694,7 +1717,7 @@ impl Hub {
             &target.config,
             self.acting_config(&from).permissions,
             change,
-            &self.engines().status(engine),
+            &AgentHarness::load(self.engines(), engine),
         )
         .map_err(refused)?;
         let updated = self

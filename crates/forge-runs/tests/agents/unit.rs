@@ -1,5 +1,5 @@
 use super::*;
-use artisan_api::{EngineStatus, Model};
+use artisan_api::Model;
 
 fn model(id: &str, efforts: &[&str]) -> Model {
     serde_json::from_value(serde_json::json!({
@@ -9,18 +9,19 @@ fn model(id: &str, efforts: &[&str]) -> Model {
     .unwrap()
 }
 
-fn status(engine: EngineId, models: Vec<Model>, default: &str) -> EngineStatus {
-    let mut status: EngineStatus = serde_json::from_value(serde_json::json!({
-        "engine": engine, "install": {"state": "absent"}, "sign_in": {"state": "unknown"},
-        "models": [], "default_model": default, "usage": null,
-    }))
-    .unwrap_or_else(|_| panic!("status shape"));
-    status.install = InstallState::Installed {
-        version: "1".into(),
-        update: None,
-    };
-    status.models = models.into();
-    status
+fn status(engine: EngineId, models: Vec<Model>, default: &str) -> AgentHarness {
+    AgentHarness {
+        engine,
+        install: InstallState::Installed {
+            version: "1".into(),
+            update: None,
+        },
+        listing: forge_engines::CachedListing {
+            models: models.into(),
+            default: Some(default.into()),
+        },
+        sign_in: SignInState::Unknown,
+    }
 }
 
 fn parent() -> EngineConfig {

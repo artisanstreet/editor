@@ -499,7 +499,7 @@ async fn summarize(
     let mut last: Option<AttemptFailure> = None;
     let window = hub
         .engines()
-        .status(engine)
+        .cached_listing(engine)
         .models
         .iter()
         .find(|model| Some(&model.id) == thread.config.model.as_ref())

@@ -1811,7 +1811,7 @@ fn available_model(
 ) -> std::result::Result<artisan_api::Model, Rejected> {
     app.hub
         .engines()
-        .status(engine)
+        .cached_listing(engine)
         .models
         .iter()
         .find(|model| model.id == id)

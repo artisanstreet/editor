@@ -462,9 +462,28 @@ pub(crate) async fn call(
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
         "get_agent" | "get_thread" => get_worker(hub, project, name, arguments.take()).await,
-        "list_harnesses" if raw_name != "harnesses" => Ok(Some(
-            json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
-        )),
+        "list_harnesses" if raw_name != "harnesses" => {
+            let engines = hub.engines();
+            let harnesses = EngineId::ALL
+                .into_iter()
+                .map(|engine| {
+                    let installation = engines.install_state(engine);
+                    let listing = engines.cached_listing(engine);
+                    let discovery = engines.discovery_state(engine);
+                    json!({
+                        "harness": engine,
+                        "installation": installation,
+                        "sign_in": engines.sign_in_state(engine),
+                        "default_model": listing.default,
+                        "discovery": discovery,
+                        "model_count": listing.models.len(),
+                    })
+                })
+                .collect();
+            let mut result = json!({});
+            result["harnesses"] = Value::Array(harnesses);
+            Ok(Some(result))
+        }
         "list_models" => list_models(hub, arguments.take()),
         "find_threads_touching_files" => {
             find_files(hub, &caller.project_id, raw_name, arguments.take()).await
@@ -505,9 +524,11 @@ pub(crate) async fn read_item(hub: &Hub, item: &Item, arguments: &Value) -> Resu
                 source,
             },
         })?;
-    Ok(
-        json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    )
+    let mut result = json!({"thread": item.thread_id, "item": item.id, "offset": offset});
+    result["text"] = Value::String(slice.text);
+    result["next_offset"] = (slice.end < total).then_some(slice.end).into();
+    result["total_bytes"] = total.into();
+    Ok(result)
 }
 
 async fn list_workers(
@@ -565,9 +586,19 @@ async fn list_workers(
         })
         .await
         .map_err(forge("list the workers"))?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"worktree":worktree,"default":"caller_project","worktree_source":"project_path"},"workers":page.workers.into_iter().map(|w|worker(hub,&w)).collect::<Vec<_>>(),"next_cursor":page.next_cursor}),
-    ))
+    let mut result = json!({
+        "observed_at": hub.store().now(),
+        "scope": {
+            "host": "current_forge",
+            "project": project,
+            "worktree": worktree,
+            "default": "caller_project",
+            "worktree_source": "project_path",
+        },
+    });
+    result["workers"] = Value::Array(page.workers.into_iter().map(|w| worker(hub, &w)).collect());
+    result["next_cursor"] = page.next_cursor.into();
+    Ok(Some(result))
 }
 
 async fn get_worker(
@@ -582,9 +613,9 @@ async fn get_worker(
     };
     let target = required(&arguments, key)?;
     let found = resolve_worker(hub, &target, project).await?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"worker":worker(hub,&found)}),
-    ))
+    let mut result = json!({"observed_at": hub.store().now()});
+    result["worker"] = worker(hub, &found);
+    Ok(Some(result))
 }
 
 fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
@@ -598,9 +629,12 @@ fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
         limit: Option<usize>,
     }
     let args: Models = serde_json::from_value(arguments).map_err(AwarenessError::Arguments)?;
-    let status = hub.engines().status(args.harness);
+    let listing = hub.engines().cached_listing(args.harness);
+    let discovery = hub.engines().discovery_state(args.harness);
     let query = args.query.unwrap_or_default().to_lowercase();
-    let matches: Vec<_> = status
+    let offset = args.offset.unwrap_or(0);
+    let limit = args.limit.unwrap_or(20).clamp(1, 100);
+    let mut matches = listing
         .models
         .iter()
         .filter(|model| {
@@ -609,13 +643,11 @@ fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
                     || model.id.to_lowercase().contains(&query)
                     || model.name.to_lowercase().contains(&query))
         })
-        .collect();
-    let offset = args.offset.unwrap_or(0);
-    let limit = args.limit.unwrap_or(20).clamp(1, 100);
-    let next =
-        (offset.saturating_add(limit) < matches.len()).then_some(offset.saturating_add(limit));
+        .skip(offset);
+    let page = matches.by_ref().take(limit).collect::<Vec<_>>();
+    let next = matches.next().map(|_| offset.saturating_add(limit));
     Ok(Some(
-        json!({"harness":args.harness,"discovery":status.discovery,"models":matches.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"next_offset":next}),
+        json!({"harness":args.harness,"discovery":discovery,"models":page,"next_offset":next}),
     ))
 }
 
@@ -677,9 +709,11 @@ async fn find_files(
         .await
         .map_err(forge("list the file activity"))?;
     let activity=page.activity.into_iter().map(|touch|json!({"thread":touch.thread,"title":touch.title,"item":touch.item,"operation":touch.operation,"path":touch.path,"created_at":touch.created_at,"currently_running":hub.is_live(&touch.thread)})).collect::<Vec<_>>();
-    Ok(Some(
-        json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership"}),
-    ))
+    let mut result = json!({"scope": {"project": project, "host": "current_forge"}});
+    result["activity"] = Value::Array(activity);
+    result["next_cursor"] = page.next_cursor.into();
+    result["coverage"] = "indexed tool-reported paths; historical activity is not ownership".into();
+    Ok(Some(result))
 }
 
 #[cfg(test)]

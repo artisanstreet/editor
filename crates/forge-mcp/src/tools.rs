@@ -1222,10 +1222,15 @@ pub(crate) async fn call(
         }
         "list_harnesses" => {
             let mut out = String::new();
+            let engines = hub.engines();
             for engine in EngineId::ALL {
-                let status = hub.engines().status(engine);
-                let installed = matches!(status.install, InstallState::Installed { .. });
-                let sign_in = match &status.sign_in {
+                let installed = matches!(
+                    engines.install_state(engine),
+                    InstallState::Installed { .. }
+                );
+                let listing = engines.cached_listing(engine);
+                let discovery = engines.discovery_state(engine);
+                let sign_in = match engines.sign_in_state(engine) {
                     SignInState::SignedIn { .. } => "signed in",
                     SignInState::SignedOut => "signed out",
                     SignInState::LoggingIn { .. } => "signing in",
@@ -1236,19 +1241,19 @@ pub(crate) async fn call(
                     "### {} (`{engine}`)\n\n{}{}\n",
                     engine.display_name(),
                     if installed { sign_in } else { "not installed" },
-                    status
-                        .default_model
+                    listing
+                        .default
                         .as_deref()
                         .map_or_default(|model| format!(" · new threads start on `{model}`")),
                 )
                 .expect(STRING_WRITE);
-                writeln!(out, "{}\n", status.discovery.description(hub.store().now()))
+                writeln!(out, "{}\n", discovery.description(hub.store().now()))
                     .expect(STRING_WRITE);
-                if !installed || status.models.is_empty() {
+                if !installed || listing.models.is_empty() {
                     continue;
                 }
                 out.push_str(
-                    &format::models(&status.models)
+                    &format::models(&listing.models)
                         .map_err(|source| CallToolError::Models { engine, source })?,
                 );
             }
@@ -2024,7 +2029,7 @@ pub(crate) async fn call(
             let engine = harness(&default.harness)?;
             let model = hub
                 .engines()
-                .status(engine)
+                .cached_listing(engine)
                 .models
                 .iter()
                 .find(|model| model.id == default.model)
