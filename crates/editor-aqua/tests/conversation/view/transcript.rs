@@ -12,6 +12,29 @@ use test_support::editor::forge::empty_state;
 use test_support::items::{assistant_reply, item};
 use test_support::wait::{LIVENESS, wait_until};
 
+fn open_transcript() -> (StubbedHost, Conversation, TranscriptObservations) {
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = Conversation::new(&stub.core);
+    let observations = TranscriptObservations::default();
+    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    (stub, conversation, observations)
+}
+
+#[track_caller]
+fn assert_parameter(
+    request: &test_support::editor::forge::HeldRequest,
+    key: &str,
+    value: impl ToString,
+) {
+    let query = request
+        .query()
+        .expect("the page request carries query parameters");
+    let values: Vec<_> = url::form_urlencoded::parse(query.as_bytes())
+        .filter_map(|(k, v)| (k == key).then_some(v))
+        .collect();
+    assert_eq!(values, [value.to_string()], "unexpected {key} in {query}");
+}
+
 fn observe_short_thread(
     conversation: &mut Conversation,
     core: &editor_aqua::core::Core,
@@ -54,10 +77,7 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
     use artisan_api::WorkSpan;
     use test_support::items::read_tool;
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let step = |index| item(format!("step-{index}"), "thread", index, read_tool("file"));
     let page = |items, more| ItemsPage {
         items,
@@ -91,12 +111,7 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
         observe_short_thread(&mut conversation, &stub.core, &observations);
         assert!(!conversation.view.as_ref().unwrap().viewport.in_flight);
         let request = stub.forge.take("GET", "/threads/thread/work");
-        assert!(
-            request
-                .query()
-                .unwrap()
-                .contains(&format!("before={}", earlier + 1))
-        );
+        assert_parameter(&request, "before", earlier + 1);
         request.respond(page(vec![step(earlier)], earlier > 1));
         wait_until("the earlier step", LIVENESS, || {
             conversation.drain(&mut stub.core)
@@ -105,12 +120,10 @@ fn scrolling_into_partial_work_loads_one_page_at_a_time_and_keeps_the_reply() {
     observations.note_reader_direction(false);
     observe_short_thread(&mut conversation, &stub.core, &observations);
     assert!(!conversation.work_in_flight());
-    assert!(
-        stub.forge
-            .take("GET", "/threads/thread/transcript")
-            .query()
-            .unwrap()
-            .contains("before=1")
+    assert_parameter(
+        &stub.forge.take("GET", "/threads/thread/transcript"),
+        "before",
+        1,
     );
     assert_eq!(
         conversation
@@ -172,10 +185,7 @@ fn closing_paged_work_restores_the_reply_without_another_scroll() {
     use artisan_api::WorkSpan;
     use test_support::items::{read_tool, user_message};
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let reply = turn_entry(502, assistant_reply("Finished"));
     let reply_page = |first| ItemsPage {
         items: vec![reply.clone()],
@@ -223,7 +233,7 @@ fn closing_paged_work_restores_the_reply_without_another_scroll() {
     observe_short_thread(&mut conversation, &stub.core, &observations);
     assert!(conversation.view.as_ref().unwrap().viewport.in_flight);
     let request = stub.forge.take("GET", "/threads/thread/transcript");
-    assert!(request.query().unwrap().contains(&format!("after={after}")));
+    assert_parameter(&request, "after", after);
     request.respond(reply_page(after + 1));
     wait_until("the restored answer", LIVENESS, || {
         conversation.drain(&mut stub.core)
@@ -239,10 +249,7 @@ fn closing_unanswered_work_keeps_the_prompt_in_view() {
     use editor_aqua::conversation::viewport::Jump;
     use test_support::items::{read_tool, user_message};
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let prompt = turn_entry(1, user_message("Check the results"));
     let page = |first| ItemsPage {
         items: (first..first + 40)
@@ -283,10 +290,7 @@ fn closing_unanswered_work_keeps_the_prompt_in_view() {
 fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
     use test_support::items::read_tool;
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let page = |end: u64, limit: u64| ItemsPage {
         items: (end + 1 - limit..=end)
             .map(|index| item(format!("step-{index}"), "thread", index, read_tool("file")))
@@ -297,14 +301,9 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
     };
     for (end, limit) in [(1000, 40), (960, 200)] {
         let request = stub.forge.take("GET", "/threads/thread/transcript");
-        assert!(request.query().unwrap().contains(&format!("limit={limit}")));
+        assert_parameter(&request, "limit", limit);
         if end < 1000 {
-            assert!(
-                request
-                    .query()
-                    .unwrap()
-                    .contains(&format!("before={}", end + 1))
-            );
+            assert_parameter(&request, "before", end + 1);
         }
         request.respond(page(end, limit));
         wait_until("the next part of the tail", LIVENESS, || {
@@ -322,7 +321,7 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
     observations.note_reader_direction(false);
     observe_short_thread(&mut conversation, &stub.core, &observations);
     let request = stub.forge.take("GET", "/threads/thread/transcript");
-    assert!(request.query().unwrap().contains("before=761"));
+    assert_parameter(&request, "before", 761);
     request.respond(page(760, 100));
     wait_until("the requested history", LIVENESS, || {
         conversation.drain(&mut stub.core)
@@ -339,12 +338,7 @@ fn a_dense_tail_gets_a_bounded_buffer_and_one_more_page_per_upward_gesture() {
         observations.note_reader_direction(false);
         observe_short_thread(&mut conversation, &stub.core, &observations);
         let request = stub.forge.take("GET", "/threads/thread/transcript");
-        assert!(
-            request
-                .query()
-                .unwrap()
-                .contains(&format!("before={}", end + 1))
-        );
+        assert_parameter(&request, "before", end + 1);
         request.respond(page(end, 100));
         wait_until("more of the folded group", LIVENESS, || {
             conversation.drain(&mut stub.core)
@@ -367,10 +361,7 @@ fn paging_through_packed_work_keeps_the_newest_visible_group_whole() {
     use artisan_api::ItemKind;
     use test_support::items::read_tool;
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let newest = 14 * 188 + 94;
     let mut end = newest;
     for count in [40, 200].into_iter().chain([100; 21]) {
@@ -380,7 +371,7 @@ fn paging_through_packed_work_keeps_the_newest_visible_group_whole() {
             observe_short_thread(&mut conversation, &stub.core, &observations);
         }
         let request = stub.forge.take("GET", "/threads/thread/transcript");
-        assert!(request.query().unwrap().contains(&format!("limit={count}")));
+        assert_parameter(&request, "limit", count);
         request.respond(ItemsPage {
             items: (end + 1 - count..=end)
                 .map(|seq| {
@@ -420,10 +411,7 @@ fn scrolling_down_from_a_jump_restores_live_text_without_rebuilding_for_hidden_u
     use editor_aqua::conversation::adapter::row_model;
     use editor_aqua::core::{CoreEvent, HostEvent};
 
-    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
-    let mut conversation = Conversation::new(&stub.core);
-    let observations = TranscriptObservations::default();
-    conversation.open_thread(&mut stub.core, stub.host.clone(), ThreadId::from("thread"));
+    let (mut stub, mut conversation, observations) = open_transcript();
     let message = |seq| ItemsPage {
         items: vec![item(
             format!("reply-{seq}"),
@@ -480,7 +468,7 @@ fn scrolling_down_from_a_jump_restores_live_text_without_rebuilding_for_hidden_u
     observations.note_reader_direction(true);
     observe_short_thread(&mut conversation, &stub.core, &observations);
     let newer = stub.forge.take("GET", "/threads/thread/transcript");
-    assert!(newer.query().unwrap().contains("after=50"));
+    assert_parameter(&newer, "after", 50);
     let mut next = message(51);
     next.items[0].status = Status::Running;
     newer.respond(next);
