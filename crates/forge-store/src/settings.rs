@@ -208,13 +208,7 @@ impl Store {
         &self,
         mutation: artisan_api::McpMutation,
     ) -> Result<McpChange, MutateMcpError> {
-        self.mutate_mcp_together(vec![mutation]).await
-    }
-
-    async fn mutate_mcp_together(
-        &self,
-        mutations: Vec<artisan_api::McpMutation>,
-    ) -> Result<McpChange, MutateMcpError> {
+        let mutations = vec![mutation];
         let bytes = crate::encoded::len(&mutations);
         self.write_carrying(bytes, move |tx| change_servers(tx, mutations))
             .await
