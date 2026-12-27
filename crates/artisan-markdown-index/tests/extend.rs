@@ -211,3 +211,21 @@ fn extending_an_index_leaves_the_shared_one_unchanged() {
         Some("One.\n\nTwo.\n\nThree is longer.\n\nFour.\n")
     );
 }
+
+#[test]
+fn source_ranges_respect_utf8_boundaries_across_appends() {
+    let text = "é\n\nx\n\n😀中";
+    for (split, _) in text.char_indices() {
+        let initial = MarkdownIndex::build(&text[..split]).unwrap();
+        let (index, _) = initial.append(&text[split..]).unwrap();
+        for from in 0..=text.len() + 1 {
+            for to in 0..=text.len() + 1 {
+                assert_eq!(
+                    index.source(from..to).as_deref(),
+                    text.get(from..to),
+                    "split {split}, range {from}..{to}"
+                );
+            }
+        }
+    }
+}

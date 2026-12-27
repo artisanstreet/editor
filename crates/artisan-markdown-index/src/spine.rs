@@ -70,10 +70,12 @@ impl<T: Clone> Spine<T> {
     }
 
     pub fn truncate(&mut self, len: usize) {
+        if len >= self.len() {
+            return;
+        }
         self.chunks.truncate(len.div_ceil(CHUNK));
         if let Some(chunk) = self.chunks.last_mut()
             && !len.is_multiple_of(CHUNK)
-            && chunk.0.len() > len % CHUNK
         {
             Arc::make_mut(chunk).0.truncate(len % CHUNK);
         }
