@@ -77,6 +77,7 @@ fn a_replacement_puts_every_new_file_in_place_and_drops_the_old_ones() {
     assert_eq!(read(&dir.join("forge")), "new forge");
     assert_eq!(read(&dir.join("helper")), "new helper");
     assert_eq!(names(&dir), [".incoming-test", "forge", "helper"]);
+    assert!(pending::<()>(&dir).unwrap().is_none());
 }
 
 #[test]
@@ -118,16 +119,6 @@ fn files_put_back_without_settling_are_put_back_again_by_the_next_install() {
     assert_eq!(read(&dir.join("forge")), "old forge");
     assert_eq!(read(&dir.join("helper")), "old helper");
     assert_eq!(names(&dir), [".incoming-test", "forge", "helper"]);
-}
-
-#[test]
-fn a_kept_install_leaves_nothing_for_the_next_one_to_put_back() {
-    let (_root, dir, incoming) = installed_dir();
-
-    replace(&dir, &incoming, &[], ()).unwrap().keep().unwrap();
-
-    assert!(pending::<()>(&dir).unwrap().is_none());
-    assert_eq!(read(&dir.join("forge")), "new forge");
 }
 
 #[test]
@@ -260,14 +251,6 @@ fn files_the_new_version_no_longer_ships_go_away_and_come_back_when_it_is_undone
         std::fs::write(dir.join("desktop.tar"), "old").unwrap();
         std::fs::write(incoming.join("release.json"), "new").unwrap();
     };
-    let names = || {
-        let mut names: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
 
     arrange();
     let undone = replace(&dir, &incoming, &retired, ())
@@ -275,26 +258,17 @@ fn files_the_new_version_no_longer_ships_go_away_and_come_back_when_it_is_undone
         .undo()
         .unwrap();
     undone.forget().unwrap();
-    assert_eq!(names(), ["desktop.tar", "release.json"]);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("desktop.tar")).unwrap(),
-        "old"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("release.json")).unwrap(),
-        "old"
-    );
+    assert_eq!(names(&dir), ["desktop.tar", "release.json"]);
+    assert_eq!(read(&dir.join("desktop.tar")), "old");
+    assert_eq!(read(&dir.join("release.json")), "old");
 
     arrange();
     replace(&dir, &incoming, &retired, ())
         .unwrap()
         .keep()
         .unwrap();
-    assert_eq!(names(), ["release.json"]);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("release.json")).unwrap(),
-        "new"
-    );
+    assert_eq!(names(&dir), ["release.json"]);
+    assert_eq!(read(&dir.join("release.json")), "new");
 }
 
 #[test]
