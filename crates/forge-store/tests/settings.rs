@@ -349,3 +349,48 @@ async fn a_snapshot_covers_every_setting_it_holds_with_its_head() {
         "the snapshot's head is read with its settings, so a client resuming from it does not replace the value with an older acknowledgement"
     );
 }
+
+#[tokio::test]
+async fn sync_removals_distinguish_missing_entries_from_null_and_preserve_other_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let key = artisan_api::MODEL_CONFIGS_KEY;
+    let kept = serde_json::json!({"model": "opus"});
+    store
+        .set_setting(
+            key.into(),
+            serde_json::json!({"opus": kept, "retired": null}),
+        )
+        .await
+        .unwrap();
+    let before = store.head();
+    store
+        .set_map_entry(key, "opus".into(), Some(kept.clone()))
+        .await
+        .unwrap();
+    store
+        .set_map_entry(key, "absent".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(store.head(), before);
+    store
+        .set_map_entry(key, "retired".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting(key).await.unwrap(),
+        Some(serde_json::json!({"opus": kept}))
+    );
+    store
+        .set_setting(key.into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    store
+        .set_map_entry(key, "absent".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting(key).await.unwrap(),
+        Some(serde_json::json!({}))
+    );
+}
