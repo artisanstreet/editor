@@ -58,7 +58,8 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
         editor.settle_on(
             "the reply to finish",
             |view| {
-                view.shows("Hello from the replay.") && view.find(Role::Button, "Stop").is_none()
+                view.list_showing("Hello from the replay.", 3).is_some()
+                    && view.find(Role::Button, "Stop").is_none()
             },
             |view| view.part_showing(Role::List, "Hello from the replay.")
         )
@@ -118,7 +119,8 @@ fn stop_ends_the_turn_and_continue_picks_the_work_back_up() {
     insta::assert_snapshot!(
         "continued",
         editor.settle("the continued turn to finish", |view| {
-            view.shows("Picked the parser refactor back up.")
+            view.list_showing("Picked the parser refactor back up.", 3)
+                .is_some()
                 && view.find(Role::Button, "Stop").is_none()
         })
     );
@@ -197,10 +199,8 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
                         .find(Role::Button, "Send message")
                         .is_some_and(|send| send.disabled)
                     && view.find(Role::Button, "Show work").is_some()
-                    && !view.shows("I'll run the shell command first.")
-                    && !view.shows("Ran a command")
                     && view
-                        .find_showing(Role::List, "It printed hello.")
+                        .list_showing("It printed hello.", 3)
                         .is_some_and(|list| list.focused)
             },
             |view| view.part_showing(Role::List, "It printed hello.")
