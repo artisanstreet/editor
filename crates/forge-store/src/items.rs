@@ -748,7 +748,7 @@ impl Store {
             if read::continue_request(tx, &thread)? != Some(artisan_api::Continuation::Requested) {
                 return Ok(0);
             }
-            let inputs: Vec<Item> = read::items(
+            let inputs = crate::item_row::Prior::batch(
                 tx,
                 "pending/undelivered_inputs.sql",
                 include_str!("sql/pending/undelivered_inputs.sql"),
@@ -757,11 +757,7 @@ impl Store {
             let count = inputs.len();
             let mut activity = None;
             for old in inputs {
-                let input = Item {
-                    status: Status::Running,
-                    ..old.clone()
-                };
-                activity = Some(tx.save_item(input, Some(old))?.seq);
+                activity = Some(tx.save_status(old, Status::Running)?);
             }
             if let Some(seq) = activity {
                 tx.mark_activity(&thread, seq)?;
