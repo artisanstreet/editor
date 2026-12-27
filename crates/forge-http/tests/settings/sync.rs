@@ -364,15 +364,40 @@ async fn a_projects_memories_wait_until_the_computer_has_the_project() {
     let mut mini = Computer::new(server.url(), 2);
     let remote = "https://github.com/artisanstreet/editor";
     let here = desktop.project("desktop-app", remote).await;
-    desktop.remember(here, "deploys", "ask first").await;
+    desktop.remember(here.clone(), "deploys", "ask first").await;
     desktop.sync().await;
     mini.sync().await;
+    let store = mini.hub().store().clone();
+    tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store
+            .recall_index()
+            .wait_for(|state| *state != forge_store::RecallIndex::Building),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let commits = store.commits();
     mini.sync().await;
+    mini.sync().await;
+    assert_eq!(store.commits() - commits, 0, "waiting for the same project");
     assert!(mini.memories().await.is_empty());
     assert_eq!(core.lock().unwrap().head, 1);
+    desktop
+        .remember(here, "deploys", "check the staging build")
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+    assert_eq!(
+        store.account_settings("alice").await.unwrap().cursor,
+        Some(2)
+    );
     let there = mini.project("mini-app", remote).await;
     mini.sync().await;
-    assert_eq!(mini.memories().await, [(there, "ask first".to_owned())]);
+    assert_eq!(
+        mini.memories().await,
+        [(there, "check the staging build".to_owned())]
+    );
 }
 
 #[tokio::test]
