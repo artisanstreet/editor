@@ -1,4 +1,4 @@
-use super::{Command, Install, Stored};
+use super::{Command, Consent, Install, Stored};
 use crate::core::{
     config_file::{self, UpdateConfigError, WriteConfigError},
     runtime::{JoinError, runtime, sleep},
@@ -44,6 +44,7 @@ pub(super) async fn run(
     pace: Duration,
     mut commands: UnboundedReceiver<Command>,
 ) {
+    let mut sharing = None;
     let mut wait = pace;
     let mut timer = Box::pin(sleep(wait));
     loop {
@@ -60,11 +61,11 @@ pub(super) async fn run(
         };
         match next {
             Next::Command(None) => return,
-            Next::Command(Some(command)) => logged(apply(&path, command).await),
+            Next::Command(Some(command)) => logged(apply(&path, &mut sharing, command).await),
             Next::Due => {
-                let Some(batch) = waiting(&path).await else {
+                let Some(batch) = waiting(&path, sharing.as_ref()).await else {
                     match commands.recv().await {
-                        Some(command) => logged(apply(&path, command).await),
+                        Some(command) => logged(apply(&path, &mut sharing, command).await),
                         None => return,
                     }
                     wait = pace;
@@ -75,7 +76,7 @@ pub(super) async fn run(
                     biased;
                     command = commands.recv() => match command {
                         Some(command) => {
-                            logged(apply(&path, command).await);
+                            logged(apply(&path, &mut sharing, command).await);
                             timer.set(sleep(wait));
                             continue;
                         }
@@ -116,10 +117,18 @@ fn logged(result: Result<(), QueueError>) {
     }
 }
 
-async fn apply(path: &std::path::Path, command: Command) -> Result<(), QueueError> {
+async fn apply(
+    path: &std::path::Path,
+    sharing: &mut Option<(InstallId, Consent)>,
+    command: Command,
+) -> Result<(), QueueError> {
     match command {
-        Command::Forget => clear(path.to_owned()).await,
+        Command::Forget => {
+            *sharing = None;
+            clear(path.to_owned()).await
+        }
         Command::Follow { id, consent } => {
+            *sharing = Some((id.clone(), consent));
             change(path, move |stored| {
                 let mut install = stored
                     .install
@@ -164,15 +173,26 @@ async fn change<R: Send + 'static>(
         .map_err(QueueError::Update)
 }
 
-async fn waiting(path: &std::path::Path) -> Option<Batch> {
-    let read = change(path, |stored| {
-        stored.install.as_ref().and_then(|install| {
-            let events: Vec<_> = install.queue.iter().take(LARGEST_BATCH).cloned().collect();
-            (!events.is_empty()).then(|| Batch {
-                id: install.id.clone(),
-                events,
+async fn waiting(path: &std::path::Path, sharing: Option<&(InstallId, Consent)>) -> Option<Batch> {
+    let (id, consent) = sharing?.clone();
+    let read = change(path, move |stored| {
+        stored
+            .install
+            .as_ref()
+            .filter(|install| install.id == id)
+            .and_then(|install| {
+                let events: Vec<_> = install
+                    .queue
+                    .iter()
+                    .filter(|event| consent.covers(event.event()))
+                    .take(LARGEST_BATCH)
+                    .cloned()
+                    .collect();
+                (!events.is_empty()).then(|| Batch {
+                    id: install.id.clone(),
+                    events,
+                })
             })
-        })
     })
     .await;
     match read {
@@ -193,3 +213,7 @@ async fn remove(path: &std::path::Path, batch: Batch) -> Result<(), QueueError> 
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "../../../tests/core/telemetry/sender.rs"]
+mod tests;
