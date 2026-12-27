@@ -47,6 +47,12 @@ async fn a_bounded_input_batch_attempts_only_the_inputs_it_loaded() {
             .0
             .seq;
     }
+    let commits = store.commits();
+    store
+        .accept_inputs(thread.clone(), RunId::new(), Vec::new(), Delivered::Initial)
+        .await
+        .unwrap();
+    assert_eq!(store.commits(), commits);
     let pending = store.pending_inputs(&thread).await.unwrap();
     assert_eq!(pending.items.len(), 32);
     assert_eq!(pending.cutoff, pending.items.last().unwrap().seq);

@@ -94,6 +94,25 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
 }
 
 #[tokio::test]
+async fn a_message_only_loads_possible_titles_in_order_of_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/app")).await.unwrap();
+    let mut wanted = Vec::new();
+    for title in ["設定", "Q&A", "設定の変更", "q&a", "設定", "変更"] {
+        let mut request = thread(&project.id);
+        request.title = Some(title.to_owned());
+        let created = store.create_thread(request).await.unwrap();
+        if matches!(title, "設定" | "Q&A" | "設定の変更") {
+            wanted.push((created.id, title.to_owned()));
+        }
+    }
+    wanted.reverse();
+    let message = "変更 @設定の変更, then @Q&A!";
+    assert_eq!(store.thread_titles(Some(message)).await.unwrap(), wanted);
+}
+
+#[tokio::test]
 async fn a_thread_title_or_config_past_its_limit_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

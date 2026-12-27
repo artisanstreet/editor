@@ -1615,7 +1615,7 @@ impl Hub {
                 })?
                 .unwrap_or(text),
         };
-        let text = if text.contains('$') {
+        let text = if engine != EngineId::Codex && has_mention_start(&text, '$') {
             let skills = match self.extensions().enabled_skills().await {
                 Ok(skills) => skills,
                 Err(error) => {
@@ -1627,13 +1627,13 @@ impl Hub {
                     Vec::new()
                 }
             };
-            forge_engines::with_skill_mentions(engine, &text, &skills)
+            forge_engines::with_skill_mentions(engine, text, &skills)
         } else {
             text
         };
-        let text = if text.contains('@') {
-            match self.store().thread_titles().await {
-                Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
+        let text = if has_mention_start(&text, '@') {
+            match self.store().thread_titles(Some(&text)).await {
+                Ok(threads) => forge_engines::with_thread_mentions(text, &threads),
                 Err(error) => {
                     tracing::warn!(
                         thread = %item.thread_id,
@@ -1845,6 +1845,14 @@ impl Hub {
 #[cfg(test)]
 #[path = "../tests/lib/unit.rs"]
 mod tests;
+
+fn has_mention_start(text: &str, sigil: char) -> bool {
+    text.match_indices(sigil).any(|(start, _)| {
+        let (before, rest) = text.split_at(start);
+        before.chars().next_back().is_none_or(char::is_whitespace)
+            && rest.chars().nth(1).is_some_and(|c| !c.is_whitespace())
+    })
+}
 
 fn sender_line(sender: &artisan_api::Sender) -> String {
     let title = sender

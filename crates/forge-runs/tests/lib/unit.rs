@@ -1032,6 +1032,86 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
     );
 }
 
+#[tokio::test]
+async fn only_potential_thread_mentions_read_titles_for_the_engine() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let other = second_thread(&fixture, Permissions::Full).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
+    let newest = second_thread(&fixture, Permissions::Full).await;
+    let crowded = format!("{}@Full access work!", "@other\n".repeat(160));
+    for (typed, mentioned) in [
+        ("Contact mail@example.org or name@Full access work", false),
+        (crowded.as_str(), true),
+        ("Here @ or here @", false),
+        ("@Full access work!", true),
+        ("mail@example.org\u{2003}@Full access work", true),
+    ] {
+        let (item, _, engine) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = hub.user_input(&item, engine, None).await.unwrap();
+        let sent = images.deliver(&input).await.text;
+        if mentioned {
+            assert!(
+                sent.starts_with(typed)
+                    && sent.contains(newest.as_str())
+                    && !sent.contains(other.as_str()),
+                "{sent}"
+            );
+        } else {
+            assert_eq!(sent, typed);
+        }
+        assert_eq!(store.read_count() - before, u64::from(mentioned));
+    }
+}
+
+#[tokio::test]
+async fn only_engines_with_potential_skill_mentions_read_the_catalog() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    write_skill(
+        &hub.extensions().skills_dir(),
+        "review",
+        "Review the changes",
+    );
+    let store = hub.store();
+    let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
+    for (engine, typed, mentioned) in [
+        (EngineId::Codex, "$review the $5 change to $HOME", false),
+        (EngineId::Claude, "pay$5 or env$review, then $ and $", false),
+        (EngineId::Claude, "env$HOME\u{2003}$review the plan", true),
+    ] {
+        let (item, _, _) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = hub.user_input(&item, engine, None).await.unwrap();
+        let sent = images.deliver(&input).await.text;
+        if mentioned {
+            assert!(
+                sent.starts_with(typed) && sent.contains("skill `review`"),
+                "{sent}"
+            );
+        } else {
+            assert_eq!(sent, typed);
+        }
+        assert_eq!(store.read_count() - before, u64::from(mentioned));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_steer_reaches_the_live_run() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
