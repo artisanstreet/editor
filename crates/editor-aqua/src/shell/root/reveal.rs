@@ -39,7 +39,7 @@ pub(super) struct Reveal {
 
 impl Reveal {
     pub(super) fn new(hit: HitRow, now: Instant) -> Self {
-        let needle = fold(&hit.query);
+        let needle = fold(&hit.query).into_owned();
         Self {
             hit,
             needle,

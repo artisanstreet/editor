@@ -275,6 +275,27 @@ fn an_empty_stored_text_requires_a_descriptor_but_no_chunks() {
 }
 
 #[test]
+fn a_missing_chunk_cannot_look_like_a_split_character() {
+    let conn = database();
+    let source = stored(&conn, &"a".repeat(CHUNK_BYTES + 8));
+    conn.execute(include_str!("drop_second_chunk.sql"), [source.id.as_str()])
+        .unwrap();
+    for extra in 1..=3 {
+        let query = ContentQuery {
+            offset: 0,
+            limit: Some(u32::try_from(CHUNK_BYTES).unwrap() + extra),
+        };
+        assert!(matches!(
+            range(&conn, &source.id, &query),
+            Err(ContentError::Damaged {
+                damage: Damage::IncompleteRange,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
 fn a_prefix_cannot_silently_start_at_the_next_chunk() {
     let conn = database();
     let source = ContentRef::from_text("losttail");

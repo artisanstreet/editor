@@ -3,9 +3,10 @@ use artisan_api::{
     Phase, TextContent, ToolBody, ToolKind,
 };
 use forge_store::Store;
+use std::borrow::Cow;
 
 const CLIPPED: usize = 4_000;
-const WHOLE: usize = 64 * 1024;
+const WHOLE: usize = artisan_api::CONTENT_RANGE_BYTES as usize;
 const LISTED_ENTRIES: u32 = 50;
 
 #[derive(Debug, thiserror::Error)]
@@ -72,22 +73,27 @@ impl Doc<'_> {
         }
     }
 
+    fn preview(&mut self, prefix: &str, total: usize) {
+        self.push_str(prefix);
+        let omitted = total.saturating_sub(prefix.len());
+        if omitted > 0 {
+            self.push_str(&omission(omitted));
+        }
+    }
+
     async fn text(&mut self, text: &TextContent) -> Result<()> {
         match (self.mode, text) {
             (Mode::Sourced, TextContent::Stored(source)) => {
                 self.segments.push(Segment::Source(source.clone()));
             }
             (Mode::Sourced, TextContent::Inline(text)) => self.push_str(text),
-            (Mode::Clipped(limit), TextContent::Inline(text)) => self.push_str(&clip(text, limit)),
+            (Mode::Clipped(limit), TextContent::Inline(text)) => {
+                let (kept, _) = text.split_at(text.floor_char_boundary(limit));
+                self.preview(kept, text.len());
+            }
             (Mode::Clipped(limit), TextContent::Stored(source)) => {
                 let prefix = prefix(self.store, source, limit).await?;
-                let omitted = usize::try_from(source.bytes)
-                    .unwrap_or(usize::MAX)
-                    .saturating_sub(prefix.len());
-                self.push_str(&prefix);
-                if omitted > 0 {
-                    self.push_str(&omission(omitted));
-                }
+                self.preview(&prefix, usize::try_from(source.bytes).unwrap_or(usize::MAX));
             }
         }
         Ok(())
@@ -103,34 +109,24 @@ impl Doc<'_> {
 
 async fn prefix(store: &Store, source: &ContentRef, limit: usize) -> Result<String> {
     let wanted = u64::try_from(limit).unwrap_or(u64::MAX).min(source.bytes);
-    let mut text = String::new();
-    let mut offset = 0;
-    while offset < wanted {
-        let range = store
-            .content_range(
-                &source.id,
-                ContentQuery {
-                    offset,
-                    limit: Some(
-                        u32::try_from(wanted - offset)
-                            .unwrap_or(u32::MAX)
-                            .clamp(4, artisan_api::CONTENT_RANGE_BYTES),
-                    ),
-                },
-            )
-            .await?
-            .ok_or_else(|| ResolveError::Gone {
-                id: source.id.clone(),
-            })?;
-        if range.end <= offset {
-            break;
-        }
-        offset = range.end;
-        text.push_str(&range.text);
+    if wanted == 0 {
+        return Ok(String::new());
     }
-    let end = text.floor_char_boundary(limit);
-    text.truncate(end);
-    Ok(text)
+    let size =
+        u32::try_from(wanted).expect("invariant: transcript previews fit in one content range");
+    let range = store
+        .content_range(
+            &source.id,
+            ContentQuery {
+                offset: 0,
+                limit: Some(size.max(4)),
+            },
+        )
+        .await?
+        .ok_or_else(|| ResolveError::Gone {
+            id: source.id.clone(),
+        })?;
+    Ok(range.text)
 }
 
 fn omission(omitted: usize) -> String {
@@ -139,24 +135,20 @@ fn omission(omitted: usize) -> String {
     )
 }
 
-fn clip(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let (kept, _) = text.split_at(text.floor_char_boundary(limit));
-    format!("{kept}{}", omission(text.len() - kept.len()))
-}
-
 pub(crate) async fn render(
     store: &Store,
     items: &[Item],
     options: &Options,
+    header: String,
 ) -> std::result::Result<String, RenderError> {
+    if items.is_empty() {
+        return Ok(header);
+    }
     let mut doc = Doc {
         store,
         mode: Mode::Clipped(if options.whole { WHOLE } else { CLIPPED }),
         output: options.output,
-        segments: Vec::new(),
+        segments: vec![Segment::Literal(header)],
     };
     for item in items {
         block(&mut doc, item).await.map_err(|source| RenderError {
@@ -513,10 +505,10 @@ fn agent_line(
     )
 }
 
-async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     doc: &Doc<'_>,
-    collection: &Collection<T>,
-) -> Result<(Vec<T>, u64)> {
+    collection: &'a Collection<T>,
+) -> Result<(Cow<'a, [T]>, u64)> {
     let limit = match doc.mode {
         Mode::Clipped(_) => Some(LISTED_ENTRIES),
         Mode::Sourced => None,
@@ -524,7 +516,10 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
     match collection {
         Collection::Inline(entries) => {
             let shown = limit.map_or(entries.len(), |limit| entries.len().min(limit as usize));
-            Ok((entries[..shown].to_vec(), (entries.len() - shown) as u64))
+            Ok((
+                Cow::Borrowed(&entries[..shown]),
+                (entries.len() - shown) as u64,
+            ))
         }
         Collection::Stored(reference) => {
             let mut records = Vec::new();
@@ -559,7 +554,7 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
                 offset = page.end;
                 records.extend(page.records);
             }
-            Ok((records, reference.count - offset))
+            Ok((Cow::Owned(records), reference.count - offset))
         }
     }
 }
@@ -578,7 +573,7 @@ async fn question_block(
     answer_text: Option<&TextContent>,
 ) -> Result<()> {
     let (questions, more) = entries(doc, questions).await?;
-    for question in &questions {
+    for question in questions.iter() {
         doc.line("? ", &question.text).await?;
     }
     more_entries(doc, more, "questions");
@@ -597,7 +592,7 @@ async fn plan_block(
         doc.line("", proposal).await?;
     }
     let (steps, more) = entries(doc, steps).await?;
-    for step in &steps {
+    for step in steps.iter() {
         doc.line(&format!("- [{:?}] ", step.status), &step.text)
             .await?;
     }

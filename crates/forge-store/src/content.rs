@@ -323,16 +323,6 @@ pub(crate) fn own(conn: &Connection, item: &Item, origin: Origin) -> Result<()> 
     Ok(())
 }
 
-fn reaches_expected_end(start: u64, end: u64, limit: u32, total: u64) -> bool {
-    let expected_end = start.saturating_add(u64::from(limit)).min(total);
-    end <= expected_end
-        && if expected_end == total {
-            end == total
-        } else {
-            expected_end - end <= 3
-        }
-}
-
 fn stored_bytes(conn: &Connection, id: &ContentId) -> Result<Option<u64>, StorageError> {
     conn.prepare_cached(include_str!("sql/content/bytes.sql"))
         .at("content/bytes.sql")?
@@ -458,7 +448,10 @@ pub(crate) fn read_range(
         return Err(damaged(id, Damage::MissingChunk));
     }
     let end = actual_start + text.len() as u64;
-    if !reaches_expected_end(actual_start, end, limit, total) {
+    let expected = actual_start.saturating_add(u64::from(limit)).min(total);
+    let split_character =
+        current.is_some() && expected < total && end < expected && expected - end <= 3;
+    if end != expected && !split_character {
         return Err(damaged(id, Damage::IncompleteRange));
     }
     Ok(ContentRange {
