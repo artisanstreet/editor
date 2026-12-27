@@ -262,6 +262,44 @@ fn an_empty_stored_text_requires_a_descriptor_but_no_chunks() {
 }
 
 #[test]
+fn a_prefix_cannot_silently_start_at_the_next_chunk() {
+    let conn = database();
+    let source = ContentRef::from_text("losttail");
+    conn.execute(
+        include_str!("../../src/sql/content/insert.sql"),
+        params![source.id.as_str(), source.bytes, source.lines, 1],
+    )
+    .unwrap();
+    conn.execute(
+        include_str!("../../src/sql/content/insert_chunk.sql"),
+        params![source.id.as_str(), 4, b"tail".as_slice()],
+    )
+    .unwrap();
+    for limit in [4, 8] {
+        range(
+            &conn,
+            &source.id,
+            &ContentQuery {
+                offset: 0,
+                limit: Some(limit),
+            },
+        )
+        .expect_err("neither an empty prefix nor the later chunk can replace missing text");
+    }
+    let tail = range(
+        &conn,
+        &source.id,
+        &ContentQuery {
+            offset: 4,
+            limit: Some(4),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(tail.text, "tail");
+}
+
+#[test]
 fn damaged_chunks_neither_resolve_nor_cache_partial_edit_totals() {
     let mut conn = database();
     let source = ContentRef::from_text("+ok\n-old");
