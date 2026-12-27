@@ -933,12 +933,10 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
         (found, page.items, older)
     };
     items.sort_by_key(|item| item.position);
-    let mut out = format!("{}\n\n---\n\n", format::thread(hub, &found));
-    out.push_str(
-        &transcript::render(store, &items, &options)
-            .await
-            .map_err(CallToolError::Render)?,
-    );
+    let header = format!("{}\n\n---\n\n", format::thread(hub, &found));
+    let mut out = transcript::render(store, &items, &options, header)
+        .await
+        .map_err(CallToolError::Render)?;
     match older {
         Some(cursor) => {
             writeln!(out, "---\n\nOlder items: call again with cursor {cursor}.")

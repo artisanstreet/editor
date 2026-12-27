@@ -139,12 +139,16 @@ pub(crate) async fn render(
     store: &Store,
     items: &[Item],
     options: &Options,
+    header: String,
 ) -> std::result::Result<String, RenderError> {
+    if items.is_empty() {
+        return Ok(header);
+    }
     let mut doc = Doc {
         store,
         mode: Mode::Clipped(if options.whole { WHOLE } else { CLIPPED }),
         output: options.output,
-        segments: Vec::new(),
+        segments: vec![Segment::Literal(header)],
     };
     for item in items {
         block(&mut doc, item).await.map_err(|source| RenderError {
