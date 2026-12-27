@@ -1345,12 +1345,8 @@ impl Conn {
         }
         let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
         for index in 0..artisan_api::chunk_count(bytes.len()) {
-            chunk.clear();
-            serde_json::to_writer(
-                &mut chunk,
-                &artisan_api::chunk_at(&request.id, &bytes, index),
-            )
-            .map_err(ExchangeError::Encode)?;
+            TunnelChunk::write_json(&mut chunk, &request.id, &bytes, index)
+                .map_err(ExchangeError::Encode)?;
             self.send(&chunk)?;
         }
         Ok(())

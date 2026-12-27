@@ -5,11 +5,14 @@ fn chunks_round_trip_and_fit_the_noise_plaintext_cap() {
     let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     let chunks = chunk_bytes("t1", &bytes);
     assert!(chunks.len() > 1);
+    let mut buffer = Vec::new();
     for (index, chunk) in chunks.iter().enumerate() {
         assert_eq!(chunk.index as usize, index);
         assert_eq!(chunk.total as usize, chunks.len());
         assert_eq!(chunk.total_bytes, bytes.len() as u64);
         let framed = serde_json::to_vec(chunk).unwrap();
+        TunnelChunk::write_json(&mut buffer, "t1", &bytes, index).unwrap();
+        assert_eq!(buffer, framed);
         assert!(
             framed.len() <= TUNNEL_PLAINTEXT_BUDGET,
             "chunk {} serializes to {} bytes, over the Noise cap",
