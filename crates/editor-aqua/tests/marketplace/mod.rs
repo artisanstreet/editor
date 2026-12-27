@@ -732,9 +732,12 @@ fn a_quarantined_skill_being_installed_says_so_on_its_row() {
             .traverse()
             .into_iter()
             .filter(|&node| app.tree().is_within(node, button))
-            .filter_map(|node| match &app.tree().get(node)?.kind {
-                aqua_ui::tree::NodeKind::Text(text) => Some(text.text()),
-                _ => None,
+            .filter_map(|node| {
+                if let aqua_ui::tree::NodeKind::Text(text) = &app.tree().get(node)?.kind {
+                    Some(text.text())
+                } else {
+                    None
+                }
             })
             .collect();
         if pending {

@@ -374,9 +374,12 @@ fn pen_strokes_end_over_the_toolbar_and_when_the_platform_cancels_contact() {
         .computer
         .actions()
         .into_iter()
-        .filter_map(|action| match action {
-            Action::Pen { phase, .. } => Some(phase),
-            _ => None,
+        .filter_map(|action| {
+            if let Action::Pen { phase, .. } = action {
+                Some(phase)
+            } else {
+                None
+            }
         })
         .collect::<Vec<_>>();
     assert_eq!(phases, [Phase::Down, Phase::Up, Phase::Down, Phase::Cancel]);
