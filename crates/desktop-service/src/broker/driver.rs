@@ -428,16 +428,19 @@ impl<S: Stream, L: Launcher, A: Attention> Driver<'_, S, L, A> {
                 };
                 self.tell(link, ForgeMessage::Reply(reply))
             }
-            Order::Save { link, settings } => {
-                let reply = match settings.save(self.settings) {
-                    Ok(()) => BrokerReply::Done,
-                    Err(error) => {
-                        tracing::error!(error = %diagnostics::chain(&error), "save remote desktop settings");
-                        BrokerReply::Refused(BrokerRefusal::Settings)
-                    }
-                };
-                self.tell(link, ForgeMessage::Reply(reply))
-            }
+            Order::Save { link, settings } => match settings.save(self.settings) {
+                Ok(()) => vec![Input::AccessSaved {
+                    link,
+                    access: settings.access,
+                }],
+                Err(error) => {
+                    tracing::error!(error = %diagnostics::chain(&error), "save remote desktop settings");
+                    self.tell(
+                        link,
+                        ForgeMessage::Reply(BrokerReply::Refused(BrokerRefusal::Settings)),
+                    )
+                }
+            },
         }
     }
 

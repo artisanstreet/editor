@@ -477,7 +477,7 @@ struct Setting {
     hub: Arc<Hub<Link>>,
     seats: mpsc::UnboundedSender<Seat>,
     device: DeviceId,
-    _files: tempfile::TempDir,
+    files: tempfile::TempDir,
 }
 
 fn active(id: &str) -> Seat {
@@ -530,7 +530,7 @@ fn start(access: Access, behaviour: Behaviour) -> Setting {
         hub: forge(Program::Forge),
         seats,
         device: DeviceId::new(),
-        _files: files,
+        files,
     }
 }
 
@@ -598,6 +598,63 @@ fn press() -> Command {
         change: KeyChange::Down,
         modifiers: Modifiers::NONE,
     }])
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_access_changes_only_after_the_service_saves_the_policy() {
+    use desktop_service::ipc::{
+        BrokerEvent, BrokerRefusal, BrokerReply, BrokerRequest, ForgeMessage, greet, receive, send,
+    };
+
+    async fn message(stream: &mut DuplexStream) -> ForgeMessage {
+        tokio::time::timeout(Duration::from_secs(5), receive(stream))
+            .await
+            .expect("the broker responds")
+            .unwrap()
+    }
+
+    let setting = start(Access::AskSomeone, Behaviour::default());
+    setting.ready().await;
+    let path = setting.files.path().join("settings.json");
+    let staging = path.with_extension("next");
+    std::fs::create_dir(&staging).unwrap();
+    let connect = |process| async move {
+        let mut stream = Wire {
+            process,
+            program: Program::Administrator,
+        }
+        .connect()
+        .await
+        .unwrap();
+        greet(&mut stream).await.unwrap();
+        assert_eq!(
+            message(&mut stream).await,
+            ForgeMessage::Event(BrokerEvent::Access(Access::AskSomeone))
+        );
+        stream
+    };
+    let mut editor = connect(2000).await;
+    let request = BrokerRequest::SetAccess(Access::Unattended);
+    send(&mut editor, &request).await.unwrap();
+    assert_eq!(
+        message(&mut editor).await,
+        ForgeMessage::Reply(BrokerReply::Refused(BrokerRefusal::Settings))
+    );
+    assert_eq!(Settings::load(&path).unwrap().access, Access::AskSomeone);
+    let mut observer = connect(2001).await;
+    std::fs::remove_dir(staging).unwrap();
+    send(&mut editor, &request).await.unwrap();
+    for client in [&mut editor, &mut observer] {
+        assert_eq!(
+            message(client).await,
+            ForgeMessage::Event(BrokerEvent::Access(Access::Unattended))
+        );
+    }
+    assert_eq!(
+        message(&mut editor).await,
+        ForgeMessage::Reply(BrokerReply::Done)
+    );
+    assert_eq!(Settings::load(&path).unwrap().access, Access::Unattended);
 }
 
 #[tokio::test(start_paused = true)]
