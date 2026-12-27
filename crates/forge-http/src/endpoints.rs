@@ -41,10 +41,6 @@ const VIRTUAL_LINKS: [&str; 12] = [
 ];
 const OVERLAY_LINKS: [&str; 6] = ["tailscale", "utun", "wg", "zt", "nebula", "wt0"];
 const LOOPBACK_LINKS: [&str; 2] = ["lo0", "loopback"];
-const WSL_INTEROP: [&str; 2] = [
-    "/proc/sys/fs/binfmt_misc/WSLInterop",
-    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interface {
@@ -204,10 +200,7 @@ fn wsl_network(networking_mode: &str) -> Network {
 }
 
 async fn detect_network(machine: &str) -> Network {
-    if !WSL_INTEROP
-        .iter()
-        .any(|path| std::path::Path::new(path).exists())
-    {
+    if !forge_engines::wsl::interop_registered() {
         return Network::Host;
     }
     let mode = tokio::process::Command::new("wslinfo")
