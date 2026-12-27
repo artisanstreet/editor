@@ -262,7 +262,7 @@ impl DirectListener {
         tasks: &tokio_util::task::TaskTracker,
         direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
     ) {
-        let DirectListener {
+        let Self {
             listener,
             stack,
             selection,
