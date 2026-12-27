@@ -761,7 +761,10 @@ pub(crate) fn resolve_remote_result(
     }
 }
 
-pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
+pub(crate) fn typed_setting<T: DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<T>> {
     one(
         conn,
         "settings/value.sql",
@@ -770,14 +773,12 @@ pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json:
     )
 }
 
+pub(crate) fn setting(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
+    typed_setting(conn, key)
+}
+
 pub(crate) fn subagent_limit(conn: &Connection) -> Result<artisan_api::SubagentLimit> {
-    one(
-        conn,
-        "settings/value.sql",
-        include_str!("sql/settings/value.sql"),
-        [artisan_api::SUBAGENT_LIMIT_KEY],
-    )
-    .map(Option::flatten)
+    typed_setting(conn, artisan_api::SUBAGENT_LIMIT_KEY).map(Option::flatten)
 }
 
 pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32> {
