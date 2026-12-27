@@ -66,8 +66,30 @@ impl Item {
     }
 }
 
+struct FingerprintWriter(Sha256);
+
+impl std::io::Write for FingerprintWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(super) fn fingerprint(value: &Value) -> String {
-    hex::encode(Sha256::digest(value.to_string()))
+    let capacity = match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::String(_) | Value::Array(_) | Value::Object(_) => 128,
+    };
+    let mut digest = std::io::BufWriter::with_capacity(capacity, FingerprintWriter(Sha256::new()));
+    serde_json::to_writer(&mut digest, value).expect("invariant: account settings serialize");
+    let fingerprint = digest.into_inner().unwrap_or_else(|error| {
+        unreachable!("invariant: in-memory digest accepts the buffered bytes: {error}")
+    });
+    hex::encode(fingerprint.0.finalize())
 }
 
 pub(super) fn compress(entry: &Upload<'_>) -> Result<Vec<u8>, EntryError> {
@@ -88,3 +110,7 @@ pub(super) fn decompress(bytes: &[u8]) -> Result<String, EntryError> {
     }
     String::from_utf8(text).map_err(EntryError::Text)
 }
+
+#[cfg(test)]
+#[path = "../../tests/settings/item.rs"]
+mod tests;
