@@ -183,7 +183,6 @@ struct LiveRun {
     launched: Option<artisan_api::Permissions>,
     live: std::collections::BTreeMap<LiveTarget, LivePreview>,
     foreground_bytes: usize,
-    terminal_bytes: usize,
     phase: turns::Phase,
     stop: turns::StopSignal,
     retries: u32,
@@ -256,23 +255,18 @@ impl LiveRun {
             if terminal(target) && preview.text.len() > share {
                 let dropped = keep_newest(&mut preview.text, share);
                 preview.coverage.start = preview.coverage.start.saturating_add(dropped as u64);
-                self.terminal_bytes = self.terminal_bytes.saturating_sub(dropped);
             }
         }
     }
 
     fn release(&mut self, target: &LiveTarget, bytes: usize) {
-        if terminal(target) {
-            self.terminal_bytes = self.terminal_bytes.saturating_sub(bytes);
-        } else {
+        if !terminal(target) {
             self.foreground_bytes = self.foreground_bytes.saturating_sub(bytes);
         }
     }
 
     fn hold(&mut self, target: &LiveTarget, bytes: usize) {
-        if terminal(target) {
-            self.terminal_bytes += bytes;
-        } else {
+        if !terminal(target) {
             self.foreground_bytes += bytes;
         }
     }
@@ -562,6 +556,14 @@ impl Hub {
         self.inner.dispatch.notify_one();
     }
 
+    fn message_engine(&self, thread: &artisan_api::Thread, message: &SendMessage) -> EngineId {
+        self.lock()
+            .get(&thread.id)
+            .and_then(|run| run.engine)
+            .or_else(|| message.config.as_ref().map(|config| config.engine))
+            .unwrap_or(thread.config.engine)
+    }
+
     pub async fn send_message(
         &self,
         thread_id: &ThreadId,
@@ -575,15 +577,7 @@ impl Hub {
                     .ok_or_else(|| SendError::ThreadNotFound {
                         thread: thread_id.clone(),
                     })?;
-            let requested = message
-                .config
-                .as_ref()
-                .map_or(thread.config.engine, |config| config.engine);
-            let engine = self
-                .lock()
-                .get(thread_id)
-                .and_then(|run| run.engine)
-                .unwrap_or(requested);
+            let engine = self.message_engine(&thread, &message);
             forge_engines::normalize_command(engine, &message.text).map_err(|source| {
                 SendError::Command {
                     thread: thread_id.clone(),
@@ -679,15 +673,7 @@ impl Hub {
             acceptance.title = None;
             acceptance.remember_config = false;
         }
-        let requested = message
-            .config
-            .as_ref()
-            .map_or(thread.config.engine, |config| config.engine);
-        let engine = self
-            .lock()
-            .get(thread_id)
-            .and_then(|run| run.engine)
-            .unwrap_or(requested);
+        let engine = self.message_engine(&thread, &message);
         let key = engine.enabled_setting();
         let enabled =
             self.store()
@@ -756,10 +742,7 @@ impl Hub {
             .lock()
             .get(thread_id)
             .map(|run| (run.inbox.clone(), run.engine.unwrap_or(saved_engine)));
-        if thread_id.is_daemon() {
-            self.lock().undefer(thread_id);
-            self.resume_pending();
-        } else if let Some((inbox, engine)) = live {
+        if let Some((inbox, engine)) = live.filter(|_| !thread_id.is_daemon()) {
             let input = self.user_input(item, engine, parent).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
@@ -1153,7 +1136,7 @@ impl Hub {
         let mut stopping = Vec::new();
         let total = {
             let _admission = self.inner.admission.lock().await;
-            let tree = self.agent_tree(thread_id).await?;
+            let tree = self.store().agent_tree(thread_id).await?;
             for thread in &tree {
                 match self.route(thread) {
                     Ok(Some(member)) => elsewhere.push((thread.clone(), member)),
@@ -1294,13 +1277,12 @@ impl Hub {
         self.lock().get(thread_id).map(|run| run.id.clone())
     }
 
-    fn owned_thread_ids(&self) -> Vec<ThreadId> {
-        let ids: std::collections::BTreeSet<_> = self.lock().held().cloned().collect();
-        ids.into_iter().collect()
+    fn owned_thread_ids(&self) -> std::collections::BTreeSet<ThreadId> {
+        self.lock().held().cloned().collect()
     }
 
     pub fn active_thread_ids(&self) -> Vec<ThreadId> {
-        let mut ids: std::collections::BTreeSet<_> = self.owned_thread_ids().into_iter().collect();
+        let mut ids = self.owned_thread_ids();
         if let Some(generation) = &self.inner.generation {
             ids.extend(generation.foreign_threads());
         }
@@ -1507,7 +1489,6 @@ impl Hub {
             launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
-            terminal_bytes: 0,
             phase: turns::Phase::Working,
             stop: stop.clone(),
             retries,

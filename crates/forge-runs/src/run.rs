@@ -368,7 +368,6 @@ pub(crate) async fn drive(
         previous,
         carry_on,
         launch,
-        first_run,
     } = match Box::pin(start(hub, &thread, unstarted.clone(), route.as_ref())).await {
         Ok(Some(started)) => started,
         Ok(None) => return Ok(Drove::Nothing),
@@ -380,7 +379,7 @@ pub(crate) async fn drive(
         hub.agent_thread_moved(thread_id);
     }
 
-    let mut items = Work::new(hub, &thread, first_run, &pending);
+    let mut items = Work::new(hub, &thread, previous.is_none(), &pending);
     items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
@@ -453,7 +452,6 @@ struct Started {
     previous: Option<Run>,
     carry_on: Option<String>,
     launch: LaunchSession,
-    first_run: bool,
 }
 
 async fn start(
@@ -464,7 +462,6 @@ async fn start(
 ) -> Result<Option<Started>, DriveError> {
     let store = hub.store();
     let previous = store.latest_run(&thread.id).await?;
-    let first_run = previous.is_none();
     let inherited = match (&previous, &thread.parent_thread_id) {
         (None, Some(parent)) => store.latest_run(parent).await?,
         (Some(_) | None, _) => None,
@@ -513,7 +510,6 @@ async fn start(
         previous,
         carry_on,
         launch,
-        first_run,
     }))
 }
 

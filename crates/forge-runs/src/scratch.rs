@@ -234,7 +234,6 @@ pub(crate) fn remove_scratch_folder(
 }
 
 fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolderError> {
-    let key = FolderKey::of(&thread.id);
     std::fs::create_dir_all(root).map_err(|source| ScratchFolderError::Create {
         path: root.to_path_buf(),
         source,
@@ -248,6 +247,7 @@ fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolder
         return Ok(folder);
     }
     let words = thread.title.as_deref().map_or_default(folder_words);
+    let key = FolderKey::of(&thread.id);
     let name = [date(thread.created_at), words, key.current().to_owned()]
         .into_iter()
         .filter(|part| !part.is_empty())

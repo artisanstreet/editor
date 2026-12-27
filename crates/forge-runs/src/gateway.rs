@@ -220,18 +220,6 @@ impl Gateway {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn set(&self, base: String) {
-        self.routes().base = Some(base);
-    }
-
-    fn offer_browser(&self, offered: bool) {
-        self.routes().offered.browser = offered;
-    }
-
-    fn offer_computer(&self, offered: bool) {
-        self.routes().offered.computer = offered;
-    }
-
     fn address(&self) -> Option<(String, Offered)> {
         let routes = self.routes();
         routes.base.clone().map(|base| (base, routes.offered))
@@ -314,15 +302,15 @@ impl Gateway {
 
 impl Hub {
     pub fn set_gateway(&self, base: String) {
-        self.inner.gateway.set(base);
+        self.inner.gateway.routes().base = Some(base);
     }
 
     pub fn offer_browser(&self, offered: bool) {
-        self.inner.gateway.offer_browser(offered);
+        self.inner.gateway.routes().offered.browser = offered;
     }
 
     pub fn offer_computer(&self, offered: bool) {
-        self.inner.gateway.offer_computer(offered);
+        self.inner.gateway.routes().offered.computer = offered;
     }
 
     pub fn gateway_caller(&self, token: &str) -> Result<GatewayCaller, GatewayRefusal> {

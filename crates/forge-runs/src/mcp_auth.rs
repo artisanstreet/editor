@@ -294,12 +294,8 @@ impl Mcp {
         Arc::clone(&self.reachability).watch(crate::mcp_reach::StoredServers::new(&self.store))
     }
 
-    fn store(&self) -> &Store {
-        &self.store
-    }
-
     async fn servers(&self) -> Result<Vec<McpServer>, McpStoreError> {
-        read_mcp_servers(self.store())
+        read_mcp_servers(&self.store)
             .await
             .map_err(McpStoreError::Servers)
     }
@@ -417,7 +413,7 @@ impl Mcp {
         redirect_uri: &str,
     ) -> Result<Client, McpSignInStartError> {
         let cached = self
-            .store()
+            .store
             .secret(&McpSecret::Client.key(name))
             .await
             .map_err(read_secret_error(name, "reading Artisan's registration"))?;
@@ -441,7 +437,7 @@ impl Mcp {
                 source,
             })?;
         let kept = self
-            .store()
+            .store
             .set_mcp_secret(
                 name.to_owned(),
                 url.to_owned(),
@@ -525,7 +521,7 @@ impl Mcp {
     }
 
     pub async fn mutate(&self, mutation: McpMutation) -> Result<Vec<McpServer>, MutateMcpError> {
-        let McpChange { servers, forgotten } = self.store().mutate_mcp(mutation).await?;
+        let McpChange { servers, forgotten } = self.store.mutate_mcp(mutation).await?;
         self.forget_flows(forgotten).await;
         Ok(servers)
     }
@@ -549,7 +545,7 @@ impl Mcp {
     }
 
     async fn forget_tokens(&self, name: &str) -> Result<(), McpStoreError> {
-        self.store()
+        self.store
             .set_secret(&McpSecret::Tokens.key(name), None)
             .await
             .map_err(forget_secret_error(name, "forgetting the tokens"))?;
@@ -558,7 +554,7 @@ impl Mcp {
     }
 
     async fn keep_tokens(&self, name: &str, saved: &Saved) -> Result<bool, McpStoreError> {
-        self.store()
+        self.store
             .set_mcp_secret(
                 name.to_owned(),
                 saved.url.clone(),
@@ -636,7 +632,7 @@ impl Mcp {
         if statuses == recorded {
             return Ok(());
         }
-        self.store()
+        self.store
             .set_setting(
                 MCP_AUTH_KEY.to_owned(),
                 serde_json::to_value(&statuses).map_err(McpStoreError::EncodeStatuses)?,
@@ -657,7 +653,7 @@ impl Mcp {
     }
 
     pub async fn auth(&self) -> Result<BTreeMap<String, McpAuthStatus>, McpAuthError> {
-        self.store()
+        self.store
             .setting(MCP_AUTH_KEY)
             .await
             .map_err(McpAuthError::Read)?
@@ -706,7 +702,7 @@ impl Mcp {
             Some(status) => statuses.insert(name.to_owned(), status),
             None => statuses.remove(name),
         };
-        self.store()
+        self.store
             .set_setting(
                 MCP_AUTH_KEY.to_owned(),
                 serde_json::to_value(&statuses).map_err(SetAuthError::Encode)?,
@@ -718,7 +714,7 @@ impl Mcp {
 
     async fn saved(&self, name: &str, url: &str) -> Result<Option<Saved>, McpStoreError> {
         let Some(text) = self
-            .store()
+            .store
             .secret(&McpSecret::Tokens.key(name))
             .await
             .map_err(read_secret_error(name, "reading the tokens"))?
@@ -796,7 +792,7 @@ impl Mcp {
                     revocation,
                     Revocation::InvalidClient | Revocation::UnauthorizedClient
                 ) {
-                    self.store()
+                    self.store
                         .set_secret(&McpSecret::Client.key(name), None)
                         .await
                         .map_err(forget_secret_error(

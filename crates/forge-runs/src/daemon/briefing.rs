@@ -83,7 +83,7 @@ fn lines(raw: &str, evidence: &[Entry]) -> Result<Vec<Entry>, BriefingError> {
 fn publish(
     board: &mut Board,
     evidence: &[Entry],
-    mut entries: Vec<Entry>,
+    entries: Vec<Entry>,
     now: Timestamp,
     through: Seq,
 ) {
@@ -100,7 +100,6 @@ fn publish(
     {
         return;
     }
-    entries.retain(current);
     let changed = evidence.iter().any(|entry| !current(entry));
     if !changed
         && board

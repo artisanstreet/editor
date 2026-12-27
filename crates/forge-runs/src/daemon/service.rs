@@ -42,8 +42,6 @@ enum ActionError {
     #[error(transparent)]
     Reminder(#[from] ReminderError),
     #[error(transparent)]
-    Update(#[from] UpdateBoardError),
-    #[error(transparent)]
     Briefing(#[from] briefing::BriefingError),
     #[error(transparent)]
     Respond(#[from] stimuli::RespondError),
@@ -284,7 +282,7 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
         .await?
         .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
     let conversations = store.daemon_conversations().await?;
-    for project in projects.iter().filter(|project| !project.removed) {
+    for project in &projects {
         if !conversations.contains_key(&project.id) {
             let id = project.id.conversation();
             store
@@ -315,11 +313,7 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
                     board.observe_message(&project, at);
                 }
             }
-            board.retain_projects(|id| {
-                projects
-                    .iter()
-                    .any(|project| !project.removed && &project.id == id)
-            });
+            board.retain_projects(|id| projects.iter().any(|project| &project.id == id));
             board.cursor
         })
         .await?)
@@ -416,9 +410,7 @@ async fn postpone(
         ActionError::Respond(_) => {
             "Couldn’t process a project update. Check available models and limits."
         }
-        ActionError::Reminder(_) | ActionError::Update(_) => {
-            "Couldn’t deliver the update. Will retry later."
-        }
+        ActionError::Reminder(_) => "Couldn’t deliver the update. Will retry later.",
     }
     .to_owned();
     hub.store()

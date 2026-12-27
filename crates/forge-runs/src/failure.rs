@@ -270,29 +270,14 @@ pub fn setting(failure: &SettingFailure) -> Failure {
 
 #[must_use]
 pub fn draft(scope: &str, failure: &SettingFailure) -> Failure {
-    match failure {
-        SettingFailure::Write(WriteFailure::SettingsFull { bytes, .. }) => {
-            Failure::Draft(artisan_api::DraftFailure::Full {
-                scope: scope.to_owned(),
-                bytes: *bytes,
-                limit: forge_store::SETTINGS_BYTES,
-            })
-        }
-        SettingFailure::Write(
-            WriteFailure::ThreadNotFound { .. }
-            | WriteFailure::ItemMoved { .. }
-            | WriteFailure::NotAnInput { .. }
-            | WriteFailure::RunMoved(_)
-            | WriteFailure::Content(_)
-            | WriteFailure::Storage(_),
-        )
-        | SettingFailure::Customizations(_)
-        | SettingFailure::RevisionExhausted
-        | SettingFailure::PromptVersion { .. }
-        | SettingFailure::McpChanged { .. }
-        | SettingFailure::McpUnnamed
-        | SettingFailure::McpTargetMissing { .. }
-        | SettingFailure::McpNameTaken { .. } => setting(failure),
+    if let SettingFailure::Write(WriteFailure::SettingsFull { bytes, .. }) = failure {
+        Failure::Draft(artisan_api::DraftFailure::Full {
+            scope: scope.to_owned(),
+            bytes: *bytes,
+            limit: forge_store::SETTINGS_BYTES,
+        })
+    } else {
+        setting(failure)
     }
 }
 

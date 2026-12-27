@@ -47,7 +47,7 @@ pub struct UpgradeLock {
 
 #[derive(Debug)]
 struct Registration {
-    held: Option<Held>,
+    _held: Held,
     metadata: PathBuf,
     lock: PathBuf,
 }
@@ -61,7 +61,6 @@ impl Drop for Registration {
                 tracing::warn!(path = %path.display(), "remove a generation's registry file: {error}");
             }
         }
-        drop(self.held.take());
     }
 }
 
@@ -463,7 +462,7 @@ impl Registry {
             generation: member.id.clone(),
         })?;
         let registration = Registration {
-            held: Some(held),
+            _held: held,
             metadata,
             lock,
         };

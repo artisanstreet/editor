@@ -1799,7 +1799,6 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
             launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
-            terminal_bytes: 0,
             phase: turns::Phase::Working,
             stop: stop.clone(),
             retries,

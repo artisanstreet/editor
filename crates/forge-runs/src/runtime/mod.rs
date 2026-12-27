@@ -229,22 +229,8 @@ enum Drained {
 }
 
 async fn drain_peer(member: &Member) -> Result<Drained, PeerError> {
-    Ok(match request(member, &Command::Drain).await? {
-        Value::Null => Drained::Unreported,
-        threads @ (Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => {
-            Drained::Reported(serde_json::from_value(threads).map_err(|source| {
-                PeerError::Decode {
-                    generation: member.id.clone(),
-                    command: "drain",
-                    source,
-                }
-            })?)
-        }
-    })
+    let report = request_as::<Option<BTreeSet<ThreadId>>>(member, &Command::Drain).await?;
+    Ok(report.map_or(Drained::Unreported, Drained::Reported))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -454,7 +440,7 @@ impl crate::Hub {
             })
             .flatten()
             .collect();
-        let local: BTreeSet<ThreadId> = self.owned_thread_ids().into_iter().collect();
+        let local = self.owned_thread_ids();
         let unclaimed: BTreeSet<ThreadId> = self
             .store()
             .running_threads()
@@ -485,7 +471,7 @@ impl crate::Hub {
     async fn drain(&self) -> Result<Vec<ThreadId>, ControlError> {
         self.generation().ok_or(ControlError::Unmanaged)?.drained();
         let _admission = self.inner.admission.lock().await;
-        Ok(self.owned_thread_ids())
+        Ok(self.owned_thread_ids().into_iter().collect())
     }
 
     #[must_use]
@@ -497,7 +483,7 @@ impl crate::Hub {
     pub fn draining_holds(&self) -> Option<BTreeSet<ThreadId>> {
         self.generation()
             .filter(|generation| generation.draining())
-            .map(|_| self.owned_thread_ids().into_iter().collect())
+            .map(|_| self.owned_thread_ids())
     }
 
     pub fn peer_holds(&self, generation: &str, threads: BTreeSet<ThreadId>) {
