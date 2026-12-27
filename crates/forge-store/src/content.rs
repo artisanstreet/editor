@@ -1,6 +1,7 @@
 use crate::collection::AnswerRefused;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
+use crate::item_row::Origin;
 use artisan_api::{
     ContentId, ContentQuery, ContentRange, ContentRef, EditTotals, ElidedItem, FileChange, Item,
     TextContent, ToolBody, ToolKind,
@@ -293,7 +294,7 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
     Ok(())
 }
 
-pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
+pub(crate) fn own(conn: &Connection, item: &Item, origin: Origin) -> Result<()> {
     enum Change {
         Add,
         Remove,
@@ -309,14 +310,16 @@ pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
         next.insert(source.id.0.clone());
         Ok::<_, ContentError>(())
     })?;
-    let mut query = conn
-        .prepare_cached(include_str!("sql/content/owned.sql"))
-        .at("content/owned.sql")?;
-    let old = query
-        .query_map([item.id.as_str()], |row| row.get::<_, String>(0))
-        .at("content/owned.sql")?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .at("content/owned.sql")?;
+    let old = match origin {
+        Origin::Inserted => BTreeSet::new(),
+        Origin::Existing => conn
+            .prepare_cached(include_str!("sql/content/owned.sql"))
+            .at("content/owned.sql")?
+            .query_map([item.id.as_str()], |row| row.get::<_, String>(0))
+            .at("content/owned.sql")?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .at("content/owned.sql")?,
+    };
     for (change, ids) in [
         (Change::Remove, old.difference(&next)),
         (Change::Add, next.difference(&old)),
@@ -740,7 +743,7 @@ pub(crate) fn migrate(conn: &Stamped<'_>, collections: bool) -> Result<()> {
             )
             .at("migrations/set_item_body.sql")?;
         }
-        own(conn.conn, &item)?;
+        own(conn.conn, &item, Origin::Existing)?;
     }
     Ok(())
 }

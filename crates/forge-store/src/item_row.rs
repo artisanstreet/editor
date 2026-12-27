@@ -159,6 +159,12 @@ pub(crate) struct Stored {
     pub(crate) row: StoredRow,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    Inserted,
+    Existing,
+}
+
 pub(crate) fn save(
     conn: &Connection,
     thread: NumberedThread<'_>,
@@ -166,12 +172,12 @@ pub(crate) fn save(
     placement: &Placement,
     native_id: Option<&str>,
     previous: Option<&Stored>,
-) -> Result<i64> {
-    let rowid = match previous {
-        None => insert(conn, item, placement, native_id)?,
+) -> Result<(i64, Origin)> {
+    let saved = match previous {
+        None => (insert(conn, item, placement, native_id)?, Origin::Inserted),
         Some(previous) => {
             update(conn, item, placement, &previous.row)?;
-            previous.row.rowid
+            (previous.row.rowid, Origin::Existing)
         }
     };
     let place = placement.place();
@@ -192,7 +198,7 @@ pub(crate) fn save(
         before.as_ref().unwrap_or(&Place::Outside),
         &place,
     )?;
-    Ok(rowid)
+    Ok(saved)
 }
 
 fn insert(
