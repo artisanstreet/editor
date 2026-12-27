@@ -112,10 +112,34 @@ async fn byte_budget_preserves_one_oversized_message_without_truncation() {
 }
 #[tokio::test]
 async fn input_admission_rejects_resource_excess_before_any_write() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let connections = forge_store::Connections::new({
+        let writes = Arc::clone(&writes);
+        move |path| {
+            let mut conn = rusqlite::Connection::open(path)?;
+            let writes = Arc::clone(&writes);
+            conn.update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table == "content" {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                }
+            }))?;
+            Ok(conn)
+        }
+    });
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            connections,
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
     let thread = thread(&store).await;
     let head = store.head();
+    let before = writes.load(Ordering::SeqCst);
     let too_large = store
         .send_message(
             thread.clone(),
@@ -133,7 +157,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
     let missing = store
         .send_message(
             thread.clone(),
-            message("missing".into(), vec![hash.clone()]),
+            message("x".repeat(65_536), vec![hash.clone()]),
             Acceptance::default(),
         )
         .await
@@ -185,6 +209,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
         InputFailure::Rejected(SendRejected::ImagesTooLarge { .. })
     ));
     assert_eq!(store.head(), head);
+    assert_eq!(writes.load(Ordering::SeqCst), before);
 }
 
 #[tokio::test]
