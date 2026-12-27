@@ -1073,6 +1073,7 @@ fn leaving_the_sidebar_wordmark_restores_it_without_a_later_input() {
             );
         }
         clock.advance(elapsed);
+        runtime.draw_ready(&mut app, runtime.clock() + elapsed);
         runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
         app.ui.ui_mut().build_frame().unwrap();
         painted_texts(app.ui.ui()).concat()
