@@ -337,7 +337,47 @@ fn reply(key: &str, text: &str) -> EngineEvent {
     }
 }
 
+fn until_cancelled() -> Script {
+    Arc::new(|_, io| {
+        Box::pin(async move {
+            io.cancel.cancelled().await;
+            Outcome::cancelled()
+        })
+    })
+}
+
 impl Fixture {
+    async fn send(&self, text: &str) -> Item {
+        self.hub
+            .send_message(&self.thread_id, message(text))
+            .await
+            .unwrap()
+    }
+
+    async fn handoff_to_codex(&self, initial: &str, next: &str) {
+        install_fake(self.dir.path(), EngineId::Codex);
+        self.send(initial).await;
+        self.settled().await;
+        self.hub
+            .send_message(&self.thread_id, message_on(EngineId::Codex, next))
+            .await
+            .unwrap();
+    }
+
+    async fn latest_run(&self) -> artisan_api::Run {
+        self.hub
+            .store()
+            .latest_run(&self.thread_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn expect_no_retry(&self, previous: &artisan_api::Run) {
+        self.quiescent().await;
+        assert_eq!(self.latest_run().await.id, previous.id);
+    }
+
     fn activate(&self) {
         self.hub
             .generation()
@@ -360,17 +400,7 @@ impl Fixture {
     }
 
     async fn items_of(&self, thread: &ThreadId) -> Vec<Item> {
-        let query = ItemsQuery {
-            before: None,
-            after: None,
-            limit: Some(500),
-        };
-        self.hub
-            .store()
-            .items_page(thread, query)
-            .await
-            .unwrap()
-            .items
+        items_of(self.hub.store(), thread).await
     }
 
     async fn delivered(&self, thread: &ThreadId) -> bool {
@@ -436,13 +466,8 @@ impl Fixture {
 }
 
 async fn undelivered(store: &Store, thread: &ThreadId) -> Vec<Item> {
-    let query = ItemsQuery {
-        before: None,
-        after: None,
-        limit: Some(500),
-    };
-    let page = store.items_page(thread, query).await.unwrap();
-    page.items
+    items_of(store, thread)
+        .await
         .into_iter()
         .filter(|item| {
             item.status == Status::Running && matches!(item.kind, ItemKind::UserMessage { .. })
@@ -524,11 +549,7 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
                     .await
                     .unwrap();
             }
-            fixture
-                .hub
-                .send_message(&fixture.thread_id, message("check tools"))
-                .await
-                .unwrap();
+            fixture.send("check tools").await;
             fixture.settled().await;
             let launch = launches.lock().unwrap().pop().expect("the turn launched");
             assert_eq!(launch.subagent_limit.map(std::num::NonZeroU32::get), limit);
@@ -579,11 +600,7 @@ async fn a_message_runs_and_the_reply_is_stored() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("Fix the login bug\nplease"))
-        .await
-        .unwrap();
+    fixture.send("Fix the login bug\nplease").await;
     let runs = fixture.settled().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Done);
@@ -598,13 +615,7 @@ async fn a_message_runs_and_the_reply_is_stored() {
             )
         ]
     );
-    let thread = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let thread = fixture.thread().await;
     assert_eq!(thread.title, None);
 }
 
@@ -673,11 +684,7 @@ async fn a_thread_that_ran_on_claude_ai_continues_on_a_fresh_claude_code_session
     }))
     .await;
     for text in ["first", "second"] {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(text))
-            .await
-            .unwrap();
+        fixture.send(text).await;
         fixture.settled().await;
     }
     assert_eq!(
@@ -725,11 +732,7 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
     })));
     let fixture = fixture_with_harness(Arc::new(move |_| Arc::clone(&harness))).await;
     for text in ["first", "second"] {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(text))
-            .await
-            .unwrap();
+        fixture.send(text).await;
         fixture.settled().await;
     }
     let seen = seen.lock().unwrap();
@@ -761,11 +764,7 @@ async fn an_image_the_engine_saved_is_shown_from_a_blob() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("draw a red square"))
-        .await
-        .unwrap();
+    fixture.send("draw a red square").await;
     fixture.settled().await;
     let items = fixture.items().await;
     let Some(ItemKind::Image { blob, caption, .. }) = items
@@ -813,11 +812,7 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
         .await
         .unwrap();
     let typed = "$review this with $artisan-editor, not $release or $5";
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message(typed))
-        .await
-        .unwrap();
+    fixture.send(typed).await;
     fixture.settled().await;
     assert_eq!(
         texts(&fixture.items().await),
@@ -854,11 +849,7 @@ async fn a_steer_reaches_the_live_run() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
+    fixture.send("start").await;
     test_support::wait::eventually("live text", test_support::wait::LIVENESS, || async {
         fixture
             .hub
@@ -868,11 +859,7 @@ async fn a_steer_reaches_the_live_run() {
             .any(|event| matches!(event, Event::Live { .. }))
     })
     .await;
-    let steer = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("also add tests"))
-        .await
-        .unwrap();
+    let steer = fixture.send("also add tests").await;
     let runs = fixture.settled().await;
     assert!(matches!(
         fixture
@@ -930,11 +917,7 @@ async fn the_thinking_line_ends_when_the_reply_starts() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("which linker?"))
-        .await
-        .unwrap();
+    fixture.send("which linker?").await;
     let live = |target: fn(&LiveTarget) -> bool| {
         fixture.hub.live_snapshot().1.into_iter().find_map(|event| {
             if let Event::Live {
@@ -957,11 +940,7 @@ async fn the_thinking_line_ends_when_the_reply_starts() {
         Some(""),
         "the reply streams, so the reasoning before it no longer shows"
     );
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("thanks"))
-        .await
-        .unwrap();
+    fixture.send("thanks").await;
     fixture.settled().await;
 }
 
@@ -979,19 +958,11 @@ async fn a_message_the_ending_run_never_took_starts_the_next_run() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("first"))
-        .await
-        .unwrap();
+    fixture.send("first").await;
     fixture
         .wait_for(|items| texts(items).contains(&("first".to_owned(), Status::Done)))
         .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("second"))
-        .await
-        .unwrap();
+    fixture.send("second").await;
     release.notify_one();
     fixture
         .wait_for(|items| texts(items).contains(&("second".to_owned(), Status::Done)))
@@ -1057,11 +1028,7 @@ async fn an_approval_answer_reaches_the_run() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("clean up"))
-        .await
-        .unwrap();
+    fixture.send("clean up").await;
     fixture
         .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
         .await;
@@ -1156,22 +1123,11 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("look around"))
-        .await
-        .unwrap();
+    fixture.send("look around").await;
     fixture
         .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
         .await;
-    let mut config = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .config;
+    let mut config = fixture.thread().await.config;
     assert_eq!(config.permissions, Permissions::Auto);
     config.permissions = Permissions::Full;
     fixture
@@ -1186,13 +1142,7 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
         .await
         .unwrap();
     fixture.settled().await;
-    let run = fixture
-        .hub
-        .store()
-        .latest_run(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let run = fixture.latest_run().await;
     assert_eq!(run.status(), RunStatus::Done, "{:?}", run.error());
     assert_eq!(run.config.as_ref().unwrap().permissions, Permissions::Full);
     let statuses: Vec<_> = fixture
@@ -1232,11 +1182,7 @@ async fn cancel_ends_the_run_and_settles_open_items() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("wait"))
-        .await
-        .unwrap();
+    fixture.send("wait").await;
     fixture.wait_for(|items| items.len() == 2).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
     let runs = fixture.settled().await;
@@ -1336,9 +1282,7 @@ async fn a_skill_turned_off_never_reaches_the_engine() {
         "Artisan's own skill is in every engine"
     );
 
-    hub.send_message(&fixture.thread_id, message("go"))
-        .await
-        .unwrap();
+    fixture.send("go").await;
     fixture.settled().await;
     assert_eq!(
         claude_skills(hub),
@@ -1496,9 +1440,7 @@ async fn a_prompt_edited_outside_artisan_is_reported_and_left_alone() {
     assert_eq!(state.external_text.as_deref(), Some("My own rules."));
     assert_eq!(state.file.as_deref(), Some(".claude/CLAUDE.md"));
 
-    hub.send_message(&fixture.thread_id, message("go"))
-        .await
-        .unwrap();
+    fixture.send("go").await;
     fixture.settled().await;
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
@@ -1621,11 +1563,7 @@ async fn work_whose_parent_never_arrives_stays_in_the_transcript() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("investigate"))
-        .await
-        .unwrap();
+    fixture.send("investigate").await;
     fixture.settled().await;
 
     let orphan = fixture.by_native("orphan").await;
@@ -1673,11 +1611,7 @@ async fn a_resumed_agents_report_reaches_its_first_item() {
     }))
     .await;
     for text in ["start", "carry on"] {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(text))
-            .await
-            .unwrap();
+        fixture.send(text).await;
         fixture.settled().await;
     }
     let agents: Vec<Item> = fixture
@@ -1750,11 +1684,7 @@ async fn a_resumed_subagent_keeps_its_work_under_it() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
+    fixture.send("start").await;
     fixture.settled().await;
     let agent = fixture
         .items()
@@ -1764,11 +1694,7 @@ async fn a_resumed_subagent_keeps_its_work_under_it() {
         .expect("the agent");
     assert_eq!(agent.status, Status::Cancelled, "stopped with its run");
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("resume it"))
-        .await
-        .unwrap();
+    fixture.send("resume it").await;
     fixture.settled().await;
     let items = fixture.items().await;
     let step = fixture.by_native("toolu_resumed_step").await;
@@ -1792,11 +1718,7 @@ async fn failed_preparation_fails_its_input_without_a_retry_loop() {
     }))
     .await;
     std::fs::remove_file(fixture.dir.path().join("engines/claude/current")).unwrap();
-    let input = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("retry after installing"))
-        .await
-        .unwrap();
+    let input = fixture.send("retry after installing").await;
     let runs = fixture.settled().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
@@ -1805,17 +1727,7 @@ async fn failed_preparation_fails_its_input_without_a_retry_loop() {
     assert!(input.run_id.is_none());
     fixture.quiescent().await;
     assert!(!fixture.hub.is_live(&fixture.thread_id));
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        runs[0].id
-    );
+    assert_eq!(fixture.latest_run().await.id, runs[0].id);
 }
 
 #[tokio::test]
@@ -1938,11 +1850,7 @@ async fn a_nonblocking_question_can_be_answered_after_its_engine_exits() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("Ask me a question"))
-        .await
-        .unwrap();
+    fixture.send("Ask me a question").await;
     fixture.settled().await;
     let question = fixture
         .items()
@@ -2035,11 +1943,7 @@ async fn an_earlier_runs_question_is_answered_on_itself_while_another_run_works(
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("Ask me a question"))
-        .await
-        .unwrap();
+    fixture.send("Ask me a question").await;
     fixture.settled().await;
     let question = fixture
         .items()
@@ -2047,11 +1951,7 @@ async fn an_earlier_runs_question_is_answered_on_itself_while_another_run_works(
         .into_iter()
         .find(|item| matches!(item.kind, ItemKind::Question { .. }))
         .unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("keep working"))
-        .await
-        .unwrap();
+    fixture.send("keep working").await;
     fixture
         .wait_for(|items| texts(items).contains(&("keep working".to_owned(), Status::Done)))
         .await;
@@ -2093,18 +1993,8 @@ async fn an_earlier_runs_question_is_answered_on_itself_while_another_run_works(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn controller_shutdown_preserves_undelivered_input() {
-    let fixture = fixture(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
-    let first = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("accepted"))
-        .await
-        .unwrap();
+    let fixture = fixture(until_cancelled()).await;
+    let first = fixture.send("accepted").await;
     fixture
         .wait_for(|items| {
             items
@@ -2112,23 +2002,13 @@ async fn controller_shutdown_preserves_undelivered_input() {
                 .any(|item| item.id == first.id && item.status == Status::Done)
         })
         .await;
-    let pending = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("next startup"))
-        .await
-        .unwrap();
+    let pending = fixture.send("next startup").await;
     fixture.hub.shutdown();
     tokio::time::timeout(test_support::wait::LIVENESS, fixture.hub.inner.tasks.wait())
         .await
         .expect("owned run exits on controller shutdown");
     assert!(!fixture.hub.is_live(&fixture.thread_id));
-    let run = fixture
-        .hub
-        .store()
-        .latest_run(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let run = fixture.latest_run().await;
     assert_eq!(run.status(), RunStatus::Interrupted);
     assert_eq!(
         undelivered(fixture.hub.store(), &fixture.thread_id)
@@ -2153,11 +2033,7 @@ async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
         })
     }))
     .await;
-    let earlier = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("before cancel"))
-        .await
-        .unwrap();
+    let earlier = fixture.send("before cancel").await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
     fixture
         .wait_for(|items| {
@@ -2166,11 +2042,7 @@ async fn canceling_a_queued_run_cancels_earlier_inputs_and_runs_later_inputs() {
                 .any(|item| item.id == earlier.id && item.status == Status::Cancelled)
         })
         .await;
-    let later = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("after cancel"))
-        .await
-        .unwrap();
+    let later = fixture.send("after cancel").await;
     fixture.activate();
     fixture.settled().await;
     assert_eq!(*seen.lock().unwrap(), ["after cancel"]);
@@ -2200,13 +2072,7 @@ async fn independent_threads_can_all_enter_their_harness_before_any_finishes() {
         })
     }))
     .await;
-    let first = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = fixture.thread().await;
     let mut threads = vec![fixture.thread_id.clone()];
     for _ in 1..THREADS {
         threads.push(
@@ -2272,11 +2138,7 @@ async fn a_coordinator_event_error_settles_the_run_and_open_outputs() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("generate"))
-        .await
-        .unwrap();
+    fixture.send("generate").await;
     let runs = fixture.settled().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
@@ -2315,11 +2177,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
 "#).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     let events = fixture.hub.store().subscribe();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("go"))
-        .await
-        .unwrap();
+    fixture.send("go").await;
     fixture
         .wait_for(|items| {
             items.iter().any(|item| {
@@ -2413,11 +2271,7 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
     });
     acquired.await.unwrap();
     let events = fixture.hub.store().subscribe();
-    let earlier = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("first"))
-        .await
-        .unwrap();
+    let earlier = fixture.send("first").await;
     tokio::time::timeout(test_support::wait::LIVENESS, async {
         loop {
             if fixture
@@ -2435,21 +2289,11 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
     })
     .await
     .unwrap();
-    let later = fixture
-        .hub
-        .send_message(&fixture.thread_id, message("second"))
-        .await
-        .unwrap();
+    let later = fixture.send("second").await;
     release.send(()).unwrap();
     guard.await.unwrap();
     fixture.settled().await;
-    let latest = fixture
-        .hub
-        .store()
-        .latest_run(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let latest = fixture.latest_run().await;
     assert_eq!(latest.status(), RunStatus::Failed);
     assert_eq!(latest.input_cutoff, later.seq);
     assert!(latest.input_cutoff > earlier.seq);
@@ -2462,18 +2306,7 @@ async fn new_input_during_failed_preparation_allows_one_new_attempt() {
         }
     }
     assert_eq!(attempts.len(), 2);
-    fixture.quiescent().await;
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        latest.id
-    );
+    fixture.expect_no_retry(&latest).await;
     fixture.hub.shutdown();
 }
 
@@ -2490,11 +2323,7 @@ async fn one_thread_drains_multiple_bounded_initial_batches_in_order() {
     }))
     .await;
     for n in 0..40 {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(&format!("message-{n}")))
-            .await
-            .unwrap();
+        fixture.send(&format!("message-{n}")).await;
     }
     assert!(fixture.hub.lock().keys().next().is_none());
     fixture.activate();
@@ -2521,24 +2350,11 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
     std::fs::remove_file(fixture.dir.path().join("engines/claude/current")).unwrap();
     let mut sent = Vec::new();
     for n in 0..40 {
-        sent.push(
-            fixture
-                .hub
-                .send_message(&fixture.thread_id, message(&format!("message-{n}")))
-                .await
-                .unwrap()
-                .seq,
-        );
+        sent.push(fixture.send(&format!("message-{n}")).await.seq);
     }
     fixture.activate();
     fixture.settled().await;
-    let latest = fixture
-        .hub
-        .store()
-        .latest_run(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let latest = fixture.latest_run().await;
     assert_eq!(
         (latest.status(), latest.input_cutoff),
         (RunStatus::Failed, sent[39])
@@ -2554,39 +2370,15 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
             .count(),
         40
     );
-    fixture.quiescent().await;
-    let run = &latest;
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        run.id
-    );
+    fixture.expect_no_retry(&latest).await;
     fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
-    let fixture = fixture_in_generation(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
-    let first = fixture
-        .hub
-        .store()
-        .thread(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let fixture = fixture_in_generation(until_cancelled()).await;
+    let first = fixture.thread().await;
     let mut threads = Vec::new();
     for index in 0..24 {
         if index == 8 {
@@ -2713,13 +2505,7 @@ async fn missing_historical_image_fails_a_created_run_and_its_input_without_retr
     std::fs::remove_file(path).unwrap();
     fixture.activate();
     fixture.settled().await;
-    let run = fixture
-        .hub
-        .store()
-        .latest_run(&fixture.thread_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let run = fixture.latest_run().await;
     assert_eq!(run.status(), RunStatus::Failed);
     assert!(
         run.error()
@@ -2737,18 +2523,7 @@ async fn missing_historical_image_fails_a_created_run_and_its_input_without_retr
             .status,
         Status::Failed
     );
-    fixture.quiescent().await;
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        run.id
-    );
+    fixture.expect_no_retry(&run).await;
     fixture.hub.shutdown();
 }
 
@@ -2822,11 +2597,7 @@ async fn a_message_to_an_agent_names_the_agents_item() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("delegate"))
-        .await
-        .unwrap();
+    fixture.send("delegate").await;
     fixture.settled().await;
     let agent = fixture.by_native("agent-call").await;
     let target = |item: &Item| {
@@ -2925,11 +2696,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("execute once"))
-        .await
-        .unwrap();
+    fixture.send("execute once").await;
     fixture
         .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
         .await;
@@ -3020,11 +2787,7 @@ async fn duplicate_label_offline_choices_resume_as_different_inputs_with_exact_i
             })
         }))
         .await;
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message("Ask me"))
-            .await
-            .unwrap();
+        fixture.send("Ask me").await;
         fixture.settled().await;
         let question = fixture
             .items()
@@ -3150,11 +2913,7 @@ async fn normal_process_exit_cancels_unanswered_interactions_and_completes_runni
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("ask and finish"))
-        .await
-        .unwrap();
+    fixture.send("ask and finish").await;
     fixture.settled().await;
     for key in ["blocking-question", "tool-approval", "plan-approval"] {
         let item = fixture.by_native(key).await;
@@ -3182,17 +2941,7 @@ async fn normal_process_exit_cancels_unanswered_interactions_and_completes_runni
     }
     let output = fixture.by_native("ordinary-output").await;
     assert_eq!(output.status, Status::Done);
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status(),
-        RunStatus::Done
-    );
+    assert_eq!(fixture.latest_run().await.status(), RunStatus::Done);
 }
 
 #[cfg(unix)]
@@ -3234,7 +2983,7 @@ for line in sys.stdin:
     elif method is None and message.get('id')==0:
         decision=message['result']['decision']
         with (home/'native-replies').open('a') as file:
-            file.write(json.dumps({'run':number,'id':0,'item':item,'decision':decision})+'\n')
+            file.write(json.dumps({'run':number,'item':item,'decision':decision})+'\n')
         send({'method':'item/completed','params':{'threadId':thread,'turnId':turn,'item':{'id':item,'type':'commandExecution','command':'echo once','status':'completed' if decision=='accept' else 'declined','exitCode':0 if decision=='accept' else None}}})
         send({'method':'turn/completed','params':{'threadId':thread,'turn':{'id':turn,'status':'completed'}}})
         break
@@ -3245,11 +2994,7 @@ for line in sys.stdin:
         ("first request", Decision::AllowOnce),
         ("second request", Decision::DenyOnce),
     ] {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(text))
-            .await
-            .unwrap();
+        fixture.send(text).await;
         fixture
             .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
             .await;
@@ -3315,8 +3060,6 @@ for line in sys.stdin:
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0]["id"], 0);
-    assert_eq!(replies[1]["id"], 0);
     assert_ne!(replies[0]["item"], replies[1]["item"]);
     assert_eq!(replies[0]["decision"], "accept");
     assert_eq!(replies[1]["decision"], "decline");
@@ -3324,27 +3067,7 @@ for line in sys.stdin:
 
 #[tokio::test(flavor = "multi_thread")]
 async fn live_previews_report_missing_bytes_without_unbounded_sse_frames() {
-    let started = Arc::new(Notify::new());
-    let script_started = Arc::clone(&started);
-    let fixture = fixture(Arc::new(move |_turn, mut io| {
-        let started = Arc::clone(&script_started);
-        Box::pin(async move {
-            started.notify_one();
-            tokio::select! {
-                _ = io.inbox.recv() => Outcome::done(),
-                () = io.cancel.cancelled() => Outcome::cancelled(),
-            }
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, started.notified())
-        .await
-        .expect("the engine must start before publishing its live previews");
+    let fixture = running_fixture().await;
     let text = LiveTarget::Text {
         item_id: ItemId::new(),
     };
@@ -3444,19 +3167,9 @@ async fn a_late_update_to_a_long_settled_call_lands_on_its_own_item() {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("go"))
-        .await
-        .unwrap();
+    fixture.send("go").await;
     fixture.settled().await;
-    let first = fixture
-        .hub
-        .store()
-        .item_by_native(&fixture.thread_id, None, "call-0")
-        .await
-        .unwrap()
-        .unwrap();
+    let first = fixture.by_native("call-0").await;
     assert!(matches!(&first.kind, ItemKind::Tool { title: Some(title), .. } if title == "late"));
     let newest = fixture.items().await;
     assert!(
@@ -3479,11 +3192,7 @@ async fn running_fixture() -> Fixture {
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
+    fixture.send("start").await;
     tokio::time::timeout(test_support::wait::LIVENESS, started.notified())
         .await
         .expect("the engine starts");
@@ -3644,11 +3353,7 @@ async fn large_saved_question_validates_selected_identity_without_expanding_opti
         }
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("Ask me"))
-        .await
-        .unwrap();
+    fixture.send("Ask me").await;
     fixture.settled().await;
     let question = fixture
         .items()
@@ -3734,20 +3439,12 @@ async fn ultracode_is_on_for_the_turn_it_starts_only() {
     }))
     .await;
     let typed = "/ultracode ship the parser";
-    let user = fixture
-        .hub
-        .send_message(&fixture.thread_id, message(typed))
-        .await
-        .unwrap();
+    let user = fixture.send(typed).await;
     assert!(
         matches!(user.kind, ItemKind::UserMessage { ref text, .. } if text.inline() == Some(typed))
     );
     fixture.settled().await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("now the lexer"))
-        .await
-        .unwrap();
+    fixture.send("now the lexer").await;
     fixture.settled().await;
     assert_eq!(
         *prompts.lock().unwrap(),
@@ -3841,11 +3538,7 @@ async fn a_completed_session_only_requests_suggestions_on_engines_with_side_quer
             .set_setting(SUMMARY_TITLES_KEY.to_owned(), serde_json::json!(false))
             .await
             .unwrap();
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message("one"))
-            .await
-            .unwrap();
+        fixture.send("one").await;
         let runs = fixture.settled().await;
         fixture.quiescent().await;
         assert_eq!(runs[0].status(), RunStatus::Done, "{engine}");
@@ -3939,11 +3632,7 @@ async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
         .expect("a suggestion event")
     };
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("one"))
-        .await
-        .unwrap();
+    fixture.send("one").await;
     assert_eq!(
         next_suggestion().await,
         (
@@ -3961,11 +3650,7 @@ async fn a_suggested_next_message_lasts_until_the_thread_runs_again() {
     );
     fixture.settled().await;
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("two"))
-        .await
-        .unwrap();
+    fixture.send("two").await;
     assert_eq!(
         next_suggestion().await,
         (fixture.thread_id.clone(), None),
@@ -3996,7 +3681,6 @@ fn tool(key: &str, tool: ToolKind) -> EngineEvent {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn a_turn_that_changed_things_gets_a_you_should_know_note() {
     let (fixture, asked) = asking(
         Arc::new(|turn, io| {
@@ -4064,11 +3748,7 @@ async fn a_turn_that_changed_things_gets_a_you_should_know_note() {
             .count()
     };
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("look around"))
-        .await
-        .unwrap();
+    fixture.send("look around").await;
     fixture.settled().await;
     test_support::wait::eventually(
         "a side query after the first turn",
@@ -4082,11 +3762,7 @@ async fn a_turn_that_changed_things_gets_a_you_should_know_note() {
     );
     assert_eq!(notes(&fixture.items().await), 0);
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("change it"))
-        .await
-        .unwrap();
+    fixture.send("change it").await;
     fixture.wait_for(|items| notes(items) == 1).await;
     let items = fixture.items().await;
     let note = items
@@ -4123,11 +3799,7 @@ async fn side_queries_asked_with(setting: serde_json::Value) -> Vec<String> {
             .await
             .unwrap();
     }
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("one"))
-        .await
-        .unwrap();
+    fixture.send("one").await;
     fixture.settled().await;
     fixture.quiescent().await;
     asked.lock().unwrap().clone()
@@ -4186,21 +3858,9 @@ async fn switching_engines_hands_the_conversation_to_the_new_session() {
         |_| "## Objective\n- ship the parser".to_owned(),
     )
     .await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
     fixture
-        .hub
-        .send_message(&fixture.thread_id, message("ship the parser"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(
-            &fixture.thread_id,
-            message_on(EngineId::Codex, "now the lexer"),
-        )
-        .await
-        .unwrap();
+        .handoff_to_codex("ship the parser", "now the lexer")
+        .await;
     fixture.settled().await;
 
     let prompts = prompts.lock().unwrap().clone();
@@ -4259,21 +3919,9 @@ async fn a_long_conversation_is_summarized_by_the_session_it_leaves() {
         }
     })
     .await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
     fixture
-        .hub
-        .send_message(&fixture.thread_id, message("ship the parser"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(
-            &fixture.thread_id,
-            message_on(EngineId::Codex, "now the lexer"),
-        )
-        .await
-        .unwrap();
+        .handoff_to_codex("ship the parser", "now the lexer")
+        .await;
     fixture.settled().await;
 
     assert_eq!(
@@ -4315,21 +3963,9 @@ async fn a_switch_without_a_summary_fails_without_delivering_the_new_message() {
         |_| String::new(),
     )
     .await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
     fixture
-        .hub
-        .send_message(&fixture.thread_id, message("ship the parser"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(
-            &fixture.thread_id,
-            message_on(EngineId::Codex, "now the lexer"),
-        )
-        .await
-        .unwrap();
+        .handoff_to_codex("ship the parser", "now the lexer")
+        .await;
     let runs = fixture.settled().await;
     assert_eq!(
         prompts.lock().unwrap().len(),
@@ -4378,11 +4014,7 @@ async fn a_failed_run_says_why_once() {
     }))
     .await;
     for text in ["silent", "own error"] {
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message(text))
-            .await
-            .unwrap();
+        fixture.send(text).await;
         fixture.settled().await;
     }
     let errors: Vec<_> = fixture
@@ -4438,20 +4070,7 @@ async fn a_thread_without_a_project_works_in_its_own_folder() {
     for text in ["Sketch a parser", "And test it"] {
         for thread in &threads {
             hub.send_message(thread, message(text)).await.unwrap();
-            test_support::wait::eventually(
-                "the run to settle",
-                test_support::wait::LIVENESS,
-                || async {
-                    !hub.is_live(thread)
-                        && !hub
-                            .store()
-                            .pending_threads(8, Vec::new())
-                            .await
-                            .unwrap()
-                            .contains(thread)
-                },
-            )
-            .await;
+            fixture.settled_of(thread).await;
         }
     }
     let folders = folders.lock().unwrap().clone();
@@ -4535,11 +4154,7 @@ async fn a_stopped_turn_continues_without_a_message() {
     let asked = Asked::default();
     let fixture = fixture(stoppable(&asked)).await;
     assert!(fixture.hub.continue_turn(&fixture.thread_id).await.is_err());
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     fixture
         .wait_for(|items| {
             items.len() == 2
@@ -4615,11 +4230,7 @@ async fn continuing_a_turn_stopped_before_its_message_sends_the_message() {
     };
     let harness: Arc<dyn Harness> = Arc::new(Unread(script));
     let fixture = fixture_with_harness(Arc::new(move |_| Arc::clone(&harness))).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("where should the wheel go?"))
-        .await
-        .unwrap();
+    fixture.send("where should the wheel go?").await;
     test_support::wait::eventually(
         "the engine to start the turn",
         test_support::wait::LIVENESS,
@@ -4659,11 +4270,7 @@ async fn continuing_a_turn_stopped_before_its_message_sends_the_message() {
 async fn a_turn_running_when_forge_stopped_carries_on_after_the_restart() {
     let asked = Asked::default();
     let fixture = fixture(stoppable(&asked)).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     fixture.wait_for(|items| items.len() == 2).await;
     fixture.hub.stop(test_support::wait::LIVENESS).await;
     let Fixture {
@@ -4793,13 +4400,7 @@ async fn interrupted_agent(fixture: &Fixture) -> (ItemId, ThreadId) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_a_restart_interrupted_keeps_working_while_it_carries_on() {
-    let fixture = fixture(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
+    let fixture = fixture(until_cancelled()).await;
     let (agent, child) = interrupted_agent(&fixture).await;
     fixture.hub.store().request_continue(child).await.unwrap();
     fixture.hub.reconcile_agents().await;
@@ -4865,17 +4466,7 @@ async fn stopping_a_thread_with_background_agents_does_not_restart_it() {
         )),
         "an agent report restarted the stopped parent: {items:?}"
     );
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status(),
-        RunStatus::Cancelled
-    );
+    assert_eq!(fixture.latest_run().await.status(), RunStatus::Cancelled);
     assert_eq!(
         fixture
             .hub
@@ -4887,40 +4478,16 @@ async fn stopping_a_thread_with_background_agents_does_not_restart_it() {
         <[Item; 0]>::default()
     );
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("resume"))
-        .await
-        .unwrap();
+    fixture.send("resume").await;
     fixture.settled().await;
-    assert_eq!(
-        fixture
-            .hub
-            .store()
-            .latest_run(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status(),
-        RunStatus::Done
-    );
+    assert_eq!(fixture.latest_run().await.status(), RunStatus::Done);
     fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_agent_result_arriving_after_stop_does_not_restart_its_parent() {
-    let fixture = fixture(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("parent"))
-        .await
-        .unwrap();
+    let fixture = fixture(until_cancelled()).await;
+    fixture.send("parent").await;
     fixture
         .wait_for(|items| {
             items.iter().any(|item| {
@@ -4963,13 +4530,7 @@ async fn a_successful_agent_result_arriving_after_stop_does_not_restart_its_pare
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_a_restart_ended_reports_to_its_parent() {
-    let fixture = fixture(Arc::new(|_, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
+    let fixture = fixture(until_cancelled()).await;
     let (agent, _child) = interrupted_agent(&fixture).await;
     fixture.hub.reconcile_agents().await;
     let item = fixture.hub.store().item(&agent).await.unwrap().unwrap();
@@ -5016,18 +4577,18 @@ async fn second_thread(fixture: &Fixture, permissions: Permissions) -> ThreadId 
         .id
 }
 
-async fn items_of(hub: &Hub, thread: &ThreadId) -> Vec<Item> {
+async fn items_of(store: &Store, thread: &ThreadId) -> Vec<Item> {
     let query = ItemsQuery {
         before: None,
         after: None,
         limit: Some(500),
     };
-    hub.store().items_page(thread, query).await.unwrap().items
+    store.items_page(thread, query).await.unwrap().items
 }
 
 async fn approval_card(hub: &Hub, thread: &ThreadId) -> Item {
     let waiting = || async {
-        items_of(hub, thread)
+        items_of(hub.store(), thread)
             .await
             .into_iter()
             .find(|item| item.status == Status::AwaitingUser)
@@ -5091,7 +4652,8 @@ async fn an_agents_message_to_a_full_access_thread_goes_without_asking_and_names
         .await
         .unwrap();
     assert!(
-        !items_of(&fixture.hub, &caller)
+        !fixture
+            .items_of(&caller)
             .await
             .iter()
             .any(|item| item.status == Status::AwaitingUser),
@@ -5135,7 +4697,7 @@ async fn a_full_access_thread_adds_an_mcp_server_without_a_card() {
         .await
         .unwrap();
     assert!(
-        items_of(&fixture.hub, &thread).await.is_empty(),
+        fixture.items_of(&thread).await.is_empty(),
         "full access shows no approval card"
     );
     fixture.hub.shutdown();
@@ -5182,7 +4744,8 @@ async fn switching_to_full_access_allows_the_card_that_waits() {
         .expect("the card is answered")
         .unwrap()
         .unwrap();
-    let card = items_of(&fixture.hub, &thread)
+    let card = fixture
+        .items_of(&thread)
         .await
         .into_iter()
         .find(|item| item.id == card.id)
@@ -5193,13 +4756,7 @@ async fn switching_to_full_access_allows_the_card_that_waits() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_a_thread_withdraws_the_approval_its_run_waits_on() {
-    let fixture = fixture(Arc::new(|_turn, io| {
-        Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
-        })
-    }))
-    .await;
+    let fixture = fixture(until_cancelled()).await;
     let thread = fixture.thread_id.clone();
     fixture
         .hub
@@ -5395,11 +4952,7 @@ async fn a_turn_failed_at_capacity_is_retried_until_it_goes_through() {
         vec![at_capacity(), at_capacity()],
     ))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     let first = fixture.parked_after(None).await;
     fixture.skip_to(first);
     let second = fixture.parked_after(Some(first)).await;
@@ -5451,11 +5004,7 @@ async fn a_turn_the_usage_limit_stopped_waits_parked_until_the_limit_resets() {
         },
     );
     let fixture = fixture(failing_then_done(&asked, vec![limited])).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     fixture.latest_run_once(RunStatus::Failed).await;
     let parked = fixture.thread().await.parked_until.expect("parked");
     assert!(parked > resets_at, "it waits past the reset");
@@ -5482,11 +5031,7 @@ async fn stopping_a_parked_thread_cancels_its_pickup() {
         },
     );
     let fixture = fixture(failing_then_done(&asked, vec![limited])).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     fixture.latest_run_once(RunStatus::Failed).await;
     assert!(fixture.thread().await.parked_until.is_some());
 
@@ -5516,11 +5061,7 @@ async fn with_retrying_off_a_turn_failed_at_capacity_stays_failed() {
         )
         .await
         .unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     let runs = fixture.settled().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
@@ -5616,13 +5157,7 @@ async fn compaction_always_inherits_the_source_model_and_settings() {
                     Some("session first task".to_owned())
                 )]
             );
-            let thread = fixture
-                .hub
-                .store()
-                .thread(&fixture.thread_id)
-                .await
-                .unwrap()
-                .unwrap();
+            let thread = fixture.thread().await;
             assert_eq!(thread.config.engine, destination);
             assert_eq!(thread.config.model, None);
         }
@@ -5693,21 +5228,9 @@ async fn a_missing_session_summarizes_tool_history_with_correct_roles() {
         },
     )
     .await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
     fixture
-        .hub
-        .send_message(&fixture.thread_id, message("ship the parser"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(
-            &fixture.thread_id,
-            message_on(EngineId::Codex, "review now"),
-        )
-        .await
-        .unwrap();
+        .handoff_to_codex("ship the parser", "review now")
+        .await;
     let runs = fixture.settled().await;
     assert!(
         runs.iter().all(|run| run.status() == RunStatus::Done),
@@ -5767,18 +5290,7 @@ async fn cancel_during_handoff_waits_for_the_forks_cleanup() {
         cleaned: Arc::clone(&cleaned),
     });
     let fixture = fixture_with_harness(Arc::new(move |_| Arc::clone(&harness))).await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message_on(EngineId::Codex, "continue"))
-        .await
-        .unwrap();
+    fixture.handoff_to_codex("start", "continue").await;
     tokio::time::timeout(test_support::wait::LIVENESS, entered.notified())
         .await
         .unwrap();
@@ -5834,18 +5346,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
         false,
     )
     .await;
-    install_fake(fixture.dir.path(), EngineId::Codex);
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
-    fixture.settled().await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message_on(EngineId::Codex, "continue"))
-        .await
-        .unwrap();
+    fixture.handoff_to_codex("start", "continue").await;
     tokio::time::timeout(test_support::wait::LIVENESS, entered.notified())
         .await
         .unwrap();
@@ -5940,32 +5441,13 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
         let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
         let fixture =
             fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&adapter))).await;
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message("repair the sidebar"))
-            .await
-            .unwrap();
+        fixture.send("repair the sidebar").await;
         fixture.notified(&harness.title_started).await;
-        assert_eq!(
-            fixture
-                .hub
-                .store()
-                .thread(&fixture.thread_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .title
-                .as_deref(),
-            None
-        );
+        assert_eq!(fixture.thread().await.title.as_deref(), None);
         if stopped {
             fixture.hub.cancel(&fixture.thread_id).await.unwrap();
             fixture.settled().await;
-            fixture
-                .hub
-                .send_message(&fixture.thread_id, message("keep working"))
-                .await
-                .unwrap();
+            fixture.send("keep working").await;
             fixture.wait_for(|items| items.iter().any(|item| {
                     item.status == Status::Done && matches!(&item.kind,
                         ItemKind::UserMessage { text, .. } if text.inline().is_some_and(|text| text == "keep working"))
@@ -5974,15 +5456,7 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
         harness.release_title.notify_one();
         fixture.notified(&harness.named).await;
         assert_eq!(
-            fixture
-                .hub
-                .store()
-                .thread(&fixture.thread_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .title
-                .as_deref(),
+            fixture.thread().await.title.as_deref(),
             Some("Sidebar title generation")
         );
         assert_eq!(
@@ -6013,11 +5487,7 @@ async fn a_late_background_title_preserves_a_manual_rename() {
     let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
     let fixture =
         fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("repair the sidebar"))
-        .await
-        .unwrap();
+    fixture.send("repair the sidebar").await;
     tokio::time::timeout(
         test_support::wait::LIVENESS,
         harness.title_started.notified(),
@@ -6049,15 +5519,7 @@ async fn a_late_background_title_preserves_a_manual_rename() {
     .await
     .unwrap();
     assert_eq!(
-        fixture
-            .hub
-            .store()
-            .thread(&fixture.thread_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .title
-            .as_deref(),
+        fixture.thread().await.title.as_deref(),
         Some("My chosen name")
     );
     assert!(
@@ -6084,11 +5546,7 @@ async fn native_titles_replace_the_prompt_while_every_adapter_is_working() {
         })));
         let fixture =
             fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&adapter))).await;
-        fixture
-            .hub
-            .send_message(&fixture.thread_id, message("repair the sidebar"))
-            .await
-            .unwrap();
+        fixture.send("repair the sidebar").await;
         fixture
             .wait_for(|items| {
                 items
@@ -6097,15 +5555,7 @@ async fn native_titles_replace_the_prompt_while_every_adapter_is_working() {
             })
             .await;
         assert_eq!(
-            fixture
-                .hub
-                .store()
-                .thread(&fixture.thread_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .title
-                .as_deref(),
+            fixture.thread().await.title.as_deref(),
             Some("Native background title")
         );
         assert!(fixture.hub.is_live(&fixture.thread_id));
@@ -6185,11 +5635,7 @@ async fn a_turn_the_usage_limit_stopped_continues_at_once_on_another_pooled_acco
     )
     .await;
 
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("refactor the parser"))
-        .await
-        .unwrap();
+    fixture.send("refactor the parser").await;
     let continued = test_support::wait::while_progressing(
         "the stopped turn to continue on the pooled account",
         test_support::wait::LIVENESS,
