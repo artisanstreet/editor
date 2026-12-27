@@ -588,7 +588,20 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     host.engines.insert(status.engine, status);
     picker.menu = Some(crate::composer::picker::Menu::Model);
     picker.refresh(host, Some(&config));
+    let labels = |menu: &Mounted| {
+        let tree = menu.app.tree();
+        tree.traverse()
+            .into_iter()
+            .filter_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &tree.get(node)?.kind else {
+                    return None;
+                };
+                Some((text.text().to_owned(), text.text_style.hsl_color))
+            })
+            .collect::<Vec<_>>()
+    };
     let mut mounted = mount_choices(host, &picker, &config, Axis::Speed);
+    let before = labels(&mounted);
     let actions = mounted.press("composer-tuning-Speed-2");
     assert!(actions.iter().any(|action| matches!(
         action,
@@ -607,6 +620,12 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
     assert!(reopened[2].selected);
     assert!(!reopened[0].selected);
+    let after = mount_choices(host, &picker, selected, Axis::Speed);
+    assert_eq!(
+        before,
+        labels(&after),
+        "moving the check must not dim a choice"
+    );
 }
 
 #[test]
