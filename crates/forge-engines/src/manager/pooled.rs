@@ -107,14 +107,15 @@ impl Engines {
         lock(&self.slot(engine).pooled).clone()
     }
 
-    fn pooled_account(
+    pub(super) fn pooled_account(
         &self,
         engine: EngineId,
         account: &AccountId,
     ) -> Result<Arc<Pooled>, UnknownAccount> {
-        self.pooled_accounts(engine)
-            .into_iter()
+        lock(&self.slot(engine).pooled)
+            .iter()
             .find(|pooled| pooled.id == *account)
+            .cloned()
             .ok_or_else(|| UnknownAccount {
                 engine,
                 account: account.clone(),

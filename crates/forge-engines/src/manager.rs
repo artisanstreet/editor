@@ -465,9 +465,7 @@ impl Engines {
     }
 
     pub fn set_commands(&self, engine: EngineId, commands: Vec<SlashCommand>) {
-        let commands = crate::commands::reported(commands);
-        let changed = lock(&self.slot(engine).commands).replace(engine, commands);
-        if changed {
+        if replace_commands(self.slot(engine), engine, commands) {
             self.publish(engine);
         }
     }
@@ -941,6 +939,11 @@ struct ModelRefreshOutcome {
     discovery_only: Option<artisan_api::DiscoveryState>,
 }
 
+fn replace_commands(slot: &Slot, engine: EngineId, commands: Vec<SlashCommand>) -> bool {
+    let commands = crate::commands::reported(commands);
+    lock(&slot.commands).replace(engine, commands)
+}
+
 fn commit_model_refresh(
     slot: &Slot,
     engine: EngineId,
@@ -955,10 +958,10 @@ fn commit_model_refresh(
     cache.reads += 1;
     match result {
         Ok(mut listing) => {
-            let commands_changed = listing.commands.take().is_some_and(|commands| {
-                let commands = crate::commands::reported(commands);
-                lock(&slot.commands).replace(engine, commands)
-            });
+            let commands_changed = listing
+                .commands
+                .take()
+                .is_some_and(|commands| replace_commands(slot, engine, commands));
             let listing = CachedListing::from(listing);
             let listing_changed = cache.listing.as_ref().is_none_or(|previous| {
                 previous.models != listing.models || previous.default != listing.default
