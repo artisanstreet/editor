@@ -576,9 +576,19 @@ async fn list_workers(
         })
         .await
         .map_err(forge("list the workers"))?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"worktree":worktree,"default":"caller_project","worktree_source":"project_path"},"workers":page.workers.into_iter().map(|w|worker(hub,&w)).collect::<Vec<_>>(),"next_cursor":page.next_cursor}),
-    ))
+    let mut result = json!({
+        "observed_at": hub.store().now(),
+        "scope": {
+            "host": "current_forge",
+            "project": project,
+            "worktree": worktree,
+            "default": "caller_project",
+            "worktree_source": "project_path",
+        },
+    });
+    result["workers"] = Value::Array(page.workers.into_iter().map(|w| worker(hub, &w)).collect());
+    result["next_cursor"] = page.next_cursor.into();
+    Ok(Some(result))
 }
 
 async fn get_worker(
@@ -593,9 +603,9 @@ async fn get_worker(
     };
     let target = required(&arguments, key)?;
     let found = resolve_worker(hub, &target, project).await?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"worker":worker(hub,&found)}),
-    ))
+    let mut result = json!({"observed_at": hub.store().now()});
+    result["worker"] = worker(hub, &found);
+    Ok(Some(result))
 }
 
 fn list_models(
