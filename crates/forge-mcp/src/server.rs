@@ -391,7 +391,12 @@ async fn call<T: ToolSet>(
     if name == set.canonical_name(name)
         && let Some(tool) = tools.into_iter().find(|tool| tool.name == name)
         && let Err(message) = crate::validation::validate(
-            &json!({"type":"object","properties":(tool.properties)(),"required":tool.required,"additionalProperties":false}),
+            &Value::from_iter([
+                ("type", Value::from("object")),
+                ("properties", (tool.properties)()),
+                ("required", json!(tool.required)),
+                ("additionalProperties", Value::Bool(false)),
+            ]),
             &arguments,
             "arguments",
             0,
