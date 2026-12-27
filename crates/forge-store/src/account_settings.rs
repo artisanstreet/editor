@@ -75,12 +75,12 @@ fn held(conn: &Connection) -> Result<BTreeMap<String, HeldSetting>, StorageError
     conn.prepare_cached(include_str!("sql/account_settings/held.sql"))
         .at("account_settings/held.sql")?
         .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+            Ok((row.get(0)?, row.get(1)?, read::json_column(row, 2)?))
         })
         .at("account_settings/held.sql")?
         .map(|row| {
             let (key, revision, standing) = row.at("account_settings/held.sql")?;
-            let standing = read::from_body(&standing)?;
+            let standing = standing.map_err(StorageError::decode::<Standing>)?;
             Ok((key, HeldSetting { revision, standing }))
         })
         .collect()
