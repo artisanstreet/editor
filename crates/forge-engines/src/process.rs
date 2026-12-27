@@ -259,10 +259,7 @@ fn spawn_now(
                 .iter()
                 .flat_map(crate::customise::GatewayConfig::env),
         )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stdin(Stdio::piped());
     let trace = turn
         .trace_dir
         .as_deref()
@@ -635,10 +632,7 @@ pub async fn probe(
     timeout: std::time::Duration,
     limit: usize,
 ) -> Result<std::process::Output, ProbeError> {
-    command
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stderr(Stdio::piped());
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut process = spawn_command(
         command,

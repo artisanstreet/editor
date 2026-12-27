@@ -39,19 +39,8 @@ impl Summary {
                     self.raw.push_str(kept);
                 } else {
                     self.raw.push_str(&text);
-                }
-                if self.raw.len() > MAX_RAW_BYTES {
-                    if first_clause {
-                        let mut end = MAX_RAW_BYTES;
-                        while !self.raw.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        self.raw.truncate(end);
-                    } else {
-                        let mut start = self.raw.len() - MAX_RAW_BYTES;
-                        while !self.raw.is_char_boundary(start) {
-                            start += 1;
-                        }
+                    if self.raw.len() > MAX_RAW_BYTES {
+                        let start = self.raw.ceil_char_boundary(self.raw.len() - MAX_RAW_BYTES);
                         self.raw.drain(..start);
                     }
                 }
