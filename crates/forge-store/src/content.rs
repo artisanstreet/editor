@@ -435,25 +435,39 @@ pub(crate) fn read_range(
             text: String::new(),
         });
     }
-    let start_chunk: u64 = conn
-        .prepare_cached(include_str!("sql/content/chunk_start.sql"))
-        .at("content/chunk_start.sql")?
-        .query_row(params![id.as_str(), offset], |row| row.get(0))
-        .at("content/chunk_start.sql")?;
+    let locate = || {
+        conn.prepare_cached(include_str!("sql/content/chunk_start.sql"))
+            .at("content/chunk_start.sql")?
+            .query_row(params![id.as_str(), offset], |row| row.get::<_, u64>(0))
+            .at("content/chunk_start.sql")
+    };
+    let start_chunk = if offset == 0 { 0 } else { locate()? };
+    let step = "content/chunks.sql";
     let mut read = conn
         .prepare_cached(include_str!("sql/content/chunks.sql"))
-        .at("content/chunks.sql")?;
+        .at(step)?;
     let mut rows = read
         .query(params![
             id.as_str(),
             start_chunk,
             offset.saturating_add(u64::from(limit))
         ])
-        .at("content/chunks.sql")?;
+        .at(step)?;
+    let mut current = rows.next().at(step)?;
+    if offset == 0
+        && current
+            .map(|row| row.get::<_, u64>(0))
+            .transpose()
+            .at(step)?
+            != Some(0)
+    {
+        locate()?;
+        return Err(damaged(id, Damage::MissingChunk));
+    }
     let mut text = String::new();
     let mut actual_start = offset;
-    while let Some(row) = rows.next().at("content/chunks.sql")? {
-        let (chunk_start, chunk) = read_chunk(row, id, "content/chunks.sql")?;
+    while let Some(row) = current {
+        let (chunk_start, chunk) = read_chunk(row, id, step)?;
         let from = chunk.floor_char_boundary(to_usize(offset.saturating_sub(chunk_start)));
         if text.is_empty() {
             actual_start = chunk_start + from as u64;
@@ -473,6 +487,7 @@ pub(crate) fn read_range(
         if to < chunk.len() || text.len() == limit as usize {
             break;
         }
+        current = rows.next().at(step)?;
     }
     if text.is_empty() {
         return Err(damaged(id, Damage::MissingChunk));
