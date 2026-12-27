@@ -3,6 +3,7 @@ use artisan_api::{
     Phase, TextContent, ToolBody, ToolKind,
 };
 use forge_store::Store;
+use std::borrow::Cow;
 
 const CLIPPED: usize = 4_000;
 const WHOLE: usize = artisan_api::CONTENT_RANGE_BYTES as usize;
@@ -512,10 +513,10 @@ fn agent_line(
     )
 }
 
-async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     doc: &Doc<'_>,
-    collection: &Collection<T>,
-) -> Result<(Vec<T>, u64)> {
+    collection: &'a Collection<T>,
+) -> Result<(Cow<'a, [T]>, u64)> {
     let limit = match doc.mode {
         Mode::Clipped(_) => Some(LISTED_ENTRIES),
         Mode::Sourced => None,
@@ -523,7 +524,10 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
     match collection {
         Collection::Inline(entries) => {
             let shown = limit.map_or(entries.len(), |limit| entries.len().min(limit as usize));
-            Ok((entries[..shown].to_vec(), (entries.len() - shown) as u64))
+            Ok((
+                Cow::Borrowed(&entries[..shown]),
+                (entries.len() - shown) as u64,
+            ))
         }
         Collection::Stored(reference) => {
             let mut records = Vec::new();
@@ -558,7 +562,7 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
                 offset = page.end;
                 records.extend(page.records);
             }
-            Ok((records, reference.count - offset))
+            Ok((Cow::Owned(records), reference.count - offset))
         }
     }
 }
@@ -577,7 +581,7 @@ async fn question_block(
     answer_text: Option<&TextContent>,
 ) -> Result<()> {
     let (questions, more) = entries(doc, questions).await?;
-    for question in &questions {
+    for question in questions.iter() {
         doc.line("? ", &question.text).await?;
     }
     more_entries(doc, more, "questions");
@@ -596,7 +600,7 @@ async fn plan_block(
         doc.line("", proposal).await?;
     }
     let (steps, more) = entries(doc, steps).await?;
-    for step in &steps {
+    for step in steps.iter() {
         doc.line(&format!("- [{:?}] ", step.status), &step.text)
             .await?;
     }
