@@ -164,7 +164,7 @@ impl Prior {
         Ok(Some(Self::with_placement(item, row).at(step)?))
     }
 
-    fn with_placement(item: Item, row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn with_placement(item: Item, row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let (stored, number) = StoredRow::columns(row, 4)?;
         Ok(Self {
             item,

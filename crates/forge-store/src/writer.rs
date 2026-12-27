@@ -358,6 +358,39 @@ impl<E: From<StorageError>> Attempt<E> {
     }
 }
 
+fn interrupted_items(conn: &Connection, scope: Option<&str>) -> Result<Vec<Prior>> {
+    let step = "recovery/items.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/recovery/items.sql"))
+        .at(step)?;
+    let mut rows = statement.query([scope]).at(step)?;
+    let mut interrupted = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let item = read::item_row(row).at(step)?;
+        if matches!(
+            item.kind,
+            ItemKind::Question {
+                blocking: false,
+                ..
+            }
+        ) && item.status == Status::AwaitingUser
+        {
+            continue;
+        }
+        if matches!(
+            item.kind,
+            ItemKind::Agent {
+                thread: Some(_),
+                ..
+            }
+        ) {
+            continue;
+        }
+        interrupted.push(Prior::with_placement(item, row).at(step)?);
+    }
+    Ok(interrupted)
+}
+
 fn held_elsewhere(failure: &StorageError) -> bool {
     matches!(
         failure,
@@ -1272,37 +1305,11 @@ impl Tx<'_> {
                 continued += 1;
             }
         }
-        let items: Vec<Item> = read::items(
-            self,
-            "recovery/items.sql",
-            include_str!("sql/recovery/items.sql"),
-            [&scope],
-        )?;
-        let mut cancelled = 0;
-        for mut item in items {
-            if matches!(
-                item.kind,
-                ItemKind::Question {
-                    blocking: false,
-                    ..
-                }
-            ) && item.status == Status::AwaitingUser
-            {
-                continue;
-            }
-            if matches!(
-                item.kind,
-                ItemKind::Agent {
-                    thread: Some(_),
-                    ..
-                }
-            ) {
-                continue;
-            }
-            let old = item.clone();
-            item.status = item.status.advance(Status::Cancelled);
-            self.save_revision(item, Prior::unplaced(old))?;
-            cancelled += 1;
+        let items = interrupted_items(self, scope.as_deref())?;
+        let cancelled = items.len();
+        for prior in items {
+            let status = prior.item.status.advance(Status::Cancelled);
+            self.save_status(prior, status)?;
         }
         if interrupted + cancelled > 0 {
             tracing::info!(
