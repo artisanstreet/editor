@@ -8,6 +8,7 @@ use artisan_api::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::ops::Range;
 
@@ -91,18 +92,20 @@ fn push(field: &mut String, text: &str) {
     field.push_str(kept);
 }
 
-fn text_of(conn: &Connection, text: &TextContent) -> Result<String> {
+fn text_of<'a>(conn: &Connection, text: &'a TextContent) -> Result<Cow<'a, str>> {
     match text {
-        TextContent::Inline(text) => Ok(text.clone()),
-        TextContent::Stored(source) => Ok(crate::content::range(
-            conn,
-            &source.id,
-            &ContentQuery {
-                offset: 0,
-                limit: Some(FIELD_RANGE),
-            },
-        )?
-        .map_or_default(|range| range.text)),
+        TextContent::Inline(text) => Ok(Cow::Borrowed(text)),
+        TextContent::Stored(source) => Ok(Cow::Owned(
+            crate::content::range(
+                conn,
+                &source.id,
+                &ContentQuery {
+                    offset: 0,
+                    limit: Some(FIELD_RANGE),
+                },
+            )?
+            .map_or_default(|range| range.text),
+        )),
     }
 }
 
