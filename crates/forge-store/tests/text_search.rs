@@ -244,7 +244,7 @@ async fn matches(messages: &[&str], cases: &[(&str, &[(usize, &str)])]) {
                 )
             })
             .collect();
-        found.sort();
+        found.sort_unstable();
         assert_eq!(found, expected, "query {query:?}");
     }
 }

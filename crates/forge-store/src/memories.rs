@@ -315,7 +315,7 @@ impl Store {
                     });
                 }
             }
-            let now = tx.created_at();
+            let now = tx.now();
             tx.prepare_cached(include_str!("sql/memories/save.sql"))
                 .at("memories/save.sql")?
                 .execute(params![
@@ -567,7 +567,7 @@ impl Store {
     ) -> Result<Option<Memory>, ReviseMemoryError> {
         let (owned_scope, wanted) = (scope.clone(), name.clone());
         self.write(move |tx| {
-            let now = tx.created_at();
+            let now = tx.now();
             let updated = tx
                 .prepare_cached(include_str!("sql/memories/update.sql"))
                 .at("memories/update.sql")?

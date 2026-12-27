@@ -223,19 +223,17 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
                 ..left
             },
         ),
-        (None, Some(right)) => {
-            delete(conn, thread.id, right.first)?;
-            insert(
-                conn,
-                thread.id,
-                &Span {
-                    first: position,
-                    items: right.items + 1,
-                    worked: right.worked + alone.worked,
-                    ..right
-                },
-            )
-        }
+        (None, Some(right)) => replace(
+            conn,
+            thread.id,
+            right.first,
+            &Span {
+                first: position,
+                items: right.items + 1,
+                worked: right.worked + alone.worked,
+                ..right
+            },
+        ),
         (None, None) => insert(conn, thread.id, &alone),
     }
 }

@@ -356,7 +356,7 @@ impl Tx<'_> {
             path: request.path,
             name,
             seq: 0,
-            created_at: self.created_at(),
+            created_at: self.now(),
             removed: false,
         })
     }
@@ -403,7 +403,7 @@ impl Tx<'_> {
             });
         }
         self.check_lineage(&request)?;
-        let created_at = self.created_at();
+        let created_at = self.now();
         let thread = request.id.clone();
         let created = Thread {
             id: request.id,
@@ -528,14 +528,6 @@ impl Tx<'_> {
         }
     }
 
-    pub(crate) fn created_at(&self) -> Timestamp {
-        self.clock.now()
-    }
-
-    fn updated_at(&self) -> Timestamp {
-        self.clock.now()
-    }
-
     pub(crate) fn stamped(&self) -> crate::content::Stamped<'_> {
         crate::content::Stamped {
             conn: &self.sql,
@@ -636,7 +628,7 @@ impl Tx<'_> {
             thread.activity_seq = thread.seq;
             thread.read_seq = thread.seq;
         }
-        thread.updated_at = self.updated_at();
+        thread.updated_at = self.now();
         if previous_activity.is_none_or(|seq| thread.activity_seq > seq) {
             thread.activity_at = thread.updated_at;
         }
@@ -720,7 +712,7 @@ impl Tx<'_> {
             )
         };
         item.seq = self.next_seq();
-        item.updated_at = self.updated_at();
+        item.updated_at = self.now();
         if previous.is_none() {
             item.position = item.seq;
         }
@@ -799,7 +791,7 @@ impl Tx<'_> {
             }
             crate::blobs::input_images(blob_dir, images)?;
         }
-        let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        let item = self.save_item(crate::fresh_item(new, self.now()), None)?;
         if item.thread_id.is_daemon()
             && matches!(
                 item.kind,

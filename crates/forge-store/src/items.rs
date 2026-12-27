@@ -131,7 +131,7 @@ pub enum AnswerFailure {
     #[error("the item does not exist")]
     NotFound,
     #[error(transparent)]
-    Refused(AnswerRefused),
+    Refused(#[from] AnswerRefused),
     #[error(transparent)]
     Content(ContentError),
     #[error(transparent)]
@@ -145,12 +145,6 @@ impl From<ContentError> for AnswerFailure {
         } else {
             Self::Content(error)
         }
-    }
-}
-
-impl From<AnswerRefused> for AnswerFailure {
-    fn from(refused: AnswerRefused) -> Self {
-        Self::Refused(refused)
     }
 }
 
@@ -1465,7 +1459,7 @@ impl Tx<'_> {
             self.set_native_id(&item.id, native_id)?;
             item
         } else {
-            let created_at = self.created_at();
+            let created_at = self.now();
             self.save_native_item(fresh_item(new, created_at), None, native_id)?
         };
         Ok(item)
