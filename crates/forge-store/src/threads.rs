@@ -290,13 +290,45 @@ impl Store {
     }
 
     pub async fn create_thread(&self, request: CreateThread) -> Result<Thread, CreateThreadError> {
+        self.insert_thread(request, false).await
+    }
+
+    pub async fn create_editor_thread(
+        &self,
+        request: CreateThread,
+    ) -> Result<Thread, CreateThreadError> {
+        let remember = request.parent_thread_id.is_none() && request.spawned_by.is_none();
+        self.insert_thread(request, remember).await
+    }
+
+    async fn insert_thread(
+        &self,
+        request: CreateThread,
+        remember: bool,
+    ) -> Result<Thread, CreateThreadError> {
         let thread = request.id.clone();
-        self.write(move |tx| tx.create_thread(request).map_err(Staged::Failed))
-            .await
-            .map_err(|staged| match staged {
-                Staged::Failed(error) => error,
-                Staged::Storage(source) => CreateThreadError::Storage { thread, source },
-            })
+        self.write(move |tx| {
+            let created = tx.create_thread(request).map_err(Staged::Failed)?;
+            if remember {
+                tx.save_setting(
+                    artisan_api::LAST_PROJECT_KEY.into(),
+                    serde_json::Value::String(created.project_id.as_str().to_owned()),
+                )
+                .map_err(|source| {
+                    Staged::Failed(CreateThreadError::LastProject {
+                        thread: created.id.clone(),
+                        project: created.project_id.clone(),
+                        source: Box::new(source),
+                    })
+                })?;
+            }
+            Ok(created)
+        })
+        .await
+        .map_err(|staged| match staged {
+            Staged::Failed(error) => error,
+            Staged::Storage(source) => CreateThreadError::Storage { thread, source },
+        })
     }
 
     pub async fn update_thread(

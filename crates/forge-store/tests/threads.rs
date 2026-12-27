@@ -811,3 +811,27 @@ async fn resuming_a_workspace_skips_unchanged_threads_and_rejects_a_future_check
     assert_eq!(cursor, None);
     assert_eq!(recovered.threads[0].id, shown.id);
 }
+
+#[tokio::test]
+async fn a_refused_last_project_update_rolls_back_the_editor_thread() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let project = store.create_project(project("/work")).await.unwrap();
+    let create = thread(&project.id);
+    let id = create.id.clone();
+    let db = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    db.execute_batch(include_str!("threads/refuse_last_project.sql"))
+        .unwrap();
+    assert!(matches!(
+        store.create_editor_thread(create).await,
+        Err(CreateThreadError::LastProject { .. })
+    ));
+    assert!(store.thread(&id).await.unwrap().is_none());
+    assert!(
+        store
+            .setting(artisan_api::LAST_PROJECT_KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

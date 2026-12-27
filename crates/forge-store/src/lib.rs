@@ -256,6 +256,13 @@ pub enum CreateThreadError {
         writer::MAX_TITLE_BYTES
     )]
     TitleTooLong { thread: ThreadId, bytes: usize },
+    #[error("remember project {project} while creating thread {thread}")]
+    LastProject {
+        thread: ThreadId,
+        project: ProjectId,
+        #[source]
+        source: Box<WriteFailure>,
+    },
     #[error("create thread {thread}")]
     Storage {
         thread: ThreadId,

@@ -373,6 +373,7 @@ pub fn create_thread(error: &CreateThreadError) -> Failure {
                 limit: wide(forge_store::MAX_TITLE_BYTES),
             })
         }
+        CreateThreadError::LastProject { source, .. } => write(source),
         CreateThreadError::Storage { .. } => Failure::Internal,
     }
 }

@@ -1260,17 +1260,7 @@ async fn create_thread(
     AppState(app): AppState<App>,
     Json(request): Json<CreateThread>,
 ) -> Result<Json<Thread>> {
-    let started_by_user = request.parent_thread_id.is_none() && request.spawned_by.is_none();
-    let thread = app.hub.store().create_thread(request).await?;
-    if started_by_user {
-        app.hub
-            .store()
-            .set_setting(
-                artisan_api::LAST_PROJECT_KEY.into(),
-                serde_json::Value::String(thread.project_id.as_str().to_owned()),
-            )
-            .await?;
-    }
+    let thread = app.hub.store().create_editor_thread(request).await?;
     Ok(Json(thread))
 }
 
