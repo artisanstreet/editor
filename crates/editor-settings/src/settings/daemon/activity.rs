@@ -43,7 +43,7 @@ fn work(panel: &Panel<'_>, core: &Core) -> Group {
             host.threads
                 .values()
                 .filter(move |thread| {
-                    (host.is_waiting(&thread.id) || host.is_working(&thread.id))
+                    (host.needs_the_user(thread) || host.is_working(&thread.id))
                         && included(panel, host, &thread.project_id)
                 })
                 .map(move |thread| (host, thread))
@@ -51,7 +51,7 @@ fn work(panel: &Panel<'_>, core: &Core) -> Group {
         .collect::<Vec<_>>();
     threads.sort_by_key(|(host, thread)| {
         (
-            !host.is_waiting(&thread.id),
+            !host.needs_the_user(thread),
             std::cmp::Reverse(thread.updated_at),
             &host.id,
             &thread.id,
@@ -64,7 +64,7 @@ fn work(panel: &Panel<'_>, core: &Core) -> Group {
     for (host, thread) in threads {
         let state = if !host.is_live() {
             "Offline"
-        } else if host.is_waiting(&thread.id) {
+        } else if host.needs_the_user(thread) {
             "Needs you"
         } else {
             "Working"
