@@ -1377,7 +1377,7 @@ impl Conn {
             }
             let raw = self.next_data().await?;
             let plaintext = self.noise.receive_data(&raw)?;
-            let whole = if let Ok(chunk) = serde_json::from_slice::<TunnelChunk>(&plaintext) {
+            let whole = if let Ok(chunk) = TunnelChunk::from_slice(&plaintext) {
                 let Some(whole) = self
                     .reassembly
                     .feed(&self.channel.to_string(), &chunk)

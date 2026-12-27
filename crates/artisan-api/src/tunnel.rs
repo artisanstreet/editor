@@ -85,12 +85,18 @@ impl TunnelResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TunnelChunk {
-    pub(crate) transfer: String,
+pub struct TunnelChunk<T = String> {
+    pub(crate) transfer: T,
     pub(crate) index: u32,
     pub(crate) total: u32,
     pub(crate) total_bytes: u64,
-    pub(crate) bytes_b64u: String,
+    pub(crate) bytes_b64u: T,
+}
+
+impl TunnelChunk {
+    pub fn from_slice(bytes: &[u8]) -> serde_json::Result<TunnelChunk<impl AsRef<str> + '_>> {
+        serde_json::from_slice::<TunnelChunk<crate::wire::Text<'_>>>(bytes)
+    }
 }
 
 pub(crate) const CHUNK_RAW_BYTES: usize = 40 * 1024;
@@ -141,10 +147,12 @@ pub fn chunk_bytes(transfer: &str, bytes: &[u8]) -> Vec<TunnelChunk> {
         .collect()
 }
 
-pub(crate) fn decode_chunk_bytes(chunk: &TunnelChunk) -> Result<Vec<u8>, BodyDecodeError> {
+pub(crate) fn decode_chunk_bytes(
+    chunk: &TunnelChunk<impl AsRef<str>>,
+) -> Result<Vec<u8>, BodyDecodeError> {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(chunk.bytes_b64u.as_bytes())
+        .decode(chunk.bytes_b64u.as_ref())
         .map_err(BodyDecodeError::InvalidBase64)
 }
 

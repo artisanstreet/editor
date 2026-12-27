@@ -30,6 +30,7 @@ mod thread;
 pub mod tls;
 mod tool_names;
 mod tunnel;
+mod wire;
 mod workflow;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
