@@ -1,26 +1,17 @@
-use artisan_api::{Item, ItemId, ItemKind, ItemsPage, Seq, Status, ThreadId};
+use artisan_api::{Item, ItemId, ItemsPage, Seq, ThreadId};
 use editor_aqua::conversation::thread::ThreadView;
 use editor_aqua::conversation::viewport::{Effect, Fetch, Input};
 use std::ops::RangeInclusive;
 
 fn item(position: Seq, seq: u64) -> Item {
     Item {
-        id: ItemId(format!("item-{position}")),
-        thread_id: ThreadId("thread".into()),
         position,
-        seq,
-        run_id: None,
-        parent_id: None,
-        status: Status::Done,
-        created_at: 0,
-        updated_at: 0,
-        kind: ItemKind::UserMessage {
-            text: "text".into(),
-            images: Vec::new(),
-            steer: false,
-            from_agent: None,
-            sender: None,
-        },
+        ..test_support::items::item(
+            ItemId(format!("item-{position}")),
+            "thread",
+            seq,
+            test_support::items::user_message("text"),
+        )
     }
 }
 
