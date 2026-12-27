@@ -369,15 +369,7 @@ fn cached_geometry(
     {
         return Rc::clone(geometry);
     }
-    let stable = Snapshot {
-        hidden: snapshot.hidden,
-        hover: None,
-        zoom: snapshot.zoom,
-        drag: None,
-        thresholds: snapshot.thresholds.clone(),
-        width: snapshot.width,
-    };
-    let geometry = Rc::new(plot::layout(theme, spec, model, &stable));
+    let geometry = Rc::new(plot::layout(theme, spec, model, snapshot));
     entry.geometry = Some((key, Rc::clone(&geometry)));
     geometry
 }

@@ -17,7 +17,6 @@ pub mod engine;
 pub mod fonts;
 pub mod form;
 pub mod hint_card;
-mod hover;
 pub mod hover_tooltip;
 pub mod icon;
 pub mod inline_code_text;
