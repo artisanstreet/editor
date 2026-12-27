@@ -188,9 +188,7 @@ class FakeForge {
   }
 
   async call(command: Frame): Promise<Frame> {
-    const id = String(this.next_id++);
-    this.send({ type: "call", id, thread: { id: "thread-1", title: "Book the dentist" }, command });
-    return this.next((frame) => frame["type"] === "result" && frame["id"] === id);
+    return this.result(this.start(command));
   }
 
   start(command: Frame): string {
@@ -265,6 +263,13 @@ beforeAll(async () => {
   });
 });
 
+const wait_for_status = (text: string) =>
+  options.waitForFunction(
+    (text) => document.getElementById("status-text")?.textContent === text,
+    text,
+    { timeout: within_ms, polling: 100 },
+  );
+
 const saw_status = (text: string) =>
   options.waitForFunction(
     (text) => ((window as unknown as { seen: Array<string> }).seen ?? []).some((status) => status.includes(text)),
@@ -312,10 +317,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
 
   const pair = await forge.next((frame) => frame["type"] === "pair");
   await forge.answer_pair(pair, "abcd-efgh", "brw_test", true);
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   expect(await options.evaluate(() => chrome.storage.local.get("name"))).toEqual({});
   const site = `http://127.0.0.1:${port_of(pages)}`;
@@ -507,26 +509,17 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   expect(forge.heard((frame) => frame["type"] === "prove")).toBe(false);
   forge.impostor = false;
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   forge.refuse = true;
   forge.socket?.close();
   await forge.next((frame) => frame["type"] === "hello");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Not connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Not connected");
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBe("brw_test");
   forge.refuse = false;
   await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   await options.evaluate(
     (request) => chrome.runtime.sendMessage(request),
@@ -558,10 +551,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   forge.outdated = false;
   await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   const worker = context.serviceWorkers()[0];
   expect(worker).toBeTruthy();
