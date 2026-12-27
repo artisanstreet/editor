@@ -222,7 +222,7 @@ pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32)
 
 #[must_use]
 pub(crate) fn search_anchor() -> crate::frame::search::Anchor {
-    let rail = crate::frame::search::rail_width();
+    let rail = crate::frame::search::RAIL_EDGE;
     let left = (COLLAPSED_WIDTH - rail) / 2.0;
     crate::frame::search::Anchor {
         left,
@@ -372,7 +372,7 @@ fn rail_view(
     let anchor = search_anchor();
     let bottom = shortcuts.as_ref().map(|_| anchor.bottom);
     let rail = Container::column()
-        .width(crate::frame::search::rail_width())
+        .width(crate::frame::search::RAIL_EDGE)
         .spaced(Space::S16)
         .style(
             Style::new()

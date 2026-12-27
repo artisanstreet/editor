@@ -87,16 +87,21 @@ struct Lip {
     right_fillet: f32,
 }
 
-fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
+fn edges(body: Rect, inset: f32) -> ([f32; 4], f32) {
     let x0 = body.x + inset;
     let y0 = body.y + inset;
     let x1 = (body.right() - inset).max(x0);
     let y1 = (body.bottom() - inset).max(y0);
-    let inner = Rect::from_edges(x0, y0, x1, y1);
     let radius = (Radius::Shell.px() - inset)
         .max(0.0)
         .min((x1 - x0) * 0.5)
         .min((y1 - y0) * 0.5);
+    ([x0, y0, x1, y1], radius)
+}
+
+fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
+    let ([x0, y0, x1, y1], radius) = edges(body, inset);
+    let inner = Rect::from_edges(x0, y0, x1, y1);
     let Some(tab) = tab.filter(|tab| tab.right() > x0 && tab.x < x1 && tab.y + inset < y0) else {
         return Card {
             inner,
@@ -113,9 +118,7 @@ fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
         .max(0.0)
         .min((right - left) * 0.5)
         .min((y0 - top) * 0.5);
-    let left_fillet = (TAB.px() + inset)
-        .min((left - x0) * 0.5)
-        .min((y0 - top) * 0.5);
+    let left_fillet = shoulder(left - x0, y0 - top, inset);
     let right_fillet = shoulder(x1 - right, y0 - top, inset);
     Card {
         inner,
@@ -183,14 +186,7 @@ pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
 
 pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Rect) {
     let full = trace(body, tab, inset);
-    let x0 = body.x + inset;
-    let x1 = (body.right() - inset).max(x0);
-    let y0 = body.y + inset;
-    let y1 = (body.bottom() - inset).max(y0);
-    let radius = (Radius::Shell.px() - inset)
-        .max(0.0)
-        .min((x1 - x0) * 0.5)
-        .min((y1 - y0) * 0.5);
+    let ([x0, y0, x1, y1], radius) = edges(body, inset);
     let cut = (y0 + radius + 1.0).min(y1 - radius);
     if cut <= y0 {
         return (full, Rect::ZERO);

@@ -57,14 +57,6 @@ pub fn strip(theme: &ArtisanTheme, tabs: &[Tab], emit: &Rc<dyn Fn(Event)>) -> Ve
         .collect()
 }
 
-fn tab_color(theme: &ArtisanTheme, tab: &Tab) -> Oklch {
-    if tab.active {
-        theme.colors.text
-    } else {
-        theme.colors.text_muted
-    }
-}
-
 fn tab_label(tab: &Tab) -> String {
     tab.location
         .iter()
@@ -81,7 +73,6 @@ fn tab_label(tab: &Tab) -> String {
     reason = "the tab label is inset sideways only, and the kit spacing pads all four sides"
 )]
 fn tab_view(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element {
-    let color = tab_color(theme, tab);
     let id = tab.id.clone();
     let label = tab_label(tab);
     let content = {
@@ -90,7 +81,6 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element
             .style(
                 TextRole::Label
                     .inherit(theme)
-                    .hsl_text_color(color.to_reference_text_color())
                     .flex_grow(1.0)
                     .min_width(Length::Pct(0.0))
                     .padding_insets(aqua_core::Insets::hv(Space::S4.px(), 0.0))
@@ -146,17 +136,9 @@ fn tab_view(theme: &ArtisanTheme, tab: &Tab, emit: Rc<dyn Fn(Event)>) -> Element
         )
         .on_activate(move || emit(Event::Navigate(Command::Open(id.clone()))))
         .build();
-    let area = if tab.active {
-        area.debug_selector(crate::frame::seam::ACTIVE)
-    } else {
-        area
-    };
+    let area = area.debug_selector(crate::frame::seam::ACTIVE);
     Container::column()
-        .height(if tab.active {
-            bar_height(theme)
-        } else {
-            height(theme)
-        })
+        .height(bar_height(theme))
         .style(
             Style::new()
                 .justify(JustifyContent::END)
