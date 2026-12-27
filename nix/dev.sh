@@ -112,8 +112,7 @@ cargo_build() {
     fi
 }
 native_out="$output_root/$native/$profile_dir"
-windows_out="$output_root/windows/x86_64-pc-windows-gnu/$profile_dir"
-if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then windows_out="$root/target/dev/windows/x86_64-pc-windows-gnu/$profile_dir"; fi
+windows_out="$root/target/dev/windows/x86_64-pc-windows-gnu/$profile_dir"
 
 want_forge=true
 want_editor=true
@@ -124,8 +123,9 @@ esac
 
 native_args=(-p ae --bin ae)
 if [[ "$want_forge" == true ]]; then
-    native_args+=(-p forge --bin forge)
-    if [[ "$dhat" == true ]]; then native_args+=(--features forge/dhat-heap); fi
+    forge_args=(-p forge --bin forge)
+    if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
+    native_args+=("${forge_args[@]}")
 fi
 editor_args=(-p editor-aqua --bin editor-aqua)
 if [[ "$client_only" == false ]]; then editor_args+=(--features capture); fi
@@ -188,8 +188,6 @@ fi
 if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
     cargo_build cargo-linux linux -p ae --bin ae
     if [[ "$want_forge" == true ]]; then
-        forge_args=(-p forge --bin forge)
-        if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
         cargo_build cargo-linux linux "${forge_args[@]}"
     fi
 elif [[ "$macos" == true ]]; then
