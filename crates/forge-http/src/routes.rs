@@ -1233,10 +1233,12 @@ async fn project_icon(
             return Ok(Json(Some(blob)));
         }
     }
-    let root = PathBuf::from(&project.path);
-    let Some(bytes) = app.repositories.avatar(&root).await else {
-        return Ok(Json(None));
-    };
+    Ok(Json(project_avatar(&app, &id, root).await))
+}
+
+async fn project_avatar(app: &App, id: &ProjectId, root: &std::path::Path) -> Option<BlobRef> {
+    let bytes = app.repositories.avatar(root).await?;
+    let store = app.hub.store();
     let source = IconSource::Avatar(sha2::Sha256::digest(&bytes).into());
     let icon = if let Some(icon) = app.icons.get(&source, store) {
         icon
@@ -1246,7 +1248,7 @@ async fn project_icon(
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");
                 if !error.cause.invalid_image() {
-                    return Ok(Json(None));
+                    return None;
                 }
                 Icon::Unusable
             }
@@ -1254,10 +1256,10 @@ async fn project_icon(
         app.icons.insert(source, icon.clone());
         icon
     };
-    Ok(Json(match icon {
+    match icon {
         Icon::Blob(blob) => Some(blob),
         Icon::Unusable => None,
-    }))
+    }
 }
 
 async fn project_repository(
