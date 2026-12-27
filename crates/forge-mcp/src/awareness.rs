@@ -630,7 +630,9 @@ fn list_models(
     let listing = hub.engines().cached_listing(args.harness);
     let discovery = hub.engines().discovery_state(args.harness);
     let query = args.query.unwrap_or_default().to_lowercase();
-    let matches: Vec<_> = listing
+    let offset = args.offset.unwrap_or(0);
+    let limit = args.limit.unwrap_or(20).clamp(1, 100);
+    let mut matches = listing
         .models
         .iter()
         .filter(|model| {
@@ -639,13 +641,11 @@ fn list_models(
                     || model.id.to_lowercase().contains(&query)
                     || model.name.to_lowercase().contains(&query))
         })
-        .collect();
-    let offset = args.offset.unwrap_or(0);
-    let limit = args.limit.unwrap_or(20).clamp(1, 100);
-    let next =
-        (offset.saturating_add(limit) < matches.len()).then_some(offset.saturating_add(limit));
+        .skip(offset);
+    let page = matches.by_ref().take(limit).collect::<Vec<_>>();
+    let next = matches.next().map(|_| offset.saturating_add(limit));
     Ok(Some(
-        json!({"harness":args.harness,"discovery":discovery,"models":matches.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"next_offset":next}),
+        json!({"harness":args.harness,"discovery":discovery,"models":page,"next_offset":next}),
     ))
 }
 
