@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use aqua_core::TextPurpose;
-use aqua_ui::{element::Element, style::Length};
+use aqua_ui::element::Element;
 use artisan_api::{McpAuthStatus, McpServer};
 
 use super::{
@@ -139,7 +139,7 @@ fn controls(
     }
 }
 
-fn form(
+pub(crate) fn form(
     controller: &SettingsController,
     theme: &ArtisanTheme,
     emit: Rc<dyn Fn(ViewAction)>,
@@ -199,26 +199,24 @@ fn form(
             ),
         ));
     }
-    let mut rows = vec![ui::label(
-        theme,
-        match controller.extensions.editing {
-            Some(super::extensions::McpEditing::Existing(_)) => "Edit MCP Server",
-            Some(super::extensions::McpEditing::New) | None => "New MCP Server",
-        },
-    )];
+    let mut rows = Vec::new();
     let mut cells = cells.into_iter();
     if theme.form == editor_ui::form::Form::Narrow {
         rows.extend(cells.by_ref());
     }
     while let Some(left) = cells.next() {
-        rows.push(
-            ui::inline(14.0)
-                .width(Length::Pct(100.0))
-                .child(left)
-                .children(cells.next())
-                .build(),
-        );
+        rows.push(match cells.next() {
+            Some(right) => ui::halves(14.0, left, right),
+            None => left,
+        });
     }
+    rows.extend(
+        controller
+            .extensions
+            .error
+            .as_ref()
+            .map(|problem| ui::problem(theme, "mcp-form-error", problem).build()),
+    );
     let saving = controller.extensions.saving;
     rows.push(
         ui::actions()
@@ -242,7 +240,7 @@ fn form(
             ))
             .build(),
     );
-    ui::form_block(theme, rows)
+    ui::stack_gap(14.0).children(rows).build()
 }
 
 fn sign_in_failure(
@@ -366,7 +364,7 @@ pub(crate) fn section(
             controller, core, host, server, status, theme, &emit,
         ));
     }
-    if rows.is_empty() && controller.extensions.editing.is_none() {
+    if rows.is_empty() {
         rows.push(Row::Accompanying(ui::row(
             theme,
             "No MCP servers configured",
@@ -374,34 +372,19 @@ pub(crate) fn section(
             None,
         )));
     }
-    if controller.extensions.editing.is_some() {
-        rows.push(Row::Accompanying(form(controller, theme, Rc::clone(&emit))));
-    }
     let error = controller
         .extensions
         .error
         .as_ref()
+        .filter(|_| controller.extensions.editing.is_none())
         .map(|problem| ui::problem(theme, "mcp-error", problem).build());
-    let editing = controller.extensions.editing.is_some();
     let add = button(
         theme,
         "mcp-add".into(),
-        if editing {
-            "Cancel"
-        } else {
-            "Add new MCP server"
-        },
-        if editing {
-            ButtonTone::Neutral
-        } else {
-            ButtonTone::Primary
-        },
+        "Add new",
+        ButtonTone::Primary,
         controller.extensions.saving,
-        if editing {
-            ViewAction::McpCancel
-        } else {
-            ViewAction::McpOpen(None)
-        },
+        ViewAction::McpOpen(None),
         emit,
     );
     let mut section = Section::rows("MCP Servers", rows).action(Some(add));

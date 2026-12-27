@@ -194,28 +194,37 @@ pub fn actions() -> Container {
     )
 }
 
-pub(crate) fn filled_row() -> Container {
-    inline(8.0).width(Length::Pct(100.0))
+pub(crate) fn halves(gap: f32, left: Element, right: Element) -> Element {
+    let half = |side: Element| {
+        side.style(
+            Style::new()
+                .width(Length::Pct(50.0))
+                .min_width(Length::Px(0.0))
+                .flex_shrink(1.0),
+        )
+    };
+    inline(gap)
+        .width(Length::Pct(100.0))
+        .child(half(left))
+        .child(half(right))
+        .build()
 }
 
-pub(crate) fn heading_row(theme: &ArtisanTheme, heading: Element, actions: Element) -> Element {
-    if theme.form == Form::Narrow {
-        return stack_gap(14.0)
-            .width(Length::Pct(100.0))
-            .child(heading)
-            .child(actions)
-            .build();
-    }
+pub(crate) fn footer(start: Option<Element>, end: Element) -> Element {
     Container::new()
         .width(Length::Pct(100.0))
         .style(
             Style::new()
-                .gap(16.0)
+                .gap(8.0)
                 .align(AlignItems::CENTER)
-                .justify(JustifyContent::SPACE_BETWEEN),
+                .justify(if start.is_some() {
+                    JustifyContent::SPACE_BETWEEN
+                } else {
+                    JustifyContent::END
+                }),
         )
-        .child(heading.style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0))))
-        .child(actions)
+        .children(start)
+        .child(end)
         .build()
 }
 
@@ -423,6 +432,18 @@ pub(crate) fn bare_section(body: Element) -> Element {
 
 pub fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
+}
+
+pub(crate) fn centered_card(theme: &ArtisanTheme, body: Element) -> Element {
+    Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(
+            card_box(theme, vec![body])
+                .style(Style::new().max_width(Length::Px(440.0)))
+                .build(),
+        )
+        .build()
 }
 
 pub(crate) fn filled_card(theme: &ArtisanTheme, body: Element, footer: Element) -> Element {

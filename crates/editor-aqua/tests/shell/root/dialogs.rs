@@ -153,9 +153,63 @@ fn browser_pairing() -> Window {
     window
 }
 
+fn settings_form(page: SettingsPage, add: &str) -> Window {
+    let mut window = Window::showing(|shell, host| {
+        let codex = artisan_api::EngineId::Codex;
+        let status = serde_json::from_value(serde_json::json!({
+            "engine": codex,
+            "install": {"state": "installed", "version": "1.0.0"},
+            "sign_in": {"state": "signed_out"},
+            "models": [],
+        }))
+        .expect("an installed engine");
+        shell
+            .core
+            .host_mut(host)
+            .expect("the stub host stays connected")
+            .engines
+            .insert(codex, status);
+        shell.core.navigate(Screen::Settings(page));
+    });
+    window.press_control(add);
+    window
+}
+
+fn add_account() -> Window {
+    settings_form(
+        SettingsPage::Engine(artisan_api::EngineId::Codex),
+        "settings-add-account-codex",
+    )
+}
+
+fn add_api_key() -> Window {
+    let mut window = add_account();
+    window.press_control("settings-codex-use-key");
+    assert!(window.shows("API Key"), "the same dialog asks for the key");
+    window
+}
+
+fn add_mcp_server() -> Window {
+    settings_form(
+        SettingsPage::Section(SettingsSection::McpServers),
+        "mcp-add",
+    )
+}
+
+fn add_model_rule() -> Window {
+    settings_form(
+        SettingsPage::Section(SettingsSection::ModelOptions),
+        "model-option-add",
+    )
+}
+
 type Open = fn() -> Window;
 
-const DIALOGS: [(&str, Open); 4] = [
+const DIALOGS: [(&str, Open); 8] = [
+    ("Add an account", add_account),
+    ("Add an account", add_api_key),
+    ("Add an MCP server", add_mcp_server),
+    ("Add a rule", add_model_rule),
     ("Couldn't open the file", file_failure),
     ("Search threads and commands", command_palette),
     ("Rename Thread", rename_thread),
@@ -182,4 +236,40 @@ fn every_dialog_closes_from_a_press_beside_it() {
         window.press(Point::new(5.0, 400.0));
         assert!(!window.shows(title), "pressing beside {title} closes it");
     }
+}
+
+#[test]
+fn opening_settings_onto_a_pending_sign_in_shows_it_without_cancelling_it() {
+    let engine = artisan_api::EngineId::Claude;
+    let window = Window::showing(|shell, host| {
+        let status = serde_json::from_value(serde_json::json!({
+            "engine": engine,
+            "install": {"state": "installed", "version": "1.0.0"},
+            "sign_in": {
+                "state": "logging_in",
+                "url": "https://claude.ai/oauth/authorize?state=abc",
+                "accepts_code": true,
+            },
+            "models": [],
+        }))
+        .expect("an engine that is signing in");
+        shell
+            .core
+            .host_mut(host)
+            .expect("the stub host stays connected")
+            .engines
+            .insert(engine, status);
+        shell
+            .core
+            .navigate(Screen::Settings(SettingsPage::Engine(engine)));
+    });
+    assert!(window.shows("Add an account"));
+    let settings = &window
+        .app
+        .shell
+        .entry
+        .workspace()
+        .expect("a signed-in shell has a workspace")
+        .settings;
+    assert!(settings.engines.cancelling.is_empty());
 }

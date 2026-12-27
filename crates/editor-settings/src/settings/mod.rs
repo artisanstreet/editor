@@ -1,4 +1,5 @@
 pub mod extensions;
+pub mod form_dialog;
 pub mod prompt;
 pub mod sign_in;
 
