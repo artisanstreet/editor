@@ -5,6 +5,7 @@ use artisan_api::daemon::board::{Board, Briefing, Entry};
 use artisan_api::daemon::{DAY, HOUR};
 use artisan_api::{ProjectId, Seq, Timestamp};
 use forge_store::daemon::Checkpoint;
+pub(crate) use forge_store::daemon::compact;
 use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,24 +37,6 @@ pub(super) enum BriefingError {
 struct Line {
     source: usize,
     text: String,
-}
-
-pub(crate) fn compact(text: &str, limit: usize) -> String {
-    let mut result = String::new();
-    for word in text.split_whitespace() {
-        if result.len() + word.len() + 1 > limit {
-            if result.is_empty() {
-                result.push_str(word.split_at(word.floor_char_boundary(limit)).0);
-            }
-            result.push('…');
-            break;
-        }
-        if !result.is_empty() {
-            result.push(' ');
-        }
-        result.push_str(word);
-    }
-    result
 }
 
 fn lines(raw: &str, evidence: &[Entry]) -> Result<Vec<Entry>, BriefingError> {

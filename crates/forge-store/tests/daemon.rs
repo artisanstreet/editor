@@ -197,6 +197,70 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
 }
 
 #[tokio::test]
+async fn resuming_reads_delivered_updates_in_order_between_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, other) = conversations(&store).await;
+    let thread = project.conversation();
+    let post = |text: String| store.daemon_post(thread.clone(), ItemId::new(), text);
+    let prior = post("prior".into()).await.unwrap();
+    let first = post(format!("{}worker finished", " ".repeat(40_000)))
+        .await
+        .unwrap();
+    store
+        .daemon_post(other, ItemId::new(), "another conversation".into())
+        .await
+        .unwrap();
+    let second = post("next     task".into()).await.unwrap();
+    let current = post("current".into()).await.unwrap();
+    let resume = store
+        .daemon_resume(&thread, prior.position, current.position)
+        .await
+        .unwrap();
+    assert_eq!(
+        resume.updates,
+        [
+            (first.id, "worker finished".into()),
+            (second.id, "next task".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn summaries_join_split_words_and_clip_only_after_skipping_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    for (message, expected) in [
+        (
+            format!("{}updates\u{2003}from\n\n  東京", " ".repeat(32_765)),
+            "updates from 東京".to_owned(),
+        ),
+        (
+            format!("{}{}📬 finish", "\t".repeat(33_000), "y".repeat(698)),
+            format!("{}…", "y".repeat(698)),
+        ),
+        (
+            format!("{} a{}b", "x".repeat(698), " ".repeat(40_000)),
+            format!("{} a…", "x".repeat(698)),
+        ),
+    ] {
+        let reply = store
+            .daemon_post(project.conversation(), ItemId::new(), message)
+            .await
+            .unwrap();
+        let ItemKind::AssistantMessage {
+            text: text @ artisan_api::TextContent::Stored(_),
+            ..
+        } = reply.kind
+        else {
+            panic!("expected a stored update");
+        };
+        assert_eq!(store.daemon_summary(&text).await.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
 async fn history_keeps_the_newest_excerpts_and_only_the_checkpoint_overlap() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

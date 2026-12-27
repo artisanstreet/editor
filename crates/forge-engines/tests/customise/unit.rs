@@ -80,13 +80,11 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
                 fs::write(shadow, "override").unwrap();
             }
         }
-        let mut launch = materialize(engine, &home, &c, <[_]>::to_vec).unwrap();
+        let mut launch = materialize(engine, &home, c.clone(), std::convert::identity).unwrap();
         for &behaviour in engine.behaviours() {
-            launch.apply_behaviour(
-                behaviour,
-                behaviour.declaration().switch(None).on(),
-                &directories,
-            );
+            launch.apply_behaviour(behaviour, behaviour.declaration().switch(None).on(), || {
+                directories.clone()
+            });
         }
         let files = paths.map(|paths| {
             (
@@ -119,7 +117,7 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
         ..Customisation::default()
     };
     let home = root.join("claude");
-    let launch = materialize(EngineId::Claude, &home, &cleared, <[_]>::to_vec).unwrap();
+    let launch = materialize(EngineId::Claude, &home, cleared, std::convert::identity).unwrap();
     assert_eq!(
         listing(&home.join(".claude/skills"), root),
         ["deploy -> data/extensions/skills/deploy"]

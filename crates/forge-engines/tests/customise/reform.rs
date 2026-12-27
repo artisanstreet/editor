@@ -40,7 +40,7 @@ fn codex_mcp_preserves_distinct_names_and_keeps_secrets_out_of_args() {
     let result = launch(
         EngineId::Codex,
         directory.path(),
-        &[server("docs.web"), server("docs_web")],
+        vec![server("docs.web"), server("docs_web")],
     )
     .unwrap();
     assert_eq!(result.args, <[String; 0]>::default());
@@ -85,7 +85,7 @@ fn opencode_mcp_servers_see_the_users_folders_unless_they_name_their_own() {
         ("XDG_DATA_HOME", Some("/user/data".into())),
         ("XDG_CACHE_HOME", None),
     ]);
-    let servers = opencode_servers(&[server], true, &directories);
+    let servers = opencode_servers(&[server], true, || directories);
     assert_eq!(
         servers["notes"]["environment"],
         json!({

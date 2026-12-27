@@ -1377,22 +1377,24 @@ async fn materialize(
                 source: Box::new(crate::extensions::CustomisationError::Skills(source)),
             })?;
         let reachability = owner.mcp().reachability();
-        let mut answering = Vec::new();
+        let configured = customisation
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
         let launch = owner
             .engines()
-            .materialize(engine, &customisation, |servers| {
-                let offered = reachability.answering(servers, &checks, &checked_for);
-                answering = offered.iter().map(|server| server.name.clone()).collect();
-                offered
+            .materialize(engine, customisation, |servers| {
+                reachability.answering(servers, &checks, &checked_for)
             })
             .map_err(|source| PrepareError::Materialize {
                 engine,
                 source: Box::new(source),
             })?;
-        let configured = customisation
+        let answering = launch
             .mcp_servers
-            .into_iter()
-            .map(|server| server.name)
+            .iter()
+            .map(|server| server.name.clone())
             .collect();
         Ok::<_, PrepareError>((launch, configured, answering))
     })
@@ -1434,14 +1436,21 @@ async fn apply_launch_settings(
                     },
                 })?
                 .flatten();
-            let directories = forge_engines::user_directories();
             for &behaviour in behaviours {
                 let setting = behaviour.declaration();
                 let enabled = setting.switch(settings.get(setting.key)).on();
-                launch.apply_behaviour(behaviour, enabled, &directories);
+                launch.apply_behaviour(behaviour, enabled, forge_engines::user_directories);
             }
 
             settings.remove(rules)
+        }
+        Some(launch) if model.is_some() => {
+            let (limit, value) = store
+                .setting_pair([artisan_api::SUBAGENT_LIMIT_KEY, rules])
+                .await
+                .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+            launch.subagent_limit = limit.flatten();
+            value
         }
         isolated_or_plain => {
             if let Some(launch) = isolated_or_plain {

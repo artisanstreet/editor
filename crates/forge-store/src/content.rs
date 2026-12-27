@@ -479,7 +479,7 @@ pub(crate) fn source_text(conn: &Connection, source: &ContentRef) -> Result<Stri
     read_chunks(conn, source, String::with_capacity, String::push_str)
 }
 
-fn read_stored<T>(
+pub(crate) fn read_stored<T>(
     conn: &Connection,
     source: &ContentRef,
     init: impl FnOnce(usize) -> T,

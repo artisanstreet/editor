@@ -146,6 +146,17 @@ impl Store {
             })
     }
 
+    pub async fn setting_pair<A, B>(
+        &self,
+        keys: [&'static str; 2],
+    ) -> Result<(Option<A>, Option<B>), ReadSettingsError>
+    where
+        A: serde::de::DeserializeOwned + Send + 'static,
+        B: serde::de::DeserializeOwned + Send + 'static,
+    {
+        self.read(move |conn| read::setting_pair(conn, keys)).await
+    }
+
     pub async fn switches<const N: usize>(
         &self,
         keys: [&'static str; N],

@@ -814,7 +814,9 @@ async fn user_line(input: &UserInput) -> Result<Value, DeliverError> {
         })?
         .unwrap_or_else(|| input.text.clone());
     if !native_text.is_empty() {
-        content.push(json!({ "type": "text", "text": native_text }));
+        let mut block = json!({ "type": "text" });
+        block["text"] = Value::String(native_text);
+        content.push(block);
     }
     for path in &input.images {
         let bytes = tokio::fs::read(path)
@@ -824,21 +826,22 @@ async fn user_line(input: &UserInput) -> Result<Value, DeliverError> {
                 path: path.clone(),
                 source,
             })?;
-        content.push(json!({
+        let mut block = json!({
             "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": "image/webp",
-                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-            },
-        }));
+            "source": { "type": "base64", "media_type": "image/webp" },
+        });
+        block["source"]["data"] =
+            Value::String(base64::engine::general_purpose::STANDARD.encode(bytes));
+        content.push(block);
     }
-    Ok(json!({
+    let mut line = json!({
         "type": "user",
-        "message": { "role": "user", "content": content },
+        "message": { "role": "user" },
         "parent_tool_use_id": null,
         "session_id": "",
-    }))
+    });
+    line["message"]["content"] = Value::Array(content);
+    Ok(line)
 }
 
 fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf]) -> Vec<String> {
