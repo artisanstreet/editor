@@ -574,7 +574,7 @@ pub async fn sync_config(
         content_hash: bundle.content_hash.clone(),
         etag,
     };
-    let applied = apply_manifest(hub, &bytes, stamp, &file).await;
+    let applied = apply_manifest(hub, bytes, stamp, &file).await;
     let Committed { file, kept_local } = match applied {
         Ok(applied) => applied,
         Err(source) => {
@@ -675,17 +675,18 @@ fn admit_bundles(manifest: &EditorManifest) -> Result<(), ApplyManifestError> {
 
 async fn apply_manifest(
     hub: &forge_runs::Hub,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     stamp: Stamp,
     file: &SyncFile,
 ) -> Result<Committed, ApplyManifestError> {
-    if hex::encode(sha2::Sha256::digest(bytes)) != stamp.content_hash {
+    if hex::encode(sha2::Sha256::digest(&bytes)) != stamp.content_hash {
         return Err(ApplyManifestError::Hash {
             expected: stamp.content_hash,
         });
     }
     let manifest: EditorManifest =
-        serde_json::from_slice(bytes).map_err(ApplyManifestError::Parse)?;
+        serde_json::from_slice(&bytes).map_err(ApplyManifestError::Parse)?;
+    drop(bytes);
     if manifest.format != MANIFEST_FORMAT {
         return Err(ApplyManifestError::Format {
             format: manifest.format,
