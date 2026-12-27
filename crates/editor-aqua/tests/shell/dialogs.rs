@@ -24,6 +24,74 @@ pub(super) fn started() -> (
     (aqua, app, id, directory)
 }
 
+#[test]
+fn a_window_button_flush_to_the_corner_keeps_the_outline_within_its_hit_target() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Size};
+    use aqua_ui::{JustifyContent, element::Container, style::Style};
+    use editor_aqua::shell::host::ShellResources;
+    use editor_aqua::ui::kit::{Caption, CaptionButton};
+    use editor_aqua::ui::theme::ArtisanTheme;
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
+
+    let size = Size::new(126.0, 64.0);
+    let runtime = Aqua::new(aqua::AquaConfig {
+        headless: true,
+        ..aqua::AquaConfig::default()
+    })
+    .unwrap();
+    let mut app = ShellResources::for_runtime(&runtime, 1.0).unwrap().ui;
+    app.set_viewport(size.w, size.h, 1.0);
+    let button = CaptionButton::new("close", ArtisanTheme::resolved(), Caption::Close, "Close")
+        .on_activate(|_| {})
+        .build();
+    let row = Container::row()
+        .width(size.w)
+        .height(42.0)
+        .style(Style::new().justify(JustifyContent::END))
+        .child(button)
+        .build();
+    app.mount(|_| {
+        Container::column()
+            .width(size.w)
+            .height(size.h)
+            .child(row)
+            .build()
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+    let close = node_with_key(&app, "close");
+    let rect = app.tree().visual_rect(close).unwrap();
+    let idle = render_frame(&runtime, &app, size);
+    let tab = KeyEvent {
+        key: Key::Named(NamedKey::Tab),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    };
+    app.handle_input(&InputEvent::KeyDown(tab));
+    app.handle_input(&InputEvent::KeyUp(tab));
+    app.advance_clock(0.2);
+    app.build_frame().unwrap();
+    assert_eq!(app.tree().focused(), Some(close));
+    let focused = render_frame(&runtime, &app, size);
+    let inside = crop(&focused, rect);
+    let changed = idle
+        .pixels()
+        .zip(focused.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    let on_button = crop(&idle, rect)
+        .pixels()
+        .zip(inside.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(on_button > 0, "Tab shows an outline on Close");
+    assert_eq!(
+        on_button, changed,
+        "the focus outline extends into the neighbouring controls"
+    );
+}
+
 fn recorder() -> (
     Rc<RefCell<Vec<DialogOutcome>>>,
     impl FnOnce(DialogOutcome) + 'static,
