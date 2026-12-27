@@ -28,7 +28,7 @@ fn recovered_workspace(core: &mut Core, config: &HostConfig) -> (aqua::UiApp, Wo
             .expect("a mounted composer")
             .controller
             .borrow_mut();
-        crate::shell::recovered(
+        test_support::editor::shell::recovered(
             composer
                 .session
                 .as_ref()
@@ -82,7 +82,7 @@ fn removing_host_invalidates_its_workspace_draft_before_the_save_timer() {
     core.remove_host(&config.id).unwrap();
     workspace.handle_event(&core, &editor_aqua::core::CoreEvent::HostsChanged, false);
 
-    crate::shell::wait_for_draft(
+    test_support::editor::shell::wait_for_draft(
         &draft,
         editor_aqua::composer::draft_session::DraftSession::removed,
     );
@@ -128,7 +128,7 @@ fn removing_host_keeps_the_composers_draft_and_unfinished_image_on_this_device()
 
     core.remove_host(&config.id).unwrap();
     workspace.handle_event(&core, &editor_aqua::core::CoreEvent::HostsChanged, false);
-    crate::shell::wait_for_draft(
+    test_support::editor::shell::wait_for_draft(
         &draft,
         editor_aqua::composer::draft_session::DraftSession::removed,
     );
@@ -163,7 +163,7 @@ fn removing_host_keeps_the_composers_draft_and_unfinished_image_on_this_device()
         "new:".into(),
         client,
     );
-    crate::shell::recovered(&reopened);
+    test_support::editor::shell::recovered(&reopened);
     assert_eq!(
         reopened.read(|state| state.body().text.clone()),
         "typed while Forge was away"

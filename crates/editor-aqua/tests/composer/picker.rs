@@ -185,7 +185,7 @@ fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project()
         },
         Rc::clone(&dispatch),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    test_support::editor::shell::recovered(owner.controller.borrow().session.as_ref().unwrap());
     let data = core.host(&host).unwrap();
     owner
         .controller
@@ -324,7 +324,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         },
         std::rc::Rc::new(|_| {}),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    test_support::editor::shell::recovered(owner.controller.borrow().session.as_ref().unwrap());
     owner
         .controller
         .borrow_mut()
@@ -459,7 +459,7 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
         },
         std::rc::Rc::new(|_| {}),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    test_support::editor::shell::recovered(owner.controller.borrow().session.as_ref().unwrap());
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(EngineConfig {

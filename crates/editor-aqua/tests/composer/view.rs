@@ -157,7 +157,7 @@ fn sending_a_typed_message_draws_no_focus_ring_around_the_card() {
     );
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(700.0, 500.0, 1.0);
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
+    test_support::editor::shell::recovered(owner.controller.borrow().session.as_ref().unwrap());
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(artisan_api::EngineConfig::new(
