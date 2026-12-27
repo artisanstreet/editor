@@ -295,10 +295,6 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
 }
 
 pub(crate) fn own(conn: &Connection, item: &Item, origin: Origin) -> Result<()> {
-    enum Change {
-        Add,
-        Remove,
-    }
     let mut next = BTreeSet::new();
     item.kind.try_visit_texts(|text| {
         if let TextContent::Stored(source) = text {
@@ -320,39 +316,25 @@ pub(crate) fn own(conn: &Connection, item: &Item, origin: Origin) -> Result<()> 
             .collect::<rusqlite::Result<BTreeSet<_>>>()
             .at("content/owned.sql")?,
     };
-    for (change, ids) in [
-        (Change::Remove, old.difference(&next)),
-        (Change::Add, next.difference(&old)),
+    for (step, sql, ids) in [
+        (
+            "content/disown.sql",
+            include_str!("sql/content/disown.sql"),
+            old.difference(&next),
+        ),
+        (
+            "content/own.sql",
+            include_str!("sql/content/own.sql"),
+            next.difference(&old),
+        ),
     ] {
-        let ids: Vec<_> = ids.collect();
-        if ids.is_empty() {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
             continue;
         }
-        let batch = ids.len() >= 8;
-        let (step, sql) = match (change, batch) {
-            (Change::Remove, false) => {
-                ("content/disown.sql", include_str!("sql/content/disown.sql"))
-            }
-            (Change::Add, false) => ("content/own.sql", include_str!("sql/content/own.sql")),
-            (Change::Remove, true) => (
-                "content/disown_many.sql",
-                include_str!("sql/content/disown_many.sql"),
-            ),
-            (Change::Add, true) => (
-                "content/own_many.sql",
-                include_str!("sql/content/own_many.sql"),
-            ),
-        };
         let mut update = conn.prepare_cached(sql).at(step)?;
-        if batch {
-            for chunk in ids.chunks(64) {
-                let keys = crate::read::to_body(&chunk)?;
-                update.execute(params![item.id.as_str(), keys]).at(step)?;
-            }
-        } else {
-            for id in ids {
-                update.execute(params![item.id.as_str(), id]).at(step)?;
-            }
+        for id in ids {
+            update.execute(params![item.id.as_str(), id]).at(step)?;
         }
     }
     Ok(())
