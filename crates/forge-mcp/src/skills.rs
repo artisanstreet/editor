@@ -1,6 +1,6 @@
 use crate::format;
 use crate::server::Tool;
-use crate::tools::{CallToolError, args, forge};
+use crate::tools::{CallToolError, approve, args, forge};
 use artisan_api::{CatalogSkill, Listing, SkillOrigin, ThreadId};
 use forge_runs::{Hub, Refused};
 use serde::Deserialize;
@@ -68,12 +68,6 @@ pub(crate) async fn call(
 #[derive(Deserialize)]
 struct Chosen {
     id: String,
-}
-
-async fn approve(hub: &Hub, caller: &ThreadId, tool: &str, description: String) -> Result<()> {
-    hub.ask_approval(caller, tool, description)
-        .await
-        .map_err(forge("ask the user's approval"))
 }
 
 async fn search(hub: &Hub, arguments: Value) -> Result<String> {

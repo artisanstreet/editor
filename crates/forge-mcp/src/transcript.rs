@@ -128,10 +128,7 @@ async fn prefix(store: &Store, source: &ContentRef, limit: usize) -> Result<Stri
         offset = range.end;
         text.push_str(&range.text);
     }
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(limit);
     text.truncate(end);
     Ok(text)
 }
@@ -328,10 +325,7 @@ fn within(mut text: String, room: usize) -> String {
     if text.len() <= room {
         return text;
     }
-    let mut end = room;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(room);
     if end == 0 {
         end = text.chars().next().map_or(0, char::len_utf8);
     }

@@ -90,13 +90,11 @@ impl Session {
         decision: artisan_api::Decision,
     ) -> Value {
         let calling = self.start(name, arguments);
-        let asked = self.decide_next_approval(decision).await;
-        let reply = calling.await.expect("the test fixture is set up");
-        assert!(!asked.is_empty(), "{name} asked the user: {reply}");
-        reply
+        self.decide_next_approval(decision).await;
+        calling.await.expect("the approved call completes")
     }
 
-    async fn decide_next_approval(&self, decision: artisan_api::Decision) -> String {
+    async fn decide_next_approval(&self, decision: artisan_api::Decision) {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
         test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
             let store = self.store.clone();
@@ -120,20 +118,10 @@ impl Session {
             .expect("pending lock")
             .take()
             .expect("pending approval id");
-        let asked = serde_json::to_string(
-            &self
-                .store
-                .item(&item)
-                .await
-                .expect("read the approval")
-                .expect("the approval exists"),
-        )
-        .expect("an item serializes");
         self.hub
             .answer(&item, artisan_api::Answer::Approval { decision })
             .await
             .expect("answer approval");
-        asked
     }
 }
 

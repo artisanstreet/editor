@@ -1,5 +1,5 @@
 use crate::server::Tool;
-use crate::tools::{CallToolError, forge};
+use crate::tools::{CallToolError, args, forge};
 use artisan_api::{ProjectId, ThreadId};
 use forge_runs::{Hub, Refused};
 use forge_store::memories::{
@@ -110,11 +110,6 @@ pub(crate) async fn call(
         _ => return Ok(None),
     };
     Ok(Some(text))
-}
-
-fn args<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T> {
-    serde_json::from_value(arguments)
-        .map_err(|error| Refused(format!("Those arguments don't fit: {error}")).into())
 }
 
 fn refuse(error: impl std::fmt::Display) -> CallToolError {

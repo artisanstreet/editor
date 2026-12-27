@@ -259,13 +259,6 @@ fn http_url(server: &McpServer) -> Option<&str> {
     server.url.as_deref().filter(|url| !url.trim().is_empty())
 }
 
-fn chain(error: &(dyn std::error::Error + 'static)) -> String {
-    std::iter::successors(Some(error), |error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
 #[derive(Debug)]
 pub struct Mcp {
     store: Store,
@@ -568,7 +561,7 @@ impl Mcp {
 
     pub async fn check_auth(&self) {
         if let Err(error) = self.check_auth_inner().await {
-            tracing::warn!("checking MCP sign-ins: {}", chain(&error));
+            tracing::warn!("checking MCP sign-ins: {}", diagnostics::chain(&error));
         }
     }
 
@@ -588,7 +581,7 @@ impl Mcp {
             match mcp_oauth::probe(&self.http, &server.name, &url, &headers).await {
                 Ok(probed) => observed.push((server.name, url, probed)),
                 Err(error) => {
-                    tracing::debug!(server = %server.name, "probing for sign-in: {}", chain(&error));
+                    tracing::debug!(server = %server.name, "probing for sign-in: {}", diagnostics::chain(&error));
                 }
             }
         }
@@ -646,7 +639,7 @@ impl Mcp {
         match self.saved(name, url).await {
             Ok(saved) => saved.is_some(),
             Err(error) => {
-                tracing::warn!(server = %name, "reading saved MCP tokens: {}", chain(&error));
+                tracing::warn!(server = %name, "reading saved MCP tokens: {}", diagnostics::chain(&error));
                 false
             }
         }
@@ -671,7 +664,10 @@ impl Mcp {
         let statuses = match self.auth().await {
             Ok(statuses) => statuses,
             Err(error) => {
-                tracing::warn!("reading MCP sign-ins for the turn: {}", chain(&error));
+                tracing::warn!(
+                    "reading MCP sign-ins for the turn: {}",
+                    diagnostics::chain(&error)
+                );
                 BTreeMap::new()
             }
         };
@@ -742,7 +738,7 @@ impl Mcp {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(server = %server.name, "MCP token: {}", chain(&error));
+                    tracing::warn!(server = %server.name, "MCP token: {}", diagnostics::chain(&error));
                 }
             }
         }
@@ -804,7 +800,7 @@ impl Mcp {
                 None
             }
             Err(error) => {
-                tracing::warn!(server = %name, "refreshing an MCP token: {}", chain(&error));
+                tracing::warn!(server = %name, "refreshing an MCP token: {}", diagnostics::chain(&error));
                 Some(saved.tokens.access_token().expose().to_owned())
             }
         };

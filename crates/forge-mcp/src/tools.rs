@@ -996,34 +996,6 @@ pub(crate) async fn call(
             };
             read_thread(hub, &thread, read).await
         }
-        "find_threads_touching_files" => {
-            #[derive(Deserialize)]
-            struct Touching {
-                path: String,
-                project: Option<String>,
-                limit: Option<u32>,
-            }
-            let touching: Touching = args(arguments)?;
-            let touches = store
-                .recall_touching(
-                    RecallScope {
-                        project: touching.project.map(ProjectId::from),
-                        ..RecallScope::default()
-                    },
-                    touching.path,
-                    touching.limit.unwrap_or(30),
-                )
-                .await
-                .map_err(forge("find the threads touching the path"))?;
-            Ok(format::with_coverage(
-                *store.recall_index().borrow(),
-                if touches.is_empty() {
-                    "No thread touched a matching path.".to_owned()
-                } else {
-                    format::touches(&touches)
-                },
-            ))
-        }
         "create_thread" => {
             #[derive(Deserialize)]
             struct Create {
@@ -1387,13 +1359,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("stop the agent"))?;
             Ok(format::agent(&info))
-        }
-        "list_agents" => {
-            let agents = hub.agents(caller).await.map_err(forge("list the agents"))?;
-            if agents.is_empty() {
-                return Ok("This thread has started no agents.".to_owned());
-            }
-            Ok(format::agents(&agents))
         }
         "list_settings" => {
             let mut editor_open = true;

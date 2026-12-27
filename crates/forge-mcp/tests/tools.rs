@@ -8,6 +8,36 @@ use forge_store::Store;
 use serde_json::json;
 use std::time::Duration;
 
+async fn test_thread(
+    directory: &std::path::Path,
+    engine: EngineId,
+    title: &str,
+) -> (Store, ThreadId) {
+    let store = Store::open(&directory.join("store")).expect("open test store");
+    let project = ProjectId::new();
+    store
+        .create_project(CreateProject {
+            id: project.clone(),
+            path: "/repo".into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .expect("create project");
+    let thread = ThreadId::new();
+    store
+        .create_thread(CreateThread {
+            id: thread.clone(),
+            project_id: project,
+            config: EngineConfig::new(engine),
+            title: Some(title.into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .expect("create test thread");
+    (store, thread)
+}
+
 fn listed_servers() -> serde_json::Value {
     json!([
         {
@@ -48,28 +78,7 @@ fn listed_servers() -> serde_json::Value {
 #[tokio::test]
 async fn listing_mcp_servers_keeps_their_credentials_from_the_model() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(&directory.path().join("store")).unwrap();
-    let project = ProjectId::new();
-    store
-        .create_project(CreateProject {
-            id: project.clone(),
-            path: "/repo".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    let thread = ThreadId::new();
-    store
-        .create_thread(CreateThread {
-            id: thread.clone(),
-            project_id: project,
-            config: EngineConfig::new(EngineId::Codex),
-            title: Some("Servers".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let (store, thread) = test_thread(directory.path(), EngineId::Codex, "Servers").await;
     store
         .set_setting("mcp_servers".to_owned(), listed_servers())
         .await
@@ -122,28 +131,7 @@ async fn listing_mcp_servers_keeps_their_credentials_from_the_model() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_the_editor_started_without_a_link_fails_instead_of_offering_an_empty_one() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(&directory.path().join("store")).unwrap();
-    let project = ProjectId::new();
-    store
-        .create_project(CreateProject {
-            id: project.clone(),
-            path: "/repo".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    let thread = ThreadId::new();
-    store
-        .create_thread(CreateThread {
-            id: thread.clone(),
-            project_id: project,
-            config: EngineConfig::new(EngineId::Claude),
-            title: Some("Sign in".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let (store, thread) = test_thread(directory.path(), EngineId::Claude, "Sign in").await;
     let hub = Hub::new(
         store,
         Engines::new(directory.path()),
@@ -246,28 +234,7 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
     let project_dir = directory.path().join("added-project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let store = Store::open(&directory.path().join("store")).unwrap();
-    let project = ProjectId::new();
-    store
-        .create_project(CreateProject {
-            id: project.clone(),
-            path: "/repo".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    let thread = ThreadId::new();
-    store
-        .create_thread(CreateThread {
-            id: thread.clone(),
-            project_id: project,
-            config: EngineConfig::new(EngineId::Claude),
-            title: Some("Auto".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let (store, thread) = test_thread(directory.path(), EngineId::Claude, "Auto").await;
     let hub = Hub::new(
         store.clone(),
         Engines::new(directory.path()),
@@ -311,28 +278,7 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
 #[tokio::test(flavor = "multi_thread")]
 async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_set() {
     let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(&directory.path().join("store")).unwrap();
-    let project = ProjectId::new();
-    store
-        .create_project(CreateProject {
-            id: project.clone(),
-            path: "/repo".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    let thread = ThreadId::new();
-    store
-        .create_thread(CreateThread {
-            id: thread.clone(),
-            project_id: project,
-            config: EngineConfig::new(EngineId::Codex),
-            title: Some("Settings".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let (store, thread) = test_thread(directory.path(), EngineId::Codex, "Settings").await;
     let hub = Hub::new(
         store,
         Engines::new(directory.path()),
