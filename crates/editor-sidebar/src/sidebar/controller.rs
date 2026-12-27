@@ -49,8 +49,8 @@ enum Completion {
 }
 
 struct TextHits {
-    query: std::rc::Rc<str>,
     rows: std::rc::Rc<[HitRow]>,
+    query: std::rc::Rc<str>,
     gap: Option<SearchGap>,
 }
 
