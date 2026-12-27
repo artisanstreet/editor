@@ -1,6 +1,7 @@
 use crate::Store;
 use crate::content::ContentError;
 use crate::error::AtStep as _;
+use crate::item_row::Origin;
 use artisan_api::{
     ContentQuery, EngineId, FileOp, Item, ItemId, ItemKind, ProjectId, Status, TextContent,
     ThreadId, Timestamp, ToolKind,
@@ -298,10 +299,13 @@ fn saved(conn: &Connection, rowid: i64) -> Result<Option<Row>> {
         .at("recall/indexed.sql")?)
 }
 
-pub(crate) fn index(conn: &Connection, item: &Item, rowid: i64) -> Result<()> {
+pub(crate) fn index(conn: &Connection, item: &Item, rowid: i64, origin: Origin) -> Result<()> {
     let kind = RecallKind::of(&item.kind);
     let searchable = searchable(conn, item)?;
-    let old = saved(conn, rowid)?;
+    let old = match origin {
+        Origin::Inserted => None,
+        Origin::Existing => saved(conn, rowid)?,
+    };
     if old
         .as_ref()
         .is_some_and(|old| old.kind == kind && old.searchable == searchable)

@@ -661,6 +661,30 @@ async fn found(store: &Store, text: &str) -> Vec<ItemId> {
         .collect()
 }
 
+#[tokio::test]
+async fn a_reused_message_id_only_finds_text_from_its_new_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = thread(&store, EngineId::Claude, "First").await;
+    let original = store.upsert_item(said(&first, "cobalt")).await.unwrap();
+    assert_eq!(
+        found(&store, "cobalt").await,
+        std::slice::from_ref(&original.id)
+    );
+
+    let removed = store
+        .remove_inactive_threads(now() + 60_000, std::collections::HashSet::new(), 8)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    let second = thread(&store, EngineId::Claude, "Second").await;
+    let mut next = said(&second, "amber");
+    next.id = original.id.clone();
+    store.upsert_item(next).await.unwrap();
+    assert!(found(&store, "cobalt").await.is_empty());
+    assert_eq!(found(&store, "amber").await, [original.id]);
+}
+
 async fn index_built(store: &Store) -> forge_store::RecallIndex {
     let mut index = store.recall_index();
     *tokio::time::timeout(
