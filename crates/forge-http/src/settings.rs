@@ -408,17 +408,20 @@ async fn synchronize(
 ) -> Result<Option<Seq>, TurnError> {
     let through = sync.hub.store().head();
     let snapshot = sync.snapshot().await?;
-    let result = if snapshot.cursor.is_some() {
-        sync.reconcile_from(snapshot).await
-    } else {
+    let checked_fleet = snapshot.cursor.is_none();
+    let result = if checked_fleet {
         crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
         sync.reconcile().await
+    } else {
+        sync.reconcile_from(snapshot).await
     };
     match result {
         Ok(Round::Agreed) => Ok(Some(through)),
         Ok(Round::Waiting | Round::Conflicted) => Ok(None),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
-            crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
+            if !checked_fleet {
+                crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
+            }
             Ok(None)
         }
         Err(error) => Err(error.into()),
