@@ -215,26 +215,6 @@ fn bounds_probe(observer: Rc<dyn Fn(aqua_core::Rect)>) -> Element {
         .exclude_from_hit_testing()
 }
 
-fn measured_row_frame(
-    model: &RowModel,
-    disclosure: RowDisclosure,
-    held: bool,
-    content: Option<Element>,
-    theme: &ArtisanTheme,
-    body_observer: Rc<dyn Fn(aqua_core::Rect)>,
-    painted: Rc<dyn Fn(aqua_core::Rect)>,
-) -> Element {
-    row_frame_with_body_observer(
-        model,
-        disclosure,
-        held,
-        content,
-        theme,
-        Some(body_observer),
-        Some(painted),
-    )
-}
-
 pub const TRANSCRIPT_FRAME: &str = "conversation-transcript-frame";
 
 #[must_use]

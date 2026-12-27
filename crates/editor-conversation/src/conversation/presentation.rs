@@ -1476,21 +1476,27 @@ impl MarkdownOwners {
     pub fn reveal_heatmaps(&self, app: &mut UiApp) -> bool {
         let mut changed = false;
         for body in self.bodies.values() {
-            for (block, key, row) in body.presenter.heatmap_reveals(&body.id) {
-                if app.reveal_collection_item(key.as_str(), row) {
-                    body.presenter.heatmap_revealed(&block, &key, row);
-                    changed = true;
-                }
-            }
-            for (block, key, row) in body.presenter.spans_reveals(&body.id) {
-                if app.reveal_collection_item(key.as_str(), row) {
-                    body.presenter.spans_revealed(&block, &key, row);
-                    changed = true;
-                }
-            }
+            changed |= reveal_charts(app, &body.presenter, &body.id);
         }
         changed
     }
+}
+
+pub(super) fn reveal_charts(app: &mut UiApp, presenter: &MarkdownPresenter, id: &str) -> bool {
+    let mut changed = false;
+    for (block, key, row) in presenter.heatmap_reveals(id) {
+        if app.reveal_collection_item(key.as_str(), row) {
+            presenter.heatmap_revealed(&block, &key, row);
+            changed = true;
+        }
+    }
+    for (block, key, row) in presenter.spans_reveals(id) {
+        if app.reveal_collection_item(key.as_str(), row) {
+            presenter.spans_revealed(&block, &key, row);
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

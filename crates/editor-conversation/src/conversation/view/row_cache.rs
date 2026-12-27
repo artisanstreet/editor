@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 type SettledRows = RefCell<HashMap<RowKey, u64>>;
 
+#[derive(Default)]
 pub struct RowOwner {
     pub(crate) admitted: Cell<bool>,
     pub(crate) motion: RefCell<super::motion::RowMotion>,
@@ -27,25 +28,6 @@ pub struct RowOwner {
 impl std::fmt::Debug for RowOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RowOwner").finish_non_exhaustive()
-    }
-}
-
-impl Default for RowOwner {
-    fn default() -> Self {
-        Self {
-            admitted: Cell::new(false),
-            motion: RefCell::new(super::motion::RowMotion::default()),
-            reveal: RefCell::new(None),
-            sources: RefCell::new(crate::conversation::content::SourceOwners::default()),
-            settled: RefCell::default(),
-            questions: RefCell::new(crate::conversation::questions::QuestionCollection::default()),
-            batches: RefCell::new(super::resources::ResourceBatches::default()),
-            source_ids: RefCell::new(HashMap::new()),
-            stored_leaf: RefCell::new(None),
-            inline_leaf: RefCell::new(None),
-            cleanup: Rc::default(),
-            identity: None,
-        }
     }
 }
 

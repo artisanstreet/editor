@@ -16,10 +16,6 @@ const PANEL_ROW: Row = Row::MenuItem;
 pub const PANEL_WIDTH: f32 = 320.0;
 const DIGIT_WIDTH: f32 = 7.5;
 
-fn panel_pitch(theme: &ArtisanTheme) -> f32 {
-    PANEL_ROW.height(theme)
-}
-
 fn number_width(count: usize) -> f32 {
     let digits = count.max(1).ilog10() + 1;
     #[expect(clippy::cast_precision_loss, reason = "a usize has at most 20 digits")]
@@ -73,7 +69,7 @@ pub fn panel(
     dispatch: Dispatch,
 ) -> Element {
     let theme = *theme;
-    let pitch = panel_pitch(&theme);
+    let pitch = PANEL_ROW.height(&theme);
     let width = number_width(markers.len());
     let list = List::new()
         .items(markers.iter().cloned().enumerate())
@@ -114,7 +110,7 @@ pub fn panel_keep_offset(
     offset: f32,
     viewport_height: f32,
 ) -> f32 {
-    let pitch = panel_pitch(theme);
+    let pitch = PANEL_ROW.height(theme);
     #[expect(
         clippy::cast_precision_loss,
         reason = "navigator entries are user messages in one thread, far below 2^23"
@@ -138,7 +134,7 @@ pub fn panel_scroll_offset(
     count: usize,
     viewport_height: f32,
 ) -> f32 {
-    let pitch = panel_pitch(theme);
+    let pitch = PANEL_ROW.height(theme);
     let full = count as f32 * pitch;
     (active as f32 + 0.5)
         .mul_add(pitch, -(viewport_height / 2.0))

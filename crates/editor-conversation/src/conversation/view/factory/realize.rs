@@ -997,14 +997,14 @@ impl RowFactory {
                     painted(bounds);
                 }
             });
-            super::super::measured_row_frame(
+            super::super::row_frame_with_body_observer(
                 &row.model,
                 disclosure,
                 row.held,
                 content,
                 &self.theme,
-                height,
-                painted,
+                Some(height),
+                Some(painted),
             )
         } else {
             row_frame(&row.model, disclosure, row.held, content, &self.theme)
@@ -1053,15 +1053,11 @@ impl RowFactory {
     }
 }
 
-fn item_text_is_stored(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
+fn has_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
     row.model
         .items
         .get(id)
         .is_some_and(|item| matches!(slot.text(item), Some(TextContent::Stored(_))))
-}
-
-fn has_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
-    item_text_is_stored(row, id, slot)
 }
 
 fn shows_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {

@@ -7,7 +7,7 @@ use crate::conversation::view::reveal::MountedReveal;
 use aqua_ui::collection::BatchedCollectionRow;
 use editor_ui::kit::{Button, ButtonTone, TextRole};
 use editor_ui::markdown::presenter::SelectionPlace;
-use editor_ui::markdown::stored::PagePreparation;
+use editor_ui::markdown::stored::{PagePreparation, StoredPreparation};
 use editor_ui::markdown::visual::{BodyContext, BodyTone};
 use editor_ui::rich::actions::ResourceScope;
 use editor_ui::text::slice::slice;
@@ -39,6 +39,37 @@ pub(super) fn plain_block(text: &str, block: usize) -> Option<&str> {
 }
 
 impl RowFactory {
+    fn prepare_stored(
+        &self,
+        target: StoredBlock<'_>,
+        row_version: u64,
+    ) -> Result<(BodyKey, u64, StoredPreparation), RealizeRowError> {
+        let services = &self.stored;
+        let StoredBlock {
+            item,
+            slot,
+            reference,
+            ..
+        } = target;
+        let key = BodyKey {
+            item: item.id.clone(),
+            slot,
+        };
+        let version = self
+            .projection_versions
+            .get(&key)
+            .copied()
+            .unwrap_or(row_version);
+        let state = services.owner.borrow_mut().ensure(
+            &self.scope,
+            &services.provider,
+            key.clone(),
+            reference.clone(),
+            version,
+        )?;
+        Ok((key, version, state))
+    }
+
     fn pending_text(&self, text: &str) -> aqua_ui::element::Element {
         self.preparation.set(super::Preparation::Layout);
         TextRole::Label
@@ -63,7 +94,7 @@ impl RowFactory {
         ),
         RealizeRowError,
     > {
-        use editor_ui::markdown::stored::{LeafPreparation, StoredPreparation};
+        use editor_ui::markdown::stored::LeafPreparation;
         let RowContext {
             row,
             owner: row_owner,
@@ -72,28 +103,10 @@ impl RowFactory {
             ..
         } = *cx;
         let StoredBlock {
-            item,
-            slot,
-            block,
-            reference,
+            item, slot, block, ..
         } = target;
         let services = &self.stored;
-        let key = BodyKey {
-            item: item.id.clone(),
-            slot,
-        };
-        let version = self
-            .projection_versions
-            .get(&key)
-            .copied()
-            .unwrap_or(row.model.version);
-        let state = services.owner.borrow_mut().ensure(
-            &self.scope,
-            &services.provider,
-            key.clone(),
-            reference.clone(),
-            version,
-        )?;
+        let (key, version, state) = self.prepare_stored(target, row.model.version)?;
         let source = match state {
             StoredPreparation::Pending => {
                 return Ok((self.pending_text("Loading formatted content…"), None));
@@ -282,35 +295,16 @@ impl RowFactory {
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
         use editor_ui::markdown::literal::LiteralPreparation;
-        use editor_ui::markdown::stored::StoredPreparation;
         let RowContext {
             row,
             owner: row_owner,
             ..
         } = *cx;
         let StoredBlock {
-            item,
-            slot,
-            block,
-            reference,
+            item, slot, block, ..
         } = target;
         let services = &self.stored;
-        let key = BodyKey {
-            item: item.id.clone(),
-            slot,
-        };
-        let version = self
-            .projection_versions
-            .get(&key)
-            .copied()
-            .unwrap_or(row.model.version);
-        let state = services.owner.borrow_mut().ensure(
-            &self.scope,
-            &services.provider,
-            key.clone(),
-            reference.clone(),
-            version,
-        )?;
+        let (key, version, state) = self.prepare_stored(target, row.model.version)?;
         let source = match state {
             StoredPreparation::Pending => return Ok(self.pending_text("Loading content…")),
             StoredPreparation::Failed(error) => {
