@@ -369,6 +369,10 @@ impl RootViews {
         )
     }
 
+    pub(super) fn header_tool(&self, theme: &ArtisanTheme) -> Option<Element> {
+        self.header_tool.as_ref().map(|build| build(theme))
+    }
+
     pub(super) fn header(&self, shell: &Shell, frame: &Frame<'_>) -> Option<Element> {
         let Frame {
             window,
@@ -425,10 +429,13 @@ impl RootViews {
                     .collect::<Vec<_>>()
             });
         let form = self.sidebar_views.sidebar.form();
-        let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
+        let untitled = tabs.is_empty()
+            && self.header_tool.is_none()
+            && self.sidebar_views.sidebar.has_control_bar();
         let strip = (form.phone() && !self.sidebar_views.sidebar.has_control_bar())
             .then(|| crate::frame::view::menu_button(theme, self.sidebar_views.sidebar.emit()))
             .into_iter()
+            .chain(self.header_tool(theme))
             .chain(crate::frame::strip::strip(
                 theme,
                 &tabs,

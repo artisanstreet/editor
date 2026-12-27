@@ -47,10 +47,6 @@ impl Titlebar {
         self.changed.replace(false)
     }
 
-    pub(crate) fn entry(&self, theme: &ArtisanTheme, window: &ObservedWindowState) -> Element {
-        self.with_tools(theme, window, None)
-    }
-
     pub(crate) fn with_tools(
         &self,
         theme: &ArtisanTheme,

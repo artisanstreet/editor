@@ -229,17 +229,17 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: impl FnOnce() -> aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> Option<aqua_ui::element::Element> {
         if self.setup.page == setup::Page::SignIn {
-            return Some(self.sign_in_screen(core, theme, titlebar, window));
+            return Some(self.sign_in_screen(core, theme, titlebar(), window));
         }
         self.setup.visible().then(|| {
             self.setup_screen(
                 core,
                 theme,
-                titlebar.entry(theme, window),
+                titlebar(),
                 crate::measure::narrow(window.inner_size.width),
                 crate::measure::narrow(window.inner_size.height),
             )
@@ -250,7 +250,7 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> aqua_ui::element::Element {
         use crate::frame::sign_in::{Event, card, model};
@@ -318,12 +318,7 @@ impl Entry {
                 emit,
             },
         );
-        card::screen(
-            theme,
-            titlebar.entry(theme, window),
-            card,
-            self.sign_in_exit(core, theme),
-        )
+        card::screen(theme, titlebar, card, self.sign_in_exit(core, theme))
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {

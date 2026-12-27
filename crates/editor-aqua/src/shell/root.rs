@@ -125,8 +125,11 @@ struct ImagePreview {
     focus_pending: bool,
 }
 
+pub(crate) type HeaderTool = Box<dyn Fn(&crate::ui::theme::ArtisanTheme) -> Element>;
+
 #[derive(Default)]
 pub struct RootViews {
+    pub(crate) header_tool: Option<HeaderTool>,
     computers: computers::Grid,
     desktop: desktop::Desktop,
     noted: Invalidation,

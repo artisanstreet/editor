@@ -46,10 +46,16 @@ impl RootViews {
             self.close_image_preview(ui, false);
         }
         self.close_stale_menu(shell, ui);
-        if let Some(entry) = shell
-            .entry
-            .view(&shell.core, &theme, &shell.titlebar, window)
-        {
+        if let Some(entry) = shell.entry.view(
+            &shell.core,
+            &theme,
+            || {
+                shell
+                    .titlebar
+                    .with_tools(&theme, window, self.header_tool(&theme))
+            },
+            window,
+        ) {
             self.release_workspace_views(ui);
             self.thread_loading.reset();
             self.lost.reset();
@@ -89,7 +95,9 @@ impl RootViews {
             self.dialogs.close_palette(ui);
             let body = view::lost_screen(
                 &theme,
-                shell.titlebar.entry(&theme, window),
+                shell
+                    .titlebar
+                    .with_tools(&theme, window, self.header_tool(&theme)),
                 self.lost.cover(&shell.core, &cover),
             );
             return Ok(view::workspace(key, &theme, body, None));

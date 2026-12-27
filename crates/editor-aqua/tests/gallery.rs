@@ -296,6 +296,77 @@ fn keyboard_navigation_scrolls_the_gallery_to_the_highlight() {
 }
 
 #[test]
+fn the_gallery_launcher_leaves_the_sign_in_card_unobstructed() {
+    use test_support::editor::ui::node_with_key;
+    let (mut opened, mut window, mut gallery) = open();
+    let directory = tempfile::tempdir().unwrap();
+    let (mut shell, _updates) = editor_aqua::shell::host::Shell::new(
+        editor_aqua::core::EditorFiles {
+            dir: directory.path().to_owned(),
+        },
+        opened.shell.images().clone(),
+    );
+    shell.entry.sync(&shell.core);
+    let ui = &mut opened.resources.ui;
+    click(ui, "gallery-hide");
+    window.inner_size.width = 320.0;
+    window.inner_size.height = 440.0;
+    ui.set_viewport(320.0, 440.0, 1.0);
+    let root = gallery.build(&mut shell, ui, &window).unwrap();
+    ui.refresh(vec![root]).unwrap();
+    ui.build_frame().unwrap();
+    let bounds = |key: &str| ui.tree().visual_rect(node_with_key(ui, key)).unwrap();
+    let button = bounds("gallery-open");
+    let card = bounds("artisan-sign-in-card");
+    assert!(
+        !button.overlaps(card),
+        "Gallery {button:?} covers sign-in {card:?}"
+    );
+    click(ui, "gallery-open");
+    let root = gallery.build(&mut shell, ui, &window).unwrap();
+    ui.refresh(vec![root]).unwrap();
+    ui.build_frame().unwrap();
+    assert!(ui.find_debug_selector("gallery-panel").is_some());
+}
+
+#[test]
+fn the_collapsed_gallery_can_reopen_without_covering_send() {
+    use test_support::editor::ui::node_with_key;
+
+    let (mut opened, mut window, mut gallery) = open();
+    let ui = &mut opened.resources.ui;
+    assert!(gallery.activate(&mut opened.shell, "view-thread"));
+    click(ui, "gallery-hide");
+    window.inner_size.width = 320.0;
+    window.inner_size.height = 550.0;
+    ui.set_viewport(320.0, 550.0, 1.0);
+    let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+    ui.refresh(vec![root]).unwrap();
+    ui.build_frame().unwrap();
+    let gallery_button = ui
+        .tree()
+        .visual_rect(node_with_key(ui, "gallery-open"))
+        .unwrap();
+    let send = ui
+        .tree()
+        .visual_rect(ui.find_debug_selector("composer-send").unwrap())
+        .unwrap();
+    assert!(
+        !gallery_button.overlaps(send),
+        "Gallery {gallery_button:?} covers Send {send:?}"
+    );
+    click(ui, "gallery-open");
+    let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+    ui.refresh(vec![root]).unwrap();
+    ui.build_frame().unwrap();
+    assert!(
+        ui.tree()
+            .visual_rect(node_with_key(ui, "gallery-hide"))
+            .is_some()
+    );
+}
+
+#[test]
 fn the_gallery_button_clears_the_shimmer_card_in_portrait_and_landscape() {
     use test_support::editor::ui::node_with_key;
 

@@ -171,9 +171,6 @@ pub(crate) fn panel(
     dirty: &Rc<std::cell::Cell<bool>>,
 ) -> Element {
     let snapshot = state.borrow();
-    if snapshot.hidden() {
-        return floating(Surface::Pill(36.0).build(theme, vec![launcher(theme, state, dirty)]));
-    }
     let column = Container::column()
         .spaced(Space::S8)
         .style(Style::new().min_height(Length::Px(0.0)))

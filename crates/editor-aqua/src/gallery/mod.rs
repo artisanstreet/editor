@@ -9,7 +9,7 @@ use crate::core::Screen;
 use crate::shell::application::{BuildError, SectionViews};
 use crate::shell::host::Shell;
 use crate::shell::refresh::{Cause, Invalidation, Outcome, Section};
-use crate::shell::root::RootViews;
+use crate::shell::root::{HeaderTool, RootViews};
 use crate::shell::workspace::SidePanel;
 use aqua::prelude::{AquaWindowId, FrameReason, InputEvent, ObservedWindowState};
 use aqua::{AppCtx, UiApp};
@@ -304,19 +304,24 @@ impl SectionViews for GalleryViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
-        let root = self.root.build(shell, ui, window)?;
         if !self.enabled {
-            return Ok(root);
+            return self.root.build(shell, ui, window);
         }
-        let theme = shell.preferences.theme();
         let state = self.panel.borrow();
         let shown_stage = state.catalog.or(state.stage);
-        let inline = state.hidden() && shown_stage.is_some();
+        let hidden = state.hidden();
         #[cfg(target_arch = "wasm32")]
         let tab = state.tab;
         drop(state);
         #[cfg(target_arch = "wasm32")]
         self.publish(tab, shown_stage);
+        self.root.header_tool = (hidden && shown_stage.is_none()).then(|| -> HeaderTool {
+            let panel = Rc::clone(&self.panel);
+            let dirty = Rc::clone(&self.dirty);
+            Box::new(move |theme| panel::launcher(theme, &panel, &dirty))
+        });
+        let root = self.root.build(shell, ui, window)?;
+        let theme = shell.preferences.theme();
         let mut layers = aqua_ui::element::Container::new()
             .width(aqua_ui::style::Length::Pct(100.0))
             .height(aqua_ui::style::Length::Pct(100.0))
@@ -332,10 +337,10 @@ impl SectionViews for GalleryViews {
             crate::shell::titlebar::pinned_height(bar, window.zoom)
         };
         if let Some(id) = shown_stage {
-            let button = inline.then(|| panel::launcher(&theme, &self.panel, &self.dirty));
+            let button = hidden.then(|| panel::launcher(&theme, &self.panel, &self.dirty));
             layers = layers.child(catalog::stage(&theme, id, ui, top, button));
         }
-        if !inline {
+        if !hidden {
             layers = layers.child(panel::panel(
                 &theme,
                 ui.viewport().h - top,
