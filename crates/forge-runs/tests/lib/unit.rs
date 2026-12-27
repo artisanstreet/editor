@@ -968,7 +968,7 @@ async fn only_potential_thread_mentions_read_titles_for_the_engine() {
 }
 
 #[tokio::test]
-async fn codex_receives_skill_references_verbatim_without_a_catalog_read() {
+async fn only_engines_with_potential_skill_mentions_read_the_catalog() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let hub = &fixture.hub;
     write_skill(
@@ -976,21 +976,34 @@ async fn codex_receives_skill_references_verbatim_without_a_catalog_read() {
         "review",
         "Review the changes",
     );
-    let typed = "$review the $5 change to $HOME";
     let store = hub.store();
-    let (item, _, _) = store
-        .send_message(
-            fixture.thread_id.clone(),
-            message(typed),
-            forge_store::Acceptance::default(),
-        )
-        .await
-        .unwrap();
-    let before = store.read_count();
-    let input = hub.user_input(&item, EngineId::Codex, None).await.unwrap();
     let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
-    assert_eq!(images.deliver(&input).await.text, typed);
-    assert_eq!(store.read_count(), before);
+    for (engine, typed, mentioned) in [
+        (EngineId::Codex, "$review the $5 change to $HOME", false),
+        (EngineId::Claude, "pay$5 or env$review, then $ and $", false),
+        (EngineId::Claude, "env$HOME\u{2003}$review the plan", true),
+    ] {
+        let (item, _, _) = store
+            .send_message(
+                fixture.thread_id.clone(),
+                message(typed),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+        let before = store.read_count();
+        let input = hub.user_input(&item, engine, None).await.unwrap();
+        let sent = images.deliver(&input).await.text;
+        if mentioned {
+            assert!(
+                sent.starts_with(typed) && sent.contains("skill `review`"),
+                "{sent}"
+            );
+        } else {
+            assert_eq!(sent, typed);
+        }
+        assert_eq!(store.read_count() - before, u64::from(mentioned));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

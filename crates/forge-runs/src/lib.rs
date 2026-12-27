@@ -1634,7 +1634,7 @@ impl Hub {
                 })?
                 .unwrap_or(text),
         };
-        let text = if engine != EngineId::Codex && text.contains('$') {
+        let text = if engine != EngineId::Codex && has_mention_start(&text, '$') {
             let skills = match self.extensions().enabled_skills().await {
                 Ok(skills) => skills,
                 Err(error) => {
