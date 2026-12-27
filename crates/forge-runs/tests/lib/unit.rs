@@ -931,6 +931,32 @@ async fn claude_is_told_which_skill_the_user_mentioned() {
     );
 }
 
+#[tokio::test]
+async fn codex_receives_skill_references_verbatim_without_a_catalog_read() {
+    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    write_skill(
+        &hub.extensions().skills_dir(),
+        "review",
+        "Review the changes",
+    );
+    let typed = "$review the $5 change to $HOME";
+    let store = hub.store();
+    let (item, _, _) = store
+        .send_message(
+            fixture.thread_id.clone(),
+            message(typed),
+            forge_store::Acceptance::default(),
+        )
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let input = hub.user_input(&item, EngineId::Codex, None).await.unwrap();
+    let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
+    assert_eq!(images.deliver(&input).await.text, typed);
+    assert_eq!(store.read_count(), before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_steer_reaches_the_live_run() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
