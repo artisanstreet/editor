@@ -24,8 +24,7 @@ fn worked_kind(kind_type: Option<&str>) -> bool {
 }
 
 enum Neighbour {
-    Edge,
-    Breaker,
+    Boundary,
     Member { position: Seq, run: Option<RunId> },
 }
 
@@ -36,14 +35,14 @@ impl Neighbour {
                 position,
                 run: theirs,
             } if theirs.as_ref() == run => Some(*position),
-            Self::Member { .. } | Self::Edge | Self::Breaker => None,
+            Self::Member { .. } | Self::Boundary => None,
         }
     }
 
     fn position(&self) -> Option<Seq> {
         match self {
             Self::Member { position, .. } => Some(*position),
-            Self::Edge | Self::Breaker => None,
+            Self::Boundary => None,
         }
     }
 }
@@ -302,48 +301,47 @@ fn neighbour(
     side: Side,
 ) -> Result<Neighbour> {
     let at = i64::try_from(position).expect("invariant: an item's position fits its entry key");
-    let nearest = |lane| {
-        let (step, sql, keys) = match side {
-            Side::Before => (
-                "work_spans/before.sql",
-                include_str!("sql/work_spans/before.sql"),
-                thread.between(lane, 0, at),
-            ),
-            Side::After => (
-                "work_spans/after.sql",
-                include_str!("sql/work_spans/after.sql"),
-                thread.between(lane, at, i64::MAX),
-            ),
-        };
-        conn.prepare_cached(sql)
-            .at(step)?
-            .query_row(params![keys.after, keys.before], |row| {
-                Ok((
-                    EntryKey::stored(row.get(0)?).position(),
-                    row.get::<_, Option<String>>(1)?.map(RunId::from),
-                ))
-            })
-            .optional()
-            .at(step)
+    let (step, sql, low, high) = match side {
+        Side::Before => (
+            "work_spans/before.sql",
+            include_str!("sql/work_spans/before.sql"),
+            0,
+            at,
+        ),
+        Side::After => (
+            "work_spans/after.sql",
+            include_str!("sql/work_spans/after.sql"),
+            at,
+            i64::MAX,
+        ),
     };
-    let breaker = nearest(Lane::Visible)?.map(|(position, _run)| position);
-    let member = nearest(Lane::Work)?;
-    Ok(match (breaker, member) {
-        (None, None) => Neighbour::Edge,
-        (Some(_), None) => Neighbour::Breaker,
-        (None, Some((position, run))) => Neighbour::Member { position, run },
-        (Some(breaker), Some((position, run))) => {
-            let member_is_nearer = match side {
-                Side::Before => position > breaker,
-                Side::After => position < breaker,
-            };
-            if member_is_nearer {
-                Neighbour::Member { position, run }
-            } else {
-                Neighbour::Breaker
-            }
-        }
-    })
+    let work = thread.between(Lane::Work, low, high);
+    let visible = thread.between(Lane::Visible, low, high);
+    let found = conn
+        .prepare_cached(sql)
+        .at(step)?
+        .query_row(
+            params![work.after, work.before, visible.after, visible.before],
+            |row| {
+                let position = EntryKey::stored(row.get(0)?).position();
+                let breaker = row
+                    .get::<_, Option<i64>>(2)?
+                    .map(|key| EntryKey::stored(key).position());
+                if breaker.is_some_and(|boundary| match side {
+                    Side::Before => boundary >= position,
+                    Side::After => boundary <= position,
+                }) {
+                    return Ok(Neighbour::Boundary);
+                }
+                Ok(Neighbour::Member {
+                    position,
+                    run: row.get::<_, Option<String>>(1)?.map(RunId::from),
+                })
+            },
+        )
+        .optional()
+        .at(step)?;
+    Ok(found.unwrap_or(Neighbour::Boundary))
 }
 
 fn reaching(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<Option<Span>> {
