@@ -2128,23 +2128,18 @@ impl Hub {
     }
 
     pub async fn reconcile_agents(&self) {
-        let items = match self.store().working_agents().await {
-            Ok(items) => items,
+        let children = match self.store().working_local_agents().await {
+            Ok(children) => children,
             Err(error) => {
                 tracing::error!("reading working agents: {}", diagnostics::chain(&error));
                 return;
             }
         };
-        for item in items {
-            if let ItemKind::Agent {
-                thread: Some(child),
-                machine: None,
-                ..
-            } = &item.kind
-                && self
-                    .generation()
-                    .is_none_or(|generation| generation.owner(child).is_none())
-                && let Err(error) = self.settle_agent(child).await
+        for child in children {
+            if self
+                .generation()
+                .is_none_or(|generation| generation.owner(&child).is_none())
+                && let Err(error) = self.settle_agent(&child).await
             {
                 tracing::error!(thread = %child, "updating an agent: {}", diagnostics::chain(&error));
             }
