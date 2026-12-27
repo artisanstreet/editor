@@ -163,6 +163,37 @@ fn stored<T: DeserializeOwned + Default>(
     }
 }
 
+pub(super) fn config_entry<'a>(
+    item: &'a Item,
+    value: Option<&Value>,
+) -> Result<(&'static str, &'a str), ApplyError> {
+    match item {
+        Item::ModelConfig { model } => {
+            value.map(EngineConfig::deserialize).transpose()?;
+            Ok((artisan_api::MODEL_CONFIGS_KEY, model))
+        }
+        Item::HarnessConfig { engine } => {
+            value.map(EngineConfig::deserialize).transpose()?;
+            Ok((artisan_api::HARNESS_CONFIGS_KEY, engine))
+        }
+        Item::ModelGroups { engine } => {
+            value
+                .map(BTreeMap::<String, bool>::deserialize)
+                .transpose()?;
+            Ok((artisan_api::MODEL_GROUPS_KEY, engine))
+        }
+        Item::Setting { .. }
+        | Item::DefaultEngine
+        | Item::Prompt
+        | Item::Server { .. }
+        | Item::Skill { .. }
+        | Item::DisabledSkill { .. }
+        | Item::Memory { .. } => {
+            unreachable!("invariant: {item:?} must identify a configuration map entry")
+        }
+    }
+}
+
 impl Local {
     pub(super) async fn read(
         hub: &Hub,
@@ -358,26 +389,9 @@ impl Local {
                     store.set_setting(DEFAULT_ENGINE.to_owned(), value).await?;
                 }
             }
-            Item::ModelConfig { model } => {
-                value.as_ref().map(EngineConfig::deserialize).transpose()?;
-                store
-                    .set_map_entry(artisan_api::MODEL_CONFIGS_KEY, model.clone(), value)
-                    .await?;
-            }
-            Item::HarnessConfig { engine } => {
-                value.as_ref().map(EngineConfig::deserialize).transpose()?;
-                store
-                    .set_map_entry(artisan_api::HARNESS_CONFIGS_KEY, engine.clone(), value)
-                    .await?;
-            }
-            Item::ModelGroups { engine } => {
-                value
-                    .as_ref()
-                    .map(BTreeMap::<String, bool>::deserialize)
-                    .transpose()?;
-                store
-                    .set_map_entry(artisan_api::MODEL_GROUPS_KEY, engine.clone(), value)
-                    .await?;
+            Item::ModelConfig { .. } | Item::HarnessConfig { .. } | Item::ModelGroups { .. } => {
+                let (key, entry) = config_entry(item, value.as_ref())?;
+                store.set_map_entry(key, entry.to_owned(), value).await?;
             }
             Item::Prompt => {
                 let text = value.map_or_else(|| Ok(String::new()), serde_json::from_value)?;

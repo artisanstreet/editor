@@ -129,6 +129,8 @@ fn same_batch(left: &Wanted, right: &Wanted) -> bool {
     left.value.is_some() == right.value.is_some()
         && matches!((&left.item, &right.item),
             (Item::ModelConfig { model: a }, Item::ModelConfig { model: b })
+            | (Item::HarnessConfig { engine: a }, Item::HarnessConfig { engine: b })
+            | (Item::ModelGroups { engine: a }, Item::ModelGroups { engine: b })
             | (Item::DisabledSkill { id: a }, Item::DisabledSkill { id: b })
             if a != b)
 }
@@ -143,9 +145,8 @@ fn fits_batch(group: &[Wanted]) -> bool {
 }
 
 async fn apply_batch(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyError> {
-    use serde::Deserialize as _;
-    let first = group
-        .first()
+    let (first, rest) = group
+        .split_first()
         .expect("invariant: a settings batch has at least two edits");
     if matches!(first.item, Item::DisabledSkill { .. }) {
         let ids = group
@@ -165,22 +166,18 @@ async fn apply_batch(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyErro
             .await?;
         return Ok(());
     }
+    let (key, entry) = local::config_entry(&first.item, first.value.as_ref())?;
     let mut edits = Vec::with_capacity(group.len());
-    for change in group {
-        let Item::ModelConfig { model } = &change.item else {
-            unreachable!(
-                "invariant: only adjacent model edits are grouped, found {:?}",
-                change.item
-            );
-        };
-        if let Some(value) = &change.value {
-            artisan_api::EngineConfig::deserialize(value)?;
-        }
-        edits.push((model.clone(), change.value.clone()));
+    edits.push((entry.to_owned(), first.value.clone()));
+    for change in rest {
+        let (other, entry) = local::config_entry(&change.item, change.value.as_ref())?;
+        assert_eq!(
+            key, other,
+            "invariant: a sync batch targets one setting map"
+        );
+        edits.push((entry.to_owned(), change.value.clone()));
     }
-    hub.store()
-        .set_map_entries(artisan_api::MODEL_CONFIGS_KEY, edits)
-        .await?;
+    hub.store().set_map_entries(key, edits).await?;
     Ok(())
 }
 
