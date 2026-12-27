@@ -210,7 +210,6 @@ def release_notes(repository, tag, sha):
 
 
 def stamp(root, version):
-    import tomllib
     workspace_path = root / "Cargo.toml"
     workspace = workspace_path.read_text(encoding="utf-8")
     parsed = tomllib.loads(workspace)

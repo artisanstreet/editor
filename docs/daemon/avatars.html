@@ -547,7 +547,6 @@ const paths={
  shuffle:'M3 6h2c7 0 7 12 14 12h2m-4-4 4 4-4 4M3 18h2c2 0 3-1 5-4m4-5c1-2 3-3 5-3h2m-4-4 4 4-4 4',
  lock:'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4m-4 4v2',
  open:'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0m-4 15v2',
- plus:'M4 12h16M12 4v16'
 }
 const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
 for(const key of ['undo','redo','save','shuffle'])$('#'+key).insertAdjacentHTML('afterbegin',icon(key))
@@ -1096,12 +1095,10 @@ function pose(mode,t,face){
   const settle=bell(t,1.41,.051,.071)
   x=-1.24*wind+1.33*hop-1.12*bounce
   y=-7.65*hop-1.7*bounce
-  angle=0
   squash=.103*wind-.052*bell(t,.334,.063,.127)+.018*bell(t,.675,.146)-.031*bell(t,.958,.092,.051)+.099*land-.024*bell(t,1.18,.066)+.034*settle
   dx=-1.28*wind+1.63*bell(t,.312,.072,.174)
   dy=-1.45*wind+1.37*land
   lids=1-blink(t,1.038)
-  skew=0
  }else if(mode==='sleep'){
   const cycle=2*Math.PI*t/5.6
   const breathe=phase=>.5-.5*Math.cos(phase+.32*Math.sin(phase))

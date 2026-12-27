@@ -119,7 +119,6 @@ let
 
   platforms = {
     linux = rec {
-      target = pkgs.stdenv.hostPlatform.rust.rustcTarget;
       exe = name: name;
       craneLib = (crane.mkLib pkgs).overrideToolchain (
         p: p.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml
