@@ -1580,7 +1580,7 @@ struct Work {
     hidden: Recent<()>,
     errored: bool,
     halted: bool,
-    early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::Item>)>>,
+    early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::TextContent>)>>,
     mcp_issues: Vec<artisan_api::McpServerIssue>,
 }
 
@@ -1601,7 +1601,15 @@ impl Work {
             hub.inner.side.untitled(&thread.id);
             forge_engines::capabilities(thread.config.engine)
                 .early_title_on_session
-                .then(|| Box::new((thread.clone(), messages.to_vec())))
+                .then(|| {
+                    let mut texts = Vec::with_capacity(messages.len());
+                    for message in messages {
+                        if let ItemKind::UserMessage { text, .. } = &message.kind {
+                            texts.push(text.clone());
+                        }
+                    }
+                    Box::new((thread.clone(), texts))
+                })
         } else {
             None
         };
