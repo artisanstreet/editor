@@ -172,10 +172,10 @@ fn a_short_window_keeps_the_overview_inside_it_and_shades_the_agents_scrolled_ou
         viewport.bottom() <= height,
         "the agent list ends inside the window"
     );
-    let last = node_with_key(&app, "artisan-overview-agent-agent-29");
+    let final_agent = node_with_key(&app, "artisan-overview-agent-agent-29");
     let bounds = app
         .tree()
-        .visual_rect(last)
+        .visual_rect(final_agent)
         .expect("measure the last scrolled row");
     assert!(
         bounds.intersect(viewport).h > 0.0,
