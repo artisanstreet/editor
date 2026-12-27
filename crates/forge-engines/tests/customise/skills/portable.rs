@@ -40,6 +40,20 @@ fn a_skill_keeps_its_files_and_runnable_scripts_on_another_computer() {
 }
 
 #[test]
+fn packing_rejects_a_renamed_skill_even_with_a_matching_nested_file() {
+    let source = tempfile::tempdir().unwrap();
+    let skill = source.path().join("deploy");
+    fs::create_dir_all(skill.join("examples")).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: publish\n---\n").unwrap();
+    fs::write(skill.join("examples/SKILL.md"), "---\nname: deploy\n---\n").unwrap();
+    let mut packed = pack_skills(source.path()).unwrap().0;
+    assert!(matches!(
+        packed.remove("deploy").unwrap(),
+        Err(PackSkillError::Renamed { folder }) if folder == "deploy"
+    ));
+}
+
+#[test]
 fn a_shared_skill_cannot_write_outside_its_folder_or_pose_as_another() {
     let target = tempfile::tempdir().unwrap();
     let folder = target.path().join("deploy");
