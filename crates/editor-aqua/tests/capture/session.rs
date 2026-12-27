@@ -119,6 +119,21 @@ fn capture_progress_omits_unsubmitted_composer_text() {
 }
 
 #[test]
+fn invalid_viewports_fail_before_loading_a_capture_fixture() {
+    let directory = tempfile::tempdir().unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 319.0] {
+        for logical in [(bad, 600.0), (800.0, bad)] {
+            let mut options = options(directory.path(), logical);
+            options.fixture = directory.path().join("absent.json");
+            assert!(matches!(
+                Session::start(options),
+                Err(super::SessionError::Viewport { .. })
+            ));
+        }
+    }
+}
+
+#[test]
 fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
     let remote = image::load_from_memory(include_bytes!(
         "../qualification/baselines/aqua/thread-content.png"

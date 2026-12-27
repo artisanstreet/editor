@@ -24,7 +24,9 @@ const FILM_FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    #[error("a {width}x{height} capture is below the Editor's minimum size")]
+    #[error(
+        "invalid capture size {width}x{height}, both dimensions must be finite and at least 320"
+    )]
     Viewport { width: f64, height: f64 },
     #[error("capture scale {scale} is not positive")]
     Scale { scale: f64 },
@@ -165,7 +167,10 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
 
 impl Session {
     fn start(options: Options) -> Result<Self, SessionError> {
-        if options.logical.0 < 320.0 || options.logical.1 < 320.0 {
+        if [options.logical.0, options.logical.1]
+            .into_iter()
+            .any(|value| !value.is_finite() || value < 320.0)
+        {
             return Err(SessionError::Viewport {
                 width: options.logical.0,
                 height: options.logical.1,
