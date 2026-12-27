@@ -6,6 +6,7 @@ Dialog "Search threads and commands"
   Heading "Search threads and commands"
   Button "Close"
   TextInput "Search threads and commands" value="Parser" [focused]
-  Button "Parser rewrite" [selected]
-    Label "Parser rewrite"
-    Label "Forge"
+  ScrollView
+    Button "Parser rewrite" [selected]
+      Label "Parser rewrite"
+      Label "Forge"
