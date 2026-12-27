@@ -1,6 +1,6 @@
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
-use crate::writer::WriteFailure;
+use crate::writer::{ModelSettings, WriteFailure};
 use crate::{Store, read};
 use artisan_api::{EngineId, Seq};
 use rusqlite::params;
@@ -232,17 +232,19 @@ impl Store {
         self.write(move |tx| {
             let default = read::setting(tx, "default_engine_config")?;
             let current = engine_config(engine, default.as_ref())?;
+            let harnesses = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?;
             let previous = engine_config(
                 engine,
-                read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
+                harnesses
                     .as_ref()
                     .and_then(|configs| configs.get(engine.as_str())),
             )?;
             let mut config = current
                 .or(previous)
                 .unwrap_or_else(|| artisan_api::EngineConfig::new(engine));
+            let settings = ModelSettings::load(tx, harnesses, config.model.as_deref())?;
             if let Some(model) = &config.model
-                && let Some(saved) = tx.remembered_model_config(engine, model)?
+                && let Some(saved) = settings.saved(engine, model)
             {
                 config = saved;
             }
@@ -252,7 +254,7 @@ impl Store {
                 read::to_value(&config)?,
                 default.as_ref(),
             )?;
-            tx.remember_model_config(&config)?;
+            tx.remember_model_config_over(&config, &settings)?;
             Ok(config)
         })
         .await
@@ -269,18 +271,14 @@ impl Store {
     ) -> Result<artisan_api::EngineConfig, SetDefaultModelError> {
         let chosen = model.id.clone();
         self.write(move |tx| {
-            let saved = tx.remembered_model_config(engine, &model.id)?;
+            let harnesses = read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?;
+            let settings = ModelSettings::load(tx, harnesses, Some(&model.id))?;
+            let saved = settings.saved(engine, &model.id);
             let default = read::setting(tx, "default_engine_config")?;
             let mut config = match saved {
                 Some(config) => config,
-                None => engine_config(
-                    engine,
-                    read::setting(tx, artisan_api::HARNESS_CONFIGS_KEY)?
-                        .as_ref()
-                        .and_then(|configs| configs.get(engine.as_str()))
-                        .or(default.as_ref()),
-                )?
-                .unwrap_or_else(|| artisan_api::EngineConfig::new(engine)),
+                None => engine_config(engine, settings.harness(engine).or(default.as_ref()))?
+                    .unwrap_or_else(|| artisan_api::EngineConfig::new(engine)),
             };
             config.model = Some(model.id.clone());
             let customizations = read::setting(tx, artisan_api::MODEL_CUSTOMIZATIONS_KEY)?
@@ -295,7 +293,7 @@ impl Store {
                 read::to_value(&config)?,
                 default.as_ref(),
             )?;
-            tx.remember_model_config(&config)?;
+            tx.remember_model_config_over(&config, &settings)?;
             Ok(config)
         })
         .await

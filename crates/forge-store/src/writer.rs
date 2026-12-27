@@ -121,6 +121,54 @@ fn model_candidate(value: &serde_json::Value, model: &str) -> bool {
     !value.is_object() || value.get("model").and_then(serde_json::Value::as_str) == Some(model)
 }
 
+pub(crate) struct ModelSettings {
+    harnesses: Option<serde_json::Value>,
+    models: Option<serde_json::Value>,
+}
+
+impl ModelSettings {
+    pub(crate) fn load(
+        conn: &Connection,
+        harnesses: Option<serde_json::Value>,
+        model: Option<&str>,
+    ) -> Result<Self> {
+        let models = match model {
+            Some(_) => read::setting(conn, artisan_api::MODEL_CONFIGS_KEY)?,
+            None => None,
+        };
+        Ok(Self { harnesses, models })
+    }
+
+    pub(crate) fn harness(&self, engine: artisan_api::EngineId) -> Option<&serde_json::Value> {
+        self.harnesses.as_ref()?.get(engine.as_str())
+    }
+
+    pub(crate) fn saved(
+        &self,
+        engine: artisan_api::EngineId,
+        model: &str,
+    ) -> Option<artisan_api::EngineConfig> {
+        let stored = self.models.as_ref()?.as_object()?;
+        let mut configs = std::collections::BTreeMap::new();
+        for (key, value) in stored {
+            if !model_candidate(value, model) {
+                continue;
+            }
+            match artisan_api::EngineConfig::deserialize(value) {
+                Ok(config) => {
+                    configs.insert(key.clone(), config);
+                }
+                Err(error) => tracing::warn!(
+                    key,
+                    %error,
+                    "a remembered model config doesn't read here, so it is kept but not used"
+                ),
+            }
+        }
+        artisan_api::saved_model_config(&configs, engine, model).cloned()
+    }
+}
+
 pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
     title
         .map(String::len)
@@ -990,54 +1038,47 @@ impl Tx<'_> {
         edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
     ) -> Result<(), WriteFailure> {
         let old = read::setting(self, key)?;
-        let mut object = Self::object_setting(key, old.clone());
-        edit(&mut object)?;
-        self.save_setting_over(
-            key.to_owned(),
-            serde_json::Value::Object(object),
-            old.as_ref(),
-        )
-        .map(drop)
+        self.edit_object_setting_over(key, old.as_ref(), edit)
     }
 
-    pub(crate) fn remembered_model_config(
-        &self,
-        engine: artisan_api::EngineId,
-        model: &str,
-    ) -> Result<Option<artisan_api::EngineConfig>, StorageError> {
-        let key = artisan_api::MODEL_CONFIGS_KEY;
-        let stored = Self::object_setting(key, read::setting(self, key)?);
-        let mut configs = std::collections::BTreeMap::new();
-        for (key, value) in stored {
-            if !model_candidate(&value, model) {
-                continue;
-            }
-            match serde_json::from_value(value) {
-                Ok(config) => {
-                    configs.insert(key, config);
-                }
-                Err(error) => tracing::warn!(
-                    key,
-                    %error,
-                    "a remembered model config doesn't read here, so it is kept but not used"
-                ),
-            }
-        }
-        Ok(artisan_api::saved_model_config(&configs, engine, model).cloned())
+    fn edit_object_setting_over(
+        &mut self,
+        key: &str,
+        old: Option<&serde_json::Value>,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
+    ) -> Result<(), WriteFailure> {
+        let mut object = Self::object_setting(key, old.cloned());
+        edit(&mut object)?;
+        self.save_setting_over(key.to_owned(), serde_json::Value::Object(object), old)
+            .map(drop)
     }
 
     pub(crate) fn remember_model_config(
         &mut self,
         config: &artisan_api::EngineConfig,
     ) -> Result<(), WriteFailure> {
-        self.edit_object_setting(artisan_api::HARNESS_CONFIGS_KEY, |harnesses| {
-            harnesses.insert(config.engine.to_string(), to_value(config)?);
-            Ok(())
-        })?;
+        let harnesses = read::setting(self, artisan_api::HARNESS_CONFIGS_KEY)?;
+        let settings = ModelSettings::load(self, harnesses, config.model.as_deref())?;
+        self.remember_model_config_over(config, &settings)
+    }
+
+    pub(crate) fn remember_model_config_over(
+        &mut self,
+        config: &artisan_api::EngineConfig,
+        settings: &ModelSettings,
+    ) -> Result<(), WriteFailure> {
+        self.edit_object_setting_over(
+            artisan_api::HARNESS_CONFIGS_KEY,
+            settings.harnesses.as_ref(),
+            |harnesses| {
+                harnesses.insert(config.engine.to_string(), to_value(config)?);
+                Ok(())
+            },
+        )?;
         let Some(model) = &config.model else {
             return Ok(());
         };
-        self.edit_object_setting(artisan_api::MODEL_CONFIGS_KEY, |configs| {
+        self.edit_object_setting_over(artisan_api::MODEL_CONFIGS_KEY, settings.models.as_ref(), |configs| {
             let key = artisan_api::model_config_key(config.engine, model);
             if let Some(kept) = configs.get(&key)
                 && let Err(error) = artisan_api::EngineConfig::deserialize(kept)
