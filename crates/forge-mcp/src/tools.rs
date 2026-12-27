@@ -874,16 +874,16 @@ pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Re
 
 async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String> {
     let store = hub.store();
-    let found = store
-        .thread(thread)
-        .await
-        .map_err(forge("load the thread"))?
-        .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
     let options = Options {
         whole: read.whole,
         output: read.include_output,
     };
-    let (items, older) = if let Some(id) = &read.item {
+    let (found, mut items, older) = if let Some(id) = &read.item {
+        let found = store
+            .thread(thread)
+            .await
+            .map_err(forge("load the thread"))?
+            .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
         let item = store
             .item(&ItemId::from(id.as_str()))
             .await
@@ -931,12 +931,11 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
         let mut items = earlier;
         items.push(item);
         items.extend(later);
-        (items, older)
+        (found, items, older)
     } else {
-        let page = store
-            .transcript_items(
+        let (found, page) = store
+            .thread_transcript(
                 thread,
-                None,
                 ItemsQuery {
                     before: read.cursor,
                     after: None,
@@ -944,14 +943,14 @@ async fn read_thread(hub: &Hub, thread: &ThreadId, read: Read) -> Result<String>
                 },
             )
             .await
-            .map_err(forge("read a page of the thread"))?;
+            .map_err(forge("read a page of the thread"))?
+            .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
         let older = page
             .more
             .then(|| page.items.first().map(|item| item.position))
             .flatten();
-        (page.items, older)
+        (found, page.items, older)
     };
-    let mut items = items;
     items.sort_by_key(|item| item.position);
     let mut out = format!("{}\n\n---\n\n", format::thread(hub, &found));
     out.push_str(

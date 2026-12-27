@@ -1128,6 +1128,17 @@ impl Store {
         .await
     }
 
+    pub async fn thread_transcript(
+        &self,
+        thread_id: &ThreadId,
+        query: ItemsQuery,
+    ) -> Result<Option<(Thread, read::TranscriptItems)>, TranscriptPageError> {
+        self.read_transcript(thread_id, move |conn, thread| {
+            read::thread_transcript(conn, thread, &query)
+        })
+        .await
+    }
+
     async fn read_transcript<T: Send + 'static>(
         &self,
         thread_id: &ThreadId,
