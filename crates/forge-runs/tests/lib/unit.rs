@@ -337,6 +337,79 @@ fn reply(key: &str, text: &str) -> EngineEvent {
     }
 }
 
+fn shell_approval(command: &str, decision: Option<Decision>) -> ItemKind {
+    ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: command.into(),
+            cwd: None,
+            background: false,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: None,
+        approval: Some(artisan_api::Approval {
+            request: ApprovalRequest::Command {
+                command: command.into(),
+                cwd: None,
+            },
+            reason: None,
+            options: vec![Decision::AllowOnce, Decision::DenyOnce],
+            decision,
+        }),
+    }
+}
+
+async fn first_claude_prompt(hub: &Hub) -> (std::path::PathBuf, artisan_api::GlobalPrompt) {
+    let file = hub
+        .engines()
+        .home(EngineId::Claude)
+        .join(".claude/CLAUDE.md");
+    let saved = hub
+        .extensions()
+        .save_global_prompt(artisan_api::SavePrompt {
+            base_version: 0,
+            text: "Be brief.".to_owned(),
+        })
+        .await
+        .unwrap();
+    (file, saved)
+}
+
+fn claude(prompt: &artisan_api::GlobalPrompt) -> &artisan_api::PromptEngineState {
+    prompt
+        .engines
+        .iter()
+        .find(|state| state.engine == EngineId::Claude)
+        .unwrap()
+}
+
+fn blue_question() -> EngineEvent {
+    EngineEvent::Item {
+        key: "async-question".into(),
+        parent: None,
+        status: Status::AwaitingUser,
+        kind: ItemKind::Question {
+            answer_text: None,
+            blocking: false,
+            questions: vec![artisan_api::Question {
+                id: "colour".into(),
+                header: None,
+                text: "Which colour?".into(),
+                multi_select: false,
+                options: vec![artisan_api::QuestionOption {
+                    id: "option-0".into(),
+                    label: "Blue".into(),
+                    description: None,
+                }]
+                .into(),
+            }]
+            .into(),
+            answers: None,
+        },
+    }
+}
+
 fn until_cancelled() -> Script {
     Arc::new(|_, io| {
         Box::pin(async move {
@@ -347,6 +420,57 @@ fn until_cancelled() -> Script {
 }
 
 impl Fixture {
+    async fn grant_full_access(&self, thread: &ThreadId) {
+        let mut config = self
+            .hub
+            .store()
+            .thread(thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .config;
+        assert_eq!(config.permissions, Permissions::Auto);
+        config.permissions = Permissions::Full;
+        self.hub
+            .update_thread(
+                thread,
+                artisan_api::UpdateThread {
+                    config: Some(config),
+                    ..artisan_api::UpdateThread::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn question(&self) -> Item {
+        self.items()
+            .await
+            .into_iter()
+            .find(|item| matches!(item.kind, ItemKind::Question { .. }))
+            .unwrap()
+    }
+
+    async fn ask_colour(&self) -> Item {
+        self.send("Ask me a question").await;
+        self.settled().await;
+        self.question().await
+    }
+
+    async fn select(&self, question: &ItemId, option: &str) {
+        self.hub
+            .answer(
+                question,
+                Answer::Question {
+                    answers: vec![Some(artisan_api::QuestionAnswer::Choices {
+                        ids: vec![option.into()].into(),
+                    })],
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     async fn send(&self, text: &str) -> Item {
         self.hub
             .send_message(&self.thread_id, message(text))
@@ -983,26 +1107,7 @@ async fn a_message_the_ending_run_never_took_starts_the_next_run() {
 async fn an_approval_answer_reaches_the_run() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
         Box::pin(async move {
-            let tool = |decision| ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "rm -rf build".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: Some(artisan_api::Approval {
-                    request: ApprovalRequest::Command {
-                        command: "rm -rf build".into(),
-                        cwd: None,
-                    },
-                    reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                    decision,
-                }),
-            };
+            let tool = |decision| shell_approval("rm -rf build", decision);
             io.emit(EngineEvent::Item {
                 key: "t1".into(),
                 parent: None,
@@ -1060,30 +1165,10 @@ async fn an_approval_answer_reaches_the_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn switching_to_full_access_mid_run_approves_what_waits() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
         Box::pin(async move {
-            let tool = |decision| ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "ls /mnt/c".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: Some(artisan_api::Approval {
-                    request: ApprovalRequest::Command {
-                        command: "ls /mnt/c".into(),
-                        cwd: None,
-                    },
-                    reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                    decision,
-                }),
-            };
+            let tool = |decision| shell_approval("ls /mnt/c", decision);
             let mut heard = Vec::new();
             for key in ["t1", "t2"] {
                 io.emit(EngineEvent::Item {
@@ -1127,20 +1212,7 @@ async fn switching_to_full_access_mid_run_approves_what_waits() {
     fixture
         .wait_for(|items| items.iter().any(|item| item.status == Status::AwaitingUser))
         .await;
-    let mut config = fixture.thread().await.config;
-    assert_eq!(config.permissions, Permissions::Auto);
-    config.permissions = Permissions::Full;
-    fixture
-        .hub
-        .update_thread(
-            &fixture.thread_id,
-            artisan_api::UpdateThread {
-                config: Some(config),
-                ..artisan_api::UpdateThread::default()
-            },
-        )
-        .await
-        .unwrap();
+    fixture.grant_full_access(&fixture.thread_id).await;
     fixture.settled().await;
     let run = fixture.latest_run().await;
     assert_eq!(run.status(), RunStatus::Done, "{:?}", run.error());
@@ -1401,33 +1473,13 @@ async fn a_prompt_edited_outside_artisan_is_reported_and_left_alone() {
     }))
     .await;
     let hub = &fixture.hub;
-    let file = hub
-        .engines()
-        .home(EngineId::Claude)
-        .join(".claude/CLAUDE.md");
-
-    let saved = hub
-        .extensions()
-        .save_global_prompt(artisan_api::SavePrompt {
-            base_version: 0,
-            text: "Be brief.".to_owned(),
-        })
-        .await
-        .unwrap();
+    let (file, saved) = first_claude_prompt(hub).await;
     assert_eq!(saved.version, 1, "the first save is version 1");
     assert!(
         std::fs::read_to_string(&file)
             .unwrap()
             .ends_with("\n\nBe brief.")
     );
-    let claude = |prompt: &artisan_api::GlobalPrompt| {
-        prompt
-            .engines
-            .iter()
-            .find(|state| state.engine == EngineId::Claude)
-            .unwrap()
-            .clone()
-    };
     assert_eq!(
         claude(&saved).status,
         artisan_api::PromptEngineStatus::Synced
@@ -1503,27 +1555,7 @@ async fn a_prompt_edited_outside_artisan_is_reported_and_left_alone() {
 async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned_off() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
     let hub = &fixture.hub;
-    let file = hub
-        .engines()
-        .home(EngineId::Claude)
-        .join(".claude/CLAUDE.md");
-    let claude = |prompt: &artisan_api::GlobalPrompt| {
-        prompt
-            .engines
-            .iter()
-            .find(|state| state.engine == EngineId::Claude)
-            .unwrap()
-            .status
-    };
-
-    let saved = hub
-        .extensions()
-        .save_global_prompt(artisan_api::SavePrompt {
-            base_version: 0,
-            text: "Be brief.".to_owned(),
-        })
-        .await
-        .unwrap();
+    let (file, saved) = first_claude_prompt(hub).await;
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
         written.starts_with("# Memory") && written.ends_with("\n\nBe brief."),
@@ -1531,7 +1563,7 @@ async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned
     );
     assert_eq!(saved.text, "Be brief.", "the user's prompt stays their own");
     assert_eq!(
-        claude(&hub.extensions().global_prompt().await.unwrap()),
+        claude(&hub.extensions().global_prompt().await.unwrap()).status,
         artisan_api::PromptEngineStatus::Synced,
         "Artisan's own addition isn't reported as an edit outside Artisan"
     );
@@ -1541,7 +1573,7 @@ async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned
         .await
         .unwrap();
     let off = hub.extensions().reconcile_global_prompt().await.unwrap();
-    assert_eq!(claude(&off), artisan_api::PromptEngineStatus::Synced);
+    assert_eq!(claude(&off).status, artisan_api::PromptEngineStatus::Synced);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "Be brief.");
 }
 
@@ -1818,30 +1850,7 @@ async fn a_nonblocking_question_can_be_answered_after_its_engine_exits() {
         let first = observed.fetch_add(1, Ordering::SeqCst) == 0;
         Box::pin(async move {
             if first {
-                io.emit(EngineEvent::Item {
-                    key: "async-question".into(),
-                    parent: None,
-                    status: Status::AwaitingUser,
-                    kind: ItemKind::Question {
-                        answer_text: None,
-                        blocking: false,
-                        questions: vec![artisan_api::Question {
-                            id: "colour".into(),
-                            header: None,
-                            text: "Which colour?".into(),
-                            multi_select: false,
-                            options: vec![artisan_api::QuestionOption {
-                                id: "option-0".into(),
-                                label: "Blue".into(),
-                                description: None,
-                            }]
-                            .into(),
-                        }]
-                        .into(),
-                        answers: None,
-                    },
-                })
-                .await;
+                io.emit(blue_question()).await;
             } else {
                 assert!(turn.input.text.contains("Which colour?\nAnswer: Blue"));
                 io.emit(reply("answered", "Using blue")).await;
@@ -1850,27 +1859,9 @@ async fn a_nonblocking_question_can_be_answered_after_its_engine_exits() {
         })
     }))
     .await;
-    fixture.send("Ask me a question").await;
-    fixture.settled().await;
-    let question = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| matches!(item.kind, ItemKind::Question { .. }))
-        .unwrap();
+    let question = fixture.ask_colour().await;
     assert_eq!(question.status, Status::AwaitingUser);
-    fixture
-        .hub
-        .answer(
-            &question.id,
-            Answer::Question {
-                answers: vec![Some(artisan_api::QuestionAnswer::Choices {
-                    ids: vec!["option-0".into()].into(),
-                })],
-            },
-        )
-        .await
-        .unwrap();
+    fixture.select(&question.id, "option-0").await;
     fixture.settled().await;
     assert_eq!(turns.load(Ordering::SeqCst), 2);
     let question = fixture
@@ -1905,30 +1896,7 @@ async fn an_earlier_runs_question_is_answered_on_itself_while_another_run_works(
         let seen = Arc::clone(&seen);
         Box::pin(async move {
             if turn.input.text == "Ask me a question" {
-                io.emit(EngineEvent::Item {
-                    key: "async-question".into(),
-                    parent: None,
-                    status: Status::AwaitingUser,
-                    kind: ItemKind::Question {
-                        answer_text: None,
-                        blocking: false,
-                        questions: vec![artisan_api::Question {
-                            id: "colour".into(),
-                            header: None,
-                            text: "Which colour?".into(),
-                            multi_select: false,
-                            options: vec![artisan_api::QuestionOption {
-                                id: "option-0".into(),
-                                label: "Blue".into(),
-                                description: None,
-                            }]
-                            .into(),
-                        }]
-                        .into(),
-                        answers: None,
-                    },
-                })
-                .await;
+                io.emit(blue_question()).await;
                 return Outcome::done();
             }
             loop {
@@ -1943,31 +1911,13 @@ async fn an_earlier_runs_question_is_answered_on_itself_while_another_run_works(
         })
     }))
     .await;
-    fixture.send("Ask me a question").await;
-    fixture.settled().await;
-    let question = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| matches!(item.kind, ItemKind::Question { .. }))
-        .unwrap();
+    let question = fixture.ask_colour().await;
     fixture.send("keep working").await;
     fixture
         .wait_for(|items| texts(items).contains(&("keep working".to_owned(), Status::Done)))
         .await;
 
-    fixture
-        .hub
-        .answer(
-            &question.id,
-            Answer::Question {
-                answers: vec![Some(artisan_api::QuestionAnswer::Choices {
-                    ids: vec!["option-0".into()].into(),
-                })],
-            },
-        )
-        .await
-        .unwrap();
+    fixture.select(&question.id, "option-0").await;
 
     let answered = fixture
         .hub
@@ -2186,24 +2136,8 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
             })
         })
         .await;
-    let question = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| matches!(item.kind, ItemKind::Question { .. }))
-        .unwrap();
-    fixture
-        .hub
-        .answer(
-            &question.id,
-            Answer::Question {
-                answers: vec![Some(artisan_api::QuestionAnswer::Choices {
-                    ids: vec!["option-0".into()].into(),
-                })],
-            },
-        )
-        .await
-        .unwrap();
+    let question = fixture.question().await;
+    fixture.select(&question.id, "option-0").await;
     let runs = fixture.settled().await;
     assert_eq!(runs[0].status(), RunStatus::Done);
     let items = fixture.items().await;
@@ -2643,26 +2577,7 @@ async fn a_message_to_an_agent_names_the_agents_item() {
 async fn an_approval_is_answered_on_the_item_it_gates() {
     let fixture = fixture(Arc::new(|_turn, mut io| {
         Box::pin(async move {
-            let shell = |decision| ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "echo once".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: Some(artisan_api::Approval {
-                    request: ApprovalRequest::Command {
-                        command: "echo once".into(),
-                        cwd: None,
-                    },
-                    reason: None,
-                    options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                    decision,
-                }),
-            };
+            let shell = |decision| shell_approval("echo once", decision);
             io.emit(EngineEvent::Item {
                 key: "execution".into(),
                 parent: None,
@@ -2735,7 +2650,6 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn duplicate_label_offline_choices_resume_as_different_inputs_with_exact_ids() {
     let mut received = Vec::new();
     for selected in ["option-0", "option-1"] {
@@ -2789,25 +2703,9 @@ async fn duplicate_label_offline_choices_resume_as_different_inputs_with_exact_i
         .await;
         fixture.send("Ask me").await;
         fixture.settled().await;
-        let question = fixture
-            .items()
-            .await
-            .into_iter()
-            .find(|item| matches!(item.kind, ItemKind::Question { .. }))
-            .unwrap();
+        let question = fixture.question().await;
         assert_eq!(question.status, Status::AwaitingUser);
-        fixture
-            .hub
-            .answer(
-                &question.id,
-                Answer::Question {
-                    answers: vec![Some(artisan_api::QuestionAnswer::Choices {
-                        ids: vec![selected.into()].into(),
-                    })],
-                },
-            )
-            .await
-            .unwrap();
+        fixture.select(&question.id, selected).await;
         fixture.settled().await;
         let saved = fixture
             .hub
@@ -3355,12 +3253,7 @@ async fn large_saved_question_validates_selected_identity_without_expanding_opti
     .await;
     fixture.send("Ask me").await;
     fixture.settled().await;
-    let question = fixture
-        .items()
-        .await
-        .into_iter()
-        .find(|item| matches!(item.kind, ItemKind::Question { .. }))
-        .unwrap();
+    let question = fixture.question().await;
     let ItemKind::Question { questions, .. } = &question.kind else {
         panic!("question expected")
     };
@@ -3388,18 +3281,7 @@ async fn large_saved_question_validates_selected_identity_without_expanding_opti
         );
         assert_eq!(fixture.hub.store().head(), head);
     }
-    fixture
-        .hub
-        .answer(
-            &question.id,
-            Answer::Question {
-                answers: vec![Some(artisan_api::QuestionAnswer::Choices {
-                    ids: vec!["choice-4999".into()].into(),
-                })],
-            },
-        )
-        .await
-        .unwrap();
+    fixture.select(&question.id, "choice-4999").await;
     fixture.settled().await;
     assert_eq!(turns.load(Ordering::SeqCst), 2);
     assert!(
@@ -4719,26 +4601,7 @@ async fn switching_to_full_access_allows_the_card_that_waits() {
         }
     });
     let card = approval_card(&fixture.hub, &thread).await;
-    let mut config = fixture
-        .hub
-        .store()
-        .thread(&thread)
-        .await
-        .unwrap()
-        .unwrap()
-        .config;
-    config.permissions = Permissions::Full;
-    fixture
-        .hub
-        .update_thread(
-            &thread,
-            artisan_api::UpdateThread {
-                config: Some(config),
-                ..artisan_api::UpdateThread::default()
-            },
-        )
-        .await
-        .unwrap();
+    fixture.grant_full_access(&thread).await;
     tokio::time::timeout(test_support::wait::LIVENESS, asking)
         .await
         .expect("the card is answered")
@@ -5250,16 +5113,7 @@ async fn cancel_during_handoff_waits_for_the_forks_cleanup() {
     }
     impl Harness for BlockingSummary {
         fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
-            Box::pin(async move {
-                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
-                    .await;
-                io.emit(EngineEvent::Session {
-                    id: "source".into(),
-                })
-                .await;
-                io.emit(reply("answer", "done")).await;
-                Outcome::done()
-            })
+            source_turn(turn, io)
         }
         fn compact(
             &self,
@@ -5307,16 +5161,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
     }
     impl Harness for StuckSummary {
         fn run(&self, turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
-            Box::pin(async move {
-                io.emit(EngineEvent::InputAccepted { id: turn.input.id })
-                    .await;
-                io.emit(EngineEvent::Session {
-                    id: "source".into(),
-                })
-                .await;
-                io.emit(reply("answer", "done")).await;
-                Outcome::done()
-            })
+            source_turn(turn, io)
         }
         fn compact(
             &self,
@@ -5366,12 +5211,39 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
     );
 }
 
+fn source_turn(turn: Turn, io: RunIo) -> BoxFuture<'static, Outcome> {
+    Box::pin(async move {
+        io.emit(EngineEvent::InputAccepted { id: turn.input.id })
+            .await;
+        io.emit(EngineEvent::Session {
+            id: "source".into(),
+        })
+        .await;
+        io.emit(reply("answer", "done")).await;
+        Outcome::done()
+    })
+}
 struct BackgroundTitle {
     session: String,
     release_title: Arc<Notify>,
     title_started: Arc<Notify>,
     named: Arc<Notify>,
     names: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+async fn title_fixture() -> (Fixture, Arc<BackgroundTitle>) {
+    let harness = Arc::new(BackgroundTitle {
+        session: "codex-session".to_owned(),
+        release_title: Arc::new(Notify::new()),
+        title_started: Arc::new(Notify::new()),
+        named: Arc::new(Notify::new()),
+        names: Arc::new(Mutex::new(Vec::new())),
+    });
+    let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
+    let fixture =
+        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
+    fixture.send("repair the sidebar").await;
+    (fixture, harness)
 }
 
 impl Harness for BackgroundTitle {
@@ -5429,19 +5301,8 @@ impl Harness for BackgroundTitle {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter() {
-    let engine = EngineId::Codex;
     for stopped in [false, true] {
-        let harness = Arc::new(BackgroundTitle {
-            session: "codex-session".to_owned(),
-            release_title: Arc::new(Notify::new()),
-            title_started: Arc::new(Notify::new()),
-            named: Arc::new(Notify::new()),
-            names: Arc::new(Mutex::new(Vec::new())),
-        });
-        let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
-        let fixture =
-            fixture_with_engine_harness(engine, Arc::new(move |_| Arc::clone(&adapter))).await;
-        fixture.send("repair the sidebar").await;
+        let (fixture, harness) = title_fixture().await;
         fixture.notified(&harness.title_started).await;
         assert_eq!(fixture.thread().await.title.as_deref(), None);
         if stopped {
@@ -5477,17 +5338,7 @@ async fn a_thread_stays_untitled_until_its_background_title_reaches_the_adapter(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_background_title_preserves_a_manual_rename() {
-    let harness = Arc::new(BackgroundTitle {
-        session: "codex-session".to_owned(),
-        release_title: Arc::new(Notify::new()),
-        title_started: Arc::new(Notify::new()),
-        named: Arc::new(Notify::new()),
-        names: Arc::new(Mutex::new(Vec::new())),
-    });
-    let adapter: Arc<dyn Harness> = Arc::<BackgroundTitle>::clone(&harness);
-    let fixture =
-        fixture_with_engine_harness(EngineId::Codex, Arc::new(move |_| Arc::clone(&adapter))).await;
-    fixture.send("repair the sidebar").await;
+    let (fixture, harness) = title_fixture().await;
     tokio::time::timeout(
         test_support::wait::LIVENESS,
         harness.title_started.notified(),
