@@ -1524,7 +1524,6 @@ impl Tx<'_> {
 fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
     if let (
         ItemKind::Agent {
-            label,
             prompt,
             agent_id,
             context_used,
@@ -1532,7 +1531,6 @@ fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
             ..
         },
         ItemKind::Agent {
-            label: old_label,
             prompt: old_prompt,
             agent_id: old_agent_id,
             context_used: old_context,
@@ -1541,11 +1539,7 @@ fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
         },
     ) = (kind, old)
     {
-        for (slot, old) in [
-            (label, old_label),
-            (agent_id, old_agent_id),
-            (model, old_model),
-        ] {
+        for (slot, old) in [(agent_id, old_agent_id), (model, old_model)] {
             if slot.is_none() {
                 slot.clone_from(old);
             }

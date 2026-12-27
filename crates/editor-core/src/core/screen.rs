@@ -351,9 +351,6 @@ impl Screen {
             link: link.to_owned(),
             reason,
         };
-        if url.scheme() != "artisan" {
-            return Err(DeepLinkError::NotALink);
-        }
         if url.query().is_some() || url.fragment().is_some() {
             return Err(refused("it carries a query or fragment"));
         }

@@ -320,7 +320,6 @@ fn join_names(names: &[&str]) -> String {
     match names {
         [] => "no engine".to_owned(),
         [one] => (*one).to_owned(),
-        [first, second] => format!("{first} and {second}"),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }

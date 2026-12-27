@@ -91,18 +91,6 @@ pub(crate) fn turn_phase<S: BuildHasher>(
     if foreground {
         return Phase::Working;
     }
-    let reasoning = live
-        .get(&LiveTarget::Reasoning {
-            run_id: run.id.clone(),
-        })
-        .is_some_and(|live| {
-            live.text
-                .chars()
-                .any(|character| !character.is_whitespace())
-        });
-    if reasoning {
-        return Phase::Thinking;
-    }
     Phase::Thinking
 }
 

@@ -90,11 +90,6 @@ fn index_state(
     id: &ContentId,
     format: SourceIndexFormat,
 ) -> Result<IndexState<SourceIndexHeader>> {
-    if !id.is_valid() {
-        return Err(SourceIndexError::InvalidIdentity {
-            source_id: id.clone(),
-        });
-    }
     let step = "sources/index_header.sql";
     let state = conn
         .prepare_cached(include_str!("sql/sources/index_header.sql"))
@@ -303,9 +298,6 @@ pub(crate) fn range(
         IndexState::Published(index) => index,
     };
     let limit = query.limit.unwrap_or(artisan_api::SOURCE_INDEX_PAGE_LEAVES);
-    if !(1..=artisan_api::SOURCE_INDEX_PAGE_LEAVES).contains(&limit) {
-        return Err(SourceIndexError::PageLimit { limit });
-    }
     let start = query
         .offset
         .unwrap_or_else(|| index.leaves.saturating_sub(u64::from(limit)));

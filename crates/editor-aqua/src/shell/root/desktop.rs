@@ -509,10 +509,6 @@ impl Desktop {
         let again = ready && matches!(viewer.state, State::Failed { again: true, .. });
         let connect = shown && ready && (again || action == Some(Action::Connect));
         if connect {
-            let viewer = self
-                .viewer
-                .as_mut()
-                .expect("invariant: the viewer that asked to connect is open");
             viewer.connect(&shell.core, ctx, window);
             return true;
         }

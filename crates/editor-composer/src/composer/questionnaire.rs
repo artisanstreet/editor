@@ -281,10 +281,6 @@ impl QuestionnairePanel {
                 self.drafts.remove(item);
                 self.payloads.remove(item);
                 self.active = None;
-                self.error = None;
-                self.step = 0;
-                self.recorded.clear();
-                self.ticked.clear();
                 self.load(text);
             }
             Some(error) => {

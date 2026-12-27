@@ -372,22 +372,16 @@ impl QuestionCollection {
             }
             return true;
         }
-        if self
-            .owner
-            .as_ref()
-            .is_none_or(|owner| !owner.matches(provider.host(), provider.instance(), item, source))
-        {
-            let Some(browser) = provider.open_collection(source.clone()) else {
-                return false;
-            };
-            self.owner = Some(Owner {
-                host: provider.host().clone(),
-                instance: provider.instance(),
-                item: item.clone(),
-                source: source.clone(),
-                browser: Rc::new(RefCell::new(browser)),
-            });
-        }
+        let Some(browser) = provider.open_collection(source.clone()) else {
+            return false;
+        };
+        self.owner = Some(Owner {
+            host: provider.host().clone(),
+            instance: provider.instance(),
+            item: item.clone(),
+            source: source.clone(),
+            browser: Rc::new(RefCell::new(browser)),
+        });
         true
     }
     pub(crate) fn retain(

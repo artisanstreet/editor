@@ -71,9 +71,6 @@ pub(crate) fn reset_duration(meters: &[Meter], now: Timestamp) -> Option<String>
 }
 fn reset_remaining(at: Timestamp, now: Timestamp) -> Option<String> {
     const MINUTE: i64 = 60_000;
-    if at <= now {
-        return None;
-    }
     let minutes = (at.saturating_sub(now).saturating_add(MINUTE - 1) / MINUTE).max(1);
     let (amount, unit) = if minutes < 60 {
         (minutes, ("minute", "minutes"))
