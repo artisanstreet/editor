@@ -31,7 +31,6 @@ pub(crate) enum Feed {
     },
     Npm {
         package: &'static str,
-        dist_tag: &'static str,
         build: NpmBuild,
     },
     Antigravity {
@@ -159,7 +158,6 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     Some((suffix, entry, path_dirs)) => Some(Artifact {
                         feed: Feed::Npm {
                             package: "@openai/codex",
-                            dist_tag: "latest",
                             build: NpmBuild::VersionSuffix(suffix),
                         },
                         archive: Archive::TarGz,
@@ -192,7 +190,6 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     Some((build, entry)) => Some(Artifact {
                         feed: Feed::Npm {
                             package: "@opencode/cli",
-                            dist_tag: "latest",
                             build: NpmBuild::Package(build),
                         },
                         archive: Archive::TarGz,
