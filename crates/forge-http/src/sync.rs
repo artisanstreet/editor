@@ -648,22 +648,24 @@ const MAX_BUNDLE_FILES: usize = 4096;
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 
 fn admit_bundles(manifest: &EditorManifest) -> Result<(), ApplyManifestError> {
-    let files: Vec<&SkillBundleFile> = manifest
+    let bundles = manifest
         .skills
         .iter()
-        .filter_map(|skill| skill.bundle.as_ref())
-        .flat_map(|bundle| &bundle.files)
-        .collect();
-    if files.len() > MAX_BUNDLE_FILES {
+        .filter_map(|skill| skill.bundle.as_ref());
+    let files = bundles
+        .clone()
+        .map(|bundle| bundle.files.len())
+        .sum::<usize>();
+    if files > MAX_BUNDLE_FILES {
         return Err(ApplyManifestError::TooManyFiles {
-            files: files.len(),
+            files,
             limit: MAX_BUNDLE_FILES,
         });
     }
-    let bytes: usize = files
-        .iter()
+    let bytes = bundles
+        .flat_map(|bundle| &bundle.files)
         .map(|file| file.content_base64.len() / 4 * 3 + 3)
-        .sum();
+        .sum::<usize>();
     if bytes > MAX_BUNDLE_BYTES {
         return Err(ApplyManifestError::TooManyBytes {
             bytes,
