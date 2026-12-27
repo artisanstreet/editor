@@ -142,7 +142,7 @@ impl RootViews {
                 if duo.is_some() {
                     self.hold_transcript_end(&workspace.conversation, ui, card_width);
                 }
-                if workspace.conversation.host_is_current(&shell.core) {
+                let content = if workspace.conversation.host_is_current(&shell.core) {
                     self.thread_content(
                         workspace,
                         &shell.core,
@@ -166,7 +166,8 @@ impl RootViews {
                         reduced,
                         "thread-waiting",
                     ))
-                }
+                };
+                view::thread_workspace(content)
             }
             Screen::NewThread { host, .. } => {
                 if shell.core.host(host).is_none() {
@@ -181,8 +182,6 @@ impl RootViews {
                     view::ComposerParts {
                         questionnaires,
                         attachments,
-                        mention_overlay: None,
-                        thread_error: None,
                         shift: self.navigation_views.composer_glide.shift(now),
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
@@ -196,16 +195,6 @@ impl RootViews {
             Screen::Settings(_) => {
                 unreachable!("invariant: the Settings screen is drawn as Home behind its sheet")
             }
-        };
-        let center = match &screen {
-            Screen::Thread { .. } => view::thread_workspace(center),
-            Screen::Home
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Computers
-            | Screen::RemoteDesktop { .. }
-            | Screen::Usage => center,
         };
         aqua_core::checkpoint::reach();
         if !matches!(screen, Screen::Thread { .. }) {

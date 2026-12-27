@@ -13,37 +13,20 @@ use aqua_ui::{
 pub(super) const CONVERSATION_WIDTH: f32 = 768.0;
 const FORGES_WIDTH: f32 = 560.0;
 
-pub(crate) struct WorkspaceElements {
-    pub body: Element,
-    pub settings_dialog: Option<Element>,
-    pub palette: Option<Element>,
-    pub copy_menu: Option<Element>,
-    pub image_preview: Option<Element>,
-}
-
 pub(crate) fn workspace(
     workspace_key: u64,
     theme: &ArtisanTheme,
-    elements: WorkspaceElements,
+    body: Element,
+    image_preview: Option<Element>,
 ) -> Element {
-    let mut root = Container::column()
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(frame(theme))
         .style(TextRole::Label.inherit(theme))
-        .child(elements.body);
-    for overlay in [
-        elements.settings_dialog,
-        elements.palette,
-        elements.copy_menu,
-        elements.image_preview,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        root = root.child(overlay);
-    }
-    root.build()
+        .child(body)
+        .children(image_preview)
+        .build()
         .with_key(workspace_key)
         .debug_selector("workspace-root")
 }
@@ -51,8 +34,6 @@ pub(crate) fn workspace(
 pub(crate) struct ComposerParts {
     pub questionnaires: Option<Element>,
     pub attachments: Option<Element>,
-    pub mention_overlay: Option<Element>,
-    pub thread_error: Option<Element>,
     pub shift: f32,
     pub measurement: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     pub above: Option<Element>,
@@ -142,9 +123,8 @@ pub(crate) fn composer_card(
         let question = workspace
             .conversation
             .question_pages
-            .current_question(&composer.questionnaire)
-            .cloned();
-        composer.placeholder(host, question.as_ref())
+            .current_question(&composer.questionnaire);
+        composer.placeholder(host, question)
     };
     let card = if let Some(history) = workspace.history_footer(core, host, theme) {
         history
@@ -156,8 +136,8 @@ pub(crate) fn composer_card(
             placeholder,
             parts.questionnaires,
             parts.attachments,
-            parts.mention_overlay,
-            parts.thread_error,
+            None,
+            None,
             core.clock().now(),
         )
     };
@@ -225,7 +205,6 @@ pub(crate) fn conversation_body(
     theme: &ArtisanTheme,
     viewport_width: f32,
     body: Element,
-    overlays: Vec<Element>,
     parts: ComposerParts,
 ) -> Result<Element, BuildError> {
     let card = if workspace.conversation.agent.is_some() {
@@ -235,7 +214,7 @@ pub(crate) fn conversation_body(
     };
     Ok(crate::conversation::view::thread_frame(
         body,
-        overlays,
+        Vec::new(),
         card,
         None,
         crate::conversation::view::Sheet {

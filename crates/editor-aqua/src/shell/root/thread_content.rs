@@ -367,6 +367,21 @@ impl RootViews {
             .flatten();
         let mut controls = Vec::new();
         controls.extend(jump);
+        let retry_button =
+            |key: &'static str, action: fn(PresentationScope) -> ConversationAction| {
+                let actions = Rc::clone(&self.transcript.conversation_actions);
+                let scope = scope.clone();
+                crate::ui::kit::Button::text(
+                    key,
+                    *theme,
+                    crate::ui::kit::ButtonTone::Neutral,
+                    "Try again",
+                )
+                .on_activate(move |_| {
+                    actions.borrow_mut().push_back(action(scope.clone()));
+                })
+                .build()
+            };
         if let Some(unavailable) = &unavailable {
             let mut notice = crate::ui::kit::ProblemNotice::new(
                 "thread-problem",
@@ -375,22 +390,10 @@ impl RootViews {
             )
             .over(theme.colors.background);
             if matches!(unavailable, crate::core::ThreadUnavailable::Failed(_)) {
-                let actions = Rc::clone(&self.transcript.conversation_actions);
-                let scope = scope.clone();
-                notice = notice.action(
-                    crate::ui::kit::Button::text(
-                        "retry-thread",
-                        *theme,
-                        crate::ui::kit::ButtonTone::Neutral,
-                        "Try again",
-                    )
-                    .on_activate(move |_| {
-                        actions
-                            .borrow_mut()
-                            .push_back(ConversationAction::RetryThread(scope.clone()));
-                    })
-                    .build(),
-                );
+                notice = notice.action(retry_button(
+                    "retry-thread",
+                    ConversationAction::RetryThread,
+                ));
             }
             controls.push(notice.build());
         }
@@ -401,20 +404,7 @@ impl RootViews {
                 .and_then(|host| host.thread_summary(&scope.thread))
                 .and_then(|summary| summary.error.as_ref())
         {
-            let actions = Rc::clone(&self.transcript.conversation_actions);
-            let scope = scope.clone();
-            let retry = crate::ui::kit::Button::text(
-                "retry-thread-controls",
-                *theme,
-                crate::ui::kit::ButtonTone::Neutral,
-                "Try again",
-            )
-            .on_activate(move |_| {
-                actions
-                    .borrow_mut()
-                    .push_back(ConversationAction::RetryControls(scope.clone()));
-            })
-            .build();
+            let retry = retry_button("retry-thread-controls", ConversationAction::RetryControls);
             controls.push(
                 crate::ui::kit::ProblemNotice::new("thread-controls-problem", *theme, error)
                     .over(theme.colors.background)
@@ -432,22 +422,10 @@ impl RootViews {
                 crate::ui::kit::ProblemNotice::new("transcript-problem", *theme, failure.problem())
                     .over(theme.colors.background);
             if failure.retryable() {
-                let actions = Rc::clone(&self.transcript.conversation_actions);
-                let scope = scope.clone();
-                notice = notice.action(
-                    crate::ui::kit::Button::text(
-                        "retry-transcript",
-                        *theme,
-                        crate::ui::kit::ButtonTone::Neutral,
-                        "Try again",
-                    )
-                    .on_activate(move |_| {
-                        actions
-                            .borrow_mut()
-                            .push_back(ConversationAction::RetryLoad(scope.clone()));
-                    })
-                    .build(),
-                );
+                notice = notice.action(retry_button(
+                    "retry-transcript",
+                    ConversationAction::RetryLoad,
+                ));
             }
             controls.push(notice.build());
         }
@@ -468,8 +446,6 @@ impl RootViews {
         let parts = view::ComposerParts {
             questionnaires,
             attachments,
-            mention_overlay: None,
-            thread_error: None,
             shift: self.navigation_views.composer_glide.shift(now),
             measurement: Rc::clone(&self.composer_measurement),
             above: above_composer,
@@ -491,7 +467,7 @@ impl RootViews {
                 aqua_ui::element::Container::new().build()
             };
             let body = view::centered_body(body);
-            view::conversation_body(workspace, core, theme, width, body, Vec::new(), parts)?
+            view::conversation_body(workspace, core, theme, width, body, parts)?
         } else {
             let top_color = match theme.colors.mode {
                 crate::ui::theme::ThemeMode::Light => theme
@@ -647,29 +623,23 @@ fn index_media(
         .conversation_selection
         .retain(ui, |key| items.contains_key(&key.item));
     media.owners.retain(|item, _| items.contains_key(item));
-    for item in items.keys() {
-        media
-            .owners
-            .entry(item.clone())
-            .or_insert_with(|| workspace.selections.next_source().0);
-    }
+    let providers = items
+        .into_iter()
+        .map(|(item, revision)| {
+            let owner = *media
+                .owners
+                .entry(item.clone())
+                .or_insert_with(|| workspace.selections.next_source().0);
+            let provider = media
+                .fetcher
+                .clone()
+                .owned_by(&[owner], revision)
+                .showing(item.as_str());
+            (item, (provider, revision))
+        })
+        .collect();
     let mut retained: Vec<_> = media.owners.values().map(|owner| vec![*owner]).collect();
     retained.extend(preview.map(<[u64]>::to_vec));
     media.fetcher.retain_resources(&retained);
-    items
-        .into_iter()
-        .filter_map(|(item, revision)| {
-            Some((
-                item.clone(),
-                (
-                    media
-                        .fetcher
-                        .clone()
-                        .owned_by(&[*media.owners.get(&item)?], revision)
-                        .showing(item.as_str()),
-                    revision,
-                ),
-            ))
-        })
-        .collect()
+    providers
 }

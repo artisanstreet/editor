@@ -247,8 +247,6 @@ impl RootViews {
                     view::ComposerParts {
                         questionnaires,
                         attachments,
-                        mention_overlay: None,
-                        thread_error: None,
                         shift: 0.0,
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
