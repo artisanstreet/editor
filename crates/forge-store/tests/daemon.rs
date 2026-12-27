@@ -31,6 +31,48 @@ async fn conversations(store: &Store) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
+async fn startup_distinguishes_missing_empty_and_active_conversations_in_project_order() {
+    use forge_store::daemon::Conversation;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (active, _) = conversations(&store).await;
+    let (removed, _) = conversations(&store).await;
+    let missing = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work/second".into(),
+            name: Some("Εργασία".into()),
+        })
+        .await
+        .unwrap();
+    let (empty, ordinary) = conversations(&store).await;
+    let message = store
+        .daemon_post(active.conversation(), ItemId::new(), "First reply".into())
+        .await
+        .unwrap();
+    store
+        .daemon_post(ordinary, ItemId::new(), "Separate thread".into())
+        .await
+        .unwrap();
+    store.remove_project(&removed).await.unwrap();
+
+    assert_eq!(
+        store.daemon_conversations().await.unwrap(),
+        [
+            (
+                active,
+                Conversation::Existing {
+                    last_message: Some(message.updated_at)
+                }
+            ),
+            (missing.id, Conversation::Missing { name: missing.name }),
+            (empty, Conversation::Existing { last_message: None }),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn observations_use_persisted_thread_keys_even_when_the_embedded_id_is_stale() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

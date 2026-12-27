@@ -33,6 +33,16 @@ operation_error!(RepairReportError(WriteFailure),"record the repair result for {
 operation_error!(PostError(WriteFailure), "deliver response {id} to {thread}", id: ItemId, thread: ThreadId);
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum Conversation {
+    Missing {
+        name: String,
+    },
+    Existing {
+        last_message: Option<artisan_api::Timestamp>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Observation {
     pub item: Item,
     pub input_cutoff: Seq,
@@ -160,19 +170,25 @@ impl Store {
 
     pub async fn daemon_conversations(
         &self,
-    ) -> Result<
-        std::collections::BTreeMap<ProjectId, Option<artisan_api::Timestamp>>,
-        ConversationsError,
-    > {
+    ) -> Result<Vec<(ProjectId, Conversation)>, ConversationsError> {
         self.read(|conn| {
             let step = "daemon/conversations.sql";
             let mut stmt = conn
                 .prepare_cached(include_str!("sql/daemon/conversations.sql"))
                 .at(step)?;
             let rows = stmt
-                .query_map([], |row| Ok((ProjectId(row.get(0)?), row.get(1)?)))
+                .query_map([], |row| {
+                    let conversation = if row.get::<_, bool>(1)? {
+                        Conversation::Missing { name: row.get(2)? }
+                    } else {
+                        Conversation::Existing {
+                            last_message: row.get(3)?,
+                        }
+                    };
+                    Ok((ProjectId(row.get(0)?), conversation))
+                })
                 .at(step)?;
-            rows.map(|row| row.at(step)).collect()
+            rows.collect::<rusqlite::Result<_>>().at(step)
         })
         .await
         .map_err(|cause| ConversationsError {
