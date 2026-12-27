@@ -628,6 +628,8 @@ pub enum ReconfigureThreadError {
     },
     #[error("thread {caller} does not exist")]
     CallerNotFound { caller: ThreadId },
+    #[error("There is no thread {thread}.")]
+    TargetNotFound { caller: ThreadId, thread: ThreadId },
     #[error("thread {thread} disappeared while its settings changed")]
     Vanished { thread: ThreadId },
     #[error(transparent)]
@@ -645,7 +647,9 @@ impl ReconfigureThreadError {
     pub const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } => ErrorClass::Conflict,
-            Self::CallerNotFound { .. } | Self::Vanished { .. } => ErrorClass::NotFound,
+            Self::CallerNotFound { .. } | Self::TargetNotFound { .. } | Self::Vanished { .. } => {
+                ErrorClass::NotFound
+            }
             Self::Update { source, .. } => source.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
@@ -1710,8 +1714,10 @@ impl Hub {
                 caller: caller.clone(),
             }
         })?;
-        let target =
-            target.ok_or_else(|| refused(Refused(format!("There is no thread {thread}."))))?;
+        let target = target.ok_or_else(|| ReconfigureThreadError::TargetNotFound {
+            caller: caller.clone(),
+            thread: thread.clone(),
+        })?;
         let engine = change.harness.unwrap_or(target.config.engine);
         let (config, warnings) = reconfigure(
             &target.config,
