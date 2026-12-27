@@ -7,17 +7,21 @@ use editor_aqua::ui::motion::{WorkingPulse, spinning};
 #[test]
 fn working_pulse_keeps_mount_clock_and_reduced_motion_removes_scope() {
     let pulse = WorkingPulse::default();
-    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| {
-        Container::new()
-            .width(50.0)
-            .height(50.0)
-            .child(pulse.wrap(Container::new().width(6.0).height(6.0).build(), false))
-            .build()
-    })
-    .unwrap();
-    app.set_viewport(50.0, 50.0, 1.0);
-    app.build_frame().unwrap();
+    let mounted_pulse = |reduced| {
+        let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.mount(|_| {
+            Container::new()
+                .width(50.0)
+                .height(50.0)
+                .child(pulse.wrap(Container::new().width(6.0).height(6.0).build(), reduced))
+                .build()
+        })
+        .expect("mount the pulse");
+        app.set_viewport(50.0, 50.0, 1.0);
+        app.build_frame().expect("paint the pulse");
+        app
+    };
+    let mut app = mounted_pulse(false);
     let scene = |app: &mut UiApp| {
         app.tree_mut()
             .emit_scene()
@@ -51,18 +55,7 @@ fn working_pulse_keeps_mount_clock_and_reduced_motion_removes_scope() {
             |item| matches!(item, DisplayItem::PushQuadPulse(pulse) if pulse.start_ms == start)
         )
     );
-    let mut reduced = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    reduced
-        .mount(|_| {
-            Container::new()
-                .width(50.0)
-                .height(50.0)
-                .child(pulse.wrap(Container::new().width(6.0).height(6.0).build(), true))
-                .build()
-        })
-        .unwrap();
-    reduced.set_viewport(50.0, 50.0, 1.0);
-    reduced.build_frame().unwrap();
+    let mut reduced = mounted_pulse(true);
     assert!(!scene(&mut reduced).iter().any(|item| matches!(
         item,
         DisplayItem::PushQuadPulse(_) | DisplayItem::PopQuadPulse
