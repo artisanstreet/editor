@@ -1048,7 +1048,24 @@ impl TextMatch {
     }
 }
 
-type Found = (SearchHit, SearchCursor);
+struct SearchWindow {
+    limit: usize,
+    hits: Vec<SearchHit>,
+    last: Option<SearchCursor>,
+}
+
+impl SearchWindow {
+    const fn wanted(&self) -> usize {
+        self.limit + 1 - self.hits.len()
+    }
+
+    fn push(&mut self, hit: SearchHit, cursor: impl FnOnce() -> SearchCursor) {
+        self.hits.push(hit);
+        if self.hits.len() == self.limit {
+            self.last = Some(cursor());
+        }
+    }
+}
 
 const fn rows_before(row: Option<i64>) -> i64 {
     match row {
@@ -1061,18 +1078,18 @@ fn text_hits(
     conn: &Connection,
     scope: &RecallScope,
     query: &str,
-    limit: usize,
+    page: &mut SearchWindow,
     cursor: Option<TextCursor>,
-) -> Result<Vec<Found>, SearchFailure> {
+) -> Result<bool, SearchFailure> {
     let words = indexed_words(query);
     let (after, statistics) = match (cursor, words.is_empty()) {
-        (None, true) => return Ok(newest_text_hits(conn, scope, query, limit, None)?),
+        (None, true) => return Ok(newest_text_hits(conn, scope, query, page, None)?),
         (Some(TextCursor::Before { row }), true) => {
-            return Ok(newest_text_hits(conn, scope, query, limit, Some(row))?);
+            return Ok(newest_text_hits(conn, scope, query, page, Some(row))?);
         }
         (None, false) => match Statistics::measure(conn, &words)? {
             Some(statistics) => (None, statistics),
-            None => return Ok(Vec::new()),
+            None => return Ok(false),
         },
         (Some(TextCursor::Ranked { after, statistics }), false) if statistics.describes(&words) => {
             (Some(after), statistics)
@@ -1084,53 +1101,67 @@ fn text_hits(
             });
         }
     };
-    let best = rank::best(conn, scope, query, &words, &statistics, after, limit)?;
-    Ok(ranked_hits(conn, &words, &statistics, best)?)
+    let best = rank::best(
+        conn,
+        scope,
+        query,
+        &words,
+        &statistics,
+        after,
+        page.wanted(),
+    )?;
+    Ok(ranked_hits(conn, &words, statistics, best, page)?)
 }
 
 fn ranked_hits(
     conn: &Connection,
     words: &[&str],
-    statistics: &Statistics,
-    best: Vec<Position>,
-) -> Result<Vec<Found>> {
+    statistics: Statistics,
+    mut best: Vec<Position>,
+    page: &mut SearchWindow,
+) -> Result<bool> {
+    if best.is_empty() {
+        return Ok(false);
+    }
+    let more = best.len() > page.limit;
+    best.truncate(page.limit);
+    if best.len() == page.limit {
+        let after = best[page.limit - 1];
+        page.last = Some(SearchCursor::Text(TextCursor::Ranked { after, statistics }));
+    }
     let step = "recall/ranked_hit.sql";
     let phrases: Vec<String> = words.iter().map(|word| phrase(word)).collect();
     let phrases = phrases.join(" AND ");
     let mut statement = conn
         .prepare_cached(include_str!("sql/recall/ranked_hit.sql"))
         .at(step)?;
-    best.into_iter()
-        .map(|after| {
-            let hit = statement
-                .query_row(params![phrases, after.row], search_hit)
-                .at(step)?;
-            let cursor = SearchCursor::Text(TextCursor::Ranked {
-                after,
-                statistics: statistics.clone(),
-            });
-            Ok((hit, cursor))
-        })
-        .collect()
+    page.hits.reserve_exact(best.len());
+    for position in best {
+        let hit = statement
+            .query_row(params![phrases, position.row], search_hit)
+            .at(step)?;
+        page.hits.push(hit);
+    }
+    Ok(more)
 }
 
 fn newest_text_hits(
     conn: &Connection,
     scope: &RecallScope,
     query: &str,
-    limit: usize,
+    page: &mut SearchWindow,
     before: Option<i64>,
-) -> Result<Vec<Found>> {
+) -> Result<bool> {
     use rusqlite::types::Value;
     let (filter, scope_values) = scope.sql(4);
     let mut values = vec![
         Value::Text(query.to_owned()),
-        Value::Integer(sql_limit(limit)),
+        Value::Integer(sql_limit(page.wanted())),
         Value::Integer(rows_before(before)),
     ];
     values.extend(scope_values);
     let sql = include_str!("sql/recall/text_scan.sql").replace("__SCOPE__", &filter);
-    read_hits(conn, "recall/text_scan.sql", &sql, &values, |row| {
+    read_hits(page, conn, "recall/text_scan.sql", &sql, &values, |row| {
         SearchCursor::Text(TextCursor::Before { row })
     })
 }
@@ -1139,15 +1170,15 @@ fn output_hits(
     conn: &Connection,
     scope: &RecallScope,
     query: &str,
-    limit: usize,
+    page: &mut SearchWindow,
     before: Option<i64>,
-) -> Result<Vec<Found>> {
+) -> Result<bool> {
     use rusqlite::types::Value;
     let text = TextMatch::of(query);
     let (filter, scope_values) = scope.sql(5);
     let mut values = vec![
         Value::Text(text.needle),
-        Value::Integer(sql_limit(limit)),
+        Value::Integer(sql_limit(page.wanted())),
         Value::Integer(rows_before(before)),
         Value::Text(query.to_owned()),
     ];
@@ -1155,7 +1186,7 @@ fn output_hits(
     let sql = include_str!("sql/recall/output.sql")
         .replace("__TEXT__", text.condition)
         .replace("__SCOPE__", &filter);
-    read_hits(conn, "recall/output.sql", &sql, &values, |row| {
+    read_hits(page, conn, "recall/output.sql", &sql, &values, |row| {
         SearchCursor::OutputBefore { row }
     })
 }
@@ -1171,29 +1202,28 @@ fn search_rows(
     let snapshot = conn.unchecked_transaction().at("begin a read snapshot")?;
     let query = query.trim();
     let limit = limit.clamp(1, 100) as usize;
-    let wanted = limit + 1;
-    let output_from = |before, room| output_hits(&snapshot, scope, query, room, before);
-    let text_from = |cursor| -> Result<Vec<Found>, SearchFailure> {
-        let mut found = text_hits(&snapshot, scope, query, wanted, cursor)?;
-        if output && found.len() < wanted {
-            found.extend(output_from(None, wanted - found.len())?);
+    let mut page = SearchWindow {
+        limit,
+        hits: Vec::new(),
+        last: None,
+    };
+    let text_from = |cursor, page: &mut SearchWindow| -> Result<bool, SearchFailure> {
+        let more = text_hits(&snapshot, scope, query, page, cursor)?;
+        Ok(more || (output && output_hits(&snapshot, scope, query, page, None)?))
+    };
+    let more = match cursor {
+        None => text_from(None, &mut page)?,
+        Some(SearchCursor::Text(cursor)) => text_from(Some(cursor), &mut page)?,
+        Some(SearchCursor::OutputBefore { row }) => {
+            output_hits(&snapshot, scope, query, &mut page, Some(row))?
         }
-        Ok(found)
     };
-    let mut found = match cursor {
-        None => text_from(None)?,
-        Some(SearchCursor::Text(cursor)) => text_from(Some(cursor))?,
-        Some(SearchCursor::OutputBefore { row }) => output_from(Some(row), wanted)?,
-    };
-    let more = found.len() > limit;
-    found.truncate(limit);
-    let next = found
-        .last()
-        .filter(|_| more)
-        .map(|(_, cursor)| cursor.clone());
     Ok(SearchPage {
-        hits: found.into_iter().map(|(hit, _)| hit).collect(),
-        next,
+        hits: page.hits,
+        next: more.then(|| {
+            page.last
+                .expect("invariant: a full search page has a cursor for its last hit")
+        }),
     })
 }
 
@@ -1213,21 +1243,26 @@ fn sql_limit(limit: usize) -> i64 {
 }
 
 fn read_hits(
+    page: &mut SearchWindow,
     conn: &Connection,
     step: &'static str,
     sql: &str,
     values: &[rusqlite::types::Value],
     cursor: impl Fn(i64) -> SearchCursor,
-) -> Result<Vec<Found>> {
+) -> Result<bool> {
     let mut statement = conn.prepare(sql).at(step)?;
-    let hits = statement
-        .query_map(rusqlite::params_from_iter(values), |row| {
-            Ok((search_hit(row)?, cursor(row.get(6)?)))
-        })
-        .at(step)?
-        .collect::<rusqlite::Result<Vec<_>>>()
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values))
         .at(step)?;
-    Ok(hits)
+    while let Some(row) = rows.next().at(step)? {
+        if page.hits.len() == page.limit {
+            return Ok(true);
+        }
+        let hit = search_hit(row).at(step)?;
+        let row_id = row.get(6).at(step)?;
+        page.push(hit, || cursor(row_id));
+    }
+    Ok(false)
 }
 
 fn touching_rows(
