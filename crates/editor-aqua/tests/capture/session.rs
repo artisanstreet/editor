@@ -90,6 +90,34 @@ fn click(session: &mut Session, key: &str) {
         .unwrap();
 }
 
+fn options(directory: &Path, logical: (f64, f64)) -> Options {
+    Options {
+        fixture: "tests/qualification/fixtures/capture-computers.json".into(),
+        route: Route::NewThread(None),
+        route_name: "new-thread".into(),
+        logical,
+        scale: 1.0,
+        focused: true,
+        out_dir: std::env::var_os("ARTISAN_AQUA_CAPTURE_DIR")
+            .map_or_else(|| directory.to_owned(), Into::into),
+        latency: None,
+    }
+}
+
+#[test]
+fn capture_progress_omits_unsubmitted_composer_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let (logs, _guard) = test_support::logs::capture();
+    super::run_script(
+        options(directory.path(), (960.0, 720.0)),
+        "type draft-only-input\nquit",
+    )
+    .unwrap();
+    let output = logs.text();
+    assert!(output.contains("script step"));
+    assert!(!output.contains("draft-only-input"));
+}
+
 #[test]
 fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
     let remote = image::load_from_memory(include_bytes!(
@@ -99,20 +127,13 @@ fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
     .into_rgba8();
     let (server, clicks) = host(&remote);
     let directory = tempfile::tempdir().unwrap();
-    let mut session = Session::start(Options {
-        fixture: "tests/qualification/fixtures/capture-computers.json".into(),
-        route: Route::NewThread(None),
-        route_name: "new-thread".into(),
-        logical: (
+    let mut session = Session::start(options(
+        directory.path(),
+        (
             f64::from(remote.width()),
             f64::from(remote.height()) + 100.0,
         ),
-        scale: 1.0,
-        focused: true,
-        out_dir: std::env::var_os("ARTISAN_AQUA_CAPTURE_DIR")
-            .map_or_else(|| directory.path().to_owned(), Into::into),
-        latency: None,
-    })
+    ))
     .unwrap();
     let id = session
         .scenario

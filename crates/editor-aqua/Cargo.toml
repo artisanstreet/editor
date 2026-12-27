@@ -114,6 +114,7 @@ windows-core.workspace = true
 windows-registry = "0.6"
 
 [target.'cfg(windows)'.dev-dependencies]
+test-support = { workspace = true, features = ["logs"] }
 aqua-ime-tsf = { workspace = true, features = ["double"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

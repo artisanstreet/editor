@@ -599,7 +599,7 @@ impl Session {
 
     fn run(&mut self, steps: &[Step]) -> Result<(), SessionError> {
         for (index, step) in steps.iter().enumerate() {
-            tracing::info!(step = index + 1, ?step, "script step");
+            tracing::info!(step = index + 1, "script step");
             if !self.perform(step).map_err(|source| SessionError::Step {
                 step: index + 1,
                 source: Box::new(source),
