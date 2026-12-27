@@ -164,3 +164,20 @@ fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
     );
     assert!(errors.is_empty(), "no log was unreadable: {errors:?}");
 }
+
+#[test]
+fn a_truncate_to_zero_resets_the_cursor_before_the_next_same_size_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let history = History::open(&home.path().join("history.sqlite3")).unwrap();
+    let session = home.path().join("session.jsonl");
+    let scan = || super::scan_file(&history, EngineId::Claude, &session).unwrap();
+    for id in ["msg_a", "msg_b"] {
+        let turn = claude_turn(id, "claude-opus-5-5", "2026-12-10T10:10:00Z");
+        std::fs::write(&session, format!("{turn}\n")).unwrap();
+        assert_eq!(scan(), Some(1));
+        assert_eq!(scan(), None);
+        std::fs::write(&session, []).unwrap();
+        assert_eq!(scan(), Some(0));
+        assert_eq!(scan(), None);
+    }
+}
