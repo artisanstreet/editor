@@ -87,10 +87,10 @@ pub(crate) fn backfill(
             if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "jsonl") {
                 continue;
             }
-            match entry.metadata().map(|meta| meta.modified()) {
-                Ok(Ok(modified)) if modified < changed_since => continue,
-                Ok(Ok(_)) => {}
-                Ok(Err(source)) => {
+            let length = match entry.metadata().map(|meta| (meta.modified(), meta.len())) {
+                Ok((Ok(modified), _)) if modified < changed_since => continue,
+                Ok((Ok(_), length)) => length,
+                Ok((Err(source), _)) => {
                     on_error(ScanLogError::Read {
                         engine,
                         path: path.to_owned(),
@@ -106,8 +106,8 @@ pub(crate) fn backfill(
                     });
                     continue;
                 }
-            }
-            match scan_file(history, engine, path) {
+            };
+            match scan_file(history, engine, path, length) {
                 Ok(Some(turns)) => {
                     done.files += 1;
                     done.turns += turns;
@@ -132,7 +132,12 @@ fn scan_file(
     history: &History,
     engine: EngineId,
     path: &Path,
+    observed_len: u64,
 ) -> Result<Option<usize>, ScanFileError> {
+    let stored = history.scanned_offset(path).map_err(ScanFileError::Store)?;
+    if cfg!(unix) && stored == observed_len {
+        return Ok(None);
+    }
     let read = |source| {
         ScanFileError::Log(ScanLogError::Read {
             engine,
@@ -142,7 +147,6 @@ fn scan_file(
     };
     let mut file = std::fs::File::open(path).map_err(read)?;
     let length = file.metadata().map_err(read)?.len();
-    let stored = history.scanned_offset(path).map_err(ScanFileError::Store)?;
     let start = if stored > length { 0 } else { stored };
     if stored == length {
         return Ok(None);
