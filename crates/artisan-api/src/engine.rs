@@ -96,9 +96,24 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
+    pub(crate) const CUSTOM_COMPACTION: &str = "custom_compaction_window";
+    pub(crate) const LEGACY_COMPACTION: &str = "compaction_window";
+
+    pub(crate) fn compaction_window_key(&self) -> &'static str {
+        if self.options.contains_key(Self::CUSTOM_COMPACTION) {
+            Self::CUSTOM_COMPACTION
+        } else {
+            Self::LEGACY_COMPACTION
+        }
+    }
+
     pub fn compaction_window_override(&self) -> Option<u64> {
+        self.window_override(self.compaction_window_key())
+    }
+
+    fn window_override(&self, key: &str) -> Option<u64> {
         self.options
-            .get("compaction_window")
+            .get(key)
             .and_then(serde_json::Value::as_u64)
             .filter(|tokens| (1..=100_000_000).contains(tokens))
     }
@@ -118,10 +133,7 @@ impl EngineConfig {
 
     #[must_use]
     pub fn context_window_override(&self) -> Option<u64> {
-        self.options
-            .get("context_window")
-            .and_then(serde_json::Value::as_u64)
-            .filter(|tokens| (1..=100_000_000).contains(tokens))
+        self.window_override("context_window")
     }
 }
 

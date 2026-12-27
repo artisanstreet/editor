@@ -65,13 +65,14 @@ impl Model {
 
     pub fn migrate_config(&self, requested: &EngineConfig) -> Option<EngineConfig> {
         let legacy = requested.engine == EngineId::Claude
+            && requested.compaction_window_key() == EngineConfig::LEGACY_COMPACTION
             && requested.compaction_window_override() == Some(500_000)
             && self
                 .context_window
                 .is_some_and(|capacity| capacity >= 1_000_000);
         legacy.then(|| {
             let mut migrated = requested.clone();
-            migrated.options.remove("compaction_window");
+            migrated.options.remove(EngineConfig::LEGACY_COMPACTION);
             migrated
                 .options
                 .entry("context_window")
