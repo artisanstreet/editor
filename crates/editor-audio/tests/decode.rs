@@ -149,17 +149,18 @@ mod sample_boundary_tests {
     use super::*;
     #[test]
     fn decoded_nonfinite_samples_are_silent_in_each_layout() {
-        for channels in [1, 2, 6] {
-            let mut samples = Vec::new();
-            fold_to_stereo(&[f32::NAN; 12], channels, &mut samples);
-            assert!(samples.iter().all(|sample| *sample == 0.0));
-            samples.clear();
-            fold_to_stereo(&[f32::INFINITY; 12], channels, &mut samples);
-            assert!(samples.iter().all(|sample| *sample == 0.0));
-            samples.clear();
-            fold_to_stereo(&[f32::MAX; 12], channels, &mut samples);
-            assert!(
+        for (channels, expected) in [(1, 12), (2, 12), (6, 4)] {
+            let decode = |sample| {
+                let mut samples = Vec::new();
+                fold_to_stereo(&[sample; 12], channels, &mut samples);
+                assert_eq!(samples.len(), expected, "{channels} channels at {sample}");
                 samples
+            };
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(decode(value).iter().all(|sample| *sample == 0.0));
+            }
+            assert!(
+                decode(f32::MAX)
                     .iter()
                     .all(|sample| sample.is_finite() && sample.abs() <= 1.0)
             );
