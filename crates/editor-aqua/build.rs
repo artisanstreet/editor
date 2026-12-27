@@ -6,19 +6,13 @@ use std::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-env-changed=EDITOR_COMMIT");
-    let commit = env::var("EDITOR_COMMIT")
-        .ok()
-        .filter(|commit| !commit.is_empty())
-        .or_else(|| {
-            watch_git_head();
-            git(&["rev-parse", "--short=10", "HEAD"])
-        })
-        .unwrap_or_default();
-    println!("cargo:rustc-env=EDITOR_COMMIT={commit}");
+    println!(
+        "cargo:rustc-env=EDITOR_COMMIT={}",
+        build_info::commit("EDITOR_COMMIT").as_deref().unwrap_or("")
+    );
     println!(
         "cargo:rustc-env=EDITOR_TARGET={}",
-        env::var("TARGET").unwrap_or_default()
+        env::var("TARGET").expect("invariant: cargo sets TARGET for every build script")
     );
     embed_notices()?;
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -94,29 +88,6 @@ fn embed_notices() -> Result<(), Box<dyn Error>> {
     let notices = artisan_payload::embed_notices("notices.gz", &root, &files)?;
     artisan_payload::licences::embed("licences.rs", &notices)?;
     Ok(())
-}
-
-fn git(arguments: &[&str]) -> Option<String> {
-    let output = Command::new("git").args(arguments).output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-fn watch_git_head() {
-    for metadata in ["HEAD", "packed-refs"] {
-        watch_git_path(metadata);
-    }
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch_git_path(&reference);
-    }
-}
-
-fn watch_git_path(name: &str) {
-    if let Some(path) = git(&["rev-parse", "--git-path", name]) {
-        println!("cargo:rerun-if-changed={path}");
-    }
 }
 
 fn resource_script(icon: &Path, manifest: &Path) -> String {
