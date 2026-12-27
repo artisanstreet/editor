@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -75,44 +74,18 @@ impl Item {
     }
 }
 
-#[derive(Default)]
-struct FingerprintWriter {
-    hash: Sha256,
-    bytes: usize,
-}
-
-impl std::io::Write for FingerprintWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.hash.update(buf);
-        self.bytes += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 pub(super) fn fingerprint(value: &Value) -> String {
     measure(value).0
 }
 
 pub(super) fn measure(value: &Value) -> (String, Payload<'_>) {
-    let capacity = match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
-        Value::String(_) | Value::Array(_) | Value::Object(_) => 128,
-    };
-    let mut digest = std::io::BufWriter::with_capacity(capacity, FingerprintWriter::default());
-    serde_json::to_writer(&mut digest, value).expect("invariant: account settings serialize");
-    let fingerprint = digest.into_inner().unwrap_or_else(|error| {
-        unreachable!("invariant: in-memory digest accepts the buffered bytes: {error}")
-    });
-    let payload = if fingerprint.bytes >= 128 * 1024 {
+    let (hash, bytes) = crate::json::measure(value);
+    let payload = if bytes >= 128 * 1024 {
         Payload::Streamed(value)
     } else {
         Payload::Buffered(value)
     };
-    (hex::encode(fingerprint.hash.finalize()), payload)
+    (hash, payload)
 }
 
 pub(super) fn compress(entry: &Upload<'_>) -> Result<Vec<u8>, EntryError> {
