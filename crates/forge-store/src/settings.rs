@@ -448,9 +448,12 @@ impl Store {
     pub async fn prompt_snapshot(&self) -> Result<(Option<String>, u64), PromptVersionError> {
         self.read(|conn| {
             let tx = conn.unchecked_transaction().at("begin a prompt snapshot")?;
-            let prompt = read::setting(&tx, "global_prompt")?.and_then(|value| match value {
-                serde_json::Value::String(text) => Some(text),
-                _ => None,
+            let prompt = read::setting(&tx, "global_prompt")?.and_then(|value| {
+                if let serde_json::Value::String(text) = value {
+                    Some(text)
+                } else {
+                    None
+                }
             });
             let version = read::prompt_version(&tx)?;
             tx.commit().at("finish the prompt snapshot")?;
