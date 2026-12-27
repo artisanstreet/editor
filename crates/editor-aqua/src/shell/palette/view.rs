@@ -6,8 +6,9 @@ use std::{
 
 use aqua_core::{InputEvent, Key, Modifiers, NamedKey};
 use aqua_ui::{
-    element::{Container, Element},
+    element::{Container, Element, Scroll},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
+    style::{Length, Style},
 };
 
 use super::{Palette, SearchProblem};
@@ -49,6 +50,7 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
+    Reveal(usize),
     Search(String),
     Close(Option<Screen>),
 }
@@ -156,7 +158,7 @@ impl PaletteView {
                 palette.up();
                 Outcome {
                     changed: before != palette.highlighted,
-                    effect: Effect::None,
+                    effect: Effect::Reveal(palette.highlighted),
                 }
             }
             Action::Down => {
@@ -164,7 +166,7 @@ impl PaletteView {
                 palette.down();
                 Outcome {
                     changed: before != palette.highlighted,
-                    effect: Effect::None,
+                    effect: Effect::Reveal(palette.highlighted),
                 }
             }
             Action::Submit => Outcome {
@@ -200,7 +202,10 @@ impl PaletteView {
             false,
             false,
         );
-        let mut content = Container::column().spaced(Space::S4).child(query);
+        let mut content = Scroll::new()
+            .style(Style::new().column().min_height(Length::Px(0.0)))
+            .spaced(Space::S4)
+            .preserve_offset(palette.highlighted != 0);
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             let (text, label, action) = match problem {
@@ -258,7 +263,11 @@ impl PaletteView {
             );
         }
         let callback = guarded(self.session, &self.active, emit);
-        content
+        Container::column()
+            .style(Style::new().min_height(Length::Px(0.0)))
+            .spaced(Space::S4)
+            .child(query.style(Style::new().flex_shrink(0.0)))
+            .child(content.build())
             .build()
             .on_input(InputKind::KeyDown, EventPhase::Capture, move |event| {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
@@ -288,10 +297,14 @@ impl Drop for PaletteView {
     }
 }
 
+pub(crate) fn row_key(index: usize) -> String {
+    format!("command-palette-result-{index}")
+}
+
 fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool) -> RowItem {
     let row = if entry.detail.is_empty() {
         RowItem::new(
-            index,
+            row_key(index),
             *theme,
             Row::ListItem(Density::Regular),
             Surface::Dialog,
@@ -299,7 +312,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
         )
     } else {
         RowItem::new(
-            index,
+            row_key(index),
             *theme,
             Row::ListItem(Density::Tall),
             Surface::Dialog,

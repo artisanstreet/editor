@@ -26,6 +26,12 @@ impl RootViews {
             changed |= outcome.changed;
             match outcome.effect {
                 Effect::None => {}
+                Effect::Reveal(index) => {
+                    let key = crate::shell::palette::view::row_key(index);
+                    if let Some(node) = crate::shell::wheel::keyed_node(ui, &key) {
+                        ui.tree_mut().scroll_into_view(node);
+                    }
+                }
                 Effect::Search(query) => workspace.search_palette(&shell.core, query),
                 Effect::Close(screen) => {
                     self.dialogs.close_palette(ui);
@@ -69,6 +75,7 @@ impl RootViews {
             "Search threads and commands",
             content,
         )
+        .scroll_in_content()
         .on_dismiss(move |_| {
             if let Some(session) = session {
                 emit(crate::shell::palette::view::Event {

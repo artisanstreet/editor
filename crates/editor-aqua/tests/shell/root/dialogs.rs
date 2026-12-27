@@ -122,6 +122,56 @@ fn command_palette() -> Window {
     })
 }
 
+#[test]
+fn arrowing_to_the_bottom_and_back_keeps_the_command_and_query_visible() {
+    use aqua_core::{Key, KeyEvent, Modifiers, NamedKey};
+
+    let mut window = command_palette();
+    let mut size = WindowOptions::default().inner_size;
+    size.width = 720.0;
+    size.height = 480.0;
+    window.runtime.dispatch_window_event(
+        &mut window.app,
+        window.id,
+        &WindowEvent::Resized(window.id, size),
+    );
+    window.app.ui.ui_mut().build_frame().unwrap();
+    let query = node_with_key(window.app.ui.ui(), "command-palette-query");
+    let initial = window.app.ui.ui().tree().visual_rect(query).unwrap();
+    let mut visited = std::collections::BTreeSet::new();
+    for direction in [NamedKey::Down, NamedKey::Up] {
+        for _ in 0..12 {
+            window.runtime.dispatch_input(
+                &mut window.app,
+                window.id,
+                &InputEvent::KeyDown(KeyEvent {
+                    key: Key::Named(direction),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                }),
+            );
+            window.app.ui.ui_mut().build_frame().unwrap();
+            let ui = window.app.ui.ui();
+            let root = node_with_key(ui, "command-palette");
+            let selected = ui
+                .tree()
+                .emit_semantics()
+                .into_iter()
+                .find(|node| node.selected && ui.tree().is_within(node.node, root))
+                .expect("a command is selected");
+            let rect = ui.tree().visual_rect(selected.node).unwrap();
+            assert!(
+                rect.y >= initial.bottom() && rect.bottom() < 480.0,
+                "{} is outside the palette at {rect:?}",
+                selected.label
+            );
+            assert_eq!(ui.tree().visual_rect(query), Some(initial));
+            visited.insert(selected.label);
+        }
+    }
+    assert!(visited.len() >= 8, "navigation reached {visited:?}");
+}
+
 fn rename_thread() -> Window {
     Window::showing(|shell, host| {
         let instance = shell

@@ -288,6 +288,7 @@ pub fn floating_field(theme: &ArtisanTheme) -> Style {
 #[must_use]
 pub fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
     let stack = Container::column()
+        .style(Style::new().min_height(Length::Px(0.0)))
         .spaced(Space::from(Inset::Frame))
         .child(header)
         .child(Surface::Inset.build(theme, inner))
