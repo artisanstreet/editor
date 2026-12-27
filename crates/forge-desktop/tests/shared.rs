@@ -75,6 +75,7 @@ struct World {
     helpers: BTreeMap<u32, Calls>,
     process: u32,
     behaviour: Behaviour,
+    still: Option<u8>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -361,7 +362,8 @@ impl Capture for Lens {
     fn grab(&mut self, _display: DisplayId) -> impl Future<Output = Result<Image, CaptureFailure>> {
         self.0 = self.0.wrapping_add(1);
         let size = Size::new(32, 16).expect("a small screen");
-        let surface = Surface::new(size, vec![self.0; size.bytes()]).expect("packed pixels");
+        let shade = WORLD.with_borrow(|world| world.still.unwrap_or(self.0));
+        let surface = Surface::new(size, vec![shade; size.bytes()]).expect("packed pixels");
         ready(Ok(Image(Arc::new(surface))))
     }
 }
@@ -870,6 +872,48 @@ fn poll(events: Vec<old::Input>) -> old::Poll {
         keyboard: old::Keyboard::Native,
         events,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_viewer_recovers_the_picture_hidden_by_a_clipboard_failure() {
+    let setting = start(Access::Unattended, Behaviour::default());
+    setting.ready().await;
+    let legacy = Legacy::new(Arc::clone(&setting.hub));
+    let device = DeviceId::new();
+    let old::Reply::Opened(session) = legacy.serve(&device, old::Request::Open).await else {
+        panic!("expected a session");
+    };
+    let update = |sequence, events| {
+        legacy.serve(
+            &device,
+            old::Request::Update {
+                session: session.clone(),
+                sequence,
+                poll: poll(events),
+            },
+        )
+    };
+    let old::Reply::Frame(first) = update(0, Vec::new()).await else {
+        panic!("expected the first picture");
+    };
+    WORLD.with_borrow_mut(|world| world.still = Some(150));
+    let rejected = update(1, vec![old::Input::ReadClipboard]).await;
+    assert!(matches!(
+        rejected,
+        old::Reply::ClipboardFailed(old::ClipboardError::Empty)
+    ));
+    let old::Reply::Frame(next) = update(2, Vec::new()).await else {
+        panic!("expected the next picture");
+    };
+    let [tile] = next.tiles.as_slice() else {
+        panic!("the viewer never received the changed picture");
+    };
+    let decoded = |tile: &old::Tile| {
+        image::load_from_memory(&tile.decode().expect("base64"))
+            .expect("a readable tile")
+            .to_rgba8()
+    };
+    assert_ne!(decoded(tile), decoded(&first.tiles[0]));
 }
 
 #[tokio::test(start_paused = true)]

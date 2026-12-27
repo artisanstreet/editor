@@ -415,16 +415,19 @@ impl<B: Backend> Legacy<B> {
         let answer = match &reply.message {
             Reply::AwaitingApproval { .. } => old::Reply::AwaitingApproval,
             Reply::Update(update) => {
-                if let Some(picture) = &update.picture {
-                    seen.picture = Some(picture.id);
-                    seen.extent = (picture.extent.width, picture.extent.height);
-                }
-                update
+                let answer = update
                     .notices
                     .iter()
                     .copied()
                     .find_map(noticed)
-                    .unwrap_or_else(|| frame(update, &reply, seen.extent))
+                    .unwrap_or_else(|| frame(update, &reply, seen.extent));
+                if matches!(answer, old::Reply::Frame(_))
+                    && let Some(picture) = &update.picture
+                {
+                    seen.picture = Some(picture.id);
+                    seen.extent = (picture.extent.width, picture.extent.height);
+                }
+                answer
             }
             Reply::Welcome { .. } | Reply::Opened { .. } | Reply::Closed | Reply::Refused(_) => {
                 unreachable!("invariant: a desktop exchange answers with an update")
