@@ -57,8 +57,8 @@ fn read_text(home: &Path, path: &Path) -> io::Result<Option<String>> {
         .transpose()
 }
 
-fn present(home: &Path, path: &Path) -> bool {
-    !matches!(crate::home::read(home, in_home(home, path)), Ok(None))
+fn present(path: &Path) -> bool {
+    !matches!(fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathBuf)> {
@@ -66,7 +66,7 @@ fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathB
     let overrides: Vec<PathBuf> = paths
         .shadows
         .iter()
-        .filter(|path| present(home, path))
+        .filter(|path| present(path))
         .cloned()
         .collect();
     let read = overrides
