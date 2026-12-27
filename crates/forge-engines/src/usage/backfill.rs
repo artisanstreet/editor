@@ -154,7 +154,6 @@ fn scan_files(
     Ok(())
 }
 
-#[derive(Debug)]
 enum ScanFileError {
     Log(ScanLogError),
     Store(HistoryError),
