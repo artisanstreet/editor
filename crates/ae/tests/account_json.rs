@@ -1,8 +1,18 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use artisan_paths::App;
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::State,
+    http::{Method, StatusCode, Uri, header},
+    response::IntoResponse,
+};
 use std::process::{Command, Output};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use test_support::{
+    http::StubServer,
+    sandbox::{artisan_street, isolate},
+};
 
 const ENROLLMENT_ID: &str = "enr_test00000000000000000001";
 const CODE: &str = "TESTCODE-ABCDEFGH";
@@ -15,137 +25,46 @@ fn ae() -> Command {
 }
 
 pub(crate) fn isolated(command: &mut Command, home: &std::path::Path) -> std::io::Result<()> {
-    let localappdata = home.join("localappdata");
-    command
-        .env("HOME", home.join("home"))
-        .env("USERPROFILE", home.join("home"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("LOCALAPPDATA", &localappdata);
-    let (root, folder, binary) = if cfg!(windows) {
-        (localappdata.join("Artisan Street"), "Forge", "forge.exe")
-    } else if cfg!(target_os = "macos") {
-        (
-            home.join("home/Library/Application Support/Artisan Street"),
-            "Forge",
-            "forge",
-        )
-    } else {
-        (home.join("data/artisan-street"), "forge", "forge")
-    };
-    let binary = root.join(folder).join(binary);
-    if let Some(parent) = binary.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&binary, [])?;
-    Ok(())
+    isolate(command, home);
+    let forge = App::Forge.dir_under(&artisan_street(home));
+    std::fs::create_dir_all(&forge)?;
+    std::fs::write(forge.join(App::Forge.binary_name()), [])
 }
 
 pub(crate) fn forge_data_dir(home: &std::path::Path) -> std::path::PathBuf {
-    if cfg!(windows) {
-        home.join("localappdata/Artisan Street/Forge/data")
-    } else if cfg!(target_os = "macos") {
-        home.join("home/Library/Application Support/Artisan Street/Forge/data")
-    } else {
-        home.join("data/artisan-street/forge/data")
-    }
+    App::Forge.dir_under(&artisan_street(home)).join("data")
 }
 
 pub(crate) fn account_file(home: &std::path::Path) -> std::path::PathBuf {
     forge_data_dir(home).join("ast_account.json")
 }
 
-struct FakeCore {
-    url: String,
-    address: std::net::SocketAddr,
-    shutdown: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+async fn fake_core() -> StubServer {
+    StubServer::serve(
+        Router::new()
+            .fallback(answer)
+            .with_state(Arc::new(AtomicUsize::new(0))),
+    )
+    .await
 }
 
-impl FakeCore {
-    fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let url = format!("http://{address}");
-        let polls = Arc::new(AtomicUsize::new(0));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread = std::thread::spawn({
-            let polls = Arc::clone(&polls);
-            let shutdown = Arc::clone(&shutdown);
-            move || {
-                for accepted in listener.incoming() {
-                    if shutdown.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    match accepted {
-                        Ok(stream) => serve(stream, &polls),
-                        Err(_unaccepted) => break,
-                    }
-                }
-            }
-        });
-        Ok(Self {
-            url,
-            address,
-            shutdown,
-            thread: Some(thread),
-        })
-    }
+async fn answer(
+    State(polls): State<Arc<AtomicUsize>>,
+    method: Method,
+    uri: Uri,
+    _body: Bytes,
+) -> impl IntoResponse {
+    let path = uri
+        .path_and_query()
+        .map_or_else(|| uri.path(), |value| value.as_str());
+    let (code, body) = route(method.as_str(), path, &polls);
+    (code, [(header::CONNECTION, "close")], Json(body))
 }
 
-impl Drop for FakeCore {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
-        drop(std::net::TcpStream::connect(self.address));
-        if let Some(thread) = self.thread.take() {
-            let _joined = thread.join();
-        }
-    }
-}
-
-fn serve(stream: std::net::TcpStream, polls: &AtomicUsize) {
-    let mut reader = BufReader::new(stream);
-    let mut request = String::new();
-    if reader.read_line(&mut request).is_err() {
-        return;
-    }
-    let mut parts = request.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_owned();
-    let path = parts.next().unwrap_or_default().to_owned();
-    let mut content_length = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some(value) = line
-            .strip_prefix("Content-Length:")
-            .or_else(|| line.strip_prefix("content-length:"))
-        {
-            content_length = value.trim().parse().unwrap_or(0);
-        }
-    }
-    if content_length > 0 {
-        let mut body = vec![0_u8; content_length];
-        if reader.read_exact(&mut body).is_err() {
-            return;
-        }
-    }
-    let (code, payload) = route(&method, &path, polls);
-    let response = format!(
-        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-        payload.len()
-    );
-    let mut stream = reader.into_inner();
-    if stream.write_all(response.as_bytes()).is_ok() {
-        let _flushed = stream.flush();
-    }
-}
-
-fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
-    let (code, body) = if method == "POST" && path == "/v1/machines/enrollments" {
+fn route(method: &str, path: &str, polls: &AtomicUsize) -> (StatusCode, serde_json::Value) {
+    if method == "POST" && path == "/v1/machines/enrollments" {
         (
-            201,
+            StatusCode::CREATED,
             serde_json::json!({
                 "enrollment_id": ENROLLMENT_ID,
                 "code": CODE,
@@ -159,7 +78,7 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
     {
         if polls.fetch_add(1, Ordering::SeqCst) == 0 {
             (
-                200,
+                StatusCode::OK,
                 serde_json::json!({
                     "enrollment_id": ENROLLMENT_ID,
                     "status": "pending",
@@ -168,7 +87,7 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
             )
         } else {
             (
-                200,
+                StatusCode::OK,
                 serde_json::json!({
                     "enrollment_id": ENROLLMENT_ID,
                     "status": "claimed",
@@ -188,7 +107,7 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
             })
         };
         (
-            200,
+            StatusCode::OK,
             serde_json::json!({"machines": [
                 entry("mch_test00000000000000000003", "Old", Some("2026-11-07T00:00:00Z")),
                 entry("mch_test00000000000000000002", "Studio\nMac", None),
@@ -196,19 +115,21 @@ fn route(method: &str, path: &str, polls: &AtomicUsize) -> (u16, String) {
             ]}),
         )
     } else if method == "GET" && path == "/v1/config/bundles/latest" {
-        (200, serde_json::json!({ "bundle": null }))
+        (StatusCode::OK, serde_json::json!({ "bundle": null }))
     } else if method == "POST" && path == "/v1/machines/enrollments/confirm" {
         (
-            200,
+            StatusCode::OK,
             serde_json::json!({
                 "machine_id": MACHINE_ID,
                 "account_id": ACCOUNT_ID,
             }),
         )
     } else {
-        return (404, serde_json::json!({"error": "not found"}).to_string());
-    };
-    (code, body.to_string())
+        (
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"error":"not found"}),
+        )
+    }
 }
 
 pub(crate) fn run(home: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
@@ -228,21 +149,25 @@ pub(crate) fn stdout_json(output: &Output) -> serde_json::Result<serde_json::Val
     serde_json::from_slice(&output.stdout)
 }
 
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[expect(
     clippy::too_many_lines,
     reason = "one account enrollment lifecycle is exercised against a shared server"
 )]
-fn enroll_status_confirm_json_lifecycle() {
+async fn enroll_status_confirm_json_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_owned();
-    let fake = FakeCore::start().unwrap();
-    let core = fake.url.clone();
+    let fake = fake_core().await;
+    let core = fake.url();
 
     let null = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
-    assert_eq!(null["enrolled"], false);
-    assert!(null["enrollment_id"].is_null());
-    assert_eq!(null["status"], "none");
+    assert_eq!(
+        null,
+        serde_json::json!({
+            "enrolled":false,"enrollment_id":null,"status":"none",
+            "account_id":null,"email":null,"display_name":null
+        })
+    );
 
     let enrolled = stdout_json(
         &run(
@@ -250,7 +175,7 @@ fn enroll_status_confirm_json_lifecycle() {
             &[
                 "account",
                 "--core",
-                &core,
+                core,
                 "enroll",
                 "--json",
                 "--label",
@@ -260,8 +185,13 @@ fn enroll_status_confirm_json_lifecycle() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(enrolled["code"], CODE);
-    assert_eq!(enrolled["enrollment_id"], ENROLLMENT_ID);
+    assert_eq!(
+        enrolled,
+        serde_json::json!({
+            "code":CODE,"enrollment_id":ENROLLMENT_ID,
+            "expires_at":"2030-01-01T00:00:00.000Z","key_fingerprint":"test-fingerprint"
+        })
+    );
     let file: serde_json::Value =
         serde_json::from_slice(&std::fs::read(account_file(&home)).unwrap()).unwrap();
     let secret = file["secret_b64u"].as_str().unwrap().to_owned();
@@ -274,24 +204,33 @@ fn enroll_status_confirm_json_lifecycle() {
     assert!(!stdout.contains(&public), "stdout must not carry the key");
 
     let pending =
-        stdout_json(&run(&home, &["account", "--core", &core, "status", "--json"]).unwrap())
+        stdout_json(&run(&home, &["account", "--core", core, "status", "--json"]).unwrap())
             .unwrap();
-    assert_eq!(pending["enrolled"], false);
-    assert_eq!(pending["enrollment_id"], ENROLLMENT_ID);
-    assert_eq!(pending["status"], "pending");
+    assert_eq!(
+        pending,
+        serde_json::json!({
+            "enrolled":false,"enrollment_id":ENROLLMENT_ID,"status":"pending",
+            "account_id":null,"email":null,"display_name":null
+        })
+    );
+
     let claimed =
-        stdout_json(&run(&home, &["account", "--core", &core, "status", "--json"]).unwrap())
+        stdout_json(&run(&home, &["account", "--core", core, "status", "--json"]).unwrap())
             .unwrap();
-    assert_eq!(claimed["status"], "claimed");
-    assert_eq!(claimed["account_id"], ACCOUNT_ID);
-    assert_eq!(claimed["email"], EMAIL);
+    assert_eq!(
+        claimed,
+        serde_json::json!({
+            "enrolled":false,"enrollment_id":ENROLLMENT_ID,"status":"claimed",
+            "account_id":ACCOUNT_ID,"email":EMAIL,"display_name":"Op"
+        })
+    );
 
     let confirmed = run(
         &home,
         &[
             "account",
             "--core",
-            &core,
+            core,
             "confirm",
             "--json",
             "--yes",
@@ -307,25 +246,28 @@ fn enroll_status_confirm_json_lifecycle() {
     );
     let bound = stdout_json(&run(&home, &["account", "status", "--json"]).unwrap()).unwrap();
     assert_eq!(stdout_json(&confirmed).unwrap(), bound);
-    assert_eq!(bound["enrolled"], true);
-    assert_eq!(bound["machine_id"], MACHINE_ID);
-    assert_eq!(bound["account_id"], ACCOUNT_ID);
+    assert_eq!(
+        bound,
+        serde_json::json!({
+            "enrolled":true,"machine_id":MACHINE_ID,"account_id":ACCOUNT_ID
+        })
+    );
 
-    let human = run(&home, &["account", "--core", &core, "status"]).unwrap();
+    let human = run(&home, &["account", "--core", core, "status"]).unwrap();
     assert!(human.status.success());
     assert!(
         String::from_utf8_lossy(&human.stdout).contains(MACHINE_ID),
         "human status names the machine"
     );
 
-    let refused = run(&home, &["account", "--core", &core, "enroll", "--json"]).unwrap();
+    let refused = run(&home, &["account", "--core", core, "enroll", "--json"]).unwrap();
     assert!(!refused.status.success(), "replacement must be explicit");
     let rejection: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(rejection["error"]["code"], "enroll");
     let replaced = stdout_json(
         &run(
             &home,
-            &["account", "--core", &core, "enroll", "--json", "--replace"],
+            &["account", "--core", core, "enroll", "--json", "--replace"],
         )
         .unwrap(),
     )
@@ -354,7 +296,7 @@ fn enroll_status_confirm_json_lifecycle() {
         &[
             "account",
             "--core",
-            &core,
+            core,
             "confirm",
             "--yes",
             "--account-id",
@@ -369,13 +311,13 @@ fn enroll_status_confirm_json_lifecycle() {
     );
 }
 
-#[test]
-fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn syncing_with_forge_stopped_reaches_core_instead_of_crashing() {
     let home = tempfile::tempdir().unwrap();
-    let core = FakeCore::start().unwrap();
+    let core = fake_core().await;
     pair(home.path());
 
-    let output = run(home.path(), &["account", "--core", &core.url, "sync"]).unwrap();
+    let output = run(home.path(), &["account", "--core", core.url(), "sync"]).unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
@@ -400,11 +342,11 @@ fn pair(home: &std::path::Path) {
     std::fs::write(&path, account.to_string()).expect("write test account");
 }
 
-#[test]
-fn account_computers_distinguishes_this_machine_and_omits_revoked_entries_and_keys() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn account_computers_distinguishes_this_machine_and_omits_revoked_entries_and_keys() {
     let home = tempfile::tempdir().unwrap();
-    let core = FakeCore::start().unwrap();
-    let command = ["account", "--core", &core.url, "computers", "--json"];
+    let core = fake_core().await;
+    let command = ["account", "--core", core.url(), "computers", "--json"];
     let unpaired = run(home.path(), &command).unwrap();
     assert!(!unpaired.status.success());
     let error: serde_json::Value = serde_json::from_slice(&unpaired.stdout).unwrap();

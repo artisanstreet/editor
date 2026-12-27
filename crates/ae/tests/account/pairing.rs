@@ -26,7 +26,7 @@ struct Account {
 type Shared = Arc<Mutex<Account>>;
 
 struct Core {
-    url: String,
+    server: test_support::http::StubServer,
     account: Shared,
     _runtime: tokio::runtime::Runtime,
 }
@@ -42,16 +42,11 @@ impl Core {
             calls: Vec::new(),
         }));
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&account));
-        runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
-            url,
+            server: runtime.block_on(test_support::http::StubServer::serve(app)),
             account,
             _runtime: runtime,
         }
@@ -67,7 +62,7 @@ impl Core {
     }
 
     fn ae(&self, home: &Path, args: &[&str]) -> Output {
-        let mut all = vec!["account", "--core", &self.url];
+        let mut all = vec!["account", "--core", self.server.url()];
         all.extend(args);
         run(home, &all).unwrap()
     }
