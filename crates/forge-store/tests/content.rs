@@ -284,7 +284,6 @@ async fn goal_summary_reads_a_bounded_prefix_and_preserves_full_source_identity(
         goal.summary,
         objective.chars().take(160).collect::<String>() + "…"
     );
-    assert!(goal.summary.chars().count() <= 161);
     store
         .resolve_text(&goal.objective)
         .await

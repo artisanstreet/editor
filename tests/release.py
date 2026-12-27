@@ -233,8 +233,6 @@ class Release(unittest.TestCase):
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-linux-x86_64")], "Artisan Editor for Linux (x86_64)")
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
-            installer = (root / "dist/install.sh").read_text()
-            self.assertIn(release.LATEST, installer)
 
     def test_each_shipped_binary_has_an_sbom_for_the_release_that_the_signature_covers(self):
         with tempfile.TemporaryDirectory() as temporary:

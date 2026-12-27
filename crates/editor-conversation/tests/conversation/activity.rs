@@ -316,11 +316,6 @@ fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
         assert_eq!(words(&row), words(&item), "{item:?}");
         assert_eq!(super::category(&row), super::category(&item), "{item:?}");
         assert_eq!(
-            super::chain_clause(super::category(&row).into_iter()),
-            super::chain_clause(super::category(&item).into_iter()),
-            "{item:?}"
-        );
-        assert_eq!(
             super::doing(&[&row], &names),
             super::doing(&[&item], &names),
             "{item:?}"

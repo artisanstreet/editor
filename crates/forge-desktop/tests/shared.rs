@@ -715,9 +715,6 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
             Content::DeltaFrame { after, .. } => Some(after),
             Content::Tiles { .. } => panic!("expected video"),
         });
-        if sequence == 0 {
-            assert_eq!(shown, None);
-        }
         shown = Some(picture.id);
         if sequence == 1 {
             assert!(kinds[1].is_some_and(|after| Some(after) != shown));

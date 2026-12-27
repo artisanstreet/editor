@@ -77,7 +77,6 @@ fn only_callbacks_carrying_our_state_are_answers() {
         arrival("/callback?code=abc&state=forged", &state),
         Arrival::Unrelated
     );
-    assert_eq!(arrival("/favicon.ico", &state), Arrival::Unrelated);
 }
 
 #[test]

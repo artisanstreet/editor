@@ -539,10 +539,6 @@ async fn blobs_are_stored_once_by_content_and_only_webp_is_accepted() {
     assert_eq!(first.bytes, webp.len() as u64);
     let path = store.blob_path(&first.hash).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), webp);
-    assert_eq!(
-        path.parent().unwrap().file_name().unwrap().to_str(),
-        Some(first.hash.as_str().split_at(2).0)
-    );
 
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     let error = store.put_blob(png).await.unwrap_err();

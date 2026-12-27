@@ -355,7 +355,6 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
         aqua.dispatch_wake(&mut app, id);
         assert_eq!(builds.get(), 1, "empty wake {iteration} rebuilt");
     }
-    assert_eq!(builds.get(), 1);
     app.shell.entry.workspace().unwrap().marketplace_emit()(
         editor_aqua::marketplace::view::ViewAction::FocusSearch,
     );

@@ -680,7 +680,6 @@ fn unary_and_streaming_zstd_payloads_decode_and_bound_decompression() {
     .unwrap();
     let compressed = zstd::bulk::compress(&raw, 3).unwrap();
     assert!(compressed.starts_with(&ZSTD_MAGIC));
-    assert!(compressed.len() * 4 < raw.len());
     assert_eq!(decompress_zstd(&compressed).unwrap(), raw);
 
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();

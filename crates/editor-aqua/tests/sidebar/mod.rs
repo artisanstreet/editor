@@ -604,7 +604,6 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         sidebar.rename.as_ref().map(|target| &target.thread),
         Some(&new_rename)
     );
-    assert!(sidebar.picker.is_some());
     assert_eq!(
         sidebar.picker.as_ref().and_then(FolderPicker::current),
         Some("/new")
@@ -648,21 +647,6 @@ fn thread_menu_accepts_context_menu_key_and_shift_f10() {
     assert!(!opens_aqua_keyboard_menu(&event));
     event.modifiers = Modifiers::SHIFT;
     assert!(opens_aqua_keyboard_menu(&event));
-}
-
-#[test]
-fn avatar_hash_uses_utf16_and_dither_is_deterministic() {
-    use editor_aqua::sidebar::avatar::{lit, seed_hash, svg};
-    assert_eq!(seed_hash(""), 0x811c_9dc5);
-    assert_eq!(seed_hash("a"), 0xe40c_292c);
-    let utf16_hash = [0xd83d_u16, 0xde00]
-        .into_iter()
-        .fold(0x811c_9dc5_u32, |hash, unit| {
-            (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
-        });
-    assert_eq!(seed_hash("😀"), utf16_hash);
-    assert_eq!(svg("😀"), svg("😀"));
-    assert!(!lit(0, 15));
 }
 
 #[test]

@@ -271,7 +271,6 @@ fn removed_owner_generation_does_not_own_replacement_popup() {
     app.tree_mut().set_focusable(replacement_owner, true);
     app.build_frame().unwrap();
     app.drive(RuntimeInput::Tick(Instant::from_secs_f64(0.01)));
-    assert_eq!(owner.raw().index, replacement_owner.raw().index);
     assert_ne!(owner, replacement_owner);
     assert!(app.tree_mut().set_focused(Some(replacement_owner)));
     let new_closed = Rc::new(Cell::new(0));

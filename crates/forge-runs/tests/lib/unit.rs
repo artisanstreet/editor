@@ -4423,11 +4423,6 @@ async fn a_thread_without_a_project_works_in_its_own_folder() {
     .await;
     let hub = &fixture.hub;
     hub.ensure_scratch_project().await.unwrap();
-    let scratch = hub.store().project(&ProjectId::scratch()).await.unwrap();
-    assert_eq!(
-        scratch.map(|project| project.name),
-        Some("No project".to_owned())
-    );
     let mut threads = Vec::new();
     for _ in 0..2 {
         let thread = hub

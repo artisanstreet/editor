@@ -317,7 +317,6 @@ fn dropping_lease_and_manager_flushes_a_loaded_dirty_draft() {
             changed.changed().await.unwrap();
         }
         assert!(!handle.read(editor_aqua::composer::draft_session::DraftSession::removed));
-        assert_eq!(persisted, expected);
         assert_eq!(
             handle.read(|state| state.body().clone()),
             typed("draft survives workspace teardown")

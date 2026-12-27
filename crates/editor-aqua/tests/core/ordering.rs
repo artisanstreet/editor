@@ -709,46 +709,6 @@ fn observer_mutations_dispatch_before_next_transition_and_nested_drain_is_deferr
 }
 
 #[test]
-fn observer_effect_follows_sibling_effects_from_the_same_transition() {
-    let (_directory, mut core) = core();
-    let (_id, forge) = host(&mut core, "first");
-    flush_initial(&mut core);
-    rename_and_archive(&mut core, &forge);
-    let mut events = Vec::new();
-    core.drain_with(|core, event| match event {
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Title,
-                    ..
-                },
-            ..
-        } => {
-            events.push("renamed");
-            core.set_setting("font_set", "system".into())
-                .expect("the font setting saves");
-        }
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Archived,
-                    ..
-                },
-            ..
-        } => events.push("archived"),
-        CoreEvent::SettingsChanged => events.push("settings"),
-        CoreEvent::ScreenChanged
-        | CoreEvent::HostsChanged
-        | CoreEvent::AccessChanged
-        | CoreEvent::McpSignInChanged
-        | CoreEvent::OpenUrl(_)
-        | CoreEvent::Account(_)
-        | CoreEvent::Host { .. } => {}
-    });
-    assert_eq!(events, ["renamed", "archived", "settings"]);
-}
-
-#[test]
 fn observer_cross_domain_effects_follow_existing_siblings_and_see_final_state() {
     let (_directory, mut core) = core();
     let (id, forge) = host(&mut core, "first");

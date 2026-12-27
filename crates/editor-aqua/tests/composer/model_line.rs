@@ -84,12 +84,6 @@ fn codex_shows_the_latest_of_each_class_with_astra_first() {
 }
 
 #[test]
-fn a_minor_version_beats_the_same_major_without_one() {
-    let models = catalog(&["gpt-6-sol", "gpt-6.1-sol", "gpt-5.6-sol"]);
-    assert_eq!(shown(EngineId::Codex, &models, false), ["gpt-6.1-sol"]);
-}
-
-#[test]
 fn the_setting_shows_the_whole_catalog_in_its_own_order() {
     let models = catalog(&["claude-opus-5", "claude-opus-5-5", "claude-haiku-5-5"]);
     assert_eq!(

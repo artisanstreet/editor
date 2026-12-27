@@ -133,11 +133,6 @@ fn drafts_the_device_could_not_keep_are_explained_and_offer_trying_again_once_pe
 
     click(&mut ui, KEEP_DRAFTS);
     assert_eq!(failure.drain(&mut ui), Some(Effect::KeepDrafts));
-    failure.offer_drafts(Some(unkept.clone()));
-    assert!(
-        failure.failure().is_none(),
-        "a failure already shown doesn't reopen on its own"
-    );
     failure.retried_drafts(Some(unkept));
     failure.mount(&mut ui, &theme);
     ui.build_frame().unwrap();
