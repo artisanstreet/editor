@@ -746,7 +746,8 @@ impl McpStoreError {
     #[must_use]
     pub const fn wire(&self) -> Failure {
         match self {
-            Self::Servers(_)
+            Self::Snapshot(_)
+            | Self::Servers(_)
             | Self::ReadStatuses(_)
             | Self::EncodeStatuses(_)
             | Self::RecordStatuses(_)
