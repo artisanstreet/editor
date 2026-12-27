@@ -23,16 +23,18 @@ const SNIPPET_BEFORE: usize = 24;
 const SNIPPET_CHARS: usize = 120;
 
 fn snippet(text: &str, start: usize, end: usize) -> (String, (u32, u32)) {
-    let (before, _) = text.split_at(start);
-    let (_, after) = text.split_at(end);
+    let (before, rest) = text.split_at(start);
+    let (matched, after) = rest.split_at(end - start);
+    let context = SNIPPET_CHARS - matched.chars().take(SNIPPET_CHARS).count();
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
     let line_end = after.find('\n').map_or(text.len(), |at| end + at);
     let (_, lead_in) = before.split_at(line_start);
     let from = lead_in
         .char_indices()
         .rev()
-        .nth(SNIPPET_BEFORE - 1)
-        .map_or(line_start, |(at, _)| line_start + at);
+        .take(context.min(SNIPPET_BEFORE))
+        .last()
+        .map_or(start, |(at, _)| line_start + at);
     let lead = if from > line_start { "…" } else { "" };
     let (_, shown) = text.split_at(line_end).0.split_at(from);
     let body: String = shown.chars().take(SNIPPET_CHARS).collect();

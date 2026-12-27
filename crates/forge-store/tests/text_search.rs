@@ -139,8 +139,9 @@ async fn a_long_line_is_cut_around_the_match() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
     let home = thread(&store, "Long lines", None).await;
+    let accented = format!("{}e\u{301}", "a".repeat(95));
     let line = format!(
-        "{} the needle sits here {}",
+        "{} the needle sits here {accented} {}",
         "before ".repeat(30),
         "after ".repeat(40)
     );
@@ -149,23 +150,24 @@ async fn a_long_line_is_cut_around_the_match() {
         .await
         .unwrap();
 
-    let hits = store
-        .text_search(TextSearchQuery {
-            query: "needle".into(),
-            limit: None,
-        })
-        .await
-        .unwrap()
-        .hits;
-
-    let hit = &hits[0];
-    assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
-    assert!(hit.snippet.chars().count() <= 122);
-    assert_eq!(
-        hit.snippet
-            .get(hit.matched.0 as usize..hit.matched.1 as usize),
-        Some("needle")
-    );
+    for (query, expected) in [
+        ("needle".to_owned(), "needle"),
+        (format!("{}é", "a".repeat(95)), accented.as_str()),
+    ] {
+        let hits = store
+            .text_search(TextSearchQuery { query, limit: None })
+            .await
+            .unwrap()
+            .hits;
+        let hit = &hits[0];
+        assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
+        assert!(hit.snippet.chars().count() <= 122);
+        assert_eq!(
+            hit.snippet
+                .get(hit.matched.0 as usize..hit.matched.1 as usize),
+            Some(expected)
+        );
+    }
 }
 
 #[tokio::test]
