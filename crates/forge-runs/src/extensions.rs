@@ -55,6 +55,8 @@ pub enum SkillCustomisationError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CustomisationError {
+    #[error("read settings for engine launch")]
+    Settings(#[source] forge_store::ReadSettingsError),
     #[error("read the global prompt engines launch with")]
     Prompt(#[source] GlobalPromptError),
     #[error("read the MCP servers engines launch with")]
@@ -499,8 +501,6 @@ pub enum MarketplaceInstallError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GlobalPromptError {
-    #[error("read Forge's {GLOBAL_PROMPT_KEY} setting")]
-    Read(#[source] ReadSettingError),
     #[error("read Forge's {ARTISAN_SYSTEM_PROMPT_KEY} setting")]
     ArtisanSystemPrompt(#[source] ReadSettingError),
     #[error("read the engines' global prompt files")]
@@ -518,8 +518,7 @@ impl GlobalPromptError {
     pub fn class(&self) -> ErrorClass {
         match self {
             Self::TakeOver(source) => error::setting(&source.cause),
-            Self::Read(_)
-            | Self::ArtisanSystemPrompt(_)
+            Self::ArtisanSystemPrompt(_)
             | Self::Candidates(_)
             | Self::Snapshot(_)
             | Self::Engines(_) => ErrorClass::Internal,
@@ -610,23 +609,48 @@ pub struct Extensions {
 
 impl Hub {
     pub(crate) async fn customisation(&self) -> Result<Customisation, CustomisationError> {
-        let prompt = self
-            .extensions()
-            .launch_prompt()
+        let keys = [
+            GLOBAL_PROMPT_KEY,
+            ARTISAN_SYSTEM_PROMPT_KEY,
+            crate::mcp_auth::SERVERS_KEY,
+            DISABLED_SKILLS_KEY,
+        ];
+        let mut settings = self
+            .store()
+            .settings(&keys)
             .await
-            .map_err(CustomisationError::Prompt)?;
-        let mut servers = crate::mcp_auth::read_mcp_servers(self.store())
-            .await
-            .map_err(CustomisationError::McpServers)?;
+            .map_err(CustomisationError::Settings)?;
+        let prompt =
+            if let Some(serde_json::Value::String(text)) = settings.remove(GLOBAL_PROMPT_KEY) {
+                Some(text)
+            } else {
+                drop(settings);
+                let prompt = self
+                    .extensions()
+                    .reconcile_global_prompt()
+                    .await
+                    .map_err(CustomisationError::Prompt)?;
+                settings = self
+                    .store()
+                    .settings(&keys[1..])
+                    .await
+                    .map_err(CustomisationError::Settings)?;
+                prompt.candidates.is_empty().then_some(prompt.text)
+            };
+        let system = SystemPrompt::from_setting(settings.get(ARTISAN_SYSTEM_PROMPT_KEY));
+        let mut servers =
+            crate::mcp_auth::decode_mcp_servers(settings.remove(crate::mcp_auth::SERVERS_KEY))
+                .map_err(CustomisationError::McpServers)?;
         servers.retain(|server| !server.disabled);
         Ok(Customisation {
-            prompt,
+            prompt: prompt.map(|text| system.compose(&text)),
             mcp_servers: self.mcp().with_tokens(servers).await,
-            ..self
-                .extensions()
-                .skill_customisation()
-                .await
-                .map_err(CustomisationError::Skills)?
+            skills_dir: self.extensions().skills_dir(),
+            first_party: true,
+            disabled_skills: Extensions::decode_disabled_skills(
+                settings.remove(DISABLED_SKILLS_KEY),
+            )
+            .map_err(CustomisationError::Skills)?,
         })
     }
 }
@@ -686,12 +710,18 @@ impl Extensions {
     pub(crate) async fn disabled_skills(
         &self,
     ) -> Result<BTreeSet<String>, SkillCustomisationError> {
-        match self
+        let setting = self
             .store()
             .setting(DISABLED_SKILLS_KEY)
             .await
-            .map_err(SkillCustomisationError::Read)?
-        {
+            .map_err(SkillCustomisationError::Read)?;
+        Self::decode_disabled_skills(setting)
+    }
+
+    fn decode_disabled_skills(
+        setting: Option<serde_json::Value>,
+    ) -> Result<BTreeSet<String>, SkillCustomisationError> {
+        match setting {
             None => Ok(BTreeSet::new()),
             Some(value) => {
                 serde_json::from_value(value).map_err(SkillCustomisationError::DisabledSkills)
@@ -1053,40 +1083,13 @@ impl Extensions {
         .map_err(ReconcileSkillsError::Homes)?
     }
 
-    async fn launch_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
-        let prompt = if let Some(text) = self.stored_prompt().await? {
-            Some(text)
-        } else {
-            let prompt = self.reconcile_global_prompt().await?;
-            prompt.candidates.is_empty().then_some(prompt.text)
-        };
-        let system = self.system_prompt().await?;
-        Ok(prompt.map(|text| system.compose(&text)))
-    }
-
     async fn system_prompt(&self) -> Result<SystemPrompt, GlobalPromptError> {
         let setting = self
             .store()
             .setting(ARTISAN_SYSTEM_PROMPT_KEY)
             .await
             .map_err(GlobalPromptError::ArtisanSystemPrompt)?;
-        let on = artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
-            .switch(setting.as_ref())
-            .on();
-        Ok(if on {
-            SystemPrompt::On(ARTISAN_SYSTEM_PROMPT)
-        } else {
-            SystemPrompt::Off
-        })
-    }
-
-    async fn stored_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
-        Ok(self
-            .store()
-            .setting(GLOBAL_PROMPT_KEY)
-            .await
-            .map_err(GlobalPromptError::Read)?
-            .and_then(|value| value.as_str().map(str::to_owned)))
+        Ok(SystemPrompt::from_setting(setting.as_ref()))
     }
 
     pub async fn global_prompt(&self) -> Result<GlobalPrompt, GlobalPromptError> {
@@ -1302,6 +1305,17 @@ enum SystemPrompt {
 }
 
 impl SystemPrompt {
+    fn from_setting(setting: Option<&serde_json::Value>) -> Self {
+        if artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
+            .switch(setting)
+            .on()
+        {
+            Self::On(ARTISAN_SYSTEM_PROMPT)
+        } else {
+            Self::Off
+        }
+    }
+
     fn compose(self, prompt: &str) -> String {
         match self {
             Self::Off => prompt.to_owned(),
