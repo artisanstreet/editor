@@ -102,11 +102,10 @@ fn an_offline_selection_keeps_the_browser_that_holds_the_threads_tabs() {
         Place::There(mac.clone())
     );
     for name in ["Work", "Laptop"] {
-        assert!(
-            routes
-                .choose(&thread, Some(name), &local, START + 1)
-                .is_err()
-        );
+        let failure = routes
+            .choose(&thread, Some(name), &local, START + 1)
+            .unwrap_err();
+        assert!(failure.0.contains(name));
         assert_eq!(
             routes.choose(&thread, None, &local, START + 2).unwrap(),
             Place::There(mac.clone())

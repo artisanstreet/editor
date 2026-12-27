@@ -198,7 +198,10 @@ async fn the_hosted_relay_rejects_an_untrusted_certificate_without_losing_the_ht
     ));
     let serve_relay = async {
         let (connection, _) = relay.accept().await.unwrap();
-        assert!(acceptor.accept(connection).await.is_err());
+        acceptor
+            .accept(connection)
+            .await
+            .expect_err("the preview rejects the test certificate");
     };
     let request = relay_request(&origin, "/v1/fleet/acct_test", &origin, Some(&session));
     let ((), result) = tokio::time::timeout(Duration::from_secs(10), async {
