@@ -755,7 +755,7 @@ fn item_row(
     };
     let narrow = theme.form == Form::Narrow;
     let heading = if narrow {
-        Container::column().style(Style::new().align(AlignItems::START))
+        Container::column()
     } else {
         Container::new()
             .spaced(Space::S8)

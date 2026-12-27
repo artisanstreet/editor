@@ -649,6 +649,43 @@ fn marketplace_app(
 }
 
 #[test]
+fn long_publishers_stop_before_the_install_button_on_a_phone() {
+    use aqua_ui::tree::NodeKind;
+    use editor_aqua::marketplace::view;
+    use editor_aqua::ui::{form::Form, theme::ArtisanTheme};
+    use std::rc::Rc;
+    use test_support::editor::ui::{layout_bounds, mounted};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (mut controller, _forge) = marketplace_host(&mut core);
+    controller.page.set_query("pdf".into(), Instant::now());
+    controller.page.listings = Remote::Found(vec![listing("a-very-long-publisher", "pdf", 700)]);
+    let mut theme = ArtisanTheme::resolved();
+    theme.form = Form::Narrow;
+    let view = view::build(&controller, &core, &theme, Rc::new(|_| {}));
+    let app = mounted(308.0, 600.0, view);
+    let install = layout_bounds(&app, "marketplace-listing-a-very-long-publisher-install");
+    let tree = app.tree();
+    let publisher = tree
+        .traverse()
+        .into_iter()
+        .find_map(|id| {
+            let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                return None;
+            };
+            text.text()
+                .starts_with("a-very-long-publisher")
+                .then_some(tree.rect(id)?)
+        })
+        .unwrap();
+    assert!(
+        publisher.right() <= install.x,
+        "{publisher:?} runs under {install:?}"
+    );
+}
+
+#[test]
 fn a_failed_skills_sh_search_says_why_and_tries_the_same_query_again() {
     use axum::http::StatusCode;
     use editor_aqua::marketplace::view::{self, ViewAction};
