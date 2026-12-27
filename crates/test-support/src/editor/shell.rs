@@ -110,6 +110,11 @@ impl ThreadShell {
         }
     }
 
+    pub fn connect_live(&mut self, host: &HostConfig) {
+        connect(&mut self.shell.core, host);
+        wait_live(&mut self.shell.core, host);
+    }
+
     pub fn workspace(&mut self) -> &mut Workspace {
         self.shell
             .entry

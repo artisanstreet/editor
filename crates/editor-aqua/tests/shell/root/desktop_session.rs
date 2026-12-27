@@ -8,11 +8,8 @@ use artisan_api::desktop::shared::{
     Place, Scene, ShapeId, Stage, Upkeep,
 };
 use editor_aqua::{
-    core::{EditorFiles, Screen, runtime::runtime},
-    shell::{
-        application::{NotificationStart, ShellApplication},
-        root::RootViews,
-    },
+    core::{Screen, runtime::runtime},
+    shell::{application::ShellApplication, root::RootViews},
 };
 use forge_desktop::shared::Action;
 use image::{Rgba, RgbaImage};
@@ -20,7 +17,7 @@ use test_support::{
     editor::{
         desktop::{RemoteComputer, display},
         forge::{StubForge, empty_state},
-        shell::{Motion, ThreadShell, headless, window_id},
+        shell::{Motion, ThreadShell, window_id},
     },
     wait::{LIVENESS, wait_until},
 };
@@ -80,30 +77,26 @@ impl Viewer {
         window.inner_size.width = 1200.0;
         window.inner_size.height = 800.0;
         opened.resources.ui.set_viewport(1200.0, 800.0, 1.0);
-        let mut aqua = headless(window);
-        let mut app = ShellApplication::new(
-            EditorFiles {
-                dir: opened.directory.path().to_owned(),
-            },
-            opened.resources,
-            RootViews::default(),
-        );
-        app.shell = opened.shell;
-        app.initial = None;
-        app.notifications_start = NotificationStart::Disabled;
-        aqua.dispatch_start(&mut app, window_id());
+        let (aqua, app, directory) = super::computers::start_at(opened, window);
         let mut viewer = Self {
             computer,
             aqua,
             app,
-            _directory: opened.directory,
+            _directory: directory,
             _forge: forge,
         };
-        viewer.click("desktop-connect");
+        super::computers::click(&mut viewer.aqua, &mut viewer.app, "desktop-connect");
         viewer.wait("the remote screen", |viewer| {
             viewer.shows("desktop-disconnect")
         });
         viewer
+    }
+
+    fn await_picture(&mut self) {
+        self.wait("the picture", |viewer| {
+            viewer.press(600.0, 400.0);
+            viewer.pressed(1)
+        });
     }
 
     fn shows(&mut self, key: &str) -> bool {
@@ -131,33 +124,15 @@ impl Viewer {
     }
 
     fn pick(&mut self, menu: &str, label: &str) {
-        self.click(menu);
+        super::computers::click(&mut self.aqua, &mut self.app, menu);
         let bounds = self
             .labelled(label)
             .unwrap_or_else(|| panic!("{menu} has no {label}"));
-        self.press(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
-    }
-
-    fn click(&mut self, key: &str) {
-        assert!(self.shows(key), "cannot reach {key}");
-        let bounds = keyed(self.app.ui.ui(), key).expect("the control was just found");
-        self.press(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
+        super::computers::press(&mut self.aqua, &mut self.app, bounds.center());
     }
 
     fn press(&mut self, x: f32, y: f32) {
-        let down = PointerEvent {
-            contact: 1,
-            kind: PointerKind::Mouse,
-            position: Point::new(x, y),
-            buttons: 1,
-            detail: PointerDetail::NOT_REPORTED,
-        };
-        for event in [
-            InputEvent::PointerDown(down, PointerButton::Primary),
-            InputEvent::PointerUp(PointerEvent { buttons: 0, ..down }, PointerButton::Primary),
-        ] {
-            self.aqua.dispatch_input(&mut self.app, window_id(), &event);
-        }
+        super::computers::press(&mut self.aqua, &mut self.app, Point::new(x, y));
     }
 
     fn pressed(&self, wanted: u8) -> bool {
@@ -177,10 +152,7 @@ impl Viewer {
 #[test]
 fn clicks_and_typing_reach_the_computer_and_the_menu_does_not() {
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     for event in [
         InputEvent::KeyDown(KeyEvent {
             key: Key::Char('å'),
@@ -254,10 +226,7 @@ fn an_older_service_still_connects_and_mentions_the_update_quietly() {
     let mut viewer = Viewer::open(Upkeep::UpdateLater);
     assert!(!viewer.shows("desktop-problem"));
     assert!(!viewer.shows("desktop-banner"));
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
 }
 
 #[test]
@@ -272,10 +241,7 @@ fn the_pointer_of_the_computer_is_drawn_from_the_start() {
 fn a_trackpad_pinch_zooms_by_its_factor_and_follows_the_hand() {
     use aqua_core::{Gesture, Phase};
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     for (x, phase, ratio) in [
         (600.0, Phase::Began, 1.25),
         (500.0, Phase::Changed, 1.0),
@@ -305,10 +271,7 @@ fn a_trackpad_pinch_zooms_by_its_factor_and_follows_the_hand() {
 fn a_finger_the_system_takes_away_is_lifted_on_the_computer() {
     use artisan_api::desktop::shared::Phase;
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     let finger = PointerEvent {
         contact: 7,
         kind: PointerKind::Touch,

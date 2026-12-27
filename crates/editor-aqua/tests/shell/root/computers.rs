@@ -6,13 +6,13 @@ use aqua_core::{
 use artisan_api::desktop::{
     ClipboardError, Failure, Frame, Input, Keyboard, Quality, Reply, Request, Support, Tile,
 };
-use editor_aqua::core::{EditorFiles, HostData, Screen, SettingsPage, runtime::runtime};
+use editor_aqua::core::{EditorFiles, Screen, SettingsPage, runtime::runtime};
 use editor_aqua::shell::{
     application::{NotificationStart, ShellApplication},
     root::RootViews,
 };
 use test_support::editor::{
-    core::{connect, stub_host},
+    core::stub_host,
     forge::{StubForge, empty_state, png_data_url},
     shell::{Motion, ThreadShell, headless, window_id},
 };
@@ -27,6 +27,13 @@ fn start(
     window.inner_size.width = f64::from(width);
     window.inner_size.height = f64::from(height);
     opened.resources.ui.set_viewport(width, height, 1.0);
+    start_at(opened, window)
+}
+
+pub(super) fn start_at(
+    opened: ThreadShell,
+    window: aqua::prelude::ObservedWindowState,
+) -> (aqua::Aqua, ShellApplication<RootViews>, tempfile::TempDir) {
     let mut aqua = headless(window);
     let mut app = ShellApplication::new(
         EditorFiles {
@@ -42,18 +49,18 @@ fn start(
     (aqua, app, opened.directory)
 }
 
-fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str) {
+pub(super) fn click(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, key: &str) {
     app.ui.ui_mut().layout().unwrap();
     let bounds = keyed(app.ui.ui(), key).unwrap_or_else(|| panic!("cannot reach {key}"));
-    press(aqua, app, bounds);
+    press(aqua, app, bounds.center());
 }
 
-fn press(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, bounds: aqua_core::Rect) {
+pub(super) fn press(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, position: Point) {
     let pointer = PointerEvent {
         detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 1,
         kind: PointerKind::Mouse,
-        position: Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
+        position,
         buttons: 1,
     };
     aqua.dispatch_input(
@@ -114,15 +121,7 @@ fn only_connect_opens_the_selected_desktop_and_its_toolbar_stays_local() {
     let studio = runtime().block_on(StubForge::serve(pc, older_forge()));
     let mut opened = ThreadShell::open_stubbed(&studio, "studio", "thread", Motion::Reduced);
     let original = opened.host.id.clone();
-    connect(&mut opened.shell.core, &mini);
-    wait_until("the second computer to connect", LIVENESS, || {
-        opened.shell.core.drain_with(|_, _| {});
-        opened
-            .shell
-            .core
-            .host(&mini.id)
-            .is_some_and(HostData::is_live)
-    });
+    opened.connect_live(&mini);
     let (mut aqua, mut app, _directory) = start(opened, 1000.0, 700.0);
     click(&mut aqua, &mut app, "artisan-sidebar-computers");
     assert_eq!(app.shell.core.screen(), &Screen::Computers);
@@ -227,15 +226,7 @@ fn scrolling_the_rail_grid_opens_a_computer_below_the_fold() {
     let forge = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mut opened = ThreadShell::open_stubbed(&forge, "first", "thread", Motion::Reduced);
     let mini = stub_host("second", "Mac mini", &forge);
-    connect(&mut opened.shell.core, &mini);
-    wait_until("the second computer to connect", LIVENESS, || {
-        opened.shell.core.drain_with(|_, _| {});
-        opened
-            .shell
-            .core
-            .host(&mini.id)
-            .is_some_and(HostData::is_live)
-    });
+    opened.connect_live(&mini);
     let (mut aqua, mut app, _directory) = start(opened, 600.0, 480.0);
     click(&mut aqua, &mut app, "artisan-sidebar-rail-computers");
     let scroll = |app: &mut ShellApplication<RootViews>, key: &str| {
@@ -439,15 +430,7 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
     let mut opened = ThreadShell::open_stubbed(&forge, "studio", "thread", Motion::Reduced);
     let other = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mini = stub_host("mini", "Mac mini", &other);
-    connect(&mut opened.shell.core, &mini);
-    wait_until("second desktop to connect", LIVENESS, || {
-        opened.shell.core.drain_with(|_, _| {});
-        opened
-            .shell
-            .core
-            .host(&mini.id)
-            .is_some_and(HostData::is_live)
-    });
+    opened.connect_live(&mini);
     let (mut aqua, mut app, _directory) = start(opened, 1200.0, 800.0);
     let chord = |key, modifiers| KeyEvent {
         key: Key::Char(key),
@@ -563,7 +546,7 @@ fn menu(aqua: &mut aqua::Aqua, app: &mut ShellApplication<RootViews>, open: &str
         })
         .and_then(|node| ui.tree().visual_rect(node))
         .unwrap_or_else(|| panic!("the menu has no {pick}"));
-    press(aqua, app, bounds);
+    press(aqua, app, bounds.center());
 }
 
 #[test]
