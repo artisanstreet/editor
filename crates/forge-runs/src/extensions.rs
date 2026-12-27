@@ -9,8 +9,7 @@ use artisan_api::{
 use forge_engines::Engines;
 use forge_engines::{Customisation, PromptApplied};
 use forge_store::{
-    BumpRevisionError, PromptVersionError, ReadSettingError, SavePromptError, SetSettingError,
-    Store,
+    BumpRevisionError, ReadPromptError, ReadSettingError, SavePromptError, SetSettingError, Store,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -508,8 +507,8 @@ pub enum GlobalPromptError {
     Candidates(#[source] HomesError),
     #[error("take over the engines' global prompt")]
     TakeOver(#[source] SetSettingError),
-    #[error("read the global prompt's version")]
-    Version(#[source] PromptVersionError),
+    #[error("read the global prompt and its version")]
+    Snapshot(#[source] ReadPromptError),
     #[error("compare the global prompt with the engines' files")]
     Engines(#[source] HomesError),
 }
@@ -522,7 +521,7 @@ impl GlobalPromptError {
             Self::Read(_)
             | Self::ArtisanSystemPrompt(_)
             | Self::Candidates(_)
-            | Self::Version(_)
+            | Self::Snapshot(_)
             | Self::Engines(_) => ErrorClass::Internal,
         }
     }
@@ -1105,7 +1104,12 @@ impl Extensions {
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
         let system = self.system_prompt().await?;
-        if self.stored_prompt().await?.is_none() {
+        let mut prompt = self
+            .store()
+            .prompt_snapshot()
+            .await
+            .map_err(GlobalPromptError::Snapshot)?;
+        if prompt.text.is_none() {
             let found = homes.clone();
             let mut candidates = self
                 .on_homes(move || candidates(&found, system))
@@ -1124,13 +1128,14 @@ impl Extensions {
                 .set_setting_if_absent(GLOBAL_PROMPT_KEY.to_owned(), serde_json::json!(text))
                 .await
                 .map_err(GlobalPromptError::TakeOver)?;
+            prompt = self
+                .store()
+                .prompt_snapshot()
+                .await
+                .map_err(GlobalPromptError::Snapshot)?;
         }
-        let text = self.stored_prompt().await?.unwrap_or_default();
-        let version = self
-            .store()
-            .prompt_version()
-            .await
-            .map_err(GlobalPromptError::Version)?;
+        let text = prompt.text.unwrap_or_default();
+        let version = prompt.version;
         let canonical = system.compose(&text);
         let engines = self
             .on_homes(move || {

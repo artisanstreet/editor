@@ -67,6 +67,12 @@ operation_error!(
 pub const CONFIG_SYNC_KEY: &str = "config_sync";
 
 #[derive(Debug)]
+pub struct PromptSnapshot {
+    pub text: Option<String>,
+    pub version: u64,
+}
+
+#[derive(Debug)]
 pub struct PromptEdit {
     pub base: u64,
     pub text: String,
@@ -85,6 +91,10 @@ pub enum BundleCommit {
     Applied { forgotten: ForgottenMcpServers },
     PromptChanged { latest: u64 },
 }
+operation_error!(
+    ReadPromptError(StorageError),
+    "read the global prompt and its version"
+);
 operation_error!(
     PromptVersionError(StorageError),
     "read the global prompt's version"
@@ -449,6 +459,14 @@ impl Store {
         .map_err(|cause| ApplyConfigBundleError {
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn prompt_snapshot(&self) -> Result<PromptSnapshot, ReadPromptError> {
+        self.read(read::prompt_snapshot)
+            .await
+            .map_err(|cause| ReadPromptError {
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn prompt_version(&self) -> Result<u64, PromptVersionError> {
