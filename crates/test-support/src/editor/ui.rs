@@ -3,7 +3,7 @@ use aqua::prelude::DisplayItem;
 use aqua_core::NodeId;
 use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::{Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::tree::{NodeKind, hash_key};
 
 pub fn ui_app(width: f32, height: f32) -> UiApp {
@@ -21,6 +21,59 @@ pub fn mounted(width: f32, height: f32, element: Element) -> UiApp {
     let mut app = ui_app(width, height);
     mount(&mut app, element);
     app
+}
+
+pub fn focused_owner() -> (UiApp, NodeId) {
+    let mut app = ui_app(400.0, 300.0);
+    app.mount(|_| {
+        Container::new()
+            .width(400.0)
+            .height(300.0)
+            .child(
+                Container::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .build()
+                    .with_key("owner")
+                    .focusable(true),
+            )
+            .build()
+    })
+    .expect("mount the focus owner");
+    app.build_frame().expect("lay out the owner");
+    assert!(
+        app.focus_key("owner"),
+        "the popup owner must have keyboard focus"
+    );
+    let owner = app.tree().focused().expect("invariant: owner has focus");
+    (app, owner)
+}
+
+pub fn layout_bounds(app: &UiApp, key: &str) -> aqua_core::Rect {
+    app.tree()
+        .rect(node_with_key(app, key))
+        .expect("the keyed element has layout bounds")
+}
+
+pub fn editable_leaf(app: &UiApp) -> NodeId {
+    let tree = app.tree();
+    tree.traverse()
+        .into_iter()
+        .find(|node| tree.editor_snapshot(*node).is_some())
+        .expect("the mounted prompt contains an editable text node")
+}
+
+pub fn scroll_node(app: &UiApp) -> NodeId {
+    let tree = app.tree();
+    tree.traverse()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                tree.get(*node).map(|record| &record.kind),
+                Some(NodeKind::Scroll(_))
+            )
+        })
+        .expect("the editor has a scroll container")
 }
 
 pub fn node_with_key(app: &UiApp, key: &str) -> NodeId {
@@ -179,7 +232,7 @@ impl aqua_ui::collection::CollectionSource for TwentyRows {
         None
     }
     fn row(&self, _: usize, _: &aqua_ui::collection::CollectionLayout) -> Element {
-        aqua_ui::element::Container::new()
+        Container::new()
             .style(
                 aqua_ui::style::Style::new()
                     .height(aqua_ui::style::px(20.0))

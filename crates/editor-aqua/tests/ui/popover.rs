@@ -1,36 +1,13 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use aqua::{Instant, RuntimeInput, UiApp};
-use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
     element::{Container, Element},
     popup::PopupFocus,
 };
 use editor_aqua::ui::popover::{AnimatedPickerHost, PickerEntrance};
 
-fn app() -> (UiApp, aqua_core::NodeId) {
-    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| {
-        Container::new()
-            .width(400.0)
-            .height(300.0)
-            .child(
-                Container::new()
-                    .width(80.0)
-                    .height(30.0)
-                    .build()
-                    .with_key("owner")
-                    .focusable(true),
-            )
-            .build()
-    })
-    .unwrap();
-    app.set_viewport(400.0, 300.0, 1.0);
-    app.build_frame().unwrap();
-    assert!(app.focus_key("owner"));
-    let owner = app.tree().focused().unwrap();
-    (app, owner)
-}
+use test_support::editor::ui::focused_owner as app;
 
 fn panel() -> Element {
     Container::new().width(120.0).height(80.0).build()
@@ -50,6 +27,20 @@ fn open(app: &mut UiApp, owner: aqua_core::NodeId, closed: Rc<Cell<usize>>) -> A
         move |_| closed.set(closed.get() + 1),
     )
     .unwrap()
+}
+
+fn keyed_panel(key: &'static str) -> Element {
+    Container::new()
+        .width(120.0)
+        .height(80.0)
+        .child(
+            Container::new()
+                .width(10.0)
+                .height(10.0)
+                .build()
+                .with_key(key),
+        )
+        .build()
 }
 
 #[test]
@@ -96,47 +87,18 @@ fn live_content_refresh_survives_entrance_and_exit_frames() {
         .unwrap();
     let frame = |app: &UiApp| {
         let node = app.tree().get(root).unwrap();
-        match &node.kind {
-            aqua_ui::tree::NodeKind::Box(content) => {
-                (content.paint().opacity, content.paint().transform)
-            }
-            aqua_ui::tree::NodeKind::Text(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => {
-                (node.paint().opacity, node.paint().transform)
-            }
-        }
+        (node.paint().opacity, node.paint().transform)
     };
     let before = frame(&app);
-    let content = Container::new()
-        .width(120.0)
-        .height(80.0)
-        .child(
-            Container::new()
-                .width(10.0)
-                .height(10.0)
-                .build()
-                .with_key("live-content"),
-        )
-        .build();
+    let content = keyed_panel("live-content");
     host.refresh_content(&mut app, content).unwrap();
     assert_eq!(frame(&app), before);
-    let has_content = |app: &UiApp| {
-        let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("live-content"));
-        app.tree().traverse().into_iter().any(|node| {
-            app.tree()
-                .get(node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-    };
-    assert!(has_content(&app));
+    test_support::editor::ui::node_with_key(&app, "live-content");
     host.advance(&mut app, 0.11).unwrap();
-    assert!(has_content(&app));
+    test_support::editor::ui::node_with_key(&app, "live-content");
     host.begin_close(&mut app, 0.2).unwrap();
     host.advance(&mut app, 0.25).unwrap();
-    assert!(has_content(&app));
+    test_support::editor::ui::node_with_key(&app, "live-content");
     host.advance(&mut app, 0.31).unwrap();
     assert!(!host.is_open(&app));
 }
@@ -144,17 +106,7 @@ fn live_content_refresh_survives_entrance_and_exit_frames() {
 #[test]
 fn direct_content_is_retained_without_a_factory_during_motion() {
     let (mut app, owner) = app();
-    let content = Container::new()
-        .width(120.0)
-        .height(80.0)
-        .child(
-            Container::new()
-                .width(10.0)
-                .height(10.0)
-                .build()
-                .with_key("direct-content"),
-        )
-        .build();
+    let content = keyed_panel("direct-content");
     let mut host = AnimatedPickerHost::open_content(
         &mut app,
         owner,

@@ -1,10 +1,8 @@
 use aqua::UiApp;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::{
-    element::{Container, Key},
-    tree::hash_key,
-};
+use aqua_ui::element::Container;
 use editor_aqua::ui::marquee::Marquee;
+use test_support::editor::ui::node_with_key;
 
 #[test]
 fn overflow_waits_then_scrolls_and_reduced_motion_stops() {
@@ -23,29 +21,9 @@ fn overflow_waits_then_scrolls_and_reduced_motion_stops() {
     app.set_viewport(60.0, 20.0, 1.0);
     app.build_frame().unwrap();
     let mut marquee = marquee;
-    let owner_key = hash_key(Key::from("note"));
-    let owner = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(owner_key))
-        })
-        .unwrap();
+    let owner = node_with_key(&app, "note");
     assert!(marquee.advance(&mut app, owner, 0.0, false));
-    let key = hash_key(Key::from("note-first"));
-    let first = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
+    let first = node_with_key(&app, "note-first");
     assert!(marquee.advance(&mut app, owner, 1.6, false));
     test_support::assert_near!(
         app.tree().get(first).unwrap().paint().transform.unwrap().tx,

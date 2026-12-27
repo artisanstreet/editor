@@ -46,17 +46,7 @@ fn refresh_preserves_focus_and_selection_then_disposes_before_owner() {
     .max_width(504.0)
     .on_dismiss(move |_| callback.set(callback.get() + 1));
     let host = DialogHost::open(&mut app, owner, dialog).unwrap();
-    let key = hash_key(Key::from("terminal-content"));
-    let node = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
+    let node = test_support::editor::ui::node_with_key(&app, "terminal-content");
     assert!(app.tree_mut().set_focused(Some(node)));
     app.handle_input(&InputEvent::TextInput { text: "!".into() });
     let before = app.tree().editor_snapshot(node).unwrap();

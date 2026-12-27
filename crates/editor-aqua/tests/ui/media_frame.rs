@@ -7,20 +7,7 @@ use aqua_ui::{
 };
 use editor_aqua::ui::{media_frame::MediaFrame, theme::ArtisanTheme};
 
-fn frame_bounds(app: &UiApp, key: &str) -> aqua_core::Rect {
-    let key = hash_key(Key::from(key));
-    let node = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
-    app.tree().rect(node).unwrap()
-}
+use test_support::editor::ui::layout_bounds as frame_bounds;
 
 fn frames(width: f32) -> aqua_ui::element::Element {
     let theme = ArtisanTheme::resolved();
