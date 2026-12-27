@@ -1868,6 +1868,19 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
         let (top, bottom) = (sheet.y, sheet.bottom() - CORNER);
         let shots = [(right, top), (right, bottom), (left, bottom)]
             .map(|(x, y)| crop(&image, Rect::from_edges(x, y, x + CORNER, y + CORNER)));
+        if count > 1 {
+            let card = keyed(&ui, "composer-card").unwrap();
+            let below = Rect::from_edges(card.x, card.bottom(), card.right(), sheet.bottom());
+            let transcript =
+                editor_aqua::shell::wheel::keyed_node(&ui, "conversation-transcript").unwrap();
+            assert!(ui.tree_mut().scroll_to(transcript, aqua_core::Point::ZERO));
+            ui.build_frame().unwrap();
+            let above = render_frame(&runtime, &ui, Size::new(width, 700.0));
+            assert!(
+                crop(&above, below) == crop(&image, below),
+                "a strip of the transcript shows below the composer in a {width}px window"
+            );
+        }
         (fade, shots)
     };
     for width in [1000.0, 1800.0] {

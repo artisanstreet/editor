@@ -74,7 +74,13 @@ pub(crate) fn conversation_virtual(
     let card = if workspace.conversation.agent.is_some() {
         None
     } else {
-        Some(measured_composer(workspace, core, theme, parts)?)
+        Some(
+            Container::column()
+                .width(Length::Pct(100.0))
+                .child(composer_backdrop(theme, viewport_width))
+                .child(measured_composer(workspace, core, theme, parts)?)
+                .build(),
+        )
     };
     Ok(crate::conversation::view::layout_batched_thread_element(
         &workspace.conversation,
@@ -92,6 +98,27 @@ pub(crate) fn conversation_virtual(
             form: theme.form,
         },
     ))
+}
+
+fn composer_backdrop(theme: &ArtisanTheme, viewport_width: f32) -> Element {
+    use crate::ui::scroll_edge::{Edge, gradient_band};
+
+    let color = theme.colors.background;
+    let lift = crate::conversation::view::composer_lift(viewport_width);
+    let fade = Space::S24.px();
+    Container::new()
+        .fill(color.to_paint())
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(EDGE - lift)))
+        .child(
+            gradient_band(Edge::Bottom, color, fade).style(Style::new().absolute_at(
+                Some(0.0),
+                Some(-fade),
+                Some(0.0),
+                None,
+            )),
+        )
+        .build()
+        .exclude_from_hit_testing()
 }
 
 pub(crate) const COMPOSER_CARD: &str = "composer-card";
