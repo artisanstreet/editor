@@ -979,11 +979,12 @@ async fn waiting_for_a_thread_on_the_new_generation_ends_when_the_old_one_stores
         }
     });
     test_support::wait::eventually(
-        "the wait to have read the thread's state",
-        test_support::wait::LIVENESS,
-        || async { overlap.new.store().read_count() >= before + 4 },
+        "the new generation to read the thread, pending question and run activity",
+        Duration::from_secs(10),
+        || async { overlap.new.store().read_count() >= before + 3 },
     )
     .await;
+    assert!(!watching.is_finished(), "the watch must still be pending");
     overlap
         .old
         .store()
