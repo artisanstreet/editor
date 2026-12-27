@@ -273,7 +273,14 @@ async fn a_check_records_a_changed_status_once() {
         .unwrap();
     let head = store.head();
     let before = store.read_count();
-    assert!(fixture.hub.mcp().issues(&[], &[]).await.is_empty());
+    assert!(
+        fixture
+            .hub
+            .mcp()
+            .issues(Vec::new(), Vec::new())
+            .await
+            .is_empty()
+    );
     assert_eq!(
         store.read_count(),
         before,

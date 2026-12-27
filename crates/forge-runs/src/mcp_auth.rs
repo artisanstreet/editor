@@ -678,8 +678,8 @@ impl Mcp {
 
     pub(crate) async fn issues(
         &self,
-        configured: &[McpServer],
-        answering: &[McpServer],
+        configured: Vec<String>,
+        answering: Vec<String>,
     ) -> Vec<artisan_api::McpServerIssue> {
         if configured.is_empty() {
             return Vec::new();
