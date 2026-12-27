@@ -164,6 +164,33 @@ fn forge_with_suggestions(on: bool) -> StubbedHost {
     StubbedHost::start(state, axum::Router::new())
 }
 
+#[test]
+fn a_barrier_observes_the_last_committed_setting_across_publishers() {
+    let mut stubbed = forge_with_suggestions(false);
+    let mut updates = std::thread::scope(|scope| {
+        let forge = &stubbed.forge;
+        [true, false]
+            .map(|on| {
+                scope.spawn(move || {
+                    (
+                        forge.publish(Event::Setting {
+                            key: KEY.into(),
+                            value: json!(on),
+                        }),
+                        on,
+                    )
+                })
+            })
+            .map(|task| task.join().expect("publish the preference"))
+    });
+    updates.sort_unstable_by_key(|(seq, _)| *seq);
+    let [(first, _), (last, on)] = updates;
+    assert_eq!(first + 1, last);
+    stubbed.apply_published();
+    assert_eq!(stubbed.host().setting(KEY), Some(&json!(on)));
+    assert_eq!(stubbed.forge.head(), last + 1);
+}
+
 fn changed_on_forge(stubbed: &mut StubbedHost, on: bool) -> artisan_api::Seq {
     let seq = stubbed.forge.publish(Event::Setting {
         key: KEY.into(),

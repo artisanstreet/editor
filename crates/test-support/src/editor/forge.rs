@@ -308,14 +308,14 @@ impl StubForge {
     }
 
     pub fn publish(&self, event: Event) -> Seq {
-        self.publish_with(event, None)
+        self.publish_with(|_| event, None)
     }
 
     pub fn publish_counted(&self, event: Event, edits: ThreadEdits) -> Seq {
-        self.publish_with(event, Some(edits))
+        self.publish_with(|_| event, Some(edits))
     }
 
-    fn publish_with(&self, event: Event, edits: Option<ThreadEdits>) -> Seq {
+    fn publish_with(&self, event: impl FnOnce(Seq) -> Event, edits: Option<ThreadEdits>) -> Seq {
         let mut log = self.log();
         let seq = log.state.head + 1;
         log.state.head = seq;
@@ -323,9 +323,8 @@ impl StubForge {
             seq: Some(seq),
             live_revision: 0,
             edits,
-            event,
+            event: event(seq),
         });
-        drop(log);
         self.shared.head.send_replace(seq);
         seq
     }
@@ -337,11 +336,13 @@ impl StubForge {
     }
 
     pub(crate) fn publish_barrier(&self) -> Seq {
-        let seq = self.log().state.head + 1;
-        self.publish(Event::Setting {
-            key: BARRIER.into(),
-            value: serde_json::json!(seq),
-        })
+        self.publish_with(
+            |seq| Event::Setting {
+                key: BARRIER.into(),
+                value: serde_json::json!(seq),
+            },
+            None,
+        )
     }
 
     pub fn close_streams(&self) {
