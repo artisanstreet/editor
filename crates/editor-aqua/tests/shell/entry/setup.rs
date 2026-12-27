@@ -549,9 +549,12 @@ fn the_welcome_gives_way_to_the_account_choice_without_input() {
             page: Page::Welcome,
             ..Setup::default()
         };
-        let (_, mut wake) = setup.play_intro(at(0), reduced);
-        assert!(wake.is_some());
-        setup.play_intro(at(1_000), reduced);
+        assert!(setup.play_intro(at(0), reduced).1.is_some());
+        let (_, mut wake) = setup.play_intro(at(1_000), reduced);
+        assert!(
+            wake.is_some(),
+            "the welcome still needs to advance after one second"
+        );
         assert_eq!(setup.page, Page::Welcome);
         test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
         let mut now = at(1_000);
