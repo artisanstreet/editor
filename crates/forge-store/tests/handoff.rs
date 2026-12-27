@@ -256,6 +256,53 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
 }
 
 #[tokio::test]
+async fn recovering_one_thread_preserves_peer_background_work_until_a_full_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let abandoned = running(&store).await;
+    let healthy = running(&store).await;
+    let first = abandoned.thread_id.clone();
+    let second = healthy.thread_id.clone();
+    for mut run in [abandoned, healthy] {
+        run.finish(artisan_api::RunOutcome::Done, None, now())
+            .unwrap();
+        store
+            .settle_run(forge_store::Settlement {
+                run,
+                open: Vec::new(),
+                attempted: Vec::new(),
+                park: None,
+                note: None,
+                background_work: true,
+            })
+            .await
+            .unwrap();
+    }
+    assert!(store.thread(&first).await.unwrap().unwrap().background_work);
+    store.recover_thread(first.clone()).await.unwrap();
+    assert!(!store.thread(&first).await.unwrap().unwrap().background_work);
+    assert!(
+        store
+            .thread(&second)
+            .await
+            .unwrap()
+            .unwrap()
+            .background_work
+    );
+    drop(store);
+
+    let reopened = Store::open(directory.path()).unwrap();
+    assert!(
+        !reopened
+            .thread(&second)
+            .await
+            .unwrap()
+            .unwrap()
+            .background_work
+    );
+}
+
+#[tokio::test]
 async fn incompatible_candidate_cannot_migrate_or_recover_the_active_store() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
