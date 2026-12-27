@@ -177,12 +177,12 @@ fn update(conn: &Connection, item: &Item, placement: &Placement, stored: &Stored
     if tag(&item.status) == stored.status {
         conn.prepare_cached(include_str!("sql/items/update.sql"))
             .at("items/update.sql")?
-            .execute(params![item.id.as_str(), item.seq, body])
+            .execute(params![stored.rowid, item.seq, body])
             .at("items/update.sql")?;
     } else {
         conn.prepare_cached(include_str!("sql/items/update_status.sql"))
             .at("items/update_status.sql")?
-            .execute(params![item.id.as_str(), item.seq, body, tag(&item.status)])
+            .execute(params![stored.rowid, item.seq, body, tag(&item.status)])
             .at("items/update_status.sql")?;
     }
     if *placement == stored.placement {
@@ -191,7 +191,7 @@ fn update(conn: &Connection, item: &Item, placement: &Placement, stored: &Stored
     conn.prepare_cached(include_str!("sql/items/set_placement.sql"))
         .at("items/set_placement.sql")?
         .execute(params![
-            item.id.as_str(),
+            stored.rowid,
             placement.run_id,
             placement.parent_id,
             placement.work,
