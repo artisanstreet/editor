@@ -37,16 +37,14 @@ fn snippet(text: &str, start: usize, end: usize) -> (String, (u32, u32)) {
         .map_or(line_start, |(at, _)| line_start + at);
     let lead = if from > line_start { "…" } else { "" };
     let (_, shown) = text.split_at(line_end).0.split_at(from);
-    let body: String = shown.chars().take(SNIPPET_CHARS).collect();
-    let tail = if from + body.len() < line_end {
-        "…"
-    } else {
-        ""
+    let (body, tail) = match shown.char_indices().nth(SNIPPET_CHARS) {
+        Some((at, _)) => (shown.split_at(at).0, "…"),
+        None => (shown, ""),
     };
     let shown_end = (end - from).min(body.len());
     let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     (
-        format!("{lead}{body}{tail}"),
+        [lead, body, tail].concat(),
         (
             narrow(lead.len() + start - from),
             narrow(lead.len() + shown_end),
