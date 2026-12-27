@@ -10,8 +10,8 @@ fn event(view: &PaletteView, action: Action) -> Event {
 
 #[test]
 fn palette_navigation_clamps_and_enter_closes_even_when_empty() {
-    let view = PaletteView::new(Rc::new(|_| {}));
     let mut palette = Palette::default();
+    let view = PaletteView::new(&palette, Rc::new(|_| {}));
     assert_eq!(
         view.dispatch(&mut palette, event(&view, Action::Submit))
             .effect,
@@ -54,7 +54,11 @@ fn palette_navigation_clamps_and_enter_closes_even_when_empty() {
 fn stale_and_closed_sessions_reject_search_selection_and_callbacks() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let received = Rc::clone(&events);
-    let old = PaletteView::new(Rc::new(move |event| received.borrow_mut().push(event)));
+    let mut palette = Palette::default();
+    let old = PaletteView::new(
+        &palette,
+        Rc::new(move |event| received.borrow_mut().push(event)),
+    );
     let received = Rc::clone(&events);
     let callback = guarded(
         old.session,
@@ -63,8 +67,7 @@ fn stale_and_closed_sessions_reject_search_selection_and_callbacks() {
             received.borrow_mut().push(event);
         }),
     );
-    let next = PaletteView::new(Rc::new(|_| {}));
-    let mut palette = Palette::default();
+    let next = PaletteView::new(&palette, Rc::new(|_| {}));
     let stale = event(&old, Action::QueryChanged("needle".into()));
     assert_eq!(
         next.dispatch(&mut palette, stale.clone()).effect,
@@ -167,12 +170,12 @@ fn an_unreachable_search_offers_retry_and_an_empty_one_says_nothing_matches() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let received = Rc::clone(&events);
     let emit: Rc<dyn Fn(Event)> = Rc::new(move |event| received.borrow_mut().push(event));
-    let view = PaletteView::new(Rc::clone(&emit));
     let mut palette = Palette {
         query: "zebra".into(),
         pending: 2,
         ..Palette::default()
     };
+    let view = PaletteView::new(&palette, Rc::clone(&emit));
     let (_app, texts) = palette_texts(&view, &palette, Rc::clone(&emit));
     assert!(texts.iter().any(|text| text == "Searching threads…"));
     assert!(!texts.iter().any(|text| text.starts_with("Nothing matches")));

@@ -163,6 +163,7 @@ impl RootViews {
         };
         if self.dialogs.palette.is_none() {
             self.dialogs.palette = Some(crate::shell::palette::view::PaletteView::new(
+                palette,
                 self.palette_emit(),
             ));
         }

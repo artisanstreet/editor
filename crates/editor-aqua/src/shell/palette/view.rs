@@ -78,10 +78,10 @@ impl std::fmt::Debug for PaletteView {
 }
 
 impl PaletteView {
-    pub(crate) fn new(emit: Rc<dyn Fn(Event)>) -> Self {
+    pub(crate) fn new(palette: &Palette, emit: Rc<dyn Fn(Event)>) -> Self {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let active = Rc::new(Cell::new(true));
-        let query = Rc::new(RefCell::new(Editor::new("", Mode::SingleLine)));
+        let query = Rc::new(RefCell::new(Editor::new(&palette.query, Mode::SingleLine)));
         let weak_query = Rc::downgrade(&query);
         let weak_active = Rc::downgrade(&active);
         let editor = EditorController::from_shared(query, move |event| {

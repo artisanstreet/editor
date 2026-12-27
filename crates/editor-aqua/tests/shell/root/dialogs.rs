@@ -291,3 +291,17 @@ fn search_uses_the_browser_named_in_the_open_menu_after_a_background_lookup() {
     open_menu(&mut window);
     assert!(window.shows("Search with South"));
 }
+
+#[test]
+fn remounting_the_palette_restores_the_query_that_filters_the_results() {
+    let mut window = command_palette();
+    let app = &mut window.app;
+    let shell = &mut app.shell;
+    let workspace = shell.entry.workspace_mut().unwrap();
+    workspace.search_palette(&shell.core, "zebra".into());
+    app.views.dialogs.close_palette(app.ui.ui_mut());
+    app.views.prepare_palette(shell, app.ui.ui_mut());
+    app.views.mount_palette(shell, app.ui.ui_mut());
+    app.ui.ui_mut().build_frame().unwrap();
+    assert!(window.shows("zebra"));
+}
