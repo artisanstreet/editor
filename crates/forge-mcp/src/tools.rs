@@ -200,38 +200,6 @@ fn recall_tools() -> Vec<Tool> {
             read_only: true,
             destructive: false,
         },
-        Tool {
-            name: "find_threads_touching_files",
-            description: "The threads that read, created, edited or deleted a file whose path contains `path`, newest first.",
-            properties: || {
-                json!({
-                    "path": { "type": "string", "description": "A path or part of one, such as scene.rs or crates/editor-aqua/." },
-                    "project": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Default 30." },
-                })
-            },
-            required: &["path"],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
-            name: "list_threads",
-            description: "Threads, newest activity first, with their harness, model and state. Agent threads are listed only with parent.",
-            properties: || {
-                json!({
-                    "project": { "type": "string" },
-                    "state": { "type": "string", "enum": ["any", "working", "unread", "archived"], "description": "Default any (not archived)." },
-                    "title": { "type": "string", "description": "Only threads whose title or project contains this." },
-                    "parent": { "type": "string", "description": "Only the agents this thread started." },
-                    "limit": { "type": "integer", "description": "Default 30, at most 200." },
-                })
-            },
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
     ]
 }
 
@@ -327,15 +295,6 @@ fn thread_tools() -> Vec<Tool> {
 fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
-            name: "list_harnesses",
-            description: "Each harness with whether it is installed and signed in, its default model, and its complete model catalog: efforts and notes, speeds, variants, defaults, exact context windows and override values, image support, descriptions, labs and gateways. OpenCode reasoning choices are variants, not efforts. Pick spawn_agent's harness and model from here.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
             name: "spawn_agent",
             description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
@@ -408,15 +367,6 @@ fn agent_tools() -> Vec<Tool> {
             required: &["agent"],
             output_schema: None,
             read_only: false,
-            destructive: false,
-        },
-        Tool {
-            name: "list_agents",
-            description: "Workers across the current project; use parent to restrict discovery to one parent.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
             destructive: false,
         },
     ]
