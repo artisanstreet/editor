@@ -71,19 +71,31 @@ fn cursor(conn: &Connection) -> Result<Option<(String, Option<u32>)>, StorageErr
     .at("account_settings/cursor.sql")
 }
 
-fn held(conn: &Connection) -> Result<BTreeMap<String, HeldSetting>, StorageError> {
-    conn.prepare_cached(include_str!("sql/account_settings/held.sql"))
-        .at("account_settings/held.sql")?
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
-        })
-        .at("account_settings/held.sql")?
-        .map(|row| {
-            let (key, revision, standing) = row.at("account_settings/held.sql")?;
-            let standing = read::from_body(&standing)?;
-            Ok((key, HeldSetting { revision, standing }))
-        })
-        .collect()
+fn snapshot(conn: &Connection, account: &str) -> Result<AccountSettings, StorageError> {
+    let step = "account_settings/held.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/account_settings/held.sql"))
+        .at(step)?;
+    let mut rows = statement.query([account]).at(step)?;
+    let mut settings = AccountSettings::default();
+    while let Some(row) = rows.next().at(step)? {
+        match row.get(0).at(step)? {
+            Some(key) => {
+                let standing = read::json_column(row, 2)
+                    .at(step)?
+                    .map_err(StorageError::decode::<Standing>)?;
+                settings.held.insert(
+                    key,
+                    HeldSetting {
+                        revision: row.get(1).at(step)?,
+                        standing,
+                    },
+                );
+            }
+            None => settings.cursor = row.get(1).at(step)?,
+        }
+    }
+    Ok(settings)
 }
 
 fn hold(
@@ -120,18 +132,12 @@ impl Store {
         account: &str,
     ) -> Result<AccountSettings, ReadAccountSettingsError> {
         let wanted = account.to_owned();
-        self.read(move |conn| match cursor(conn)? {
-            Some((holder, cursor)) if holder == wanted => Ok(AccountSettings {
-                cursor,
-                held: held(conn)?,
-            }),
-            Some(_) | None => Ok(AccountSettings::default()),
-        })
-        .await
-        .map_err(|cause| ReadAccountSettingsError {
-            account: account.to_owned(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| snapshot(conn, &wanted))
+            .await
+            .map_err(|cause| ReadAccountSettingsError {
+                account: account.to_owned(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn hold_account_settings(

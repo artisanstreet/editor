@@ -1,3 +1,4 @@
+mod account_settings;
 mod admin;
 mod blobs;
 mod budgets;
