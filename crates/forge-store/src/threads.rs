@@ -1025,12 +1025,12 @@ impl Store {
         self.read(move |conn| {
             if let Some(child) = read::thread(conn, &id)?
                 && let Some(task) = child.spawned_by
-                && let Some(item) = read::item(conn, &task)?
+                && let Some((item, awaits_user)) = read::settling_task(conn, &task, &id)?
             {
                 Ok(Some(Box::new(SettlingAgent {
                     item,
                     config: child.config,
-                    awaits_user: read::awaits_user(conn, &id)?,
+                    awaits_user,
                 })))
             } else {
                 Ok(None)
