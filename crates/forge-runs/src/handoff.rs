@@ -263,14 +263,18 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
     if !texts.is_empty() {
         let mut resolved = Vec::with_capacity(texts.len());
         for text in texts {
-            let text = store
-                .resolve_text(&text)
+            let prefix = store
+                .resolve_prefix(&text, ENTRY_BYTES)
                 .await
                 .map_err(|source| ContextError::Text {
                     item: id.clone(),
                     source,
                 })?;
-            resolved.push(bounded(&text, ENTRY_BYTES));
+            resolved.push(bounded_prefix(
+                prefix.into_owned(),
+                text.byte_len(),
+                ENTRY_BYTES,
+            ));
         }
         let mut resolved = resolved.into_iter();
         let Ok(()) = kind.try_visit_texts_mut(|text| {
@@ -603,12 +607,17 @@ fn render(summary: &str, tail: &str) -> String {
 }
 
 fn bounded(text: &str, budget: usize) -> String {
+    let prefix = text.split_at(text.floor_char_boundary(budget)).0;
+    bounded_prefix(prefix.to_owned(), text.len() as u64, budget)
+}
+
+fn bounded_prefix(mut prefix: String, total: u64, budget: usize) -> String {
     const SUFFIX: &str = "\n[entry truncated]";
-    if text.len() <= budget {
-        return text.to_owned();
+    if total > budget as u64 {
+        prefix.truncate(prefix.floor_char_boundary(budget.saturating_sub(SUFFIX.len())));
+        prefix.push_str(SUFFIX);
     }
-    let (kept, _) = text.split_at(text.floor_char_boundary(budget.saturating_sub(SUFFIX.len())));
-    format!("{kept}{SUFFIX}")
+    prefix
 }
 
 impl crate::run::Compaction<'_> {
