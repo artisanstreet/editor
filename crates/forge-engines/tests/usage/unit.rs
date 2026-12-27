@@ -7,6 +7,50 @@ use std::sync::Arc;
 const NOW: Timestamp = 1_791_709_200_000;
 
 #[test]
+fn forecasts_share_general_activity_and_keep_other_models_separate_after_backfill() {
+    use forecast::HOUR;
+
+    let home = tempfile::tempdir().unwrap();
+    let forecaster = Forecaster::open(&home.path().join("usage.sqlite3")).unwrap();
+    let window = |cadence, scope: Option<&str>| UsageWindow {
+        label: format!("{cadence:?} {scope:?}"),
+        cadence,
+        scope: scope.map(str::to_owned),
+        used_percent: 30.0,
+        resets_at: Some(NOW + HOUR),
+        forecast: None,
+    };
+    let limits = UsageLimits {
+        windows: vec![
+            window(UsageCadence::Session, None),
+            window(UsageCadence::Week, Some("Opus")),
+            window(UsageCadence::Week, None),
+        ],
+        spend: None,
+        read_at: NOW,
+    };
+    let predict = || forecaster.forecast(EngineId::Claude, &limits, NOW).unwrap();
+    assert_eq!(predict(), [None, None, None]);
+    let turn = history::Activity {
+        id: "turn".into(),
+        at: NOW - HOUR,
+        model: "claude-sonnet".into(),
+        weight: 1.0,
+    };
+    forecaster
+        .history
+        .record_scan(
+            EngineId::Claude,
+            &home.path().join("session.jsonl"),
+            1,
+            &[turn],
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(predict().as_slice(), [Some(_), None, Some(_)]));
+}
+
+#[test]
 fn claude_usage_text_becomes_windows() {
     let result = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 3% used · resets Oct 11, 11:49am (UTC)\nCurrent week (all models): 34% used · resets Oct 13, 9:59pm (UTC)\nCurrent week (Fable): 0% used · resets Oct 13, 10pm (UTC)\n\nWhat's contributing to your limits usage?\nLast 24h · 3375 requests · 21 sessions\n  62% of your usage came from subagent-heavy sessions\n";
     insta::assert_debug_snapshot!(parse_claude_usage(result, NOW));

@@ -326,6 +326,7 @@ impl Forecaster {
         self.history.record_readings(engine, &readings)?;
         self.history.prune(now)?;
         let since = now - forecast::HISTORY_WEEKS * 168 * forecast::HOUR;
+        let mut all_models = None;
         limits
             .windows
             .iter()
@@ -340,7 +341,17 @@ impl Forecaster {
                     EngineId::Claude => window.scope.as_deref(),
                     EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
                 };
-                let activity = self.history.hourly_activity(engine, scope, since)?;
+                let scoped;
+                let activity = match (scope, &all_models) {
+                    (Some(model), _) => {
+                        scoped = self.history.hourly_activity(engine, Some(model), since)?;
+                        &scoped
+                    }
+                    (None, Some(previous)) => previous,
+                    (None, None) => {
+                        all_models.insert(self.history.hourly_activity(engine, None, since)?)
+                    }
+                };
                 Ok(forecast::forecast(
                     forecast::Window {
                         used_percent: window.used_percent,
@@ -348,7 +359,7 @@ impl Forecaster {
                         span,
                     },
                     &readings,
-                    &activity,
+                    activity,
                     now,
                 ))
             })
