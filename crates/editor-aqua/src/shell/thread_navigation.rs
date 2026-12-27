@@ -242,6 +242,7 @@ struct Interaction {
     scope: Option<(String, HostInstance)>,
     panel: Glide,
     width: f32,
+    left: f32,
     chevron: Glide,
     reveal: Option<Reveal>,
     recentre: bool,
@@ -257,6 +258,7 @@ impl Default for Interaction {
             scope: None,
             panel: Glide::Resting(0.0),
             width: navigator::PANEL_WIDTH,
+            left: 0.0,
             chevron: Glide::Resting(0.0),
             reveal: None,
             recentre: false,
@@ -357,16 +359,19 @@ impl std::fmt::Debug for ThreadNavigation {
 impl ThreadNavigation {
     pub(crate) fn fit(&mut self, ui: &aqua::UiApp, lip: Option<Rect>) -> bool {
         let state = &mut self.interaction;
-        let width = lip
+        let (left, width) = lip
             .filter(|tab| tab.h > 0.0 && tab.w > 0.0)
-            .map_or(navigator::PANEL_WIDTH, |tab| tab.w);
+            .map_or((0.0, navigator::PANEL_WIDTH), |tab| (tab.x.max(0.0), tab.w));
         let available = keyed(ui, crate::conversation::view::TRANSCRIPT_FRAME)
             .and_then(|node| ui.tree().get(node)?.parent)
             .and_then(|node| ui.tree().rect(node))
             .filter(|body| body.w > 0.0);
-        let next = available.map_or(width, |body| width.min(body.w));
-        let resized = state.width.to_bits() != next.to_bits();
-        state.width = next;
+        let left = available.map_or(left, |body| left.min((body.w - width).max(0.0)));
+        let width = available.map_or(width, |body| width.min(body.w));
+        let resized =
+            state.width.to_bits() != width.to_bits() || state.left.to_bits() != left.to_bits();
+        state.width = width;
+        state.left = left;
         resized && (state.open() || state.panel.running())
     }
 
@@ -527,7 +532,11 @@ impl ThreadNavigation {
             progress,
             dispatch,
         );
-        Some(panel.with_key(OVERLAY_KEY))
+        Some(
+            panel
+                .style(Style::new().transform(aqua_core::Transform2D::translate(state.left, 0.0)))
+                .with_key(OVERLAY_KEY),
+        )
     }
 
     fn markers<'a>(conversation: &Conversation, core: &'a Core) -> Option<&'a [OutlineEntry]> {

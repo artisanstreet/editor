@@ -86,6 +86,11 @@ impl Motion {
         (sheet, self.destination().unwrap_or(Rect::ZERO))
     }
 
+    pub(crate) fn destination_in_sheet(&self) -> Option<Rect> {
+        let body = self.target?.body;
+        Some(self.destination()?.translate(-body.x, -body.y))
+    }
+
     pub(crate) fn destination(&self) -> Option<Rect> {
         let body = self.target?.body;
         Some(Rect::from_edges(
