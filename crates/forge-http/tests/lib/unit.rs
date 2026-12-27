@@ -25,6 +25,43 @@ fn device(forge_certificate: &str, address: SocketAddr) -> Device {
 }
 
 impl Device {
+    async fn resource_endpoint(&self, project_dir: &Path) -> String {
+        let project = CreateProject {
+            id: ProjectId::new(),
+            path: project_dir.display().to_string(),
+            name: None,
+        };
+        assert!(
+            self.http
+                .post(self.url("/projects"))
+                .json(&project)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let thread = CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        };
+        assert!(
+            self.http
+                .post(self.url("/threads"))
+                .json(&thread)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        self.url(&format!("/threads/{}/resource", thread.id))
+    }
+
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
@@ -50,6 +87,34 @@ pub(crate) async fn paired(store: &Store, address: SocketAddr, name: &str) -> De
         .unwrap();
     assert!(paired.status().is_success());
     editor
+}
+
+async fn project_with_harness(
+    data: &Path,
+    harness: Arc<dyn forge_engines::Harness>,
+) -> (Hub, Store, artisan_api::Project) {
+    let server = start_with_harness(
+        ServeConfig {
+            data_dir: data.to_path_buf(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+        },
+        Arc::new(move |_| Arc::clone(&harness)),
+        forge_store::Environment::system(),
+    )
+    .await
+    .unwrap();
+    let hub = server.hub.clone();
+    let store = server.store().clone();
+    tokio::spawn(server.run());
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: data.display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    (hub, store, project)
 }
 
 pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
@@ -380,62 +445,12 @@ async fn a_paired_device_sends_a_message_and_follows_the_run() {
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_files() {
     let (dir, address, store) = forge().await;
-    let invite = invite(&store).await.unwrap();
-    let editor = device(&invite.forge_certificate, address);
-    assert!(
-        editor
-            .http
-            .post(editor.url("/pair"))
-            .json(&PairRequest {
-                code: invite.code,
-                device_name: "resource fixture".into(),
-            })
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
+    let editor = paired(&store, address, "resource fixture").await;
     let project_dir = dir.path().join("owning-forge-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let filename = project_dir.join("reference with spaces.txt");
     std::fs::write(&filename, b"owned by this Forge\n").unwrap();
-    let project = CreateProject {
-        id: ProjectId::new(),
-        path: project_dir.display().to_string(),
-        name: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/projects"))
-            .json(&project)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let thread = CreateThread {
-        id: ThreadId::new(),
-        project_id: project.id,
-        config: EngineConfig::new(EngineId::Claude),
-        title: None,
-        parent_thread_id: None,
-        spawned_by: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/threads"))
-            .json(&thread)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let endpoint = editor.resource_endpoint(&project_dir).await;
     for path in [
         "reference with spaces.txt".to_owned(),
         url::Url::from_file_path(&filename).unwrap().to_string(),
@@ -1433,22 +1448,9 @@ async fn private_images_are_never_stored_by_shared_caches() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn images_asked_for_at_an_edge_come_back_display_sized() {
     let (dir, address, store) = forge().await;
-    let invite = invite(&store).await.unwrap();
-    let editor = device(&invite.forge_certificate, address);
-    let paired = editor
-        .http
-        .post(editor.url("/pair"))
-        .json(&PairRequest {
-            code: invite.code,
-            device_name: "display sizes".into(),
-        })
-        .send()
-        .await
-        .unwrap();
-    assert!(paired.status().is_success());
+    let editor = paired(&store, address, "display sizes").await;
     let lossless = |width: u32, height: u32| {
         let pixels = vec![90; usize::try_from(width * height * 3).unwrap()];
         webp::Encoder::from_rgb(&pixels, width, height)
@@ -1488,42 +1490,7 @@ async fn images_asked_for_at_an_edge_come_back_display_sized() {
     let small = lossless(200, 100);
     std::fs::write(project_dir.join("large.webp"), lossless(1600, 3200)).unwrap();
     std::fs::write(project_dir.join("small.webp"), &small).unwrap();
-    let project = CreateProject {
-        id: ProjectId::new(),
-        path: project_dir.display().to_string(),
-        name: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/projects"))
-            .json(&project)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let thread = CreateThread {
-        id: ThreadId::new(),
-        project_id: project.id,
-        config: EngineConfig::new(EngineId::Claude),
-        title: None,
-        parent_thread_id: None,
-        spawned_by: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/threads"))
-            .json(&thread)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let endpoint = editor.resource_endpoint(&project_dir).await;
     let resource = |path: &'static str, edge: Option<&'static str>| {
         let mut request = editor.http.get(&endpoint).query(&[("path", path)]);
         if let Some(edge) = edge {
@@ -1940,27 +1907,7 @@ async fn a_codex_server_that_keeps_its_first_gateway_address_reaches_artisan_on_
     let codex = Arc::new(CachedCodexServer::default());
     let addresses = Arc::clone(&codex.addresses);
     let harness: Arc<dyn forge_engines::Harness> = codex;
-    let server = start_with_harness(
-        ServeConfig {
-            data_dir: data.clone(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-        },
-        Arc::new(move |_| Arc::clone(&harness)),
-        forge_store::Environment::system(),
-    )
-    .await
-    .unwrap();
-    let hub = server.hub.clone();
-    let store = server.store().clone();
-    tokio::spawn(server.run());
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: data.display().to_string(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (hub, store, project) = project_with_harness(&data, harness).await;
     let thread = store
         .create_thread(CreateThread {
             id: ThreadId::new(),
@@ -2035,28 +1982,8 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
         std::fs::write(root.join("current"), "1.0.0").unwrap();
     }
     let harness: Arc<dyn forge_engines::Harness> = Arc::new(McpScripted);
-    let server = start_with_harness(
-        ServeConfig {
-            data_dir: data.clone(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-        },
-        Arc::new(move |_| Arc::clone(&harness)),
-        forge_store::Environment::system(),
-    )
-    .await
-    .unwrap();
-    let hub = server.hub.clone();
-    let store = server.store().clone();
-    tokio::spawn(server.run());
+    let (hub, store, project) = project_with_harness(&data, harness).await;
 
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: data.display().to_string(),
-            name: None,
-        })
-        .await
-        .unwrap();
     let new_thread = || CreateThread {
         id: ThreadId::new(),
         project_id: project.id.clone(),
