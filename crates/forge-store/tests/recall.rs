@@ -331,6 +331,40 @@ async fn grep_shows_a_match_late_in_a_long_line() {
 }
 
 #[tokio::test]
+async fn an_unindexed_term_still_searches_command_output_and_reports_invalid_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Build").await;
+    let saved = store
+        .upsert_item(shell(&home, "linker crashed"))
+        .await
+        .unwrap();
+    let search = |query: &str, output| {
+        store.recall_search(RecallScope::default(), query.into(), output, 2, None)
+    };
+    assert!(
+        search("linker crashed", false)
+            .await
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    let page = search("linker crashed", true).await.unwrap();
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].item_id, saved.id);
+    assert!(page.next.is_none());
+    let failure = search("linker cra\0shed", false)
+        .await
+        .expect_err("a missing first word must not hide an invalid search term");
+    assert!(matches!(
+        *failure.cause,
+        forge_store::SearchFailure::Content(forge_store::ContentError::Storage(
+            forge_store::StorageError::Sql { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn output_search_continues_past_its_first_page() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();

@@ -73,11 +73,17 @@ impl Statistics {
         let mut holding = conn
             .prepare_cached(include_str!("../sql/recall/rows_with_word.sql"))
             .at("recall/rows_with_word.sql")?;
-        let rows_with_word = words
-            .iter()
-            .map(|word| holding.query_row([super::phrase(word)], |row| row.get(0)))
-            .collect::<rusqlite::Result<Vec<u64>>>()
-            .at("recall/rows_with_word.sql")?;
+        let contains_nul = words.iter().any(|word| word.contains('\0'));
+        let mut rows_with_word = Vec::with_capacity(words.len());
+        for word in words {
+            let count = holding
+                .query_row([super::phrase(word)], |row| row.get::<_, u64>(0))
+                .at("recall/rows_with_word.sql")?;
+            if count == 0 && !contains_nul {
+                return Ok(None);
+            }
+            rows_with_word.push(count);
+        }
         Ok(Self::new(rows, totals.sum(), rows_with_word))
     }
 
