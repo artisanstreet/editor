@@ -16,6 +16,18 @@ const PINNED_THREADS: usize = 200;
 pub(crate) const LIVE_RUNS: usize = 400;
 
 #[derive(Debug, thiserror::Error)]
+pub enum StreamReplayError {
+    #[error("seed the event stream at seq {since}")]
+    Seed {
+        since: Seq,
+        #[source]
+        source: Box<StorageError>,
+    },
+    #[error(transparent)]
+    Backlog(#[from] ChangesSinceError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum CreateProjectFailure {
     #[error("Forge already has {limit} projects")]
     TooMany { limit: usize },
@@ -701,6 +713,33 @@ impl Store {
                 since,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn stream_replay(
+        &self,
+        since: Seq,
+        limit: usize,
+        summary: bool,
+        observed: Option<ThreadId>,
+    ) -> Result<(read::StreamSeed, Option<Vec<Envelope>>), StreamReplayError> {
+        self.read(move |conn| {
+            let seed = read::stream_seed(conn, since)?;
+            let backlog = read::changes_since(conn, since, limit, summary, observed.as_ref())
+                .map_err(Staged::Failed)?;
+            Ok((seed, backlog))
+        })
+        .await
+        .map_err(|error| match error {
+            Staged::Storage(source) => StreamReplayError::Seed {
+                since,
+                source: Box::new(source),
+            },
+            Staged::Failed(cause) => ChangesSinceError {
+                since,
+                cause: Box::new(cause),
+            }
+            .into(),
+        })
     }
 
     pub async fn changes_since_scoped(

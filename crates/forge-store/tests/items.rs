@@ -606,10 +606,17 @@ async fn a_summarised_catch_up_says_which_running_items_hold_the_turn() {
     let thread = thread_in(&store).await;
     put_running(&store, &thread, "command", None, running_shell(false)).await;
     put_running(&store, &thread, "watcher", None, running_shell(true)).await;
-    let states: Vec<(String, Option<bool>)> = store
-        .changes_since_scoped(0, 100, true, None)
-        .await
-        .unwrap()
+    let before = store.read_count();
+    let (seed, backlog) = store.stream_replay(0, 100, true, None).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert_eq!(
+        seed.turn_holders,
+        [artisan_api::PendingItem {
+            id: ItemId::from("command"),
+            thread_id: thread,
+        }]
+    );
+    let states: Vec<(String, Option<bool>)> = backlog
         .expect("the changes fit one page")
         .into_iter()
         .filter_map(|envelope| {
