@@ -277,7 +277,11 @@ fn undated_gantt_tasks_use_the_previous_end_and_keep_decimal_weeks() {
         let next = &parsed.graph.gantt_tasks[1];
         assert!(next.start.is_none());
         assert_eq!(next.duration.as_deref(), Some("1.5w"));
-        let layout = compute_layout(&parsed.graph, &Theme::default(), &LayoutConfig::default());
+        let layout = compute_layout(
+            &parsed.graph,
+            &Theme::mermaid_default(),
+            &LayoutConfig::default(),
+        );
         let mermaid_rs_renderer::layout::DiagramData::Gantt(chart) = layout.diagram else {
             panic!("a Gantt chart")
         };
