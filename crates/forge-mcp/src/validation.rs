@@ -96,21 +96,37 @@ fn validate_bounds(schema: &Value, value: &Value, path: &str) -> Result<(), Stri
             return Err(format!("{path}: violates {property} {bound}"));
         }
     }
-    for (property, actual, lower) in [
-        ("minLength", value.as_str().map(|s| s.chars().count()), true),
-        (
-            "maxLength",
-            value.as_str().map(|s| s.chars().count()),
-            false,
-        ),
-        ("minItems", value.as_array().map(Vec::len), true),
-        ("maxItems", value.as_array().map(Vec::len), false),
-    ] {
-        if let (Some(bound), Some(actual)) = (schema.get(property).and_then(Value::as_u64), actual)
-            && ((lower && (actual as u64) < bound) || (!lower && (actual as u64) > bound))
-        {
-            return Err(format!("{path}: violates {property} {bound}"));
-        }
+    match value {
+        Value::String(text) => validate_size(schema, path, "minLength", "maxLength", || {
+            text.chars().count()
+        }),
+        Value::Array(items) => validate_size(schema, path, "minItems", "maxItems", || items.len()),
+        Value::Null | Value::Number(_) | Value::Bool(_) | Value::Object(_) => Ok(()),
+    }
+}
+
+fn validate_size(
+    schema: &Value,
+    path: &str,
+    minimum: &str,
+    maximum: &str,
+    length: impl FnOnce() -> usize,
+) -> Result<(), String> {
+    let lower = schema.get(minimum).and_then(Value::as_u64);
+    let upper = schema.get(maximum).and_then(Value::as_u64);
+    if lower.is_none() && upper.is_none() {
+        return Ok(());
+    }
+    let actual = length() as u64;
+    if let Some(bound) = lower
+        && actual < bound
+    {
+        return Err(format!("{path}: violates {minimum} {bound}"));
+    }
+    if let Some(bound) = upper
+        && actual > bound
+    {
+        return Err(format!("{path}: violates {maximum} {bound}"));
     }
     Ok(())
 }

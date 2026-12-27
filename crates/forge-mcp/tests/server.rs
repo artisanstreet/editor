@@ -102,8 +102,15 @@ struct Gated {
     created: Arc<AtomicUsize>,
 }
 
-fn no_properties() -> Value {
-    json!({})
+fn bounded_titles() -> Value {
+    json!({
+        "titles": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": { "type": "string", "minLength": 1, "maxLength": 2 },
+        }
+    })
 }
 
 impl ToolSet for Gated {
@@ -127,7 +134,7 @@ impl ToolSet for Gated {
             .map(|name| Tool {
                 name,
                 description: name,
-                properties: no_properties,
+                properties: bounded_titles,
                 required: &[],
                 output_schema: None,
                 read_only: false,
@@ -260,4 +267,49 @@ async fn between_runs_the_address_lists_its_tools_but_refuses_to_call_them() {
         reply[3],
         json!({"jsonrpc":"2.0","id":4,"error":{"code":-32001,"message":format!("Artisan refused this call: thread {thread} has no live run, so its Artisan tools are unavailable until its next turn.")}})
     );
+}
+
+#[tokio::test]
+async fn only_titles_within_the_character_and_item_limits_reach_the_tool() {
+    let set = Gated::default();
+    let caller = GatewayCaller {
+        thread: ThreadId::new(),
+        ended: CancellationToken::new(),
+        acting: Acting::Run {
+            stopped: CancellationToken::new(),
+        },
+    };
+    let request = |titles: Value| {
+        let mut request = tool_call(1, "create_thread");
+        request["params"]["arguments"]["titles"] = titles;
+        request
+    };
+    for (titles, issue) in [
+        (json!([]), "arguments.titles: violates minItems 1"),
+        (
+            json!(["a", "b", "c"]),
+            "arguments.titles: violates maxItems 2",
+        ),
+        (
+            json!(["猫", ""]),
+            "arguments.titles[1]: violates minLength 1",
+        ),
+        (
+            json!(["a🐈猫"]),
+            "arguments.titles[0]: violates maxLength 2",
+        ),
+    ] {
+        let reply = server::handle(&set, &caller, request(titles))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["message"],
+            issue
+        );
+    }
+    let reply = server::handle(&set, &caller, request(json!(["猫", "a🐈"])))
+        .await
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], false);
+    assert_eq!(set.created.load(Ordering::SeqCst), 1);
 }
