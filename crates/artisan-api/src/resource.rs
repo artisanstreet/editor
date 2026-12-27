@@ -36,7 +36,10 @@ mod payload {
     struct Encoded<'a>(#[serde(borrow)] Cow<'a, str>);
 
     pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
+        serializer.collect_str(&base64::display::Base64Display::new(
+            bytes,
+            &URL_SAFE_NO_PAD,
+        ))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
