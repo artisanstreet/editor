@@ -58,6 +58,8 @@ pub enum ForgeError {
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
+    ReadScopedItem(#[from] forge_store::ReadScopedItemError),
+    #[error(transparent)]
     ReadProject(#[from] forge_store::ReadProjectError),
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
@@ -151,6 +153,7 @@ impl ForgeError {
             | Self::Daemon(_)
             | Self::Delegate(_)
             | Self::ReadItem(_)
+            | Self::ReadScopedItem(_)
             | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
             | Self::ItemContext(_)

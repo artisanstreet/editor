@@ -2,7 +2,7 @@ use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
 use crate::transcript::RenderError;
-use artisan_api::{EngineId, ItemId, ProjectId, Thread, ThreadId};
+use artisan_api::{EngineId, Item, ItemId, ProjectId, Thread, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;
@@ -448,7 +448,16 @@ pub(crate) async fn call(
 ) -> Result<Option<Value>> {
     let name = artisan_api::canonical_tool_name(raw_name);
     match name {
-        "read_thread_item" => read_item(hub, arguments.take()).await,
+        "read_thread_item" => {
+            let id = ItemId::from(required(arguments, "item")?);
+            let item = hub
+                .store()
+                .item(&id)
+                .await
+                .map_err(forge("load the item"))?
+                .ok_or(AwarenessError::ItemMissing { item: id })?;
+            read_item(hub, &item, arguments).await.map(Some)
+        }
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
@@ -464,32 +473,25 @@ pub(crate) async fn call(
     }
 }
 
-async fn read_item(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
-    let id = ItemId::from(required(&arguments, "item")?);
-    let item = hub
-        .store()
-        .item(&id)
-        .await
-        .map_err(forge("load the item"))?
-        .ok_or_else(|| AwarenessError::ItemMissing { item: id.clone() })?;
-    if let Some(thread) = optional::<String>(&arguments, "thread")?
+pub(crate) async fn read_item(hub: &Hub, item: &Item, arguments: &Value) -> Result<Value> {
+    if let Some(thread) = optional::<String>(arguments, "thread")?
         && thread != item.thread_id.as_str()
     {
         return Err(AwarenessError::ItemElsewhere {
-            item: id,
-            owner: item.thread_id,
+            item: item.id.clone(),
+            owner: item.thread_id.clone(),
             thread,
         });
     }
-    let output = optional(&arguments, "include_output")?.unwrap_or(false);
-    let rendered = crate::transcript::render_item(hub.store(), &item, output)
+    let output = optional(arguments, "include_output")?.unwrap_or(false);
+    let rendered = crate::transcript::render_item(hub.store(), item, output)
         .await
         .map_err(|source| AwarenessError::Render {
             item: item.id.clone(),
             source,
         })?;
-    let offset = optional(&arguments, "offset")?.unwrap_or(0);
-    let limit = optional(&arguments, "limit")?
+    let offset = optional(arguments, "offset")?.unwrap_or(0);
+    let limit = optional(arguments, "limit")?
         .unwrap_or(16000_u64)
         .clamp(1, 64000);
     let total = rendered.len();
@@ -503,9 +505,9 @@ async fn read_item(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
                 source,
             },
         })?;
-    Ok(Some(
+    Ok(
         json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    ))
+    )
 }
 
 async fn list_workers(

@@ -80,12 +80,12 @@ pub use items::{
     CancelledItemsError, CarriedItemsError, ContinuationChainError, ContinuePendingError,
     InsertMessageError, ItemByNativeError, ItemContextError, ItemsPageError, NativeIdError,
     NextParkedError, PendingInputsError, PendingRequest, PendingRequestsError, PendingThreadsError,
-    PendingTurn, PendingTurnError, ReadContinueError, ReadItemError, ReopenAgentError,
-    RequestContinueError, RequestKind, ResolveCollectionsError, RestoreInputsError,
-    RunnableInputError, SendMessageError, SetItemStatusError, SettleAgentError, SettleCarriedError,
-    SettleRunError, SpawnAgentError, SpawnFailure, StreamSeedError, TakeContinueError,
-    TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError,
-    ValidateAnswersError, WorkPageError,
+    PendingTurn, PendingTurnError, ReadContinueError, ReadItemError, ReadScopedItemError,
+    ReopenAgentError, RequestContinueError, RequestKind, ResolveCollectionsError,
+    RestoreInputsError, RunnableInputError, SendMessageError, SetItemStatusError, SettleAgentError,
+    SettleCarriedError, SettleRunError, SpawnAgentError, SpawnFailure, StreamSeedError,
+    TakeContinueError, TranscriptPageError, TranscriptRowsError, TurnHoldersError, UnparkError,
+    UpsertItemError, ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,

@@ -100,9 +100,16 @@ impl ArtisanMcp {
         let thread = self.calling_thread(caller).await?;
         let canonical = artisan_api::canonical_tool_name(name);
         let project =
-            daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
+            match daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await? {
+                daemon::scope::Access::Unrestricted => None,
+                daemon::scope::Access::Project(project) => Some(project),
+                daemon::scope::Access::ReadItem(item) => {
+                    let value = awareness::read_item(&self.hub, &item, &arguments).await?;
+                    return Ok(ToolResult::structured(value)?);
+                }
+            };
         if let Some(value) =
-            daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
+            daemon::call(&self.hub, &self.machines, &thread, name, &mut arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
@@ -160,15 +167,18 @@ impl ToolSet for ArtisanMcp {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        let core = awareness::tools();
-        let mut tools = tools::tools();
-        tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
-        core.into_iter()
-            .chain(memory::tools())
-            .chain(tools)
-            .chain(skills::tools())
-            .chain(usage::tools())
-            .collect()
+        static TOOLS: std::sync::LazyLock<Box<[Tool]>> = std::sync::LazyLock::new(|| {
+            let core = awareness::tools();
+            let mut tools = tools::tools();
+            tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
+            core.into_iter()
+                .chain(memory::tools())
+                .chain(tools)
+                .chain(skills::tools())
+                .chain(usage::tools())
+                .collect()
+        });
+        TOOLS.to_vec()
     }
 
     fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {

@@ -98,8 +98,7 @@ pub(crate) async fn call(
                     if let Some(object) = arguments.as_object_mut() {
                         object.remove("thread");
                     }
-                    let message: MessageThere = args(arguments.clone())?;
-                    message.text_only(&machine)?;
+                    let message = MessageThere::parse(arguments, &machine)?;
                     hub.ask_user(
                         caller,
                         name,
@@ -107,7 +106,7 @@ pub(crate) async fn call(
                     )
                     .await
                     .map_err(crate::tools::forge("ask the user's approval"))?;
-                    message_there(hub, machines, caller, &machine, &thread, arguments)
+                    message_there(hub, machines, caller, &machine, &thread, message)
                         .await
                         .map(Some)
                 }
@@ -167,7 +166,8 @@ async fn agent_there(
     }
     match name {
         "message_agent" => {
-            message_there(hub, machines, caller, &reachable, &thread, arguments).await?;
+            let message = MessageThere::parse(arguments, &reachable)?;
+            message_there(hub, machines, caller, &reachable, &thread, message).await?;
             moved(hub, &agent, working()).await?;
             machines.follow(
                 hub,
@@ -566,19 +566,23 @@ fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
         .map(|project| project.id.clone())
 }
 
-#[derive(Deserialize)]
 struct MessageThere {
     text: String,
-    #[serde(default)]
-    images: Vec<String>,
-    #[serde(default)]
-    interrupt: bool,
 }
 
 impl MessageThere {
-    fn text_only(&self, machine: &ReachableMachine) -> Result<()> {
-        if self.images.is_empty() && !self.interrupt {
-            return Ok(());
+    fn parse(arguments: Value, machine: &ReachableMachine) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Message {
+            text: String,
+            #[serde(default)]
+            images: Vec<String>,
+            #[serde(default)]
+            interrupt: bool,
+        }
+        let message: Message = args(arguments)?;
+        if message.images.is_empty() && !message.interrupt {
+            return Ok(Self { text: message.text });
         }
         Err(Refused(format!(
             "A thread on {} takes text only: leave out images and interrupt.",
@@ -594,10 +598,8 @@ async fn message_there(
     caller: &ThreadId,
     machine: &ReachableMachine,
     thread: &ThreadId,
-    arguments: Value,
+    message: MessageThere,
 ) -> Result<String> {
-    let message: MessageThere = args(arguments)?;
-    message.text_only(machine)?;
     let _delivered: Item = machines
         .call(
             machine,

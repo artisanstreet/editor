@@ -1,7 +1,7 @@
 use crate::remote::{ThreadRef, thread_ref};
 use crate::tools::{CallToolError, forge};
 use artisan_api::daemon::Role;
-use artisan_api::{ItemId, ProjectId, Thread, ThreadId};
+use artisan_api::{Item, ItemId, ProjectId, Thread, ThreadId};
 use forge_runs::{Hub, Refused};
 use serde_json::Value;
 
@@ -62,11 +62,18 @@ async fn check_thread(hub: &Hub, project: &ProjectId, id: &ThreadId) -> Result<(
     }
 }
 
-async fn check_reference(
+pub(crate) enum Access<'a> {
+    Unrestricted,
+    Project(&'a ProjectId),
+    ReadItem(Box<Item>),
+}
+
+async fn check_reference<'a>(
     hub: &Hub,
-    project: &ProjectId,
+    project: &'a ProjectId,
+    name: &str,
     args: &Value,
-) -> Result<(), CallToolError> {
+) -> Result<Access<'a>, CallToolError> {
     if let Some(raw) = args.get("thread").and_then(Value::as_str) {
         let ThreadRef::Local(id) = thread_ref(raw) else {
             return Err(outside().into());
@@ -76,13 +83,15 @@ async fn check_reference(
     if let Some(item) = args.get("item").and_then(Value::as_str) {
         let target = hub
             .store()
-            .item(&ItemId::from(item))
+            .item_in_project(&ItemId::from(item), project)
             .await
             .map_err(forge("check the referenced item's project"))?
             .ok_or_else(outside)?;
-        check_thread(hub, project, &target.thread_id).await?;
+        if name == "read_thread_item" {
+            return Ok(Access::ReadItem(Box::new(target)));
+        }
     }
-    Ok(())
+    Ok(Access::Project(project))
 }
 
 pub(crate) async fn restrict<'a>(
@@ -90,9 +99,9 @@ pub(crate) async fn restrict<'a>(
     thread: &'a Thread,
     name: &str,
     args: &mut Value,
-) -> Result<Option<&'a ProjectId>, CallToolError> {
+) -> Result<Access<'a>, CallToolError> {
     let Some(role) = thread.daemon_role() else {
-        return Ok(None);
+        return Ok(Access::Unrestricted);
     };
     if !visible(role, name) {
         return Err(Refused(
@@ -104,7 +113,7 @@ pub(crate) async fn restrict<'a>(
         return Err(Refused("Use daemon_task to delegate to another project.".into()).into());
     }
     if role == Role::Personal {
-        return Ok(None);
+        return Ok(Access::Unrestricted);
     }
     let project = &thread.project_id;
     match name {
@@ -132,9 +141,9 @@ pub(crate) async fn restrict<'a>(
             }
         }
         "read_thread" | "read_thread_item" | "open_thread" | "cancel_thread" | "update_thread" => {
-            check_reference(hub, project, args).await?;
+            return check_reference(hub, project, name, args).await;
         }
         _ => {}
     }
-    Ok(Some(project))
+    Ok(Access::Project(project))
 }
