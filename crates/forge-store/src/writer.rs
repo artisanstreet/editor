@@ -1263,12 +1263,7 @@ impl Tx<'_> {
     ) -> Result<(), WriteFailure> {
         let scope = thread.map(ThreadId::as_str);
         let ended_at = self.now();
-        let runs: Vec<Run> = read::many(
-            self,
-            "recovery/runs.sql",
-            include_str!("sql/recovery/runs.sql"),
-            [scope],
-        )?;
+        let runs = read::recovery_runs(self, scope)?;
         if scope.is_none() {
             self.sql
                 .prepare_cached(include_str!("sql/continues/forget_wakes.sql"))
@@ -1290,10 +1285,16 @@ impl Tx<'_> {
         let interrupted = runs.len();
         let restart = !runs.is_empty() && self.restart_enabled()?;
         let mut continued = 0;
-        for mut run in runs {
+        let keys_match = runs.iter().all(|(id, run)| *id == run.id);
+        for (_, mut run) in runs {
+            let previous = if keys_match {
+                Some(run.clone())
+            } else {
+                read::run(self, &run.id)?
+            };
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
-            let saved = self.save_run(run, None)?;
+            let saved = self.save_run_over(run, previous, None)?;
             if restart && self.continue_after_restart(&saved)? {
                 continued += 1;
             }

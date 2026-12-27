@@ -278,6 +278,28 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
 }
 
 #[tokio::test]
+async fn recovery_cannot_overwrite_a_peer_when_a_stored_run_names_the_wrong_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let abandoned = running(&store).await;
+    let healthy = running(&store).await;
+    let other = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    other
+        .execute(
+            include_str!("handoff/run_identity.sql"),
+            (abandoned.id.as_str(), healthy.id.as_str()),
+        )
+        .unwrap();
+
+    let error = store.recover_thread(abandoned.thread_id).await.unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        forge_store::WriteFailure::RunMoved(_)
+    ));
+    assert_eq!(store.run(&healthy.id).await.unwrap().unwrap(), healthy);
+}
+
+#[tokio::test]
 async fn recovering_one_thread_preserves_peer_background_work_until_a_full_restart() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
