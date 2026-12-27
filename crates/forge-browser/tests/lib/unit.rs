@@ -1229,7 +1229,7 @@ fn allowed_origins_reach_the_browser_in_one_form() {
 #[tokio::test]
 async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     let forge = forge().await;
-    let (mut helium, _helium_id, _device) = paired(&forge).await;
+    let (mut helium, helium_id, _device) = paired(&forge).await;
     let tabs = |forge: &Forge| {
         let set = forge.set.clone();
         let thread = forge.thread.clone();
@@ -1244,7 +1244,7 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     .await;
     first.await.unwrap().unwrap();
 
-    let (mut chrome, _chrome_id, _device) = paired(&forge).await;
+    let (mut chrome, chrome_id, _device) = paired(&forge).await;
     let second = tabs(&forge);
     let call = hear(&mut helium).await;
     assert_eq!(
@@ -1269,14 +1269,43 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     })
     .await;
     let away = tabs(&forge).await.unwrap().unwrap_err();
-    let away = diagnostics::chain(&away);
-    assert!(away.contains("holds this thread's tabs"), "{away}");
+    let forge_mcp::Failure::Refused(message) = forge_mcp::ToolError::failure(&away) else {
+        panic!("expected the browser choices in the refusal, got {away:?}");
+    };
+    let (reason, choices) = message
+        .rsplit_once('\n')
+        .expect("a refusal and browser choices");
+    assert!(reason.contains("holds this thread's tabs"), "{reason}");
+    let listing: Value = serde_json::from_str(choices).unwrap();
+    let browsers = listing["browsers"].as_array().unwrap();
+    let current = browsers
+        .iter()
+        .find(|entry| entry["in_use"] == true)
+        .unwrap();
+    let available = browsers
+        .iter()
+        .find(|entry| entry["connected"] == true)
+        .unwrap();
+    assert_eq!(current["id"], helium_id);
+    assert_eq!(available["id"], chrome_id);
     say(&mut chrome, json!({"type":"ping"})).await;
     assert_eq!(
         hear(&mut chrome).await,
         json!({"type":"pong"}),
         "the other browser never got the thread's call"
     );
+    let set = forge.set.clone();
+    let thread = forge.thread.clone();
+    let switch = available["id"].clone();
+    let switched =
+        tokio::spawn(async move { set.call(&thread, "tabs", json!({"browser":switch})).await });
+    let call = hear(&mut chrome).await;
+    say(
+        &mut chrome,
+        json!({"type":"result","id":call["id"],"ok":{"tabs":[]}}),
+    )
+    .await;
+    switched.await.unwrap().unwrap();
 }
 
 #[tokio::test]

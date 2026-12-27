@@ -51,6 +51,13 @@ pub enum BrowserError {
         #[source]
         source: Box<PeerCallError>,
     },
+    #[error("list tabs for thread {thread}")]
+    Tabs {
+        thread: ThreadId,
+        browsers: String,
+        #[source]
+        source: Box<Self>,
+    },
     #[error("read the browser's {tool} result for thread {thread}")]
     Reply {
         tool: String,
@@ -89,6 +96,12 @@ impl ToolError for BrowserError {
                 }
             },
             Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
+            Self::Tabs {
+                browsers, source, ..
+            } => match source.failure() {
+                Failure::Refused(reason) => Failure::Refused(format!("{reason}\n{browsers}")),
+                Failure::Broken => Failure::Broken,
+            },
             Self::Handoff { source, .. } | Self::Approval { source, .. } => {
                 Failure::classified(source.class(), &**source)
             }
@@ -237,14 +250,22 @@ impl BrowserMcp {
         match request {
             Request::Run { command, browser } => match command.handoff_message() {
                 None => {
-                    let mut contents = self
+                    let result = self
                         .answer_in(caller, tool, &title, browser.as_deref(), &command)
-                        .await?
-                        .into_contents();
-                    if command == Command::Tabs {
-                        contents.extend(self.browsers(caller));
+                        .await;
+                    match (result, self.browser_choices(caller, &command)) {
+                        (Ok(reply), choices) => {
+                            let mut contents = reply.into_contents();
+                            contents.extend(choices.map(Content::Text));
+                            Ok(contents)
+                        }
+                        (Err(source), Some(browsers)) => Err(BrowserError::Tabs {
+                            thread: caller.clone(),
+                            browsers,
+                            source: Box::new(source),
+                        }),
+                        (Err(error), None) => Err(error),
                     }
-                    Ok(contents)
                 }
                 Some(message) => self.hand_off(caller, tool, &title, &command, message).await,
             },
@@ -254,14 +275,12 @@ impl BrowserMcp {
         }
     }
 
-    fn browsers(&self, caller: &ThreadId) -> Option<Content> {
+    fn browser_choices(&self, caller: &ThreadId, command: &Command) -> Option<String> {
+        if *command != Command::Tabs {
+            return None;
+        }
         let browsers = self.peers.everywhere(caller);
-        (browsers.len() > 1).then(|| {
-            Content::Text(
-                serde_json::to_string(&serde_json::json!({ "browsers": browsers }))
-                    .expect("invariant: listed browsers always serialize to JSON"),
-            )
-        })
+        (browsers.len() > 1).then(|| serde_json::json!({ "browsers": browsers }).to_string())
     }
 
     async fn evaluate(
