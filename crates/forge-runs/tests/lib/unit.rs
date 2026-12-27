@@ -938,8 +938,11 @@ async fn only_potential_thread_mentions_read_titles_for_the_engine() {
     let hub = &fixture.hub;
     let store = hub.store();
     let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
+    let newest = second_thread(&fixture, Permissions::Full).await;
+    let crowded = format!("{}@Full access work!", "@other\n".repeat(160));
     for (typed, mentioned) in [
         ("Contact mail@example.org or name@Full access work", false),
+        (crowded.as_str(), true),
         ("Here @ or here @", false),
         ("@Full access work!", true),
         ("mail@example.org\u{2003}@Full access work", true),
@@ -957,7 +960,9 @@ async fn only_potential_thread_mentions_read_titles_for_the_engine() {
         let sent = images.deliver(&input).await.text;
         if mentioned {
             assert!(
-                sent.starts_with(typed) && sent.contains(other.as_str()),
+                sent.starts_with(typed)
+                    && sent.contains(newest.as_str())
+                    && !sent.contains(other.as_str()),
                 "{sent}"
             );
         } else {
