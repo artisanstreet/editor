@@ -995,6 +995,7 @@ fn mcp_destinations(
     Ok(destinations)
 }
 
+#[derive(Default)]
 struct McpPlan {
     mutations: Vec<artisan_api::McpMutation>,
     changed: Vec<String>,
@@ -1007,6 +1008,9 @@ async fn plan_mcp(
     destinations: Vec<artisan_api::McpServer>,
     synced_before: &[String],
 ) -> Result<McpPlan, ApplyMcpError> {
+    if destinations.is_empty() && synced_before.is_empty() {
+        return Ok(McpPlan::default());
+    }
     let current: Vec<artisan_api::McpServer> = store
         .setting("mcp_servers")
         .await
@@ -1015,12 +1019,7 @@ async fn plan_mcp(
         .transpose()
         .map_err(ApplyMcpError::Decode)?
         .unwrap_or_default();
-    let mut plan = McpPlan {
-        mutations: Vec::new(),
-        changed: Vec::new(),
-        placed: Vec::new(),
-        kept_local: Vec::new(),
-    };
+    let mut plan = McpPlan::default();
     for destination in &destinations {
         let previous = current
             .iter()
