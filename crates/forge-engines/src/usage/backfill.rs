@@ -144,7 +144,7 @@ fn scan_file(
     let length = file.metadata().map_err(read)?.len();
     let stored = history.scanned_offset(path).map_err(ScanFileError::Store)?;
     let start = if stored > length { 0 } else { stored };
-    if start == length {
+    if stored == length {
         return Ok(None);
     }
     file.seek(SeekFrom::Start(start)).map_err(read)?;
@@ -175,6 +175,9 @@ fn scan_file(
         }
     }
     release_cache(reader.get_ref(), path);
+    if offset == start && start == stored {
+        return Ok(None);
+    }
     history
         .record_scan(engine, path, offset, &activity, &readings)
         .map_err(ScanFileError::Store)?;

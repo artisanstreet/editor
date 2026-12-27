@@ -91,6 +91,37 @@ fn codex_token_counts_carry_real_usage_readings() {
 }
 
 #[test]
+fn an_emptied_session_can_regrow_to_the_same_size_with_a_new_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).unwrap();
+    let path = projects.join("session.jsonl");
+    let history = History::open(&home.path().join("history.sqlite3")).unwrap();
+    let scan = || {
+        backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("{error}"),
+        )
+        .unwrap()
+    };
+    let line = format!("{SONNET_TURN}\n");
+    std::fs::write(&path, &line).unwrap();
+    scan();
+    let original = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    std::fs::write(&path, "").unwrap();
+    scan();
+    std::fs::write(&path, line.replace("msg_1", "msg_2")).unwrap();
+    scan();
+    scan();
+    let after = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    let turns = after.values().sum::<f64>() / original.values().sum::<f64>();
+    assert!((turns - 2.0).abs() < 1e-9);
+}
+
+#[test]
 fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
     let home = tempfile::tempdir().expect("temp home");
     let projects = home.path().join(".claude").join("projects").join("repo");
@@ -125,6 +156,7 @@ fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
         "the half-written line waits for its newline"
     );
 
+    assert_eq!(run(&history).files, 0, "the partial line did not advance");
     file.write_all(&second.as_bytes()[40..])
         .expect("finish the line");
     writeln!(file).expect("end the line");
