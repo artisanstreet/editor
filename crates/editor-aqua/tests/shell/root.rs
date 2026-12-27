@@ -1045,6 +1045,45 @@ fn every_workspace_route_mounts_its_screen() {
 }
 
 #[test]
+fn leaving_the_sidebar_wordmark_restores_it_without_a_later_input() {
+    use aqua::prelude::{InputEvent, Point, PointerEvent};
+    use editor_aqua::frame::wordmark::LEAVE_DELAY;
+    use test_support::editor::{shell::mount_open, ui::painted_texts};
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("host", "thread", Motion::Reduced, clock.clock());
+    let window = opened.window("sidebar");
+    let mut runtime = headless(window.clone());
+    let mut app = mount_open(&opened.directory, opened.resources, opened.shell, &window);
+    let ui = app.ui.ui();
+    let mark = ui.find_debug_selector("artisan-sidebar-wordmark").unwrap();
+    let center = ui.tree().visual_rect(mark).unwrap().center();
+    let mut frame = |sequence, position, elapsed| {
+        if let Some(position) = position {
+            runtime.dispatch_input(
+                &mut app,
+                window_id(),
+                &InputEvent::PointerMove(PointerEvent {
+                    detail: aqua_core::PointerDetail::NOT_REPORTED,
+                    contact: 0,
+                    kind: aqua_core::PointerKind::Mouse,
+                    position,
+                    buttons: 0,
+                }),
+            );
+        }
+        clock.advance(elapsed);
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        app.ui.ui_mut().build_frame().unwrap();
+        painted_texts(app.ui.ui()).concat()
+    };
+    let now = std::time::Duration::ZERO;
+    assert!(frame(1, Some(center), now).contains("TOGGLE"));
+    assert!(frame(2, Some(Point::new(700.0, 200.0)), now).contains("TOGGLE"));
+    assert!(frame(3, None, LEAVE_DELAY).contains("ARTISAN"));
+}
+
+#[test]
 fn ctrl_b_collapses_the_rendered_sidebar() {
     let mut opened = ThreadShell::open("sidebar-host", "sidebar-thread", Motion::Reduced);
     let window = wide(&mut opened, 1400.0);
