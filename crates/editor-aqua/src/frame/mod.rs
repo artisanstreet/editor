@@ -7,6 +7,7 @@ pub mod control_bar;
 pub mod imprint;
 pub mod inbox;
 pub use crate::ui::chrome::menu;
+pub mod notice_stack;
 pub mod overview;
 pub mod popup;
 pub(crate) mod projects;

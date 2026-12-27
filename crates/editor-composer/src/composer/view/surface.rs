@@ -1,3 +1,4 @@
+use super::super::draft_session::DraftSession;
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
@@ -35,7 +36,7 @@ pub(super) fn action_card(
     theme: &ArtisanTheme,
     send: Element,
     solar: f32,
-    voice: Option<Element>,
+    tools: Vec<Element>,
 ) -> Element {
     let faces = Faces::at(solar);
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
@@ -59,7 +60,7 @@ pub(super) fn action_card(
                 .radius(Length::Px(ACTION_CARD_RADIUS))
                 .clip(true),
         )
-        .children(voice)
+        .children(tools)
         .child(send)
         .build();
     Container::new()
@@ -448,16 +449,11 @@ impl ComposerOwner {
         let draft_error = controller
             .session
             .as_ref()
-            .and_then(|session| {
-                session.read(|state| state.error().map(|error| (error, state.conflict())))
-            })
-            .map(|(error, conflict)| {
+            .and_then(|session| session.read(DraftSession::error))
+            .map(|error| {
                 draft_error(
                     theme,
-                    ComposerFailure::Draft {
-                        error: &error,
-                        conflict,
-                    },
+                    ComposerFailure::Draft { error: &error },
                     &self.dispatch,
                 )
             })
@@ -526,6 +522,14 @@ impl ComposerOwner {
             .as_ref()
             .filter(|_| !controller.questionnaire.writing_answer())
             .map(|files| super::attach_button(theme, !controller.draft_editable(), files.opener()));
+        let stash = (!controller.questionnaire.writing_answer()).then(|| {
+            super::stash_button(
+                theme,
+                swap.solar_level(now),
+                !controller.stashable(),
+                Rc::clone(&self.dispatch),
+            )
+        });
         composer_card(
             theme,
             nested,
@@ -541,7 +545,7 @@ impl ComposerOwner {
                     now,
                     disabled,
                     Rc::clone(&self.dispatch),
-                    voice,
+                    stash.into_iter().chain(voice).collect(),
                 ),
                 dictation,
                 questionnaires,

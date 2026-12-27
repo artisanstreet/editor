@@ -3,6 +3,7 @@ pub mod attachment;
 mod browser_files;
 pub mod controller;
 pub mod draft_body;
+mod draft_import;
 pub mod draft_session;
 pub mod encode;
 pub mod engine_light;
@@ -19,8 +20,8 @@ pub mod persistence;
 pub mod picker;
 pub mod questionnaire;
 pub mod quote;
+pub mod shelf;
 pub mod sliding_tab;
-pub mod spool;
 pub mod swap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript;

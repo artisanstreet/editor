@@ -83,6 +83,7 @@ pub enum ComposerAction {
         hovered: bool,
     },
     Send,
+    Stash,
     Stop,
     Continue,
     ToggleModel,
@@ -132,8 +133,6 @@ pub enum ComposerAction {
     RemoveFile(u64),
     RemoveUpload(u64),
     RetryDraft,
-    KeepDraft,
-    LoadOtherDraft,
     RetryModelChoice,
     RetryThreadSettings,
     DismissNotice,
@@ -189,7 +188,7 @@ pub(crate) fn primary(
     now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
-    voice: Option<Element>,
+    tools: Vec<Element>,
 ) -> Element {
     let (label, id, action) = match face {
         Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
@@ -214,7 +213,8 @@ pub(crate) fn primary(
         label,
         IconButtonSize::Md,
         Finish::Plain,
-    );
+    )
+    .still();
     let button = match action {
         Some(action) => key
             .disabled(disabled)
@@ -229,7 +229,7 @@ pub(crate) fn primary(
         theme,
         button.debug_selector(id),
         swap.solar_level(now),
-        voice,
+        tools,
     )
 }
 
@@ -441,6 +441,25 @@ fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static
     .build()
 }
 
+fn stash_button(theme: &ArtisanTheme, solar: f32, disabled: bool, dispatch: Dispatch) -> Element {
+    IconButton::new(
+        "composer-stash",
+        *theme,
+        AssetId::TABLER_ARCHIVE,
+        "Stash draft",
+        IconButtonSize::Md,
+        Finish::Plain,
+    )
+    .still()
+    .disabled(disabled)
+    .on_activate(move |_| dispatch(ComposerAction::Stash))
+    .build_with_glyph(super::swap::tool_glyph(
+        super::swap::Faces::at(solar),
+        AssetId::TABLER_ARCHIVE,
+    ))
+    .debug_selector("composer-stash")
+}
+
 fn controls(primary: Element) -> Element {
     Container::new()
         .spaced(Space::S8)
@@ -572,16 +591,9 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ComposerFailure<'a> {
-    Draft {
-        error: &'a editor_core::Problem,
-        conflict: bool,
-    },
-    ModelChoice {
-        error: &'a editor_core::Problem,
-    },
-    Notice {
-        message: &'a editor_core::Problem,
-    },
+    Draft { error: &'a editor_core::Problem },
+    ModelChoice { error: &'a editor_core::Problem },
+    Notice { message: &'a editor_core::Problem },
 }
 
 pub(crate) fn draft_error(
@@ -596,28 +608,7 @@ pub(crate) fn draft_error(
             .build()
     };
     let (problem, actions) = match failure {
-        ComposerFailure::Draft {
-            error,
-            conflict: true,
-        } => (
-            error,
-            vec![
-                choice(
-                    "draft-keep-local",
-                    "Keep my draft",
-                    ComposerAction::KeepDraft,
-                ),
-                choice(
-                    "draft-use-remote",
-                    "Load other draft",
-                    ComposerAction::LoadOtherDraft,
-                ),
-            ],
-        ),
-        ComposerFailure::Draft {
-            error,
-            conflict: false,
-        } => (
+        ComposerFailure::Draft { error } => (
             error,
             vec![choice(
                 "draft-retry",
@@ -867,6 +858,7 @@ pub enum ComposerEffect {
         replaced: Vec<artisan_api::ThreadId>,
     },
     EditorChanged,
+    Stash,
     FocusEditor,
     NewProject,
     OpenImage(u64),
@@ -946,7 +938,7 @@ struct ComposerRest {
     file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
-    session: Option<(bool, bool, Option<editor_core::Problem>, bool)>,
+    session: Option<(Option<editor_core::Problem>, bool)>,
     cancelling: bool,
     continuing: bool,
 }
@@ -1064,23 +1056,18 @@ impl ComposerRest {
                 .map(|file| (file.key, file.path.as_path().to_path_buf(), file.folder))
                 .collect(),
             uploads: composer
-                .uploads
-                .shown(&composer.target)
+                .draft()
+                .into_iter()
+                .flat_map(|draft| composer.uploads.shown(draft))
                 .map(|upload| (upload.key, upload.problem().cloned()))
                 .collect(),
             file_shake: composer.file_shake,
             notice: composer.notice.clone(),
             refused: composer.refused,
-            session: composer.session.as_ref().map(|session| {
-                session.read(|state| {
-                    (
-                        state.is_loaded(),
-                        state.conflict(),
-                        state.error(),
-                        state.sending(),
-                    )
-                })
-            }),
+            session: composer
+                .session
+                .as_ref()
+                .map(|session| session.read(|state| (state.error(), state.sending()))),
             cancelling: composer.cancelling,
             continuing: composer.continuing,
         }
@@ -1191,6 +1178,22 @@ impl ComposerOwner {
         *self.last_visible.borrow_mut() = ComposerVisible::capture(&self.controller.borrow());
     }
 
+    pub fn stash(
+        &self,
+        core: &editor_core::Core,
+        sessions: &mut super::persistence::DraftSessions,
+    ) -> bool {
+        self.controller.borrow_mut().stash(core, sessions)
+    }
+
+    pub fn reopen(
+        &self,
+        core: &editor_core::Core,
+        sessions: &mut super::persistence::DraftSessions,
+    ) {
+        self.controller.borrow_mut().reopen(core, sessions);
+    }
+
     pub fn refresh_mentions(&self, host: &editor_core::HostData, theme: &ArtisanTheme) {
         let tokenizer = {
             let mut controller = self.controller.borrow_mut();
@@ -1283,6 +1286,55 @@ fn upload_tile(
     .build()
 }
 
+fn image_tile(
+    theme: &ArtisanTheme,
+    images: &super::attachment::Attachments,
+    image: &super::attachment::Attachment,
+    editable: bool,
+    now: web_time::Instant,
+    reduced_motion: bool,
+    dispatch: &Dispatch,
+) -> Element {
+    use editor_ui::attachment_tile::{AttachmentTile, Readiness};
+    let key = image.key;
+    let remove = Rc::clone(dispatch);
+    let open = Rc::clone(dispatch);
+    let mut tile = AttachmentTile::new(
+        format!("composer-attachment-{key}"),
+        *theme,
+        image.name.clone(),
+    )
+    .preview(
+        image.preview.clone(),
+        image
+            .revealed
+            .map(|instant| now.saturating_duration_since(instant)),
+    )
+    .readiness(if image.waiting(now) {
+        Readiness::Waiting
+    } else if image.preparing() {
+        Readiness::Preparing
+    } else {
+        Readiness::Ready
+    })
+    .error(attachment_problem(image))
+    .shaking(
+        images
+            .shake
+            .filter(|(shaken, _)| *shaken == key)
+            .map(|(_, instant)| now.saturating_duration_since(instant)),
+    )
+    .reduced_motion(reduced_motion)
+    .removable(editable)
+    .on_remove(move || remove(ComposerAction::RemoveImage(key)))
+    .on_activate(move || open(ComposerAction::OpenImage(key)));
+    if image.preview_error.is_some() {
+        let retry = Rc::clone(dispatch);
+        tile = tile.on_retry(move || retry(ComposerAction::RetryImage(key)));
+    }
+    tile.build()
+}
+
 pub fn attachments(
     theme: &ArtisanTheme,
     controller: &super::controller::Composer,
@@ -1290,7 +1342,7 @@ pub fn attachments(
     reduced_motion: bool,
     dispatch: &Dispatch,
 ) -> Option<Element> {
-    use editor_ui::attachment_tile::{AttachmentTile, Readiness};
+    use editor_ui::attachment_tile::AttachmentTile;
     if controller.questionnaire.writing_answer() {
         return None;
     }
@@ -1310,43 +1362,15 @@ pub fn attachments(
         .style(Style::new().align(AlignItems::CENTER));
     if let Some(images) = images {
         for image in images.items.iter().filter(|image| image.shown) {
-            let key = image.key;
-            let remove = Rc::clone(dispatch);
-            let open = Rc::clone(dispatch);
-            let mut tile = AttachmentTile::new(
-                format!("composer-attachment-{key}"),
-                *theme,
-                image.name.clone(),
-            )
-            .preview(
-                image.preview.clone(),
-                image
-                    .revealed
-                    .map(|instant| now.saturating_duration_since(instant)),
-            )
-            .readiness(if image.waiting(now) {
-                Readiness::Waiting
-            } else if image.preparing() {
-                Readiness::Preparing
-            } else {
-                Readiness::Ready
-            })
-            .error(attachment_problem(image))
-            .shaking(
-                images
-                    .shake
-                    .filter(|(shaken, _)| *shaken == key)
-                    .map(|(_, instant)| now.saturating_duration_since(instant)),
-            )
-            .reduced_motion(reduced_motion)
-            .removable(editable)
-            .on_remove(move || remove(ComposerAction::RemoveImage(key)))
-            .on_activate(move || open(ComposerAction::OpenImage(key)));
-            if image.preview_error.is_some() {
-                let retry = Rc::clone(dispatch);
-                tile = tile.on_retry(move || retry(ComposerAction::RetryImage(key)));
-            }
-            row = row.child(tile.build());
+            row = row.child(image_tile(
+                theme,
+                images,
+                image,
+                editable,
+                now,
+                reduced_motion,
+                dispatch,
+            ));
         }
     }
     for file in &controller.files {
@@ -1373,7 +1397,11 @@ pub fn attachments(
                 .build(),
         );
     }
-    for upload in controller.uploads.shown(&controller.target) {
+    for upload in controller
+        .draft()
+        .into_iter()
+        .flat_map(|draft| controller.uploads.shown(draft))
+    {
         row = row.child(upload_tile(
             theme,
             upload,

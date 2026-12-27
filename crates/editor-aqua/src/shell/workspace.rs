@@ -249,6 +249,11 @@ pub struct Workspace {
         Option<crate::core::HostInstance>,
     )>,
     draft_sessions: crate::composer::persistence::DraftSessions,
+    unfinished_drafts: Vec<crate::composer::persistence::UnfinishedDraft>,
+    imported_drafts: Option<(
+        crate::core::HostInstance,
+        crate::composer::draft_session::DraftHome,
+    )>,
     composer_actions: Rc<RefCell<VecDeque<crate::composer::view::ComposerAction>>>,
     #[cfg(not(target_arch = "wasm32"))]
     composer_file_request: Option<(editor_core::HostInstance, u64)>,
@@ -323,6 +328,7 @@ impl Workspace {
         core: &Core,
         failure: Option<crate::core::Problem>,
         selections: crate::shell::selection::SelectionScope,
+        draft_sessions: crate::composer::persistence::DraftSessions,
     ) -> (Self, NotificationEffects) {
         let marketplace_actions = Rc::new(RefCell::new(VecDeque::new()));
         let sink = Rc::clone(&marketplace_actions);
@@ -354,12 +360,9 @@ impl Workspace {
             conversation: crate::conversation::controller::Conversation::new(core),
             composer: None,
             composer_target: None,
-            draft_sessions: crate::composer::persistence::DraftSessions::with_spool(
-                crate::composer::spool::DraftSpool::new(
-                    &core.files().dir,
-                    crate::composer::spool::LocalDisk::shared(),
-                ),
-            ),
+            draft_sessions,
+            unfinished_drafts: Vec::new(),
+            imported_drafts: None,
             composer_actions: Rc::new(RefCell::new(VecDeque::new())),
             #[cfg(not(target_arch = "wasm32"))]
             composer_file_request: None,
@@ -410,11 +413,16 @@ impl Workspace {
             .fold(Attention::default(), |total, host| total + host)
     }
 
-    pub(crate) fn unkept_drafts(&mut self) -> Option<crate::composer::persistence::UnkeptDrafts> {
+    #[must_use]
+    pub fn unfinished_drafts(&self) -> &[crate::composer::persistence::UnfinishedDraft] {
+        &self.unfinished_drafts
+    }
+
+    pub(crate) fn unkept_drafts(&self) -> Option<crate::composer::persistence::UnkeptDrafts> {
         self.draft_sessions.unkept()
     }
 
-    pub(crate) fn draft_wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
+    pub(crate) const fn draft_wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
         self.draft_sessions.wake_mailbox()
     }
 
@@ -425,34 +433,126 @@ impl Workspace {
     }
 
     pub(crate) fn retire(
-        &mut self,
+        mut self,
     ) -> (
         NotificationEffects,
-        crate::composer::persistence::HeldDrafts,
+        crate::composer::persistence::DraftSessions,
     ) {
         if let Some(composer) = &self.composer {
             composer.controller.borrow_mut().release();
         }
-        self.draft_sessions.retire();
         (
             NotificationEffects {
                 withdraw: self.notifications.retain_hosts(&[]),
                 show: Vec::new(),
                 badge: Some(Attention::default()),
             },
-            self.draft_sessions.hand_off_held(),
+            self.draft_sessions,
         )
     }
 
-    pub(crate) fn take_held_drafts(&self, held: crate::composer::persistence::HeldDrafts) {
-        self.draft_sessions.take_held(held);
+    fn sync_drafts(&mut self, core: &Core) -> bool {
+        self.draft_sessions.drain();
+        if let Some((target, _)) = &self.composer_target
+            && let Some(host) = core.host(target.host()).filter(|host| host.is_live())
+        {
+            let asked = (host.instance(), target.home());
+            if self.imported_drafts.as_ref() != Some(&asked) {
+                self.draft_sessions.import_from(host, &asked.1);
+                self.imported_drafts = Some(asked);
+            }
+        }
+        let composing = matches!(
+            core.workspace_screen(),
+            Screen::Thread { .. } | Screen::NewThread { .. }
+        );
+        let shown = self
+            .composer
+            .as_ref()
+            .filter(|_| composing)
+            .and_then(|owner| owner.controller.borrow().draft().cloned());
+        let unfinished = self.draft_sessions.unfinished(shown.as_ref());
+        let changed = unfinished != self.unfinished_drafts;
+        self.unfinished_drafts = unfinished;
+        changed
+    }
+
+    pub fn stash_draft(&mut self, core: &Core) -> bool {
+        let stashed = self
+            .composer
+            .as_ref()
+            .is_some_and(|owner| owner.stash(core, &mut self.draft_sessions));
+        if stashed {
+            self.composer_editor_dirty = true;
+            self.composer_focus_pending = true;
+            self.pending.insert(Sync::Mentions);
+        }
+        stashed
+    }
+
+    pub fn discard_draft(&mut self, id: &crate::composer::shelf::DraftId) {
+        self.draft_sessions.discard(id);
+    }
+
+    pub fn open_draft(&mut self, core: &mut Core, id: &crate::composer::shelf::DraftId) {
+        use crate::composer::draft_session::DraftHome;
+        let Some((home, project)) = self
+            .unfinished_drafts
+            .iter()
+            .find(|draft| draft.id == *id)
+            .map(|draft| (draft.home.clone(), draft.project.clone()))
+        else {
+            return;
+        };
+        let screen = match &home {
+            DraftHome::Thread { host, thread }
+                if core
+                    .host(host)
+                    .is_some_and(|host| host.thread_unavailable(thread).is_none()) =>
+            {
+                Some(Screen::Thread {
+                    host: host.clone(),
+                    thread: thread.clone(),
+                })
+            }
+            DraftHome::Thread { .. } | DraftHome::NewThread => {
+                let owning = project.and_then(|project| {
+                    core.hosts()
+                        .map(|(_, host)| host)
+                        .find(|host| host.is_live() && host.projects.contains_key(&project))
+                });
+                owning
+                    .or_else(|| core.active_host())
+                    .map(|host| Screen::NewThread {
+                        host: host.id.clone(),
+                        project: None,
+                    })
+            }
+        };
+        let Some(screen) = screen else {
+            return;
+        };
+        let home = if matches!(screen, Screen::Thread { .. }) {
+            home
+        } else {
+            DraftHome::NewThread
+        };
+        self.draft_sessions.resume(id, home.clone());
+        if let Some(owner) = &self.composer
+            && owner.controller.borrow().target.home() == home
+        {
+            owner.reopen(core, &mut self.draft_sessions);
+        }
+        self.composer_editor_dirty = true;
+        self.composer_focus_pending = true;
+        self.pending.insert(Sync::Mentions);
+        core.navigate(screen);
     }
 
     fn follow_hosts(&mut self, core: &Core) -> NotificationEffects {
         if let Some(composer) = &self.composer {
             composer.controller.borrow_mut().release_if_host_gone(core);
         }
-        self.draft_sessions.retain_hosts(core);
         let hosts: Vec<_> = core.hosts().map(|(_, host)| host).collect();
         let ids: Vec<_> = hosts.iter().map(|host| host.id.clone()).collect();
         let withdraw = self.notifications.retain_hosts(&ids);
@@ -1358,8 +1458,9 @@ impl Workspace {
         &mut self,
         core: &mut Core,
         effects: Vec<crate::composer::view::ComposerEffect>,
-    ) {
+    ) -> bool {
         use crate::composer::view::ComposerEffect;
+        let mut changed = false;
         for effect in effects {
             match effect {
                 ComposerEffect::Stopping(host, thread) => {
@@ -1381,6 +1482,7 @@ impl Workspace {
                         self.sent_new_thread = Some(thread);
                     }
                 }
+                ComposerEffect::Stash => changed |= self.stash_draft(core),
                 ComposerEffect::EditorChanged => self.composer_editor_dirty = true,
                 ComposerEffect::FocusEditor => self.composer_focus_pending = true,
                 ComposerEffect::NewProject => self.sidebar.add_project(core),
@@ -1416,6 +1518,7 @@ impl Workspace {
                 }
             }
         }
+        changed
     }
 
     pub(crate) fn composer_image(
@@ -1496,7 +1599,7 @@ impl Workspace {
                 |owner| owner.dispatch_with_change(core, action, question.as_ref()),
             );
             changed |= action_changed;
-            self.route_composer_effects(core, effects);
+            changed |= self.route_composer_effects(core, effects);
         }
         self.sync_question_pages(core);
         changed
@@ -2083,7 +2186,7 @@ impl Workspace {
         }
         if !self.composer.as_ref().is_some_and(|owner| {
             let composer = owner.controller.borrow();
-            draft.matches(&composer.target) && composer.draft_restored()
+            draft.matches(&composer.target) && composer.draft_editable()
         }) {
             *self.daemon_quote.borrow_mut() = Some(draft);
             return false;
@@ -2119,9 +2222,10 @@ impl Workspace {
                     }
                 }
             }
-            self.route_composer_effects(core, result.effects);
+            composer_changed |= self.route_composer_effects(core, result.effects);
         }
         composer_changed |= self.apply_daemon_quote(core);
+        let drafts_changed = self.sync_drafts(core);
         if let Some((target, thread)) = accepted {
             if matches!(
                 target,
@@ -2154,7 +2258,7 @@ impl Workspace {
         causes.note(Cause::ConversationImages, images_changed);
         causes.note(Cause::ComposerState, composer_changed);
         causes.note(Cause::QuestionPages, question_changed);
-        causes.note(Cause::SidebarState, sidebar);
+        causes.note(Cause::SidebarState, sidebar || drafts_changed);
         causes.note(Cause::SidebarPicker, picker_changed);
         causes.note(Cause::PageState, usage || marketplace || home);
         causes.note(Cause::SettingsState, settings);

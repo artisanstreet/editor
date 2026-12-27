@@ -139,6 +139,7 @@ pub struct RootViews {
     sign_in_dirty: bool,
     work_clock: Option<web_time::Instant>,
     restart: crate::shell::restart_banner::Stack,
+    sidebar_notices: crate::shell::sidebar_notices::SidebarNotices,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     cache_dismissals: crate::shell::cache_banner::Dismissals,
     cache_dismiss_requests: crate::shell::cache_banner::DismissRequests,

@@ -158,8 +158,7 @@ impl Faces {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn voice_glyph(faces: Faces, icon: editor_assets::AssetId) -> Element {
+pub(crate) fn tool_glyph(faces: Faces, icon: editor_assets::AssetId) -> Element {
     let edge = EDGE.px();
     let layer = |ink: Oklch, opacity: f32, key: &'static str| {
         Container::new()

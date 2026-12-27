@@ -44,6 +44,7 @@ impl RootViews {
             .filter_map(|effect| match effect {
                 ComposerEffect::OpenImage(key) => workspace.composer_image(key),
                 ComposerEffect::EditorChanged
+                | ComposerEffect::Stash
                 | ComposerEffect::Stopping(..)
                 | ComposerEffect::StopFailed(..)
                 | ComposerEffect::OpenSent { .. }

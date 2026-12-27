@@ -1,10 +1,11 @@
 use super::{
     attachment::Source,
-    controller::{Composer, ComposerTarget, SendRefusal},
+    controller::{Composer, SendRefusal},
     draft_body::DraftPath,
+    shelf::DraftId,
 };
 use editor_core::{
-    ForgeClient, HostData, Problem,
+    HostData, HostId, Problem,
     client::{CallError, ForgeFault},
     delivery::Delivery,
     runtime::{AbortHandle, runtime},
@@ -83,7 +84,8 @@ enum State {
 pub(crate) struct FileUpload {
     pub(crate) key: u64,
     pub(crate) name: String,
-    target: ComposerTarget,
+    draft: DraftId,
+    host: HostId,
     state: State,
 }
 
@@ -169,12 +171,12 @@ impl FileUploads {
         self.delivery.wake_mailbox()
     }
 
-    pub(crate) fn shown(&self, target: &ComposerTarget) -> impl Iterator<Item = &FileUpload> {
-        self.items.iter().filter(move |item| item.target == *target)
+    pub(crate) fn shown(&self, draft: &DraftId) -> impl Iterator<Item = &FileUpload> {
+        self.items.iter().filter(move |item| item.draft == *draft)
     }
 
-    pub(crate) fn blocking(&self, target: &ComposerTarget) -> Option<SendRefusal> {
-        self.shown(target)
+    pub(crate) fn blocking(&self, draft: &DraftId) -> Option<SendRefusal> {
+        self.shown(draft)
             .map(|item| match &item.state {
                 State::Uploading(_) | State::Uploaded(_) => SendRefusal::FileUploading,
                 State::Failed(_) => SendRefusal::FileFailed,
@@ -182,24 +184,20 @@ impl FileUploads {
             .max_by_key(|refusal| *refusal == SendRefusal::FileFailed)
     }
 
-    fn insert(&mut self, target: ComposerTarget, name: String, state: State) {
+    fn insert(&mut self, draft: DraftId, host: HostId, name: String, state: State) {
         let key = self.next;
         self.next += 1;
         self.items.push(FileUpload {
             key,
             name,
-            target,
+            draft,
+            host,
             state,
         });
     }
 
-    fn start(
-        &mut self,
-        target: ComposerTarget,
-        client: ForgeClient,
-        name: String,
-        contents: Vec<u8>,
-    ) {
+    fn start(&mut self, draft: DraftId, host: &HostData, name: String, contents: Vec<u8>) {
+        let client = host.client.clone();
         let key = self.next;
         let sender = self.delivery.sender();
         let sent = name.clone();
@@ -211,17 +209,23 @@ impl FileUploads {
                 .map_err(UploadError::Send);
             sender.offer((key, result)).await;
         });
-        self.insert(target, name, State::Uploading(task.abort_handle()));
+        self.insert(
+            draft,
+            host.id.clone(),
+            name,
+            State::Uploading(task.abort_handle()),
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_from_path(
         &mut self,
-        target: ComposerTarget,
-        client: ForgeClient,
+        draft: DraftId,
+        host: &HostData,
         name: String,
         path: std::path::PathBuf,
     ) {
+        let client = host.client.clone();
         let key = self.next;
         let sender = self.delivery.sender();
         let sent = name.clone();
@@ -242,14 +246,19 @@ impl FileUploads {
             };
             sender.offer((key, result)).await;
         });
-        self.insert(target, name, State::Uploading(task.abort_handle()));
+        self.insert(
+            draft,
+            host.id.clone(),
+            name,
+            State::Uploading(task.abort_handle()),
+        );
     }
 
     fn remove(&mut self, key: u64) {
         self.items.retain(|item| item.key != key);
     }
 
-    fn drain(&mut self) -> Vec<(ComposerTarget, Problem)> {
+    fn drain(&mut self) -> Vec<(DraftId, Problem)> {
         let mut failed = Vec::new();
         for (key, result) in self.delivery.drain() {
             let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
@@ -260,7 +269,7 @@ impl FileUploads {
                 Err(error) => {
                     tracing::warn!(key, error = %diagnostics::chain(&error), "couldn't upload a file");
                     let problem = upload_problem(&item.name, &error);
-                    failed.push((item.target.clone(), problem.clone()));
+                    failed.push((item.draft.clone(), problem.clone()));
                     State::Failed(problem)
                 }
             };
@@ -268,13 +277,13 @@ impl FileUploads {
         failed
     }
 
-    fn take_uploaded(&mut self, target: &ComposerTarget) -> Vec<DraftPath> {
+    fn take_uploaded(&mut self, draft: &DraftId) -> Vec<(HostId, DraftPath)> {
         self.items
             .extract_if(.., |item| {
-                item.target == *target && matches!(item.state, State::Uploaded(_))
+                item.draft == *draft && matches!(item.state, State::Uploaded(_))
             })
             .filter_map(|item| match &item.state {
-                State::Uploaded(path) => Some(path.clone()),
+                State::Uploaded(path) => Some((item.host.clone(), path.clone())),
                 State::Uploading(_) | State::Failed(_) => None,
             })
             .collect()
@@ -324,8 +333,10 @@ impl Composer {
                 self.add_image(Source::Clipboard(image), name);
             }
             (PickedFile::File { name, contents }, Some(host)) => {
-                self.uploads
-                    .start(self.target.clone(), host.client.clone(), name, contents);
+                let Some(draft) = self.draft().cloned() else {
+                    return;
+                };
+                self.uploads.start(draft, host, name, contents);
             }
             (PickedFile::File { name, .. }, None) => {
                 self.notice = Some(Problem::new(format!(
@@ -343,16 +354,19 @@ impl Composer {
     }
 
     pub(crate) fn drain_uploads(&mut self) {
-        for (target, problem) in self.uploads.drain() {
-            if target == self.target {
+        for (draft, problem) in self.uploads.drain() {
+            if Some(&draft) == self.draft() {
                 self.notice = Some(problem);
             }
         }
         if !self.draft_editable() {
             return;
         }
-        for path in self.uploads.take_uploaded(&self.target) {
-            if self.link_path(path, false) {
+        let Some(draft) = self.draft().cloned() else {
+            return;
+        };
+        for (host, path) in self.uploads.take_uploaded(&draft) {
+            if self.link_path(host, path, false) {
                 self.save_edit();
             }
         }

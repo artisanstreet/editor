@@ -217,6 +217,7 @@ pub enum Cause {
     RevealActed,
     SidePanel,
     CacheExpiry,
+    SidebarNotices,
     PageState,
     PageActions,
     UsageClock,
@@ -383,6 +384,7 @@ impl Cause {
             Self::RevealActed => "anim_reveal",
             Self::SidePanel => "side_panel",
             Self::CacheExpiry => "cache_expiry",
+            Self::SidebarNotices => "sidebar_notices",
             Self::PageState => "page_state",
             Self::PageActions => "page_actions",
             Self::UsageClock => "usage_clock",
@@ -513,7 +515,7 @@ impl Cause {
             Self::Titlebar => &[Section::Header],
             Self::TitleReveal => &[Section::Sidebar, Section::Title],
             Self::TitleRevealed => &[Section::Sidebar, Section::Header],
-            Self::SidebarState | Self::SidebarTick => &[Section::Sidebar],
+            Self::SidebarState | Self::SidebarTick | Self::SidebarNotices => &[Section::Sidebar],
             Self::SidebarMotion | Self::SidebarAnimation | Self::SidebarResize => {
                 &[Section::SidebarFrame]
             }

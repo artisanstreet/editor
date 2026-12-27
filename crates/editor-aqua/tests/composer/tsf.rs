@@ -53,7 +53,6 @@ impl Rig {
             },
             Rc::new(|_| {}),
         );
-        crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
         owner.drain_async(&mut core, &aqua::images::ImageAssets::default());
         assert!(!owner.controller.borrow().editor.borrow().is_disabled());
         let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());

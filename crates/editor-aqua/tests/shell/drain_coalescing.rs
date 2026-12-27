@@ -75,7 +75,15 @@ fn seeded_workspace(
     });
     core.set_sidebar_visible(true);
     let resources = ShellResources::new(1.0).unwrap();
-    let (workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
+    let (workspace, _) = Workspace::new(
+        &core,
+        None,
+        SelectionAllocator::default().workspace(),
+        editor_aqua::composer::persistence::DraftSessions::open(
+            &core.files().dir,
+            editor_aqua::composer::shelf::DraftKeeper::ThisComputer,
+        ),
+    );
     (
         dir,
         core,
