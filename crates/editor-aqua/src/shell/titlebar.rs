@@ -76,15 +76,18 @@ impl Titlebar {
         trailing: Option<Element>,
         centered: bool,
     ) -> Element {
-        let mut inner = Container::row()
-            .height(Length::Pct(100.0))
-            .clip(true)
-            .style(
-                Style::new()
-                    .flex_grow(1.0)
-                    .min_width(Length::Pct(0.0))
-                    .align(AlignItems::CENTER),
-            );
+        let clipped_row = || {
+            Container::row()
+                .height(Length::Pct(100.0))
+                .clip(true)
+                .style(
+                    Style::new()
+                        .flex_grow(1.0)
+                        .min_width(Length::Pct(0.0))
+                        .align(AlignItems::CENTER),
+                )
+        };
+        let mut inner = clipped_row();
         if centered && !header.is_empty() && theme.form == crate::ui::form::Form::Desktop {
             if cfg!(not(any(
                 target_os = "macos",
@@ -103,17 +106,7 @@ impl Titlebar {
             inner = inner.child(child);
         }
         inner = inner.child(drag(DRAG));
-        let content = Container::row()
-            .height(Length::Pct(100.0))
-            .clip(true)
-            .style(
-                Style::new()
-                    .flex_grow(1.0)
-                    .min_width(Length::Pct(0.0))
-                    .align(AlignItems::CENTER),
-            )
-            .child(inner.build())
-            .build();
+        let content = clipped_row().child(inner.build()).build();
         let root = Container::row()
             .width(Length::Pct(100.0))
             .height(crate::frame::strip::bar_height(theme))
