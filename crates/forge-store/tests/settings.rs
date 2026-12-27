@@ -122,6 +122,49 @@ async fn a_failed_settings_group_leaves_no_partial_edits_or_events() {
 }
 
 #[tokio::test]
+async fn a_settings_group_counts_every_insert_and_releases_space_after_a_shrink() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let budget = usize::try_from(SETTINGS_BYTES).unwrap();
+    store
+        .set_setting("reserved".into(), "x".repeat(budget - 14).into())
+        .await
+        .unwrap();
+    let first = ("first".to_owned(), serde_json::json!("abc"));
+    let second = ("second".to_owned(), serde_json::json!("def"));
+    let error = store
+        .set_settings(vec![
+            first.clone(),
+            second.clone(),
+            ("third".into(), "ghi".into()),
+        ])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(*error.cause,SettingFailure::Write(WriteFailure::SettingsFull{key,..}) if key=="third")
+    );
+    assert!(store.setting("first").await.unwrap().is_none());
+    store
+        .set_settings(vec![
+            first,
+            second,
+            ("first".into(), "a".into()),
+            ("third".into(), "gh".into()),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(store.setting("third").await.unwrap(), Some("gh".into()));
+    let error = store
+        .set_setting("extra".into(), true.into())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        SettingFailure::Write(WriteFailure::SettingsFull { .. })
+    ));
+}
+
+#[tokio::test]
 async fn a_setting_that_would_overflow_the_settings_budget_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
