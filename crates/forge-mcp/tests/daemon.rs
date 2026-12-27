@@ -221,6 +221,29 @@ async fn with_worker() -> (
 #[tokio::test]
 async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_scope() {
     let (fixture, own, outside, private) = with_worker().await;
+    let visible = tool(&fixture, 4, "read_thread_item", json!({"item":private.id})).await;
+    assert!(
+        visible["text"]
+            .as_str()
+            .unwrap()
+            .contains("Confidential storyboard")
+    );
+    let scoped = tool(
+        &fixture,
+        4,
+        "read_thread_item",
+        json!({"thread":outside.id,"item":private.id}),
+    )
+    .await;
+    assert_eq!(visible, scoped);
+    let (denied, message) = fixture
+        .call(
+            4,
+            "read_thread_item",
+            json!({"thread":fixture.threads[4],"item":private.id}),
+        )
+        .await;
+    assert!(denied && !message.contains("Confidential"), "{message}");
     for who in [3, 5] {
         let listed = tool(&fixture, who, "list_threads", json!({"scope":"host"})).await;
         assert_eq!(listed["scope"]["project"], json!(own.project_id));
@@ -229,6 +252,10 @@ async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_s
         for (name, args) in [
             ("read_thread", json!({"thread":outside.id})),
             ("read_thread_item", json!({"item":private.id})),
+            (
+                "read_thread_item",
+                json!({"thread":own.id,"item":private.id}),
+            ),
             ("thread_read", json!({"item":private.id})),
             ("get_thread", json!({"thread":outside.id})),
             ("read_agent", json!({"agent":outside.id})),

@@ -100,7 +100,14 @@ impl ArtisanMcp {
         let thread = self.calling_thread(caller).await?;
         let canonical = artisan_api::canonical_tool_name(name);
         let project =
-            daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
+            match daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await? {
+                daemon::scope::Access::Unrestricted => None,
+                daemon::scope::Access::Project(project) => Some(project),
+                daemon::scope::Access::ReadItem(item) => {
+                    let value = awareness::read_item(&self.hub, &item, &arguments).await?;
+                    return Ok(ToolResult::structured(value)?);
+                }
+            };
         if let Some(value) =
             daemon::call(&self.hub, &self.machines, &thread, name, &mut arguments).await?
         {
