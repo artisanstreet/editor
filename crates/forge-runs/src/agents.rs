@@ -489,7 +489,7 @@ pub enum AgentViewError {
     #[error(transparent)]
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    Context(#[from] forge_store::ChildContextError),
     #[error(transparent)]
     Snapshot(#[from] forge_store::AgentSnapshotError),
     #[error(transparent)]
@@ -1195,8 +1195,9 @@ impl Hub {
     ) -> Result<AgentInfo, AgentViewError> {
         let (info, update) = match child {
             AgentChild::Here(child) => {
-                let state = self.child_state(child).await?;
-                self.agent_view(&item, child, None, state).await?
+                let context = self.store().child_context(child).await?;
+                let state = self.checked_child_state(child, context.awaits_user).await?;
+                self.agent_view(&item, child, context.config, state).await?
             }
             AgentChild::There { machine, thread } => {
                 (self.remote_view(&item, machine, thread).await?, None)
@@ -1334,18 +1335,13 @@ impl Hub {
         &self,
         item: &Item,
         child: &ThreadId,
-        known_config: Option<EngineConfig>,
+        config: Option<EngineConfig>,
         (state, error): (AgentState, Option<String>),
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let store = self.store();
         let result = if state.is_settled() {
-            store.agent_reply(child).await?
+            self.store().agent_reply(child).await?
         } else {
             None
-        };
-        let config = match known_config {
-            Some(config) => Some(config),
-            None => store.thread(child).await?.map(|thread| thread.config),
         };
         self.describe_local_agent(item, child, config, (state, error), result, None)
             .await

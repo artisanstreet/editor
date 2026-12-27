@@ -527,6 +527,27 @@ pub(crate) fn awaits_user(conn: &Connection, thread: &ThreadId) -> Result<bool> 
     )
 }
 
+pub(crate) fn child_context(conn: &Connection, child: &ThreadId) -> Result<crate::ChildContext> {
+    let step = "state/child_context.sql";
+    let (thread, awaits_user) = conn
+        .prepare_cached(concat!(
+            include_str!("sql/items/waiting.sql"),
+            include_str!("sql/state/child_context.sql")
+        ))
+        .at(step)?
+        .query_row([child.as_str()], |row| {
+            Ok((row.get::<_, Option<JsonBody<Thread>>>(0)?, row.get(1)?))
+        })
+        .at(step)?;
+    Ok(crate::ChildContext {
+        config: thread
+            .map(JsonBody::decode)
+            .transpose()?
+            .map(|thread| thread.config),
+        awaits_user,
+    })
+}
+
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {
     many(
         conn,

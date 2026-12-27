@@ -107,7 +107,7 @@ async fn restarting_watches_only_active_remote_tasks_and_reconciles_local_childr
 #[tokio::test]
 async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
-    let (_, agent, child, _) = spawned_agent(&fixture).await;
+    let (parent, agent, child, _) = spawned_agent(&fixture).await;
     let store = fixture.hub.store();
     store
         .upsert_item(forge_store::NewItem {
@@ -144,6 +144,14 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
         store.item(&agent).await.unwrap().unwrap().status,
         Status::AwaitingUser
     );
+    let before = store.read_count();
+    let status = fixture
+        .hub
+        .agent_status(&parent, agent.as_str())
+        .await
+        .unwrap();
+    assert_eq!(status.state, AgentState::WaitingForUser);
+    assert_eq!(store.read_count() - before, 2, "task and child context");
     fixture.hub.shutdown();
 }
 

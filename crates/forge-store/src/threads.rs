@@ -82,6 +82,7 @@ operation_error!(
 operation_error!(LookupAgentItemError(StorageError), "look up agent by task or thread {id}", id: String);
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
+operation_error!(ChildContextError(StorageError), "read configuration and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
@@ -143,6 +144,12 @@ pub enum ChildActivity {
     Done,
     Cancelled,
     Failed(Option<String>),
+}
+
+#[derive(Debug)]
+pub struct ChildContext {
+    pub config: Option<artisan_api::EngineConfig>,
+    pub awaits_user: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1000,6 +1007,19 @@ impl Store {
         .map_err(|cause| AgentSnapshotError {
             cause: Box::new(cause),
         })
+    }
+
+    pub async fn child_context(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildContext, ChildContextError> {
+        let id = thread.clone();
+        self.read(move |conn| read::child_context(conn, &id))
+            .await
+            .map_err(|cause| ChildContextError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn child_run_activity(
