@@ -656,6 +656,53 @@ fn text(contents: &[Content]) -> &str {
 }
 
 #[tokio::test]
+async fn relative_scroll_reaches_the_browser_each_time_and_cannot_be_retried_as_a_read() {
+    let forge = forge().await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    let caller = forge_runs::GatewayCaller {
+        thread: forge.thread.clone(),
+        ended: tokio_util::sync::CancellationToken::new(),
+        acting: forge_runs::Acting::Run {
+            stopped: tokio_util::sync::CancellationToken::new(),
+        },
+    };
+    let listed = forge_mcp::server::handle(
+        &forge.set,
+        &caller,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await
+    .expect("list browser tools");
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .expect("the browser tool list");
+    let annotations = |name: &str| {
+        &tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .expect("listed browser tool")["annotations"]
+    };
+    assert_eq!(annotations("scroll")["readOnlyHint"], false);
+    assert_eq!(annotations("scroll")["idempotentHint"], false);
+    assert_eq!(annotations("snapshot")["readOnlyHint"], true);
+    for _ in 0..2 {
+        let set = forge.set.clone();
+        let thread = forge.thread.clone();
+        let scrolling = tokio::spawn(async move {
+            set.call(&thread, "scroll", json!({"tab":"t7","dy":120}))
+                .await
+        });
+        let call = hear(&mut socket).await;
+        assert_eq!(call["command"], json!({"op":"scroll","tab":"t7","dy":120}));
+        say(&mut socket,json!({"type":"result","id":call["id"],"ok":{"tab":"t7","url":"https://example.com","title":"Scrolled"}})).await;
+        scrolling
+            .await
+            .expect("scroll task")
+            .expect("page scrolled");
+    }
+}
+
+#[tokio::test]
 async fn agent_calls_reach_the_browser_and_answers_come_back_to_the_agent() {
     let forge = forge().await;
     let none = forge
