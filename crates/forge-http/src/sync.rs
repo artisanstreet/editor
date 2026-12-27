@@ -617,33 +617,30 @@ async fn deliver_report(
     store: &forge_store::Store,
     mut file: SyncFile,
 ) -> Result<ConfigState, SyncStateError> {
-    let state = file
-        .applied
-        .as_mut()
-        .expect("invariant: only an applied bundle has a report to deliver");
-    let AppliedReport::Pending { changed } = &state.report else {
-        return Ok(state.clone());
-    };
-    match core
-        .report(&state.bundle_id, "applied", &changed.join(","))
-        .await
+    if let Some(state) = &mut file.applied
+        && let AppliedReport::Pending { changed } = &state.report
     {
-        Ok(()) => {
-            state.report = AppliedReport::Delivered;
-            let delivered = state.clone();
-            save_state(store, &file).await?;
-            Ok(delivered)
-        }
-        Err(error) => {
-            tracing::warn!(
-                bundle = %state.bundle_id,
-                version = state.version,
-                error = diagnostics::chain(&error),
-                "applied a config bundle but could not tell Core; telling it on the next sync"
-            );
-            Ok(state.clone())
+        match core
+            .report(&state.bundle_id, "applied", &changed.join(","))
+            .await
+        {
+            Ok(()) => {
+                state.report = AppliedReport::Delivered;
+                save_state(store, &file).await?;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    bundle = %state.bundle_id,
+                    version = state.version,
+                    error = diagnostics::chain(&error),
+                    "applied a config bundle but could not tell Core; telling it on the next sync"
+                );
+            }
         }
     }
+    Ok(file
+        .applied
+        .expect("invariant: only an applied bundle has a report to deliver"))
 }
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
