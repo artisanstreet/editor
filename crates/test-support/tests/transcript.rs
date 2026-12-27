@@ -81,3 +81,31 @@ fn a_trace_that_lost_frames_is_refused() {
         "a trace with missing frames cannot be replayed: {dropped:?}"
     );
 }
+
+#[test]
+fn each_scrub_replaces_source_matches_once_in_trace_order() {
+    let trace = trace(&[
+        serde_json::json!({"at":1,"kind":"out","text":"aa"}),
+        serde_json::json!({"at":2,"kind":"in","text":r"C:\tmp C:\\tmp"}),
+    ]);
+    let steps = record(
+        &trace,
+        &[
+            Scrub::new("a".into(), "ab".into()),
+            Scrub::new("b".into(), "c".into()),
+            Scrub::new(r"C:\tmp".into(), r"C:\tmp\user".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        steps,
+        [
+            Step::Out {
+                text: "acac".into()
+            },
+            Step::In {
+                text: r"C:\tmp\user C:\\tmp\\user".into()
+            },
+        ]
+    );
+}
