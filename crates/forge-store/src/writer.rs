@@ -1158,7 +1158,16 @@ impl Tx<'_> {
             Some((_, bytes)) => bytes,
             None => 0,
         };
-        self.save_changed_setting(key, value, SettingBytes::Stored(bytes))
+        self.replace_setting(key, value, bytes)
+    }
+
+    pub(crate) fn replace_setting(
+        &mut self,
+        key: String,
+        value: serde_json::Value,
+        stored_bytes: usize,
+    ) -> Result<Seq, WriteFailure> {
+        self.save_changed_setting(key, value, SettingBytes::Stored(stored_bytes))
     }
 
     pub(crate) fn save_setting_over(
