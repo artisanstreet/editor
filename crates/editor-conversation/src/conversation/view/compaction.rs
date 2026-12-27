@@ -1,5 +1,6 @@
 use crate::conversation::compaction::{CompactionFrame, CompactionPhase, eased};
 use aqua_core::{DisplayItem, Rect, scene::TextShimmer};
+use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
     element::{Canvas, Container, Element, Text},
@@ -7,6 +8,7 @@ use aqua_ui::{
 };
 use artisan_api::{Item, ItemKind, ModelSwitch, NamedModel, Status};
 use editor_ui::{
+    form::Form,
     kit::{IconSize, Space, Spaced, TextRole},
     motion::MotionCurve,
     shimmer_text::sweep,
@@ -68,7 +70,7 @@ fn rule(frame: CompactionFrame, left: bool, theme: &ArtisanTheme) -> Element {
 fn text(value: impl Into<String>, theme: &ArtisanTheme) -> Element {
     Text::new(value.into())
         .hsl_color(theme.colors.text_muted.to_reference_text_color())
-        .style(Style::new().text_wrap(false))
+        .style(Style::new().text_wrap(false).flex_shrink(0.0))
         .build()
 }
 
@@ -84,10 +86,16 @@ fn switch_line(
     shimmer: Option<TextShimmer>,
     theme: &ArtisanTheme,
 ) -> Element {
+    let intro = match theme.form {
+        Form::Narrow => "From",
+        Form::Short | Form::Desktop => "Changed from",
+    };
     let model = |model: &NamedModel| {
         Container::new()
             .spaced(Space::S4)
-            .style(Style::new().align(AlignItems::CENTER))
+            .style(Style::new().align(AlignItems::CENTER).min_width(Length::Px(
+                IconSize::Md.px() + Space::S4.px() + Space::S32.px(),
+            )))
             .child(IconSize::Md.glyph(
                 editor_ui::engine::engine_icon(theme, model.engine),
                 theme.colors.text.to_reference_paint(),
@@ -95,7 +103,8 @@ fn switch_line(
             .child(
                 Text::new(model.name.clone())
                     .hsl_color(theme.colors.text.to_reference_text_color())
-                    .style(Style::new().text_wrap(false))
+                    .overflow(OverflowMode::EndEllipsis)
+                    .style(Style::new().text_wrap(false).min_width(Length::Px(0.0)))
                     .build(),
             )
             .build()
@@ -105,10 +114,11 @@ fn switch_line(
         .style(shimmering(
             Style::new()
                 .align(AlignItems::CENTER)
+                .min_width(Length::Px(0.0))
                 .hsl_text_color(theme.colors.text_muted.to_reference_text_color()),
             shimmer,
         ))
-        .child(text("Changed from", theme))
+        .child(text(intro, theme))
         .child(model(&switch.from))
         .child(text("to", theme))
         .child(model(&switch.to))
@@ -150,7 +160,7 @@ pub fn label(
         )
     };
     let placeholder = Container::new()
-        .style(Style::new().opacity(0.0))
+        .style(Style::new().opacity(0.0).min_width(Length::Px(0.0)))
         .child(content(widest, None))
         .build();
     let shown = displayed_phase(phase, switch.is_some(), frame);
@@ -185,7 +195,7 @@ pub fn label(
         .child(content(shown, shimmer).with_key(SHIMMER_KEY))
         .build();
     Container::new()
-        .style(Style::new().flex_shrink(0.0))
+        .style(Style::new().min_width(Length::Px(0.0)))
         .child(placeholder)
         .child(visible)
         .build()
