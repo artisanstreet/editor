@@ -549,20 +549,18 @@ impl Backend for Link {
                 Clip::Write(item) => ClipboardCommand::Write(item.send(attach)),
             })
         });
-        let mut content = None;
-        let answer = self
+        let (content, answer) = self
             .question(ask, Some(ANSWER))
             .await
             .ok_or(ClipboardFailure::Failed)?
-            .map(|answer| content = Some(answer));
+            .split();
         match content {
-            Some(Answer::Clipped(result)) => result?
+            Answer::Clipped(result) => result?
                 .map(|content| ClipboardItem::receive(content, &answer))
                 .transpose(),
-            Some(
-                Answer::Acted(_) | Answer::Viewed(_) | Answer::Admitted(_) | Answer::Forgotten,
-            )
-            | None => Err(ClipboardFailure::Failed),
+            Answer::Acted(_) | Answer::Viewed(_) | Answer::Admitted(_) | Answer::Forgotten => {
+                Err(ClipboardFailure::Failed)
+            }
         }
     }
 

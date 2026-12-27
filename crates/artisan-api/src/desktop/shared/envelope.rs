@@ -130,6 +130,17 @@ impl<T> Envelope<T> {
         })
     }
 
+    #[must_use]
+    pub fn split(self) -> (T, Envelope<()>) {
+        (
+            self.message,
+            Envelope {
+                message: (),
+                blobs: self.blobs,
+            },
+        )
+    }
+
     pub fn map<U>(self, change: impl FnOnce(T) -> U) -> Envelope<U> {
         Envelope {
             message: change(self.message),

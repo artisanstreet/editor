@@ -515,16 +515,13 @@ impl<B: Backend> Hub<B> {
         viewer: &Viewer,
         request: Envelope<Request>,
     ) -> Result<Envelope<Reply>, Refusal> {
-        let mut taken = None;
-        let request = request.map(|message| {
-            taken = Some(message);
-        });
-        let Some(Request::Exchange {
+        let (message, request) = request.split();
+        let Request::Exchange {
             session,
             sequence,
             commands,
             watch,
-        }) = taken
+        } = message
         else {
             unreachable!("invariant: only exchanges reach the exchange step");
         };

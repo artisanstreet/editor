@@ -422,11 +422,8 @@ impl Visit<'_> {
         if !watched {
             self.round_trip = (self.round_trip * 3 + elapsed) / 4;
         }
-        let mut arrived = None;
-        let attached = answer.map(|reply| {
-            arrived = Some(reply);
-        });
-        match arrived.expect("invariant: an answer always carries a reply") {
+        let (reply, attached) = answer.split();
+        match reply {
             Reply::AwaitingApproval { seconds_left, .. } => {
                 self.publisher.publish(News::AwaitingApproval {
                     seconds_left: Some(seconds_left),
