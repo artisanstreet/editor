@@ -1830,26 +1830,18 @@ impl Core {
             }
             let snapshot = host.take_unsaved_snapshot();
             let choices = host.take_choices();
-            if !choices.is_empty()
-                && self
-                    .account
-                    .profile()
-                    .is_some_and(|profile| access::live_machine(profile, &id.0).is_some())
-                && self.account.fleet().is_some_and(|fleet| fleet.revision > 0)
-            {
+            if !choices.is_empty() {
                 use super::host::preferences::Preference;
-                let mut preferences = self.account.effective_preferences();
-                let previous = preferences.clone();
-                for choice in choices {
-                    match choice {
-                        Preference::ModelConfig(config) => preferences.remember_model(&config),
-                        Preference::ModelGroup { engine, group } => {
-                            preferences.remember_group(engine, &group);
+                self.account.publish_host_preferences(&id.0, |preferences| {
+                    for choice in choices {
+                        match choice {
+                            Preference::ModelConfig(config) => preferences.remember_model(&config),
+                            Preference::ModelGroup { engine, group } => {
+                                preferences.remember_group(engine, &group);
+                            }
                         }
                     }
-                }
-                preferences.acknowledge(&previous);
-                self.account.publish_fleet(preferences, false);
+                });
             }
             if let Some(snapshot) = snapshot {
                 self.save_snapshot(id, std::sync::Arc::new(snapshot));

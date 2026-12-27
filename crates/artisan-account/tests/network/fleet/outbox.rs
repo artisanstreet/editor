@@ -128,6 +128,20 @@ fn comparing_an_edit_honours_pending_and_local_values_before_the_account_copy() 
     assert!(!outbox.matches(Some(&fleet), "notifications", &json!(true)));
     assert!(outbox.matches(Some(&fleet), "suggestions", &json!(true)));
     assert!(!outbox.matches(None, "suggestions", &json!(true)));
+    let mut edits = preferences(&[
+        ("theme", json!("dark")),
+        ("notifications", json!(true)),
+        ("suggestions", json!(true)),
+        ("lower_refresh_rate", json!(true)),
+    ]);
+    outbox.retain_changes(Some(&fleet), &mut edits);
+    assert_eq!(
+        edits,
+        preferences(&[
+            ("notifications", json!(true)),
+            ("lower_refresh_rate", json!(true)),
+        ])
+    );
 }
 
 #[tokio::test]

@@ -130,9 +130,11 @@ impl Account {
             && self.fleet().is_some_and(|fleet| fleet.revision > 0)
         {
             let mut preferences = self.effective_preferences();
-            let previous = preferences.clone();
             change(&mut preferences);
-            preferences.acknowledge(&previous);
+            self.replica
+                .saved
+                .outbox
+                .retain_changes(self.fleet(), &mut preferences);
             self.publish_fleet(preferences, false);
         }
     }
