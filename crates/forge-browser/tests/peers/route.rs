@@ -92,6 +92,29 @@ fn without_one_here_the_most_recently_connected_browser_elsewhere_is_used_and_ke
 }
 
 #[test]
+fn an_offline_selection_keeps_the_browser_that_holds_the_threads_tabs() {
+    let mac = on("mini", connected("m", "Mac", START));
+    let mut routes = knowing(&[mac.clone(), on("laptop", offline("l", "Laptop"))]);
+    let thread = ThreadId::new();
+    let local = here(vec![connected("d", "Desktop", START), offline("w", "Work")]);
+    assert_eq!(
+        routes.choose(&thread, Some("Mac"), &local, START).unwrap(),
+        Place::There(mac.clone())
+    );
+    for name in ["Work", "Laptop"] {
+        assert!(
+            routes
+                .choose(&thread, Some(name), &local, START + 1)
+                .is_err()
+        );
+        assert_eq!(
+            routes.choose(&thread, None, &local, START + 2).unwrap(),
+            Place::There(mac.clone())
+        );
+    }
+}
+
+#[test]
 fn a_named_browser_is_used_until_the_thread_names_another() {
     let mac = on("mini", connected("m", "Helium on the Mac", START));
     let mut routes = knowing(std::slice::from_ref(&mac));
