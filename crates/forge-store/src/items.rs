@@ -537,11 +537,10 @@ impl Store {
         thread: &ThreadId,
     ) -> Result<Vec<read::Carried>, CarriedItemsError> {
         let asked = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| read::carried(conn, &thread))
+        self.read(move |conn| read::carried(conn, &asked))
             .await
             .map_err(|cause| CarriedItemsError {
-                thread: asked,
+                thread: thread.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -566,11 +565,10 @@ impl Store {
         thread: &ThreadId,
     ) -> Result<Option<artisan_api::Continuation>, ReadContinueError> {
         let asked = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| read::continue_request(conn, &thread))
+        self.read(move |conn| read::continue_request(conn, &asked))
             .await
             .map_err(|cause| ReadContinueError {
-                thread: asked,
+                thread: thread.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -701,34 +699,32 @@ impl Store {
 
     pub async fn continue_pending(&self, thread: &ThreadId) -> Result<bool, ContinuePendingError> {
         let asked = thread.clone();
-        let thread = thread.clone();
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/continues/pending.sql"))
                 .at("continues/pending.sql")?
-                .query_row([thread.as_str()], |row| row.get(0))
+                .query_row([asked.as_str()], |row| row.get(0))
                 .at("continues/pending.sql")
         })
         .await
         .map_err(|cause| ContinuePendingError {
-            thread: asked,
+            thread: thread.clone(),
             cause: Box::new(cause),
         })
     }
 
     pub async fn cancelled_items(&self, run: &RunId) -> Result<Vec<Item>, CancelledItemsError> {
         let stopped = run.clone();
-        let run = run.clone();
         self.read(move |conn| {
             read::items(
                 conn,
                 "items/cancelled.sql",
                 include_str!("sql/items/cancelled.sql"),
-                [run.as_str()],
+                [stopped.as_str()],
             )
         })
         .await
         .map_err(|cause| CancelledItemsError {
-            run: stopped,
+            run: run.clone(),
             cause: Box::new(cause),
         })
     }
@@ -904,18 +900,17 @@ impl Store {
         answers: &[Option<artisan_api::QuestionAnswer>],
     ) -> Result<(), ValidateAnswersError> {
         let question = id.clone();
-        let id = id.clone();
         let answers = answers.to_vec();
         self.read(move |conn| {
-            let item = read::item(conn, &id)?.ok_or(AnswerFailure::NotFound)?;
+            let item = read::item(conn, &question)?.ok_or(AnswerFailure::NotFound)?;
             let ItemKind::Question { questions, .. } = item.kind else {
-                return Err(AnswerRefused::NotAQuestion { item: id }.into());
+                return Err(AnswerRefused::NotAQuestion { item: question }.into());
             };
             Ok(collection::validate_answers(conn, &questions, &answers)?)
         })
         .await
         .map_err(|cause| ValidateAnswersError {
-            item: question,
+            item: id.clone(),
             cause: Box::new(cause),
         })
     }
@@ -946,11 +941,10 @@ impl Store {
 
     pub async fn item(&self, id: &ItemId) -> Result<Option<Item>, ReadItemError> {
         let item = id.clone();
-        let id = id.clone();
-        self.read(move |conn| read::item(conn, &id))
+        self.read(move |conn| read::item(conn, &item))
             .await
             .map_err(|cause| ReadItemError {
-                item,
+                item: id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -985,18 +979,17 @@ impl Store {
 
     pub async fn native_id(&self, id: &ItemId) -> Result<Option<String>, NativeIdError> {
         let item = id.clone();
-        let id = id.clone();
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/items/native_id.sql"))
                 .at("items/native_id.sql")?
-                .query_row([id.as_str()], |row| row.get::<_, Option<String>>(0))
+                .query_row([item.as_str()], |row| row.get::<_, Option<String>>(0))
                 .optional()
                 .map(Option::flatten)
                 .at("items/native_id.sql")
         })
         .await
         .map_err(|cause| NativeIdError {
-            item,
+            item: id.clone(),
             cause: Box::new(cause),
         })
     }
@@ -1007,12 +1000,11 @@ impl Store {
         address: &str,
     ) -> Result<Option<ItemId>, AgentByAddressError> {
         let (thread, called) = (thread_id.clone(), address.to_owned());
-        let (thread_id, address) = (thread_id.clone(), address.to_owned());
-        self.read(move |conn| read::agent_by_address(conn, &thread_id, &address))
+        self.read(move |conn| read::agent_by_address(conn, &thread, &called))
             .await
             .map_err(|cause| AgentByAddressError {
-                thread,
-                address: called,
+                thread: thread_id.clone(),
+                address: address.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -1023,13 +1015,12 @@ impl Store {
         run: Option<&RunId>,
         native_id: &str,
     ) -> Result<Option<Item>, ItemByNativeError> {
-        let (thread, native) = (thread_id.clone(), native_id.to_owned());
-        let (thread_id, run, native_id) = (thread_id.clone(), run.cloned(), native_id.to_owned());
-        self.read(move |conn| read::item_by_native(conn, &thread_id, run.as_ref(), &native_id))
+        let (thread, run, native) = (thread_id.clone(), run.cloned(), native_id.to_owned());
+        self.read(move |conn| read::item_by_native(conn, &thread, run.as_ref(), &native))
             .await
             .map_err(|cause| ItemByNativeError {
-                thread,
-                native,
+                thread: thread_id.clone(),
+                native: native_id.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -1040,11 +1031,10 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, ItemsPageError> {
         let thread = thread_id.clone();
-        let thread_id = thread_id.clone();
-        self.read(move |conn| read::items_page(conn, &thread_id, &query))
+        self.read(move |conn| read::items_page(conn, &thread, &query))
             .await
             .map_err(|cause| ItemsPageError {
-                thread,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1161,11 +1151,10 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, WorkPageError> {
         let thread = thread_id.clone();
-        let thread_id = thread_id.clone();
-        self.read(move |conn| read::work_page(conn, &thread_id, &query))
+        self.read(move |conn| read::work_page(conn, &thread, &query))
             .await
             .map_err(|cause| WorkPageError {
-                thread,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1242,12 +1231,11 @@ impl Store {
         &self,
         thread_id: &ThreadId,
     ) -> Result<bool, RunnableInputError> {
-        let asked = thread_id.clone();
         let thread = thread_id.clone();
         self.read(move |conn| read::has_runnable_input(conn, &thread))
             .await
             .map_err(|cause| RunnableInputError {
-                thread: asked,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1293,13 +1281,12 @@ impl Store {
         &self,
         thread_id: &ThreadId,
     ) -> Result<PendingInputs, PendingInputsError> {
-        let asked = thread_id.clone();
         let thread = thread_id.clone();
         let blob_dir = self.inner.blob_dir.clone();
         self.read(move |conn| read::pending_inputs(conn, &thread, &blob_dir))
             .await
             .map_err(|cause| PendingInputsError {
-                thread: asked,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
