@@ -833,7 +833,7 @@ pub fn skill_catalog(
     let managed = managed(c, false)?;
     let owned = owned_roots(&c.skills_dir);
     let mut catalog: Vec<CatalogSkill> = managed
-        .iter()
+        .into_iter()
         .map(|skill| -> Result<CatalogSkill, ReadSkillsError> {
             let (file_count, byte_count) = if skill.origin == SkillOrigin::FirstParty
                 && fs::symlink_metadata(&skill.folder)
@@ -867,18 +867,19 @@ pub fn skill_catalog(
                     source,
                 })?
             };
+            let engines = homes
+                .iter()
+                .map(|(engine, home)| managed_state(&skill, *engine, home.as_deref(), &owned))
+                .collect();
             Ok(CatalogSkill {
-                id: skill.id.clone(),
-                name: skill.name.clone(),
-                description: skill.description.clone(),
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
                 origin: skill.origin,
                 enabled: skill.enabled,
                 file_count,
                 byte_count,
-                engines: homes
-                    .iter()
-                    .map(|(engine, home)| managed_state(skill, *engine, home.as_deref(), &owned))
-                    .collect(),
+                engines,
             })
         })
         .collect::<Result<_, _>>()?;
