@@ -101,5 +101,7 @@ pub(super) fn comparison(theme: &ArtisanTheme, motion: Option<f64>) -> Element {
         .child(row(theme, "Glint", current))
         .child(Container::new().style(Divider::guide(theme)).build())
         .child(variants(theme, motion.unwrap_or(0.0)));
-    Surface::Card.build(theme, vec![column.build()])
+    Surface::Card
+        .build(theme, vec![column.build()])
+        .with_key("gallery-shimmer-card")
 }

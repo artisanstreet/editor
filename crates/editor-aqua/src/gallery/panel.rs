@@ -146,6 +146,23 @@ impl PanelState {
 pub type SharedState = Rc<RefCell<PanelState>>;
 pub type Actions = Rc<RefCell<VecDeque<super::Pending>>>;
 
+pub(super) fn launcher(
+    theme: &ArtisanTheme,
+    state: &SharedState,
+    dirty: &Rc<std::cell::Cell<bool>>,
+) -> Element {
+    let state = Rc::clone(state);
+    let dirty = Rc::clone(dirty);
+    Button::text("gallery-open", *theme, ButtonTone::Neutral, "Gallery")
+        .size(ButtonSize::Sm)
+        .on_activate(move |_| {
+            state.borrow_mut().focus = Focus::Browsing;
+            dirty.set(true);
+        })
+        .debug_selector("gallery-open")
+        .build()
+}
+
 pub(crate) fn panel(
     theme: &ArtisanTheme,
     viewport_height: f32,
@@ -155,17 +172,7 @@ pub(crate) fn panel(
 ) -> Element {
     let snapshot = state.borrow();
     if snapshot.hidden() {
-        let state = Rc::clone(state);
-        let dirty = Rc::clone(dirty);
-        let pill = Button::text("gallery-open", *theme, ButtonTone::Neutral, "Gallery")
-            .size(ButtonSize::Sm)
-            .on_activate(move |_| {
-                state.borrow_mut().focus = Focus::Browsing;
-                dirty.set(true);
-            })
-            .debug_selector("gallery-open")
-            .build();
-        return floating(Surface::Pill(36.0).build(theme, vec![pill]));
+        return floating(Surface::Pill(36.0).build(theme, vec![launcher(theme, state, dirty)]));
     }
     let column = Container::column()
         .spaced(Space::S8)

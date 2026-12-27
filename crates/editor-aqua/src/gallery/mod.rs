@@ -311,6 +311,7 @@ impl SectionViews for GalleryViews {
         let theme = shell.preferences.theme();
         let state = self.panel.borrow();
         let shown_stage = state.catalog.or(state.stage);
+        let inline = state.hidden() && shown_stage.is_some();
         #[cfg(target_arch = "wasm32")]
         let tab = state.tab;
         drop(state);
@@ -331,15 +332,18 @@ impl SectionViews for GalleryViews {
             crate::shell::titlebar::pinned_height(bar, window.zoom)
         };
         if let Some(id) = shown_stage {
-            layers = layers.child(catalog::stage(&theme, id, ui, top));
+            let button = inline.then(|| panel::launcher(&theme, &self.panel, &self.dirty));
+            layers = layers.child(catalog::stage(&theme, id, ui, top, button));
         }
-        layers = layers.child(panel::panel(
-            &theme,
-            ui.viewport().h - top,
-            &self.panel,
-            &self.actions,
-            &self.dirty,
-        ));
+        if !inline {
+            layers = layers.child(panel::panel(
+                &theme,
+                ui.viewport().h - top,
+                &self.panel,
+                &self.actions,
+                &self.dirty,
+            ));
+        }
         Ok(layers.build())
     }
 

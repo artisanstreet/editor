@@ -296,25 +296,37 @@ fn keyboard_navigation_scrolls_the_gallery_to_the_highlight() {
 }
 
 #[test]
-fn the_last_shimmer_sample_clears_the_gallery_button_on_a_narrow_screen() {
+fn the_gallery_button_clears_the_shimmer_card_in_portrait_and_landscape() {
     use test_support::editor::ui::node_with_key;
 
     let (mut opened, mut window, mut gallery) = open();
     let ui = &mut opened.resources.ui;
     click(ui, "gallery-hide");
     assert!(gallery.activate(&mut opened.shell, "content-shimmer"));
-    window.inner_size.width = 320.0;
-    window.inner_size.height = 550.0;
-    ui.set_viewport(320.0, 550.0, 1.0);
+    for (width, height) in [(320.0, 550.0), (845.0, 410.0)] {
+        window.inner_size.width = f64::from(width);
+        window.inner_size.height = f64::from(height);
+        ui.set_viewport(width, height, 1.0);
+        let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
+        ui.refresh(vec![root]).unwrap();
+        ui.build_frame().unwrap();
+        let bounds = |key: &str| ui.tree().visual_rect(node_with_key(ui, key)).unwrap();
+        let card = bounds("gallery-shimmer-card");
+        let button = bounds("gallery-open");
+        assert!(card.bottom() <= height && button.bottom() <= height);
+        assert!(
+            button.bottom() <= card.y || button.y >= card.bottom(),
+            "samples at {card:?} reach the button at {button:?}"
+        );
+    }
+    click(ui, "gallery-open");
     let root = gallery.build(&mut opened.shell, ui, &window).unwrap();
     ui.refresh(vec![root]).unwrap();
     ui.build_frame().unwrap();
-    let bounds = |key: &str| ui.tree().visual_rect(node_with_key(ui, key)).unwrap();
-    let variants = bounds("gallery-shimmer-variants");
-    let button = bounds("gallery-open");
     assert!(
-        variants.bottom() <= button.y,
-        "samples at {variants:?} reach the button at {button:?}"
+        ui.tree()
+            .visual_rect(node_with_key(ui, "gallery-search"))
+            .is_some()
     );
 }
 

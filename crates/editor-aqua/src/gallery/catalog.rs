@@ -4,7 +4,13 @@ use crate::ui::theme::ArtisanTheme;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn stage(theme: &ArtisanTheme, id: &str, ui: &aqua::UiApp, top: f32) -> Element {
+pub(crate) fn stage(
+    theme: &ArtisanTheme,
+    id: &str,
+    ui: &aqua::UiApp,
+    top: f32,
+    launcher: Option<Element>,
+) -> Element {
     let viewport = ui.viewport();
     let padding = if crate::ui::form::Form::of(viewport.w, viewport.h - top).phone() {
         Space::S16
@@ -17,10 +23,19 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, ui: &aqua::UiApp, top: f32) 
     let header = Container::column()
         .spaced(Space::S4)
         .child(
-            TextRole::Heading
-                .text(theme, entry.label)
-                .build()
-                .role(aqua_core::Role::Heading(1)),
+            Container::row()
+                .spaced(Space::S8)
+                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                .child(
+                    TextRole::Heading
+                        .text(theme, entry.label)
+                        .wrap(true)
+                        .style(Style::new().min_width(Length::Px(0.0)).flex_grow(1.0))
+                        .build()
+                        .role(aqua_core::Role::Heading(1)),
+                )
+                .children(launcher)
+                .build(),
         )
         .child(
             TextRole::Caption
