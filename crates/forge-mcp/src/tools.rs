@@ -2098,7 +2098,7 @@ pub(crate) async fn call(
             let engine = harness(&default.harness)?;
             let model = hub
                 .engines()
-                .status(engine)
+                .cached_listing(engine)
                 .models
                 .iter()
                 .find(|model| model.id == default.model)
