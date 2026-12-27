@@ -548,12 +548,14 @@ pub async fn sync_config(
     let too_large = SyncConfigError::ManifestTooLarge {
         limit: MAX_MANIFEST_BYTES,
     };
-    if response
+    let expected = response
         .content_length()
-        .is_some_and(|length| length > MAX_MANIFEST_BYTES as u64)
-    {
+        .unwrap_or(MAX_MANIFEST_BYTES as u64);
+    if expected > MAX_MANIFEST_BYTES as u64 {
         return Err(too_large);
     }
+    let expected = usize::try_from(expected)
+        .expect("invariant: a manifest length within the byte limit fits in usize");
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -563,8 +565,12 @@ pub async fn sync_config(
             source,
         })?
     {
-        if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
+        let size = bytes.len() + chunk.len();
+        if size > MAX_MANIFEST_BYTES {
             return Err(too_large);
+        }
+        if size > bytes.capacity() && size <= expected && bytes.capacity() > expected / 2 {
+            bytes.reserve_exact(expected - bytes.len());
         }
         bytes.extend_from_slice(&chunk);
     }
