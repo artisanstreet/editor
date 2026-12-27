@@ -45,10 +45,12 @@ fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
     );
     editor.click(Role::Button, "Send message");
     editor.settle("the sent message to leave the composer", |view| {
-        view.shows("Say hello")
+        view.find_showing(Role::List, "Say hello").is_some()
             && view
                 .find(Role::MultilineTextInput, COMPOSER)
-                .is_some_and(|composer| !composer.disabled)
+                .is_some_and(|composer| {
+                    !composer.disabled && composer.value.as_deref().is_none_or(str::is_empty)
+                })
     });
     assert_focus_returns_to_the_composer(&editor, "Send");
     insta::assert_snapshot!(
@@ -194,6 +196,9 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
                     && view
                         .find(Role::Button, "Send message")
                         .is_some_and(|send| send.disabled)
+                    && view.find(Role::Button, "Show work").is_some()
+                    && !view.shows("I'll run the shell command first.")
+                    && !view.shows("Ran a command")
                     && view
                         .find_showing(Role::List, "It printed hello.")
                         .is_some_and(|list| list.focused)
