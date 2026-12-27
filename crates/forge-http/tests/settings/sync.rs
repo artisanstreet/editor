@@ -214,6 +214,37 @@ async fn add_extensions(desktop: &Computer) {
 }
 
 #[tokio::test]
+async fn one_settings_read_pairs_a_packed_skill_with_its_disabled_state() {
+    let server = serve(Core::default()).await;
+    let desktop = Computer::new(server.url(), 1);
+    desktop.set("suggestions", json!(false)).await;
+    add_extensions(&desktop).await;
+    let hub = desktop.hub();
+    let before = hub.store().read_count();
+    let local = Local::read(hub, &mut Remotes::default()).await.unwrap();
+    assert_eq!(
+        hub.store().read_count() - before,
+        3,
+        "settings, projects and memories"
+    );
+    assert!(local.values.contains_key(&Item::Skill {
+        name: "deploy".into()
+    }));
+    assert_eq!(
+        local.values[&Item::DisabledSkill {
+            id: "local.deploy".into()
+        }],
+        true
+    );
+    assert_eq!(
+        local.values[&Item::Setting {
+            key: "suggestions".into()
+        }],
+        false
+    );
+}
+
+#[tokio::test]
 async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back() {
     let core = Core::default();
     let server = serve(Arc::clone(&core)).await;
