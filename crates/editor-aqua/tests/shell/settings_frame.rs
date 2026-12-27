@@ -94,6 +94,35 @@ fn settings_panel_bounds(viewport: Size) -> aqua_core::Rect {
 }
 
 #[test]
+fn the_microphone_picker_leaves_the_whole_language_button_reachable() {
+    use editor_aqua::ui::form::Form;
+    use test_support::editor::ui::layout_bounds;
+
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("settings.json"),
+        r#"{"speech_language":"no"}"#,
+    )
+    .unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    core.navigate(Screen::Settings(SettingsPage::Speech));
+    let viewport = Size::new(390.0, 844.0);
+    let mut theme = ArtisanTheme::resolved();
+    theme.form = Form::of(viewport.w, viewport.h);
+    let mut resources = ShellResources::new(1.0).unwrap();
+    let app = &mut resources.ui;
+    let _host = mount_dialog(app, viewport, 1.0, || {
+        dialog_for(viewport, &theme, &SettingsController::default(), &core)
+    });
+    let language = layout_bounds(app, "settings-speech-language");
+    let microphone = layout_bounds(app, "settings-microphone");
+    assert!(
+        !language.overlaps(microphone),
+        "the microphone picker {microphone:?} covers the language button {language:?}"
+    );
+}
+
+#[test]
 fn hovering_in_settings_leaves_the_rest_of_the_blurred_window_alone() {
     use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
     use aqua_core::{InputEvent, PointerEvent, PointerKind};

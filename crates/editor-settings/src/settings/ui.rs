@@ -995,11 +995,14 @@ pub(crate) fn language_card(
         .build();
     card(
         theme,
-        vec![machine_row(
-            None,
-            language,
-            input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
-            true,
-        )],
+        vec![
+            machine_row(
+                None,
+                language,
+                input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
+                true,
+            )
+            .style(Style::new().wrap(true)),
+        ],
     )
 }
