@@ -844,9 +844,13 @@ async fn execute(
                 )
                 .expect("invariant: a String accepts text");
             }
-            input.text.push_str(&next.text);
-            input.images.extend(next.images);
-            input.id = next.id;
+            if input.text.is_empty() && input.images.is_empty() {
+                input = next;
+            } else {
+                input.text.push_str(&next.text);
+                input.images.extend(next.images);
+                input.id = next.id;
+            }
         }
         if let Some(prompt) = carry_on {
             input.id = ItemId::new();
