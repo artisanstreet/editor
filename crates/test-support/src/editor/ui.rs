@@ -84,18 +84,7 @@ fn click_node(app: &mut UiApp, node: NodeId, name: &str) {
     );
 }
 
-pub fn painted_texts(app: &UiApp) -> Vec<String> {
-    app.tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| {
-            let NodeKind::Text(content) = &app.tree().get(node)?.kind else {
-                return None;
-            };
-            Some(content.text().to_owned())
-        })
-        .collect()
-}
+pub use super::painted_texts;
 
 pub fn text_opacity(app: &mut UiApp, text: &str) -> f32 {
     let node = app

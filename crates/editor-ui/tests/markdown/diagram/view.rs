@@ -35,6 +35,25 @@ fn viewport() -> Rect {
     }
 }
 
+fn mount_diagram(diagram: &Arc<Drawing>) -> aqua::UiApp {
+    use aqua_text::{SharedFonts, SharedRuns};
+    let state = Rc::new(RefCell::new(DiagramState::new()));
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    let element = view(
+        &ArtisanTheme::resolved(),
+        "diagram",
+        diagram,
+        None,
+        &state,
+        &invalidate,
+    );
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(move |_| element).unwrap();
+    app.set_viewport(600.0, 600.0, 1.0);
+    app.build_frame().unwrap();
+    app
+}
+
 #[test]
 fn fit_centers_the_diagram_and_never_upscales() {
     let state = DiagramState::new();
@@ -43,6 +62,12 @@ fn fit_centers_the_diagram_and_never_upscales() {
     assert_eq!((small.x, small.y), (160.0, 95.0));
     let large = state.destination(viewport(), &diagram(800.0, 200.0), 1.0);
     assert_eq!((large.w, large.h), (400.0, 100.0));
+    let enlarged = state.destination(viewport(), &diagram(800.0, 200.0), 2.25);
+    assert_eq!((enlarged.w, enlarged.h), (900.0, 225.0));
+    assert_eq!(
+        (enlarged.x + enlarged.w / 2.0, enlarged.y + enlarged.h / 2.0),
+        (210.0, 120.0)
+    );
 }
 
 #[test]
@@ -196,22 +221,8 @@ fn drag_captures_pointer_pans_at_fit_and_releases_outside_diagram() {
 
 #[test]
 fn the_viewport_describes_the_parsed_nodes_and_links() {
-    use aqua_text::{SharedFonts, SharedRuns};
     let diagram = drawn("flowchart LR\nA[Start] -->|next| B[Review]\nB --> C[Ship]");
-    let state = Rc::new(RefCell::new(DiagramState::new()));
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let element = view(
-        &ArtisanTheme::resolved(),
-        "diagram",
-        &diagram,
-        None,
-        &state,
-        &invalidate,
-    );
-    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(move |_| element).unwrap();
-    app.set_viewport(600.0, 600.0, 1.0);
-    app.build_frame().unwrap();
+    let app = mount_diagram(&diagram);
     let description = app
         .tree()
         .emit_semantics()
@@ -228,53 +239,13 @@ fn the_viewport_describes_the_parsed_nodes_and_links() {
 
 #[test]
 fn the_viewport_shows_a_focus_ring_when_tab_reaches_it() {
-    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
-    use aqua_text::{SharedFonts, SharedRuns};
     let diagram = drawn(SMALL);
-    let state = Rc::new(RefCell::new(DiagramState::new()));
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let element = view(
-        &ArtisanTheme::resolved(),
-        "diagram",
-        &diagram,
-        None,
-        &state,
-        &invalidate,
-    );
-    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(move |_| element).unwrap();
-    app.set_viewport(600.0, 600.0, 1.0);
-    app.build_frame().unwrap();
+    let mut app = mount_diagram(&diagram);
     let viewport = app
         .tree()
         .sole_node_with_key(hash_key(aqua_ui::element::Key::from("diagram-viewport")))
         .unwrap();
-    let painted = |app: &mut aqua::UiApp| {
-        app.tree_mut()
-            .emit_scene()
-            .into_iter()
-            .filter(|(owner, _)| *owner == viewport)
-            .count()
-    };
-    let resting = painted(&mut app);
-    let tab = KeyEvent {
-        key: Key::Named(NamedKey::Tab),
-        modifiers: Modifiers::default(),
-        repeat: false,
-    };
-    for _ in 0..8 {
-        if app.tree().focused() == Some(viewport) {
-            break;
-        }
-        app.handle_input(&InputEvent::KeyDown(tab));
-        app.handle_input(&InputEvent::KeyUp(tab));
-    }
-    assert_eq!(app.tree().focused(), Some(viewport));
-    app.build_frame().unwrap();
-    assert!(
-        painted(&mut app) > resting,
-        "keyboard focus paints an indicator around the viewport"
-    );
+    test_support::editor::tab_to_viewport(&mut app, viewport);
 }
 
 fn painted(theme: &ArtisanTheme, diagram: &Arc<Drawing>) -> (Arc<str>, Rect, Rect) {
@@ -344,20 +315,6 @@ fn a_larger_text_size_draws_the_diagram_larger() {
     assert!(
         larger_viewport.h > standard_viewport.h,
         "the viewport stayed {standard_viewport:?} at 225%"
-    );
-}
-
-#[test]
-fn a_larger_text_size_enlarges_a_diagram_that_fills_the_viewport_width() {
-    let state = DiagramState::new();
-    let wide = diagram(800.0, 200.0);
-    let standard = state.destination(viewport(), &wide, 1.0);
-    let larger = state.destination(viewport(), &wide, 2.25);
-    assert_eq!((standard.w, standard.h), (400.0, 100.0));
-    assert_eq!((larger.w, larger.h), (900.0, 225.0));
-    assert_eq!(
-        (larger.x + larger.w / 2.0, larger.y + larger.h / 2.0),
-        (210.0, 120.0)
     );
 }
 

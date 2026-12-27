@@ -16,6 +16,29 @@ fn model() -> ImageCompare {
     serde_json::from_str(r#"{"before":{"src":""},"after":{"src":""}}"#).unwrap()
 }
 
+fn mount_compare(
+    state: &CompareState,
+    model: &ImageCompare,
+    actions: &Rc<std::cell::RefCell<Vec<Action>>>,
+) -> aqua::UiApp {
+    use aqua_text::{SharedFonts, SharedRuns};
+    let sink = Rc::clone(actions);
+    let view = state
+        .view(
+            model,
+            &crate::ui::theme::ArtisanTheme::resolved(),
+            "compare",
+            800.0,
+            Rc::new(move |action| sink.borrow_mut().push(action)),
+        )
+        .unwrap();
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| view).unwrap();
+    app.set_viewport(900.0, 700.0, 1.0);
+    app.build_frame().unwrap();
+    app
+}
+
 #[test]
 fn dragging_near_the_divider_preserves_the_pointer_offset_at_any_height() {
     let mut state = CompareState::new(&model(), fetcher(), Images::new(), SHOWN);
@@ -115,7 +138,6 @@ fn data_images_use_asset_decoder_and_release_leases_on_scope_change() {
 
 #[test]
 fn a_failed_side_offers_retry_that_refetches_only_that_side() {
-    use aqua_text::{SharedFonts, SharedRuns};
     use std::{cell::RefCell, sync::atomic::AtomicBool};
     let reachable = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&reachable);
@@ -146,33 +168,8 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
         state.failure(Side::Before).is_some() && state.failure(Side::After).is_some()
     });
     let actions = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&actions);
-    let view = state
-        .view(
-            &model,
-            &crate::ui::theme::ArtisanTheme::resolved(),
-            "compare",
-            800.0,
-            Rc::new(move |action| sink.borrow_mut().push(action)),
-        )
-        .unwrap();
-    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| view).unwrap();
-    app.set_viewport(900.0, 700.0, 1.0);
-    app.build_frame().unwrap();
-    let said: Vec<String> = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| match &app.tree().get(node)?.kind {
-            aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-        })
-        .collect();
+    let mut app = mount_compare(&state, &model, &actions);
+    let said = test_support::editor::painted_texts(&app);
     assert_eq!(
         said.iter()
             .filter(|text| *text == "Forge didn't answer")
@@ -213,7 +210,6 @@ fn a_failed_side_offers_retry_that_refetches_only_that_side() {
 #[test]
 fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     use aqua_core::Role;
-    use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::{AccessibilityRequest, ActionEvent, ActionKind};
     use std::cell::RefCell;
     let model: ImageCompare = serde_json::from_str(
@@ -222,23 +218,6 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     .unwrap();
     let mut state = CompareState::new(&model, fetcher(), Images::new(), SHOWN);
     let actions = Rc::new(RefCell::new(Vec::new()));
-    let render = |state: &CompareState| {
-        let sink = Rc::clone(&actions);
-        let view = state
-            .view(
-                &model,
-                &crate::ui::theme::ArtisanTheme::resolved(),
-                "compare",
-                800.0,
-                Rc::new(move |action| sink.borrow_mut().push(action)),
-            )
-            .unwrap();
-        let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-        app.mount(|_| view).unwrap();
-        app.set_viewport(900.0, 700.0, 1.0);
-        app.build_frame().unwrap();
-        app
-    };
     let frame = |app: &aqua::UiApp, role: Role, label: &str| {
         app.tree()
             .emit_semantics()
@@ -256,7 +235,7 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
             request,
         });
     };
-    let app = render(&state);
+    let app = mount_compare(&state, &model, &actions);
     let slider = frame(&app, Role::Slider, "Split between Old and New");
     assert!(slider.focusable);
     assert_eq!(
@@ -290,7 +269,7 @@ fn legacy_comparisons_expose_a_single_keyboard_operable_slider() {
     for action in emitted {
         assert!(state.dispatch(action));
     }
-    let app = render(&state);
+    let app = mount_compare(&state, &model, &actions);
     let slider = frame(&app, Role::Slider, "Split between Old and New");
     assert_eq!(
         slider.numeric_range.map(|range| range.value.round()),

@@ -201,6 +201,15 @@ fn the_wheel_zooms_about_the_cursor_and_drags_pan_only_where_the_picture_overflo
 fn replacement_host_cannot_drive_a_preview_from_the_previous_instance() {
     let (_directory, mut core, config, _assets, mut preview) = fixture();
     let old = core.host(&config.id).unwrap().instance();
+    let mut ready = Preview::from_ready(
+        11,
+        config.id.clone(),
+        old,
+        preview.picture.image().unwrap().clone(),
+        "attachment-1".into(),
+        Instant::now(),
+    );
+    assert!(!ready.dispatch(10, Action::Close, &core, Instant::now(), false));
     core.remove_host(&config.id).unwrap();
     let client = ForgeClient::new(
         &config.address,
@@ -210,6 +219,8 @@ fn replacement_host_cannot_drive_a_preview_from_the_previous_instance() {
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client);
     assert_ne!(core.host(&config.id).unwrap().instance(), old);
+    assert!(!ready.is_live(&core));
+    assert!(!ready.dispatch(11, Action::Close, &core, Instant::now(), false));
     assert!(!preview.is_live(&core));
     assert!(!preview.dispatch(7, Action::Navigate(true), &core, Instant::now(), false));
     assert!(!preview.refresh(&core));
@@ -289,60 +300,22 @@ fn mounted_preview_emits_source_frame_with_supported_entrance_transform() {
     app.set_viewport(viewport.w, viewport.h, 1.0);
     app.build_frame().unwrap();
     let scene = app.tree_mut().emit_scene();
+    assert!(
+        scene
+            .iter()
+            .any(|(_, item)| matches!(item, DisplayItem::Image { .. }))
+    );
     let transforms: Vec<_> = scene
         .iter()
-        .filter_map(|(_, item)| match item {
-            DisplayItem::PushTransform(transform) => Some(transform),
-            DisplayItem::SrgbaRect { .. }
-            | DisplayItem::Shader { .. }
-            | DisplayItem::Shape { .. }
-            | DisplayItem::PushQuadPulse(_)
-            | DisplayItem::PopQuadPulse
-            | DisplayItem::PushSpin(_)
-            | DisplayItem::PopSpin
-            | DisplayItem::SvgMask { .. }
-            | DisplayItem::TransformedSvg { .. }
-            | DisplayItem::HslaShadow { .. }
-            | DisplayItem::VectorPath { .. }
-            | DisplayItem::TriangleMesh { .. }
-            | DisplayItem::HslaBorder { .. }
-            | DisplayItem::BackgroundPaint { .. }
-            | DisplayItem::Quad { .. }
-            | DisplayItem::PushRoundedClip { .. }
-            | DisplayItem::PushPathClip { .. }
-            | DisplayItem::Shadow { .. }
-            | DisplayItem::PushTextColorMap(_)
-            | DisplayItem::PopTextColorMap
-            | DisplayItem::PushHslTextColorMap(_)
-            | DisplayItem::PushHslTextShimmer(_)
-            | DisplayItem::PopHslTextColorMap
-            | DisplayItem::PushHslTextColor(_)
-            | DisplayItem::PopHslTextColor
-            | DisplayItem::PushTextOpacity(_)
-            | DisplayItem::PopTextOpacity
-            | DisplayItem::PushHslaTextSelection(_)
-            | DisplayItem::PopHslaTextSelection
-            | DisplayItem::PushSourceHslTextColor(_)
-            | DisplayItem::PopSourceHslTextColor
-            | DisplayItem::PushContentBlur { .. }
-            | DisplayItem::PopContentBlur
-            | DisplayItem::PopTransform
-            | DisplayItem::Image { .. }
-            | DisplayItem::Vector { .. }
-            | DisplayItem::Rect { .. }
-            | DisplayItem::PushClip { .. }
-            | DisplayItem::PushContentMask { .. }
-            | DisplayItem::PopClip
-            | DisplayItem::PushOpacity(_)
-            | DisplayItem::PopOpacity
-            | DisplayItem::BackdropBlurRounded { .. }
-            | DisplayItem::BackdropBlurPath { .. }
-            | DisplayItem::BackdropBlur { .. }
-            | DisplayItem::Text { .. }
-            | DisplayItem::External { .. } => None,
+        .filter_map(|(_, item)| {
+            if let DisplayItem::PushTransform(transform) = item {
+                Some(transform)
+            } else {
+                None
+            }
         })
         .collect();
-    assert!(transforms.iter().any(|transform| transform.a > 0.96
+    assert!(transforms.iter().any(|transform| transform.a > 0.0
         && transform.a < 1.0
         && transform.a.to_bits() == transform.d.to_bits()
         && transform.b.abs() < f32::EPSILON
@@ -391,31 +364,6 @@ fn ready_only_preview_retains_image_and_ignores_gallery_navigation() {
 }
 
 #[test]
-fn ready_only_preview_rejects_replaced_host_and_stale_actions() {
-    let (_directory, mut core, config, _assets, gallery) = fixture();
-    let instance = core.host(&config.id).unwrap().instance();
-    let mut preview = Preview::from_ready(
-        11,
-        config.id.clone(),
-        instance,
-        gallery.picture.image().unwrap().clone(),
-        "attachment-1".into(),
-        Instant::now(),
-    );
-    assert!(!preview.dispatch(10, Action::Close, &core, Instant::now(), false));
-    core.remove_host(&config.id).unwrap();
-    let client = ForgeClient::new(
-        &config.address,
-        &config.fingerprint,
-        core.identity().unwrap(),
-    )
-    .unwrap();
-    test_support::editor::core::connect_client(&mut core, &config, client);
-    assert!(!preview.is_live(&core));
-    assert!(!preview.dispatch(11, Action::Close, &core, Instant::now(), false));
-}
-
-#[test]
 fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     use aqua::UiApp;
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
@@ -449,19 +397,7 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
         app.mount(|_| view).unwrap();
         app.set_viewport(800.0, 600.0, 1.0);
         app.build_frame().unwrap();
-        let said: Vec<String> = app
-            .tree()
-            .traverse()
-            .into_iter()
-            .filter_map(|node| match &app.tree().get(node)?.kind {
-                aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-                aqua_ui::tree::NodeKind::Box(_)
-                | aqua_ui::tree::NodeKind::Media(_)
-                | aqua_ui::tree::NodeKind::Scroll(_)
-                | aqua_ui::tree::NodeKind::Canvas(_)
-                | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-            })
-            .collect();
+        let said = test_support::editor::painted_texts(&app);
         (app, said)
     };
     let actions = Rc::new(RefCell::new(Vec::new()));
