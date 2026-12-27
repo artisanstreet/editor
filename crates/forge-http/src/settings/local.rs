@@ -351,7 +351,7 @@ impl Local {
             };
             let item = Item::Memory {
                 project,
-                name: memory.entry.name.as_str().to_owned(),
+                name: memory.entry.name.into(),
             };
             let value = MemoryValue {
                 kind: memory.entry.kind,

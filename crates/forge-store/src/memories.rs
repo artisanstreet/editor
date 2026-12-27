@@ -113,6 +113,12 @@ impl MemoryName {
     }
 }
 
+impl From<MemoryName> for String {
+    fn from(name: MemoryName) -> Self {
+        name.0
+    }
+}
+
 impl std::fmt::Display for MemoryName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
