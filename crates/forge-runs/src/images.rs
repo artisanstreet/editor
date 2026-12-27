@@ -466,18 +466,36 @@ fn intact(copy: &Path, pristine: &[u8]) -> bool {
     }
 }
 
-fn with_image_paths(text: String, images: &[Option<PathBuf>]) -> String {
-    let lines: Vec<String> = images
-        .iter()
-        .enumerate()
-        .map(|(index, path)| match path {
-            Some(path) => format!("[Image {} is saved at {}]", index + 1, path.display()),
-            None => format!("[The file path of image {} isn't available.]", index + 1),
-        })
-        .collect();
-    match (text.is_empty(), lines.is_empty()) {
-        (_, true) => text,
-        (true, false) => lines.join("\n"),
-        (false, false) => format!("{text}\n\n{}", lines.join("\n")),
+fn with_image_paths(mut text: String, images: &[Option<PathBuf>]) -> String {
+    use std::fmt::Write as _;
+    if images.is_empty() {
+        return text;
     }
+    let mut paths = String::new();
+    for (index, path) in images.iter().enumerate() {
+        if index > 0 {
+            paths.push('\n');
+        }
+        match path {
+            Some(path) => write!(
+                paths,
+                "[Image {} is saved at {}]",
+                index + 1,
+                path.display()
+            ),
+            None => write!(
+                paths,
+                "[The file path of image {} isn't available.]",
+                index + 1
+            ),
+        }
+        .expect("invariant: a String accepts image locations");
+    }
+    if text.is_empty() {
+        return paths;
+    }
+    text.reserve_exact(paths.len() + 2);
+    text.push_str("\n\n");
+    text.push_str(&paths);
+    text
 }
