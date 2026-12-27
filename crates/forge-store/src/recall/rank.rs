@@ -147,7 +147,13 @@ fn fold(text: &str, folded: &mut String) -> Fold {
         Fold::Ascii
     } else {
         let cases = CaseMapper::new();
-        folded.extend(text.chars().map(|letter| cases.simple_fold(letter)));
+        folded.extend(text.chars().map(|letter| {
+            if letter.is_ascii() {
+                letter.to_ascii_lowercase()
+            } else {
+                cases.simple_fold(letter)
+            }
+        }));
         Fold::Unicode
     }
 }
