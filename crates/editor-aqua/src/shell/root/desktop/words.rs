@@ -81,7 +81,7 @@ const fn obstacle(obstacle: Obstacle) -> &'static str {
     }
 }
 
-const fn missing(permission: Permission) -> &'static str {
+pub(super) const fn missing(permission: Permission) -> &'static str {
     match permission {
         Permission::ScreenRecording => {
             "Allow Screen Recording for Artisan in the computer’s Privacy & Security settings. If macOS then asks to bypass the system private window picker, choose Allow."
@@ -215,10 +215,6 @@ pub(super) const fn setup(platform: HostPlatform) -> &'static str {
             "Run this command in a terminal on the computer. It asks for administrator rights once and installs the service that shows the lock screen and sign-in screen."
         }
     }
-}
-
-pub(super) const fn permission(permission: Permission) -> &'static str {
-    missing(permission)
 }
 
 pub(super) fn problem(ended: &Ended) -> Problem {

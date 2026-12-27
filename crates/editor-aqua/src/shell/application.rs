@@ -3,8 +3,7 @@ use crate::shell::native_notifications::NativeNotifications;
 use crate::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
 use aqua::prelude::{
     A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions,
-    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene,
-    WindowEvent,
+    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_protocol::ViewInsets;
@@ -770,7 +769,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 None
             }
         };
-        let (shell, initial) = Shell::browser(core, resources.images.clone(), failures);
+        let (shell, initial) = Shell::built(core, resources.images.clone(), failures);
         let mut app = Self::from_shell(shell, initial, resources, views);
         app.browser_history = history;
         match browser_input::BrowserInput::install(canvas.clone()) {
@@ -1003,7 +1002,7 @@ impl<V: SectionViews> ShellApplication<V> {
         }
         if updates.preferences_changed {
             self.apply_motion_policy(ctx);
-            if let Err(error) = self.shell.apply_preferences(ctx, id) {
+            if let Err(error) = self.shell.preferences.apply_window(ctx, id) {
                 tracing::error!(
                     error = %::diagnostics::chain(&error),
                     "could not apply window preferences"
@@ -1760,7 +1759,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             self.drain(ctx, id, Invalidation::default());
         }
         crate::core::diagnostics::open_timing::presented();
-        self.ui.on_frame_completed(ctx, id, sequence);
         #[cfg(target_arch = "wasm32")]
         self.update_browser_startup(browser_startup::Event::Presented);
         self.shell.bind(ctx, id);
@@ -2016,13 +2014,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         self.drain(ctx, id, Invalidation::default());
     }
-    fn prepare_accessibility(
-        &mut self,
-        window: &ObservedWindowState,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.ui.prepare_accessibility(window, now)
-    }
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
         let (root, focus, mut nodes) = self.ui.a11y_nodes_for(id)?;
         self.languages
@@ -2033,11 +2024,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        let mut regions = self
-            .shell
-            .titlebar
-            .regions()
-            .or_else(|| self.ui.chrome_regions(window));
+        let mut regions = self.shell.titlebar.regions();
         if cfg!(target_os = "macos") {
             let regions = regions.get_or_insert_with(DragRegions::default);
             regions.draggable.push((
@@ -2089,9 +2076,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         } else {
             deadline
         }
-    }
-    fn scene_mut(&mut self, id: AquaWindowId) -> Option<&mut Scene> {
-        self.ui.scene_mut(id)
     }
     fn reactive_runtime(&self) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime()

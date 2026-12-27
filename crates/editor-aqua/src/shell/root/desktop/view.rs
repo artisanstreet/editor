@@ -89,7 +89,7 @@ fn guidance(host: &HostData) -> Option<Guidance> {
             Setup::PermissionsMissing(missing) => Some(Guidance::Allow(
                 missing
                     .iter()
-                    .map(|permission| words::permission(*permission))
+                    .map(|permission| words::missing(*permission))
                     .collect(),
             )),
         },

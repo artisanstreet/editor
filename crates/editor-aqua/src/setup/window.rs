@@ -6,8 +6,8 @@ use crate::ui::theme::ArtisanTheme;
 use aqua::images::ManagedUiApp;
 use aqua::mailbox::{Mailbox, Sender};
 use aqua::prelude::{
-    A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions, FrameReason, InputEvent,
-    Instant, NodeId, ObservedWindowState, Scene, WindowEvent,
+    A11yNode, AccessRevision, AquaWindowId, CursorIcon, FrameReason, InputEvent, Instant, NodeId,
+    ObservedWindowState, WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame};
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId};
@@ -186,14 +186,6 @@ impl Application for SetupApplication {
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
         self.ui.on_click_settings(settings);
     }
-    fn on_caption_hover(
-        &mut self,
-        ctx: &mut AppCtx<'_>,
-        id: AquaWindowId,
-        control: Option<aqua_protocol::CaptionControl>,
-    ) {
-        self.ui.on_caption_hover(ctx, id, control);
-    }
     fn on_start(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         self.ui.on_start(ctx, id);
         if let Some(window) = ctx.window_state(id) {
@@ -223,12 +215,6 @@ impl Application for SetupApplication {
         self.ui.on_wake(ctx, id);
         self.drain(ctx, id);
     }
-    fn on_frame_completed(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, sequence: u64) {
-        self.ui.on_frame_completed(ctx, id, sequence);
-    }
-    fn on_animation_frame(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, now: Instant) {
-        self.ui.on_animation_frame(ctx, id, now);
-    }
     fn on_dialog(
         &mut self,
         ctx: &mut AppCtx<'_>,
@@ -248,22 +234,11 @@ impl Application for SetupApplication {
         }
         self.drain(ctx, id);
     }
-    fn on_motion_event(
-        &mut self,
-        ctx: &mut AppCtx<'_>,
-        id: AquaWindowId,
-        event: &aqua_protocol::MotionEvent,
-    ) {
-        self.ui.on_motion_event(ctx, id, event);
-    }
     fn step_input(&mut self, id: AquaWindowId, input: aqua::RuntimeInput) {
         self.ui.step_input(id, input);
     }
     fn take_output(&mut self, id: AquaWindowId) -> aqua::RuntimeOutput {
         self.ui.take_output(id)
-    }
-    fn motion_commands(&mut self, id: AquaWindowId) -> Vec<aqua_protocol::MotionCommand> {
-        self.ui.motion_commands(id)
     }
     fn cursor(&self) -> Option<CursorIcon> {
         Some(self.ui.ui().cursor())
@@ -291,24 +266,11 @@ impl Application for SetupApplication {
         self.ui.on_a11y_action(ctx, id, request);
         self.drain(ctx, id);
     }
-    fn prepare_accessibility(
-        &mut self,
-        window: &ObservedWindowState,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.ui.prepare_accessibility(window, now)
-    }
-    fn a11y_nodes(&self) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
-        self.ui.a11y_nodes()
-    }
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
         self.ui.a11y_nodes_for(id)
     }
     fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.ui.ui().a11y_revision_for(id)
-    }
-    fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        self.ui.chrome_regions(window)
     }
     fn externals(&mut self, frame: &mut ExternalFrame<'_>) {
         self.ui.externals(frame);
@@ -316,16 +278,10 @@ impl Application for SetupApplication {
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
         self.ui.build_scene(window, now)
     }
-    fn scene_mut(&mut self, id: AquaWindowId) -> Option<&mut Scene> {
-        self.ui.scene_mut(id)
-    }
     fn reactive_runtime(&self) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime()
     }
     fn reactive_runtime_for(&self, id: AquaWindowId) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime_for(id)
-    }
-    fn on_render_error(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId, message: &str) {
-        self.ui.on_render_error(ctx, id, message);
     }
 }

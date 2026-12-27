@@ -365,7 +365,7 @@ impl RootViews {
         if modifiers == aqua_core::Modifiers::ALT
             && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Left)
         {
-            shell.go_back();
+            shell.core.go_back();
             return;
         }
         if !command || modifiers.contains(aqua_core::Modifiers::SHIFT) {

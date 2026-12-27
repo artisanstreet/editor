@@ -158,7 +158,7 @@ impl Shell {
         Self::built(core, images, &failures)
     }
 
-    fn built(
+    pub(super) fn built(
         core: Core,
         images: ImageAssets,
         failures: &[crate::core::OpenCoreError],
@@ -174,15 +174,6 @@ impl Shell {
             )
         });
         Self::from_core(core, images, failure, running_build())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn browser(
-        core: Core,
-        images: ImageAssets,
-        failures: &[crate::core::OpenCoreError],
-    ) -> (Self, ShellUpdates) {
-        Self::built(core, images, failures)
     }
 
     #[cfg(feature = "qualification")]
@@ -334,14 +325,6 @@ impl Shell {
                 false
             }
         }
-    }
-
-    pub(crate) fn apply_preferences(
-        &self,
-        ctx: &mut AppCtx<'_>,
-        window: AquaWindowId,
-    ) -> Result<(), editor_ui::preferences::ApplyWindowError> {
-        self.preferences.apply_window(ctx, window)
     }
 
     #[expect(
@@ -504,9 +487,6 @@ impl Shell {
 
     pub(crate) fn new_thread(&mut self) {
         Workspace::new_thread(&mut self.core);
-    }
-    pub(crate) fn go_back(&mut self) {
-        self.core.go_back();
     }
     pub(crate) fn open_settings(&mut self) {
         Workspace::open_settings(&mut self.core);
