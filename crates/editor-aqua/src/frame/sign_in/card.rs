@@ -318,7 +318,7 @@ fn email_page(
         .child(
             Container::column()
                 .child(field(theme, editor, key, busy, Page::Email, emit))
-                .child(feedback_line(theme, "email", feedback))
+                .child(feedback_line(theme, super::EMAIL_FEEDBACK, feedback))
                 .build(),
         )
         .child(
@@ -394,7 +394,7 @@ fn code_page(
         .child(
             Container::column()
                 .child(field(theme, editor, key, busy, Page::Code, emit))
-                .child(feedback_line(theme, "code", feedback))
+                .child(feedback_line(theme, super::CODE_FEEDBACK, feedback))
                 .build(),
         )
         .child(well(theme, legal(theme, emit)))
@@ -489,7 +489,7 @@ fn continue_key(
     emit: Rc<dyn Fn(Event)>,
 ) -> Element {
     let arrow: Arc<str> = continue_arrow().into();
-    let spinner: Arc<str> = continue_spinner().into();
+    let spinner: Arc<str> = spinner_svg(POLAR_INK).into();
     let glyph = KEY.edge() * 2.0 / 3.0;
     let icon = |source: Arc<str>, visible: f32, key: &'static str| {
         let scale = (1.0 - ICON_START).mul_add(visible, ICON_START);
@@ -640,10 +640,10 @@ fn continue_arrow() -> String {
     )
 }
 
-fn continue_spinner() -> String {
+pub(crate) fn spinner_svg(ink: Oklch) -> String {
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30" fill="none" stroke="{ink}" stroke-width="3" stroke-linecap="round"><circle cx="15" cy="15" r="8.5" stroke-opacity="0.18"/><path d="M15 6.5a8.5 8.5 0 0 1 8.5 8.5"/></svg>"#,
-        ink = hex(POLAR_INK),
+        ink = hex(ink),
     )
 }
 
@@ -757,11 +757,8 @@ fn feedback_line(theme: &ArtisanTheme, key: &'static str, feedback: &FeedbackSlo
                 .build(),
         )
         .build()
-        .with_key(format!("artisan-sign-in-feedback-{key}"))
-        .debug_selector(match key {
-            "email" => crate::frame::sign_in::EMAIL_FEEDBACK,
-            _ => crate::frame::sign_in::CODE_FEEDBACK,
-        });
+        .with_key(key)
+        .debug_selector(key);
     Container::column()
         .style(
             Style::new()

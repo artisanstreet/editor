@@ -241,11 +241,7 @@ impl SignIn {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        let moving = self.motion.page.running()
-            || self.motion.busy.running()
-            || self.motion.email_feedback.running()
-            || self.motion.code_feedback.running()
-            || self.motion.height.is_some_and(|height| height.running());
+        let moving = self.animating();
         let motion = &mut self.motion;
         motion.page = motion.page.settle(now);
         motion.busy = motion.busy.settle(now);

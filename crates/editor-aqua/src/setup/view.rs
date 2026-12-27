@@ -1,14 +1,14 @@
 use super::model::{
     Choice, Choices, Discovery, Job, Location, Machine, RemoteDesktop, Setup, State,
 };
-use crate::frame::sign_in::card::{body, header, wordmark};
+use crate::frame::sign_in::card::{body, header, spinner_svg, wordmark};
 use crate::ui::chrome::card::{hex, key_face};
 use crate::ui::kit::surface;
 use crate::ui::kit::{
     Button, ButtonTone, Density, IconSize, Radius, Row, RowItem, Space, Spaced, Surface, TextRole,
 };
 use crate::ui::switch::Switch;
-use crate::ui::theme::{ArtisanTheme, Oklch};
+use crate::ui::theme::ArtisanTheme;
 use aqua_core::DisplayItem;
 use aqua_ui::element::{Canvas, Container, Element, Scroll, Text};
 use aqua_ui::style::{Length, Style};
@@ -98,7 +98,7 @@ fn heading(theme: &ArtisanTheme, setup: &Setup) -> Element {
                 .align(AlignItems::END),
         )
         .child(wrapped(TextRole::Heading.text(theme, title)).role(aqua_core::Role::Heading(1)))
-        .child(muted(theme, TextRole::Caption, &detail))
+        .child(muted_caption(theme, &detail))
         .build()
 }
 
@@ -213,7 +213,7 @@ fn remote_desktop(
         .child(wrapped(
             TextRole::Label.text(theme, "Use this PC from your other computers"),
         ))
-        .child(muted(theme, TextRole::Caption, explanation))
+        .child(muted_caption(theme, explanation))
         .build();
     Container::row()
         .spaced(Space::S12)
@@ -242,11 +242,7 @@ fn remote_desktop(
 fn discovery(theme: &ArtisanTheme, props: &Props<'_>, discovery: &Discovery) -> Option<Element> {
     match discovery {
         Discovery::LocalOnly | Discovery::Found => None,
-        Discovery::Searching => Some(muted(
-            theme,
-            TextRole::Caption,
-            "Looking for WSL distributions…",
-        )),
+        Discovery::Searching => Some(muted_caption(theme, "Looking for WSL distributions…")),
         Discovery::Failed(reason) => {
             let retry = Rc::clone(&props.emit);
             Some(
@@ -277,7 +273,7 @@ fn discovery(theme: &ArtisanTheme, props: &Props<'_>, discovery: &Discovery) -> 
 fn section(theme: &ArtisanTheme, label: &str, content: Element) -> Element {
     Container::column()
         .spaced(Space::S8)
-        .child(muted(theme, TextRole::Caption, label))
+        .child(muted_caption(theme, label))
         .child(content)
         .build()
 }
@@ -344,13 +340,7 @@ fn radio(theme: &ArtisanTheme, selected: bool) -> Element {
 }
 
 fn spinner(theme: &ArtisanTheme, reduced_motion: bool) -> Element {
-    let arc = picture(
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 30" fill="none" stroke="{ink}" stroke-width="3" stroke-linecap="round"><circle cx="15" cy="15" r="8.5" stroke-opacity="0.18"/><path d="M15 6.5a8.5 8.5 0 0 1 8.5 8.5"/></svg>"#,
-            ink = hex(theme.colors.text),
-        ),
-        IconSize::Lg,
-    );
+    let arc = picture(spinner_svg(theme.colors.text), IconSize::Lg);
     crate::ui::motion::spinning(arc, IconSize::Lg.px(), reduced_motion)
 }
 
@@ -407,7 +397,7 @@ fn progress(theme: &ArtisanTheme, props: &Props<'_>, title: &str, detail: &str) 
                 .spaced(Space::S4)
                 .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
                 .child(wrapped(TextRole::LabelStrong.text(theme, title)))
-                .child(muted(theme, TextRole::Caption, detail))
+                .child(muted_caption(theme, detail))
                 .build(),
         )
         .build()
@@ -445,12 +435,12 @@ fn failed(
     ]
 }
 
-fn muted(theme: &ArtisanTheme, role: TextRole, words: &str) -> Element {
-    colored(role.text(theme, words.to_owned()), theme.colors.text_muted)
-}
-
-fn colored(text: Text, color: Oklch) -> Element {
-    wrapped(text.hsl_color(color.to_reference_text_color()))
+fn muted_caption(theme: &ArtisanTheme, words: &str) -> Element {
+    wrapped(
+        TextRole::Caption
+            .inheriting_color(theme, words)
+            .hsl_color(theme.colors.text_muted.to_reference_text_color()),
+    )
 }
 
 fn wrapped(text: Text) -> Element {
