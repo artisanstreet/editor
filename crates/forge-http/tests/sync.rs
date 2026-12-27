@@ -111,6 +111,32 @@ async fn an_applied_bundle_whose_report_failed_is_reported_on_the_next_sync() {
 }
 
 #[tokio::test]
+async fn an_empty_server_list_only_plans_removals_for_previously_managed_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let store = hub.store();
+    store
+        .set_setting(
+            "mcp_servers".into(),
+            serde_json::json!([
+                {"name":"docs","command":"private"},
+                {"name":"mail","command":"inbox"}
+            ]),
+        )
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let local = plan_mcp(store, Vec::new(), &[]).await.unwrap();
+    assert!(local.mutations.is_empty());
+    assert_eq!(store.read_count(), before);
+    let managed = plan_mcp(store, Vec::new(), &["mail".into()]).await.unwrap();
+    assert!(matches!(
+        managed.mutations.as_slice(),
+        [artisan_api::McpMutation::Remove { previous }] if previous.name == "mail"
+    ));
+}
+
+#[tokio::test]
 async fn a_bundle_with_one_invalid_mcp_server_changes_nothing() {
     let manifest = serde_json::to_vec(&serde_json::json!({
         "format": "ast-editor-config/1",
