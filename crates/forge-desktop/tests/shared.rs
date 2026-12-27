@@ -697,7 +697,7 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
     setting.ready().await;
     let session = setting.open().await;
     let mut shown = None;
-    let mut kinds = Vec::new();
+
     for (sequence, lost) in [(0, false), (1, false), (2, true)] {
         if lost {
             shown = Some(PictureId::new(999));
@@ -710,17 +710,24 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
             panic!("expected an update, got {:?}", reply.message);
         };
         let picture = update.picture.expect("the screen changes every time");
-        kinds.push(match picture.content {
-            Content::KeyFrame { .. } => None,
-            Content::DeltaFrame { after, .. } => Some(after),
-            Content::Tiles { .. } => panic!("expected video"),
-        });
-        shown = Some(picture.id);
         if sequence == 1 {
-            assert!(kinds[1].is_some_and(|after| Some(after) != shown));
+            let Content::DeltaFrame { after, .. } = picture.content else {
+                panic!("expected a delta while the viewer has its base frame");
+            };
+            assert_eq!(
+                Some(after),
+                shown,
+                "a delta must apply to the previously displayed frame"
+            );
+            assert_ne!(picture.id, after);
+        } else {
+            assert!(
+                matches!(picture.content, Content::KeyFrame { .. }),
+                "expected a keyframe at {sequence}"
+            );
         }
+        shown = Some(picture.id);
     }
-    assert_eq!((kinds[0], kinds[2]), (None, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -758,6 +765,11 @@ async fn pictures_that_stay_too_large_come_slower_instead_of_passing_the_bandwid
             pictures.push(Instant::now());
         }
     }
+    assert!(
+        pictures.len() >= 2,
+        "only {} pictures arrived in twelve polls",
+        pictures.len()
+    );
     let gaps: Vec<Duration> = pictures.windows(2).map(|pair| pair[1] - pair[0]).collect();
     let allowed = Duration::from_millis(200)..=Duration::from_millis(220);
     assert!(
