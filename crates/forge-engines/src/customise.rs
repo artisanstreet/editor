@@ -766,15 +766,29 @@ fn opencode_servers(
         .map(|server| {
             let value = server.url.as_ref().map_or_else(
                 || {
-                    let command: Vec<&str> = std::iter::once(server.command.as_str())
-                        .chain(server.args.iter().map(String::as_str))
+                    let command = std::iter::once(&server.command)
+                        .chain(&server.args)
+                        .cloned()
+                        .map(Value::String)
                         .collect();
                     let mut environment: Map<String, Value> = directories
                         .iter()
-                        .map(|(name, value)| ((*name).to_owned(), json!(value.as_deref().unwrap_or_default())))
+                        .map(|(name, value)| {
+                            ((*name).to_owned(), json!(value.as_deref().unwrap_or("")))
+                        })
                         .collect();
-                    environment.extend(server.env.iter().map(|(name, value)| (name.clone(), json!(value))));
-                    json!({ "type": "local", "command": command, "environment": environment, "codemode": enabled })
+                    environment.extend(
+                        server
+                            .env
+                            .iter()
+                            .map(|(name, value)| (name.clone(), json!(value))),
+                    );
+                    Value::Object(Map::from_iter([
+                        ("type".into(), Value::String("local".into())),
+                        ("command".into(), Value::Array(command)),
+                        ("environment".into(), Value::Object(environment)),
+                        ("codemode".into(), Value::Bool(enabled)),
+                    ]))
                 },
                 |url| {
                     let mut value = json!({ "type": "remote", "url": url, "codemode": enabled });
