@@ -430,7 +430,10 @@ async fn sync_reads_only_selected_settings_and_active_repositories() {
         )
         .await
         .unwrap();
-    assert_eq!(snapshot.projects, active);
+    let forge_store::SyncMemories::Discover(projects) = snapshot.memories else {
+        panic!("full discovery needs active projects even without memories");
+    };
+    assert_eq!(projects, active);
     assert_eq!(
         snapshot.values,
         std::collections::BTreeMap::from([("subagent_limit".to_owned(), serde_json::Value::Null)])
@@ -451,6 +454,35 @@ async fn sync_reads_only_selected_settings_and_active_repositories() {
         .sync_settings(&["subagent_limit"], forge_store::SyncProjects::WithMemories)
         .await
         .unwrap();
-    assert_eq!(scoped.projects, active[1..]);
+    let forge_store::SyncMemories::Discover(projects) = scoped.memories else {
+        panic!("a project with memories needs discovery");
+    };
+    assert_eq!(projects, active[1..]);
     assert_eq!(scoped.values, snapshot.values);
+
+    store.remove_project(&active[1].id).await.unwrap().unwrap();
+    let global = forge_store::memories::NewMemory::new(
+        forge_store::memories::MemoryScope::Global,
+        "deploy",
+        forge_store::memories::MemoryKind::Feedback,
+        "shared instruction",
+        "globally visible",
+    )
+    .unwrap();
+    store.remember(global).await.unwrap();
+    let idle = store
+        .sync_settings(&["subagent_limit"], forge_store::SyncProjects::WithMemories)
+        .await
+        .unwrap();
+    let forge_store::SyncMemories::Ready(memories) = idle.memories else {
+        panic!("the removed project should not need discovery");
+    };
+    assert_eq!(memories.len(), 1);
+    assert_eq!(
+        memories[0].entry.scope,
+        forge_store::memories::MemoryScope::Global
+    );
+    assert_eq!(memories[0].entry.name.as_str(), "deploy");
+    assert_eq!(memories[0].body, "globally visible");
+    assert_eq!(idle.values, snapshot.values);
 }

@@ -16,7 +16,13 @@ pub enum SyncProjects {
 #[derive(Debug)]
 pub struct SyncSettings {
     pub values: BTreeMap<String, serde_json::Value>,
-    pub projects: Vec<artisan_api::Project>,
+    pub memories: SyncMemories,
+}
+
+#[derive(Debug)]
+pub enum SyncMemories {
+    Ready(Vec<crate::memories::SyncMemory>),
+    Discover(Vec<artisan_api::Project>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -210,7 +216,12 @@ impl Store {
                     projects.push(project);
                 }
             }
-            Ok(SyncSettings { values, projects })
+            let memories = if projects.is_empty() {
+                SyncMemories::Ready(crate::memories::MemorySelection::Global.read(conn)?)
+            } else {
+                SyncMemories::Discover(projects)
+            };
+            Ok(SyncSettings { values, memories })
         })
         .await
     }

@@ -114,7 +114,8 @@ pub use settings::{
     PromptVersionError, ReadDraftError, ReadPromptError, ReadSecretError, ReadSettingError,
     ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError, SetDefaultModelError,
     SetDraftError, SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError,
-    SetSettingError, SetSkillEnabledError, SettingFailure, SyncProjects, SyncSettings,
+    SetSettingError, SetSkillEnabledError, SettingFailure, SyncMemories, SyncProjects,
+    SyncSettings,
 };
 pub use source_index::SourceIndexError;
 pub use sources::{
