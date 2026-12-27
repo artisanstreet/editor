@@ -516,9 +516,11 @@ pub(crate) async fn read_item(hub: &Hub, item: &Item, arguments: &Value) -> Resu
                 source,
             },
         })?;
-    Ok(
-        json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    )
+    let mut result = json!({"thread": item.thread_id, "item": item.id, "offset": offset});
+    result["text"] = Value::String(slice.text);
+    result["next_offset"] = (slice.end < total).then_some(slice.end).into();
+    result["total_bytes"] = total.into();
+    Ok(result)
 }
 
 async fn list_workers(
