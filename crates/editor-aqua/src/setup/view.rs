@@ -105,6 +105,7 @@ fn heading(theme: &ArtisanTheme, setup: &Setup) -> Element {
 fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<Element> {
     let change = Rc::clone(&props.emit);
     let begin = Rc::clone(&props.emit);
+    let target = choices.selected().clone();
     let folder = Container::column()
         .style(Style::new().flex_grow(1.0).min_width(Length::Pct(0.0)))
         .child(wrapped(
@@ -173,7 +174,7 @@ fn choosing(theme: &ArtisanTheme, props: &Props<'_>, choices: &Choices) -> Vec<E
                 ButtonTone::Primary,
                 "Install",
             )
-            .on_activate(move |_| begin(Choice::Started))
+            .on_activate(move |_| begin(Choice::Install(target.clone())))
             .build(),
         )
         .build();
@@ -287,6 +288,7 @@ fn machine_row(
     emit: &Rc<dyn Fn(Choice)>,
 ) -> Element {
     let pick = Rc::clone(emit);
+    let target = machine.clone();
     let row = if roomy {
         Row::ListItem(Density::Tall)
     } else {
@@ -309,7 +311,7 @@ fn machine_row(
     .face(face)
     .leading(radio(theme, selected))
     .selected(selected)
-    .on_activate(move || pick(Choice::Selected(index)));
+    .on_activate(move || pick(Choice::Selected(target.clone())));
     if roomy {
         item.detail(machine.detail())
     } else {
@@ -428,7 +430,7 @@ fn failed(
                     ButtonTone::Neutral,
                     "Try again",
                 )
-                .on_activate(move |_| retry(Choice::Started))
+                .on_activate(move |_| retry(Choice::Retry))
                 .build(),
             )
             .build(),

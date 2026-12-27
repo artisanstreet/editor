@@ -124,8 +124,12 @@ fn choosing_a_wsl_distro_and_a_folder_installs_forge_there() {
         "this PC stays the default"
     );
 
-    setup.apply(Event::Chose(Choice::Selected(2)));
-    setup.apply(Event::Chose(Choice::Selected(9)));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Debian".to_owned(),
+    ))));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Removed".to_owned(),
+    ))));
     assert_eq!(
         choices(&setup).selected(),
         &Machine::Wsl("Debian".to_owned()),
@@ -150,10 +154,15 @@ fn choosing_a_wsl_distro_and_a_folder_installs_forge_there() {
         &chosen.display().to_string(),
     ]);
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Install(Machine::Wsl(
+            "Debian".to_owned()
+        )))),
         Some(Effect::Install(arguments.clone()))
     );
-    assert_eq!(setup.apply(Event::Chose(Choice::Selected(0))), None);
+    assert_eq!(
+        setup.apply(Event::Chose(Choice::Selected(Machine::ThisPc))),
+        None
+    );
     assert_eq!(
         setup.apply(Event::DistrosFound(Vec::new())),
         None,
@@ -161,7 +170,7 @@ fn choosing_a_wsl_distro_and_a_folder_installs_forge_there() {
     );
     setup.apply(Event::Finished(Err(refused("Forge didn't start"))));
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Retry)),
         Some(Effect::Install(arguments)),
         "trying again installs what was chosen"
     );
@@ -171,7 +180,9 @@ fn choosing_a_wsl_distro_and_a_folder_installs_forge_there() {
 fn distros_found_late_keep_the_machine_already_chosen() {
     let mut setup = fresh();
     setup.apply(Event::DistrosFound(words(&["Debian", "Ubuntu"])));
-    setup.apply(Event::Chose(Choice::Selected(2)));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Ubuntu".to_owned(),
+    ))));
     setup.apply(Event::DistrosFound(words(&["Ubuntu", "Debian", "Arch"])));
     assert_eq!(
         choices(&setup).selected(),
@@ -185,14 +196,16 @@ fn distros_found_late_keep_the_machine_already_chosen() {
 fn local_setup_stays_on_this_computer_after_a_failed_install() {
     let mut setup = Setup::local("1.2.0", PathBuf::from("/home/user/Artisan Street"), true);
     assert_eq!(setup.started(), None);
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     setup.apply(Event::Finished(Err(refused("Forge didn't start"))));
     assert_eq!(setup.apply(Event::Chose(Choice::Back)), None);
     setup.apply(Event::DistrosFound(words(&["Debian"])));
-    setup.apply(Event::Chose(Choice::Selected(1)));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Debian".to_owned(),
+    ))));
     assert_eq!(choices(&setup).discovery(), &Discovery::LocalOnly);
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Install(Machine::ThisPc))),
         Some(default_local_install())
     );
 }
@@ -204,7 +217,7 @@ fn the_default_install_keeps_the_default_folder_and_this_pc() {
         "/default/Artisan Street",
     ))));
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Install(Machine::ThisPc))),
         Some(default_local_install())
     );
 }
@@ -212,7 +225,7 @@ fn the_default_install_keeps_the_default_folder_and_this_pc() {
 #[test]
 fn a_failed_install_can_be_tried_again_and_a_finished_one_closes_setup() {
     let mut setup = fresh();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     setup.apply(Event::Progressed("Installing Forge 1.2.0".to_owned()));
     assert!(matches!(
         setup.state(),
@@ -227,13 +240,13 @@ fn a_failed_install_can_be_tried_again_and_a_finished_one_closes_setup() {
         State::Failed { error, .. } if error.to_string() == "Forge didn't start"
     ));
     assert!(matches!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Retry)),
         Some(Effect::Install(_))
     ));
     assert_eq!(setup.apply(Event::Finished(Ok(()))), Some(Effect::Quit));
     assert!(matches!(setup.state(), State::Done { .. }));
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Retry)),
         None,
         "a finished setup doesn't run twice"
     );
@@ -250,7 +263,7 @@ fn an_update_keeps_forge_where_it_already_is() {
     assert_eq!(setup.started(), Some(Effect::Install(keep.clone())));
     setup.apply(Event::Finished(Err(refused("Forge didn't stop"))));
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Retry)),
         Some(Effect::Install(keep))
     );
 }
@@ -259,8 +272,12 @@ fn an_update_keeps_forge_where_it_already_is() {
 fn a_failed_install_can_go_back_and_change_what_was_chosen() {
     let mut setup = fresh();
     setup.apply(Event::DistrosFound(words(&["Debian"])));
-    setup.apply(Event::Chose(Choice::Selected(1)));
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Debian".to_owned(),
+    ))));
+    setup.apply(Event::Chose(Choice::Install(Machine::Wsl(
+        "Debian".to_owned(),
+    ))));
     setup.apply(Event::Finished(Err(refused("Debian has no systemd"))));
     assert_eq!(
         setup.apply(Event::Chose(Choice::Back)),
@@ -273,9 +290,9 @@ fn a_failed_install_can_go_back_and_change_what_was_chosen() {
     );
     assert_eq!(choices(&setup).discovery(), &Discovery::Searching);
     setup.apply(Event::DistrosFound(words(&["Debian"])));
-    setup.apply(Event::Chose(Choice::Selected(0)));
+    setup.apply(Event::Chose(Choice::Selected(Machine::ThisPc)));
     assert_eq!(
-        setup.apply(Event::Chose(Choice::Started)),
+        setup.apply(Event::Chose(Choice::Install(Machine::ThisPc))),
         Some(default_local_install())
     );
 }
@@ -291,7 +308,7 @@ fn an_update_that_failed_has_nothing_to_go_back_to() {
 #[test]
 fn closing_during_an_install_stops_the_installer_before_setup_closes() {
     let mut setup = fresh();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     assert!(!setup.closable());
     assert_eq!(setup.apply(Event::CloseRequested), Some(Effect::Cancel));
     assert!(matches!(setup.state(), State::Cancelling { .. }));
@@ -329,7 +346,9 @@ fn wsl_discovery_reports_its_progress_and_failure_and_can_look_again() {
 
 #[test]
 fn remote_desktop_is_set_up_only_with_consent_and_only_on_this_pc() {
-    let started = |setup: &mut Setup| match setup.apply(Event::Chose(Choice::Started)) {
+    let started = |setup: &mut Setup| match setup.apply(Event::Chose(Choice::Install(
+        choices(setup).selected().clone(),
+    ))) {
         Some(Effect::Install(arguments)) => arguments,
         other => panic!("setup installs: {other:?}"),
     };
@@ -339,7 +358,9 @@ fn remote_desktop_is_set_up_only_with_consent_and_only_on_this_pc() {
 
     let mut in_wsl = fresh();
     in_wsl.apply(Event::DistrosFound(words(&["Debian"])));
-    in_wsl.apply(Event::Chose(Choice::Selected(1)));
+    in_wsl.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Debian".to_owned(),
+    ))));
     assert_eq!(choices(&in_wsl).remote_desktop(), None);
     assert!(!started(&mut in_wsl).contains(&"--desktop".to_owned()));
 }
