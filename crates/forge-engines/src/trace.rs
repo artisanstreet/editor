@@ -556,15 +556,13 @@ fn expired(mut traces: Vec<Listed>, now: std::time::SystemTime, budget: u64) -> 
     traces.sort_by_key(|trace| std::cmp::Reverse(trace.modified));
     let oldest = now.checked_sub(RETAINED_AGE);
     let mut total: u64 = 0;
-    let mut full = false;
     let mut kept: u64 = 0;
     let doomed = traces
         .into_iter()
         .filter_map(|trace| {
             total = total.saturating_add(trace.bytes);
-            full = full || total > budget;
             let stale = oldest.is_some_and(|oldest| trace.modified < oldest);
-            if full || stale {
+            if total > budget || stale {
                 Some(trace)
             } else {
                 kept = kept.saturating_add(trace.bytes);

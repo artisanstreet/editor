@@ -122,17 +122,16 @@ fn by_pace(
 }
 
 fn reading_rate(window: Window, readings: &[Reading], pace: Pace, now: Timestamp) -> Option<f64> {
-    let current: Vec<&Reading> = readings
+    let mut current = readings
         .iter()
         .filter(|reading| reading.at >= now - pace.lookback && reading.at <= now)
         .filter(|reading| {
             reading
                 .resets_at
                 .is_some_and(|reset| reset.abs_diff(window.resets_at) < HOUR.unsigned_abs())
-        })
-        .collect();
-    let first = current.first()?;
-    let last = current.last()?;
+        });
+    let first = current.next()?;
+    let last = current.next_back()?;
     let elapsed = last.at - first.at;
     (elapsed >= pace.shortest)
         .then(|| (last.used_percent - first.used_percent).max(0.0) / to_f64(elapsed))
@@ -320,16 +319,12 @@ fn intervals(readings: &[Reading]) -> Vec<Interval> {
             if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
                 return None;
             }
-            let reset_between = match (before.resets_at, after.resets_at) {
-                (Some(old), Some(new)) => new > old + HOUR && old < after.at,
-                (None | Some(_), None) | (None, Some(_)) => false,
-            };
-            if reset_between {
-                let reset = before
-                    .resets_at
-                    .expect("invariant: a reset between readings has an old reset time");
+            if let (Some(reset), Some(next)) = (before.resets_at, after.resets_at)
+                && next > reset.saturating_add(HOUR)
+                && reset < after.at
+            {
                 let from = reset.max(before.at);
-                return (from < after.at).then_some(Interval::Used {
+                return Some(Interval::Used {
                     from,
                     until: after.at,
                     used: after.used_percent,
