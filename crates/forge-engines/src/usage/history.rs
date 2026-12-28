@@ -44,6 +44,31 @@ pub(crate) struct KeyedReading {
     pub(crate) reading: Reading,
 }
 
+pub(super) struct ScannedLog {
+    pub(super) path: PathBuf,
+    pub(super) offset: u64,
+    pub(super) activity: Vec<Activity>,
+    pub(super) readings: Vec<KeyedReading>,
+}
+
+impl ScannedLog {
+    pub(super) fn can_batch(&self) -> bool {
+        self.activity.len() + self.readings.len() <= 4
+            && self.path.as_os_str().len()
+                + self
+                    .activity
+                    .iter()
+                    .map(|turn| turn.id.len() + turn.model.len())
+                    .sum::<usize>()
+                + self
+                    .readings
+                    .iter()
+                    .map(|entry| entry.key.0.len())
+                    .sum::<usize>()
+                <= 4096
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenHistoryError {
     #[error("open the usage history at {}", path.display())]
@@ -194,22 +219,31 @@ impl History {
         Ok(offsets)
     }
 
-    pub(crate) fn record_scan(
+    pub(super) fn record_scans(
         &self,
         engine: EngineId,
-        path: &Path,
-        offset: u64,
-        activity: &[Activity],
-        readings: &[KeyedReading],
+        logs: &[ScannedLog],
     ) -> Result<(), HistoryError> {
-        let record = |source| HistoryError::RecordActivity {
+        let Some(first) = logs.first() else {
+            return Ok(());
+        };
+        let failed = |path: &Path, source| HistoryError::RecordActivity {
             engine,
             path: path.to_owned(),
             source,
         };
         let mut connection = self.connection();
-        let transaction = connection.transaction().map_err(record)?;
+        let transaction = connection
+            .transaction()
+            .map_err(|source| failed(&first.path, source))?;
+        for ScannedLog {
+            path,
+            offset,
+            activity,
+            readings,
+        } in logs
         {
+            let record = |source| failed(path, source);
             let mut insert = transaction
                 .prepare_cached(include_str!("sql/insert_activity.sql"))
                 .map_err(record)?;
@@ -243,13 +277,15 @@ impl History {
                 .and_then(|mut update| {
                     update.execute(params![
                         path.to_string_lossy(),
-                        i64::try_from(offset)
+                        i64::try_from(*offset)
                             .expect("invariant: log files are smaller than i64::MAX bytes")
                     ])
                 })
                 .map_err(record)?;
         }
-        transaction.commit().map_err(record)
+        transaction
+            .commit()
+            .map_err(|source| failed(&first.path, source))
     }
 
     pub(super) fn forecast_input(
