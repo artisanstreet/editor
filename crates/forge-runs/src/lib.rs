@@ -118,6 +118,7 @@ impl std::fmt::Debug for Hub {
 struct Inner {
     generation: Option<runtime::Generation>,
     store: Store,
+    scratch_registered: tokio::sync::OnceCell<()>,
     engines: Engines,
     catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     paths: artisan_paths::Paths,
@@ -348,6 +349,7 @@ impl Hub {
             inner: Arc::new(Inner {
                 generation,
                 store,
+                scratch_registered: tokio::sync::OnceCell::new(),
                 engines,
                 catalog,
                 paths,
