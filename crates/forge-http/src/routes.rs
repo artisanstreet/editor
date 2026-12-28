@@ -1879,7 +1879,7 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
     let bytes = axum::body::to_bytes(body, forge_store::MAX_BLOB_BYTES + 1024)
         .await
         .map_err(ReceiveBlobError)?;
-    Ok(Json(upload.put(bytes.to_vec()).await?))
+    Ok(Json(upload.put(bytes.into()).await?))
 }
 
 async fn put_upload(
@@ -1891,10 +1891,7 @@ async fn put_upload(
         .await
         .map_err(ReceiveBlobError)?;
     Ok(Json(
-        app.hub
-            .store()
-            .put_upload(query.name, bytes.to_vec())
-            .await?,
+        app.hub.store().put_upload(query.name, bytes.into()).await?,
     ))
 }
 
