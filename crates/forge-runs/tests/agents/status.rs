@@ -52,6 +52,61 @@ async fn described_agent(
     (parent.id, agent, child, prompt)
 }
 
+fn remote() -> RemoteAgent {
+    RemoteAgent {
+        machine: artisan_api::SenderMachine {
+            id: "peer".into(),
+            label: "Peer".into(),
+        },
+        thread: ThreadId::new(),
+        task: "Review".into(),
+        prompt: "Review the changes".into(),
+        config: EngineConfig::new(EngineId::Claude),
+        background: false,
+    }
+}
+
+#[tokio::test]
+async fn a_remote_agent_keeps_its_last_reply_until_the_peer_finishes_again() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let parent = &fixture.thread_id;
+    let agent = hub
+        .track_remote_agent(parent, remote())
+        .await
+        .unwrap()
+        .agent;
+    let previous = "a".repeat(artisan_api::INLINE_TEXT_BYTES + 1);
+    for (state, reply, error, expected) in [
+        (
+            AgentState::Failed,
+            previous.as_str(),
+            Some("offline"),
+            previous.as_str(),
+        ),
+        (AgentState::Working, "partial", None, previous.as_str()),
+        (AgentState::Done, "recovered", None, "recovered"),
+    ] {
+        let before = hub.store().read_count();
+        hub.remote_agent_moved(
+            &agent,
+            artisan_api::PeerAgent {
+                state,
+                result: Some(reply.to_owned()),
+                error: error.map(str::to_owned),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(hub.store().read_count() - before, 1);
+        let status = hub.agent_status(parent, agent.as_str()).await.unwrap();
+        assert_eq!(status.state, state);
+        assert_eq!(status.error.as_deref(), error);
+        assert_eq!(status.result.as_deref(), Some(expected));
+    }
+    hub.shutdown();
+}
+
 #[tokio::test]
 async fn a_remote_task_is_attached_only_to_a_still_running_parent_turn() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
@@ -76,17 +131,6 @@ async fn a_remote_task_is_attached_only_to_a_still_running_parent_turn() {
         })
         .await
         .unwrap();
-    let remote = || RemoteAgent {
-        machine: artisan_api::SenderMachine {
-            id: "peer".into(),
-            label: "Peer".into(),
-        },
-        thread: ThreadId::new(),
-        task: "Review".into(),
-        prompt: "Review the changes".into(),
-        config: EngineConfig::new(EngineId::Claude),
-        background: false,
-    };
     let before = store.read_count();
     let first = hub.track_remote_agent(parent, remote()).await.unwrap();
     assert_eq!(store.read_count() - before, 1);

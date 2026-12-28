@@ -162,6 +162,11 @@ pub enum AgentChild {
     },
 }
 
+enum RemoteProgress {
+    Stored(Option<String>),
+    Incoming(PeerAgent),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteAgent {
     pub machine: SenderMachine,
@@ -1228,7 +1233,12 @@ impl Hub {
                     .await?
             }
             AgentChild::There { machine, thread } => {
-                (self.remote_view(&item, machine, thread).await?, None)
+                let progress = RemoteProgress::Stored(None);
+                (
+                    self.remote_view(&item, machine, thread, None, progress)
+                        .await?,
+                    None,
+                )
             }
         };
         if let Some(update) = update
@@ -1262,13 +1272,13 @@ impl Hub {
         Ok(())
     }
 
-    async fn remote_view_resolved(
+    async fn remote_view(
         &self,
         item: &Item,
         machine: &SenderMachine,
         thread: &ThreadId,
         resolved_task: Option<String>,
-        resolved_result: Option<String>,
+        progress: RemoteProgress,
     ) -> Result<AgentInfo, AgentViewError> {
         let ItemKind::Agent {
             description,
@@ -1300,12 +1310,24 @@ impl Hub {
                 None => text(description).await?,
             },
         };
-        let result = match result {
-            Some(result) => Some(match resolved_result {
-                Some(resolved) => resolved,
-                None => text(result).await?,
-            }),
-            None => None,
+        let progress = match progress {
+            RemoteProgress::Stored(resolved_result) => PeerAgent {
+                state: AgentState::of_status(item.status),
+                result: match result {
+                    Some(result) => Some(match resolved_result {
+                        Some(resolved) => resolved,
+                        None => text(result).await?,
+                    }),
+                    None => None,
+                },
+                error: self.inner.agents.remote_errors().get(&item.id).cloned(),
+            },
+            RemoteProgress::Incoming(mut peer) => {
+                if !peer.state.is_settled() {
+                    peer.result = None;
+                }
+                peer
+            }
         };
         Ok(AgentInfo {
             agent: item.id.clone(),
@@ -1316,22 +1338,12 @@ impl Hub {
             effort: None,
             variant: None,
             permissions: Permissions::default(),
-            state: AgentState::of_status(item.status),
-            result,
-            error: self.inner.agents.remote_errors().get(&item.id).cloned(),
+            state: progress.state,
+            result: progress.result,
+            error: progress.error,
             warnings: Vec::new(),
             machine: Some(machine.clone()),
         })
-    }
-
-    async fn remote_view(
-        &self,
-        item: &Item,
-        machine: &SenderMachine,
-        thread: &ThreadId,
-    ) -> Result<AgentInfo, AgentViewError> {
-        self.remote_view_resolved(item, machine, thread, None, None)
-            .await
     }
 
     async fn agent_view_from_snapshot(
@@ -1513,7 +1525,8 @@ impl Hub {
             let (item, child) = validate_agent_item(caller, id.as_str(), Some(entry.item))?;
             let info = match child {
                 AgentChild::There { machine, thread } => {
-                    self.remote_view_resolved(&item, &machine, &thread, entry.task, entry.result)
+                    let progress = RemoteProgress::Stored(entry.result);
+                    self.remote_view(&item, &machine, &thread, entry.task, progress)
                         .await?
                 }
                 AgentChild::Here(_) => self.refresh_agent(item, &child).await?,
@@ -1599,8 +1612,9 @@ impl Hub {
                         let forge_store::WatchedRemoteAgentSnapshot { item, task, result } =
                             *remote;
                         let item = item.unwrap_or_else(|| fallback_item.clone());
+                        let progress = RemoteProgress::Stored(result);
                         agents.push(
-                            self.remote_view_resolved(&item, machine, thread, task, result)
+                            self.remote_view(&item, machine, thread, task, progress)
                                 .await?,
                         );
                     }
@@ -1973,17 +1987,16 @@ impl Hub {
                 item.thread_id
             );
         };
-        let mut info = self
-            .remote_view(&item, machine, thread)
+        let info = self
+            .remote_view(&item, machine, thread, None, RemoteProgress::Incoming(peer))
             .await
             .map_err(SettleAgentError::View)?;
-        let result = peer
+        let result = info
             .result
             .clone()
-            .filter(|_| peer.state.is_settled())
             .map(Into::into)
             .or_else(|| stored.clone());
-        let changed = item.status != peer.state.status() || result != *stored;
+        let changed = item.status != info.state.status() || result != *stored;
         let update = changed.then(|| {
             let mut kind = item.kind.clone();
             if let ItemKind::Agent { result: slot, .. } = &mut kind {
@@ -1995,11 +2008,11 @@ impl Hub {
                 run_id: item.run_id.clone(),
                 parent_id: item.parent_id.clone(),
                 native_id: None,
-                status: peer.state.status(),
+                status: info.state.status(),
                 kind,
             }
         });
-        match &peer.error {
+        match &info.error {
             Some(error) => self
                 .inner
                 .agents
@@ -2007,9 +2020,6 @@ impl Hub {
                 .insert(item.id.clone(), error.clone()),
             None => self.inner.agents.remote_errors().remove(&item.id),
         };
-        info.state = peer.state;
-        info.result = peer.result.filter(|_| peer.state.is_settled());
-        info.error = peer.error;
         self.settle(&item, &info, update).await?;
         Ok(())
     }
