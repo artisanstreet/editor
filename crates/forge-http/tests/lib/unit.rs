@@ -2047,7 +2047,8 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
     .unwrap();
     let hub = server.hub.clone();
     let store = server.store().clone();
-    tokio::spawn(server.run());
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
 
     let project = store
         .create_project(CreateProject {
@@ -2197,6 +2198,11 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
             ..
         }
     ));
+    stop.cancel();
+    tokio::time::timeout(test_support::wait::LIVENESS, serving)
+        .await
+        .expect("the gateway server drains its connections")
+        .expect("the gateway server shuts down cleanly");
 }
 
 async fn titled(store: &Store, title: &str) {
