@@ -790,8 +790,9 @@ impl Store {
         observed: Option<ThreadId>,
     ) -> Result<(read::StreamSeed, Option<Vec<Envelope>>), StreamReplayError> {
         self.read(move |conn| {
-            let seed = read::stream_seed(conn, since)?;
-            let backlog = read::changes_since(conn, since, limit, summary, observed.as_ref())
+            let observed = if summary { observed.as_ref() } else { None };
+            let seed = read::stream_seed_scoped(conn, since, observed)?;
+            let backlog = read::changes_since(conn, since, limit, summary, observed)
                 .map_err(Staged::Failed)?;
             Ok((seed, backlog))
         })
