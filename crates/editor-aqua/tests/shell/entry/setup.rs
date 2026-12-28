@@ -100,7 +100,8 @@ fn new_accounts_open_the_workspace_and_publish_preferences_once_the_last_page_is
     let fleet = core.account().fleet().unwrap();
     assert_eq!(fleet.revision, 1);
     assert!(fleet.preferences.setup_complete());
-    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(!fleet.preferences.matches("notifications", &false.into()));
+    assert_eq!(core.settings().get("notifications"), Some(&false.into()));
     assert!(
         !fleet
             .preferences
@@ -401,7 +402,8 @@ fn upgrading_local_enrolls_the_same_forge_and_keeps_its_settings_without_more_qu
             .preferences
             .matches("global_prompt", &"Talk me through changes".into())
     );
-    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(!fleet.preferences.matches("notifications", &false.into()));
+    assert_eq!(core.settings().get("notifications"), Some(&false.into()));
     assert!(fleet.preferences.matches("suggestions", &false.into()));
     assert_eq!(core.active_host().unwrap().id.0, "studio");
     assert!(core.host(&HostId::local()).is_none());

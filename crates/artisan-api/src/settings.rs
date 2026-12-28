@@ -9,6 +9,13 @@ pub enum SettingOwner {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingScope {
+    Account,
+    Device,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SettingKind {
     SubagentLimit,
@@ -81,6 +88,7 @@ fn listed(values: &[Option<u32>]) -> String {
 pub struct SettingDecl {
     pub key: &'static str,
     pub owner: SettingOwner,
+    pub scope: SettingScope,
     pub kind: SettingKind,
     pub default: &'static str,
     pub label: &'static str,
@@ -255,6 +263,7 @@ impl EngineBehaviour {
         SettingDecl {
             key,
             owner: SettingOwner::Forge,
+            scope: SettingScope::Account,
             kind: SettingKind::Bool,
             default,
             label,
@@ -268,6 +277,7 @@ const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
     SettingDecl {
         key: engine.enabled_setting(),
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: engine.display_name(),
@@ -280,6 +290,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: crate::daemon::ENABLED,
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "false",
         label: "Daemon",
@@ -289,6 +300,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: crate::daemon::PROFILE,
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Daemon,
         default: "{}",
         label: "Assistant",
@@ -306,6 +318,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: crate::HIDE_BAD_MODEL_OPTIONS_KEY,
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Hide bad model options",
@@ -315,6 +328,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: crate::MODEL_CUSTOMIZATIONS_KEY,
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::ModelCustomizations,
         default: "{\"version\":1,\"rules\":[]}",
         label: "Model customizations",
@@ -324,6 +338,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "suggestions",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Suggest the next message",
@@ -333,6 +348,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "you_should_know",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "You should know",
@@ -342,6 +358,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "summary_titles",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Summary titles",
@@ -351,6 +368,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "continue_after_restart",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Continue after a restart",
@@ -360,6 +378,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "retry_when_overloaded",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Keep retrying when the provider is overloaded",
@@ -369,6 +388,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "continue_after_usage_limit",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Continue when the usage limit resets",
@@ -378,6 +398,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: SUBAGENT_LIMIT_KEY,
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::SubagentLimit,
         default: "null",
         label: "Concurrent subagents",
@@ -387,6 +408,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: THREAD_RETENTION_DAYS_KEY,
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Choice {
             values: &[None, Some(7), Some(14), Some(30), Some(90), Some(365)],
         },
@@ -398,6 +420,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: CURATED_MODELS_KEY,
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::SystemSwitch,
         default: "null",
         label: "Curated models",
@@ -407,6 +430,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: SHOW_ALL_MODELS_KEY,
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "false",
         label: "Show all models",
@@ -416,6 +440,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "notifications",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Bool,
         default: "true",
         label: "Notifications",
@@ -425,6 +450,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "daemon_groove",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Bool,
         default: "false",
         label: "Groove",
@@ -434,6 +460,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "cache_warnings",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Token cache warnings",
@@ -443,6 +470,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: crate::desktop::SETTINGS_KEY,
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::RemoteDesktops,
         default: "{}",
         label: "Remote Desktops",
@@ -452,6 +480,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "lower_refresh_rate",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Bool,
         default: "false",
         label: "Lower refresh rate",
@@ -461,6 +490,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "theme",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Options {
             values: &["system", "light", "dark"],
         },
@@ -472,6 +502,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "voice_enabled",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Bool,
         default: "false",
         label: "Voice",
@@ -481,6 +512,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "speech_model",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Options {
             values: &[
                 "auto",
@@ -497,6 +529,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "microphone",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Text {
             hint: "Input device on this computer",
         },
@@ -508,6 +541,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "share_usage",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "false",
         label: "Usage analytics",
@@ -517,6 +551,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "share_crashes",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "false",
         label: "Crash reports",
@@ -526,6 +561,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "speech_language",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Text {
             hint: "Language code or auto",
         },
@@ -537,6 +573,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "artisan_system_prompt",
         owner: SettingOwner::Forge,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "System prompt for Artisan Editor",
@@ -546,6 +583,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "dark_mode",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "true",
         label: "Dark mode",
@@ -555,6 +593,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "font_set",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Options {
             values: &["spline", "system", "artisan"],
         },
@@ -566,6 +605,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "streaming_mode",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Options {
             values: &["smooth", "swift"],
         },
@@ -577,6 +617,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "displayed_artwork",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Options {
             values: &[
                 "none",
@@ -595,6 +636,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "graphics_vsync",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Bool,
         default: "true",
         label: "Match monitor refresh rate",
@@ -604,6 +646,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "reduced_motion",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::SystemSwitch,
         default: "null",
         label: "Reduce motion",
@@ -613,6 +656,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: "high_contrast",
         owner: SettingOwner::Editor,
+        scope: SettingScope::Account,
         kind: SettingKind::Bool,
         default: "false",
         label: "Higher contrast",
@@ -622,6 +666,7 @@ pub const SETTINGS: &[SettingDecl] = &[
     SettingDecl {
         key: ZOOM_KEY,
         owner: SettingOwner::Editor,
+        scope: SettingScope::Device,
         kind: SettingKind::Choice {
             values: ZOOM_PERCENTS,
         },
