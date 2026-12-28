@@ -11,6 +11,7 @@ use artisan_api::daemon::{DAY, ENABLED, Initiative, Profile, Role};
 use artisan_api::{
     Item, ItemId, ItemKind, ProjectId, Status, Thread, ThreadId, Timestamp, ToolKind,
 };
+use forge_store::daemon::IncidentTarget;
 pub(super) use github::{PollError, poll};
 use sha2::{Digest as _, Sha256};
 
@@ -33,7 +34,7 @@ pub(super) enum RespondError {
     #[error(transparent)]
     Thread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
-    Project(#[from] forge_store::ReadProjectError),
+    Target(#[from] forge_store::daemon::IncidentTargetError),
     #[error(transparent)]
     ReadOutput(#[from] forge_store::ResolveTextError),
     #[error(transparent)]
@@ -553,16 +554,10 @@ pub(super) async fn respond(
     {
         return finish(hub, incident, "Watch no longer active.", None).await;
     }
-    if hub.store().item(&incident.id).await?.is_some() {
-        return finish(hub, incident, "Already handled.", None).await;
-    }
-    let Some(project) = hub
-        .store()
-        .project(id)
-        .await?
-        .filter(|project| !project.removed)
-    else {
-        return finish(hub, incident, "Project removed.", None).await;
+    let project = match hub.store().incident_target(id, &incident.id).await? {
+        IncidentTarget::Handled => return finish(hub, incident, "Already handled.", None).await,
+        IncidentTarget::Removed => return finish(hub, incident, "Project removed.", None).await,
+        IncidentTarget::Ready(project) => project,
     };
     let head = revision(&incident.trigger);
     if let Some(expected) = head
