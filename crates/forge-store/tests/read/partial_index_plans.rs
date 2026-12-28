@@ -89,10 +89,10 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
-        "inspector/questions.sql",
+        "inspector/controls.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/inspector/questions.sql")
+            include_str!("../../src/sql/inspector/controls.sql")
         ),
         "items_live_by_thread",
         &["items_thread_kind_position", "SCAN items"],
