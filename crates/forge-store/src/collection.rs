@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::ops::{ControlFlow, Range};
 
 pub const MAX_COLLECTION_BYTES: u64 = 64 * 1024 * 1024;
+const BATCH_ENTRIES: u32 = 256;
 
 type Result<T, E = ContentError> = std::result::Result<T, E>;
 
@@ -265,7 +266,6 @@ pub(crate) fn batch<T: DeserializeOwned>(
     id: &ContentId,
     wanted: Range<u64>,
 ) -> Result<Option<CollectionRange<T>>> {
-    const BATCH_ENTRIES: u32 = 256;
     let count = u32::try_from(wanted.end.saturating_sub(wanted.start))
         .unwrap_or(BATCH_ENTRIES)
         .min(BATCH_ENTRIES);
@@ -339,7 +339,7 @@ fn page<T: DeserializeOwned>(
     let mut rows = select
         .query(params![id.as_str(), offset, limit])
         .at("collection/records.sql")?;
-    let mut spans = Vec::with_capacity(limit as usize);
+    let mut spans = Vec::with_capacity(to_usize(total - offset).min(limit as usize));
     let mut loaded_bytes = 0usize;
     let mut byte_limited = false;
     while let Some(row) = rows.next().at("collection/records.sql")? {
@@ -865,17 +865,13 @@ pub(crate) fn normalize_item<'c>(
 fn visit_pages<T: DeserializeOwned>(
     conn: &Connection,
     reference: &CollectionRef,
+    limit: u32,
     mut visit: impl FnMut(Vec<T>) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     with_metrics(conn, &reference.source, Some(reference.count), |_| {
         let mut offset = 0;
         while offset < reference.count {
-            let records = page(
-                conn,
-                reference,
-                offset,
-                artisan_api::COLLECTION_RANGE_ENTRIES,
-            )?;
+            let records = page(conn, reference, offset, limit)?;
             offset += records.len() as u64;
             if visit(records)?.is_break() {
                 break;
@@ -893,8 +889,12 @@ pub(crate) fn resolve<T: DeserializeOwned>(
         .stored()
         .expect("invariant: only stored collections are resolved");
     let mut records = Vec::new();
-    visit_pages(conn, reference, |page: Vec<T>| {
-        records.extend(page);
+    visit_pages(conn, reference, BATCH_ENTRIES, |page: Vec<T>| {
+        if records.is_empty() {
+            records = page;
+        } else {
+            records.extend(page);
+        }
         Ok(ControlFlow::Continue(()))
     })?;
     Ok(records)
@@ -914,14 +914,19 @@ pub(crate) fn visit_until<T: DeserializeOwned>(
             }
         }
         artisan_api::Collection::Stored(reference) => {
-            visit_pages(conn, reference, |records: Vec<T>| {
-                for record in &records {
-                    if visit(record)?.is_break() {
-                        return Ok(ControlFlow::Break(()));
+            visit_pages(
+                conn,
+                reference,
+                artisan_api::COLLECTION_RANGE_ENTRIES,
+                |records: Vec<T>| {
+                    for record in &records {
+                        if visit(record)?.is_break() {
+                            return Ok(ControlFlow::Break(()));
+                        }
                     }
-                }
-                Ok(ControlFlow::Continue(()))
-            })?;
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
         }
     }
     Ok(())
