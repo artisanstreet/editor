@@ -100,9 +100,9 @@ impl Devices {
     fn refresh(&mut self) -> Result<Vec<DeviceId>> {
         let data_version: i64 = self
             .conn
-            .query_row(include_str!("sql/pairing/data_version.sql"), [], |row| {
-                row.get(0)
-            })
+            .prepare_cached(include_str!("sql/pairing/data_version.sql"))
+            .at("pairing/data_version.sql")?
+            .query_row([], |row| row.get(0))
             .at("pairing/data_version.sql")?;
         if self
             .seen
@@ -112,9 +112,9 @@ impl Devices {
         }
         let revision: i64 = self
             .conn
-            .query_row(include_str!("sql/pairing/revision.sql"), [], |row| {
-                row.get(0)
-            })
+            .prepare_cached(include_str!("sql/pairing/revision.sql"))
+            .at("pairing/revision.sql")?
+            .query_row([], |row| row.get(0))
             .at("pairing/revision.sql")?;
         if let Some(seen) = self.seen.as_mut().filter(|seen| seen.revision == revision) {
             seen.data_version = data_version;
