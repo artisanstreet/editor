@@ -17,6 +17,30 @@ async fn scratch_thread(fixture: &Fixture, id: &str, title: &str) -> artisan_api
         .unwrap()
 }
 
+#[tokio::test]
+async fn concurrent_scratch_setup_registers_once_and_repairs_a_missing_folder() {
+    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let other = hub.clone();
+    let root = hub.scratch_root();
+    let before = hub.store().commits();
+
+    tokio::try_join!(hub.ensure_scratch_project(), other.ensure_scratch_project()).unwrap();
+    let project = hub
+        .store()
+        .project(&ProjectId::scratch())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::path::Path::new(&project.path), root);
+
+    std::fs::remove_dir(&root).unwrap();
+    other.ensure_scratch_project().await.unwrap();
+    assert!(root.is_dir());
+    assert_eq!(hub.store().commits() - before, 1);
+    hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn threads_whose_ids_end_alike_never_share_or_delete_a_folder() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;

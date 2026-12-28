@@ -100,11 +100,17 @@ impl Hub {
                 path: root.clone(),
                 source,
             })?;
-        self.store()
-            .create_project(CreateProject {
-                id: ProjectId::scratch(),
-                path: root.display().to_string(),
-                name: Some("No project".to_owned()),
+        self.inner
+            .scratch_registered
+            .get_or_try_init(|| async {
+                self.store()
+                    .create_project(CreateProject {
+                        id: ProjectId::scratch(),
+                        path: root.display().to_string(),
+                        name: Some("No project".to_owned()),
+                    })
+                    .await
+                    .map(|_| ())
             })
             .await
             .map_err(EnsureScratchProjectError::CreateProject)?;
