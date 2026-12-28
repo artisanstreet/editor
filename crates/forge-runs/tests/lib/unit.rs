@@ -2746,6 +2746,45 @@ async fn a_failed_bounded_batch_leaves_the_inputs_it_never_attempted_to_the_next
     fixture.hub.shutdown();
 }
 
+#[tokio::test]
+async fn one_wakeup_starts_every_ready_thread_before_any_turn_finishes() {
+    let fixture = fixture(Arc::new(|_, io| {
+        Box::pin(async move {
+            io.cancel.cancelled().await;
+            Outcome::cancelled()
+        })
+    }))
+    .await;
+    let threads = [
+        fixture.thread_id.clone(),
+        second_thread(&fixture, Permissions::Full).await,
+        second_thread(&fixture, Permissions::Full).await,
+    ];
+    for thread in &threads {
+        fixture
+            .hub
+            .store()
+            .send_message(
+                thread.clone(),
+                message("queued while offline"),
+                forge_store::Acceptance::default(),
+            )
+            .await
+            .unwrap();
+    }
+
+    fixture.hub.resume_pending();
+    for thread in &threads {
+        test_support::wait::eventually(
+            "a queued thread to start alongside the other live turns",
+            test_support::wait::LIVENESS,
+            || fixture.delivered(thread),
+        )
+        .await;
+    }
+    fixture.hub.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
