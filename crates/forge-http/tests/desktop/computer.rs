@@ -68,7 +68,7 @@ async fn send(
 
 #[tokio::test]
 async fn a_client_that_never_paired_can_neither_start_read_nor_stop_a_call() {
-    let app = test_app();
+    let (_dir, app) = test_app();
     let stranger = DeviceCertificate::from_der(b"stranger");
     for client in [None, Some(&stranger)] {
         for (path, body) in [
@@ -86,9 +86,10 @@ async fn a_client_that_never_paired_can_neither_start_read_nor_stop_a_call() {
 async fn removing_a_paired_client_ends_the_call_it_is_in() {
     let endless = Arc::new(Endless::default());
     let windows: Arc<dyn NamesWindows> = Arc::<Endless>::clone(&endless);
+    let (_dir, app) = test_app();
     let app = App {
         computers: Computers::in_wsl(windows, Machines::Unenrolled),
-        ..test_app()
+        ..app
     };
     let certificate = DeviceCertificate::from_der(b"laptop");
     let device = app

@@ -155,6 +155,7 @@ async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
             "Forge must not complete TLS with an untrusted Relay"
         );
     };
+    let (_dir, app) = test_app();
     let forge = serve_channel(Tunnel {
         ws_url: format!("wss://localhost:{port}/v1/route/{ACCOUNT}/{MACHINE}"),
         ticket: "rtk_forge".into(),
@@ -164,7 +165,7 @@ async fn forge_rejects_an_untrusted_relay_certificate_without_panicking() {
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new("http://127.0.0.1:1")
                 .expect("configure unused Core endpoint"),
-            app: test_app(),
+            app,
             stun_server: NO_STUN.to_owned(),
         },
     });
@@ -200,6 +201,7 @@ struct StubRelay {
     source: StubSource,
     serve: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
     _core: test_support::http::StubServer,
+    _data: tempfile::TempDir,
 }
 
 impl Drop for StubRelay {
@@ -213,12 +215,13 @@ impl StubRelay {
         let core = stub_core(check).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let (data, app) = test_app();
         let peer = Peer {
             machine_secret: FORGE_SECRET,
             account: ACCOUNT.into(),
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            app,
             stun_server: NO_STUN.to_owned(),
         };
         let serve = tokio::spawn(async move {
@@ -236,6 +239,7 @@ impl StubRelay {
             source: Box::pin(source),
             serve,
             _core: core,
+            _data: data,
         }
     }
 
@@ -243,6 +247,7 @@ impl StubRelay {
         let core = stub_core(check).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let (data, app) = test_app();
         let serve = tokio::spawn(serve_channel(Tunnel {
             ws_url: format!("ws://{address}/v1/route/{ACCOUNT}/{MACHINE}"),
             ticket: "rtk_forge".into(),
@@ -251,7 +256,7 @@ impl StubRelay {
                 account: ACCOUNT.into(),
                 machine: MACHINE.into(),
                 core: crate::core::CoreClient::new(core.url()).unwrap(),
-                app: test_app(),
+                app,
                 stun_server: NO_STUN.to_owned(),
             },
         }));
@@ -265,6 +270,7 @@ impl StubRelay {
             source: Box::pin(source),
             serve,
             _core: core,
+            _data: data,
         };
         let hello = relay.text().await;
         assert_eq!(hello, serde_json::json!({"v": 1, "ticket": "rtk_forge"}));
@@ -653,6 +659,7 @@ struct TwoMachines {
     _core: test_support::http::StubServer,
     relay: tokio::task::JoinHandle<()>,
     serving: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
+    _data: [tempfile::TempDir; 2],
 }
 
 impl Drop for TwoMachines {
@@ -665,7 +672,7 @@ impl Drop for TwoMachines {
 }
 
 async fn two_machines(
-    mini: crate::routes::App,
+    mini: (tempfile::TempDir, crate::routes::App),
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
 ) -> TwoMachines {
@@ -673,8 +680,8 @@ async fn two_machines(
 }
 
 async fn linked_machines(
-    desktop: crate::routes::App,
-    mini: crate::routes::App,
+    (desktop_dir, desktop): (tempfile::TempDir, crate::routes::App),
+    (mini_dir, mini): (tempfile::TempDir, crate::routes::App),
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
 ) -> TwoMachines {
@@ -750,6 +757,7 @@ async fn linked_machines(
         _core: core,
         relay,
         serving,
+        _data: [desktop_dir, mini_dir],
     }
 }
 
@@ -945,7 +953,7 @@ async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() 
     let dir = tempfile::tempdir().unwrap();
     let (desktop, mut running) = parked_desktop(dir.path());
     let machines = linked_machines(
-        desktop,
+        (dir, desktop),
         test_app(),
         artisan_api::EngineId::Claude,
         caller.clone(),
@@ -1039,7 +1047,7 @@ async fn an_agent_uses_the_apps_of_the_computer_it_names() {
     let dir = tempfile::tempdir().unwrap();
     let (desktop, mut running) = parked_desktop(dir.path());
     let machines = linked_machines(
-        desktop,
+        (dir, desktop),
         test_app(),
         artisan_api::EngineId::Claude,
         caller.clone(),
@@ -1199,7 +1207,7 @@ async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
     let dir = tempfile::tempdir().unwrap();
     let (mini, _engine) = replaying_mini(dir.path(), &caller);
     quiet_side_queries(&mini).await;
-    let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
+    let machines = two_machines((dir, mini), artisan_api::EngineId::Claude, caller).await;
 
     let agent = spawn_on_the_mini(&machines, false).await;
     let waited = text(
@@ -1243,7 +1251,7 @@ async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_s
     let dir = tempfile::tempdir().unwrap();
     let (mini, _engine) = replaying_mini(dir.path(), &caller);
     quiet_side_queries(&mini).await;
-    let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
+    let machines = two_machines((dir, mini), artisan_api::EngineId::Claude, caller).await;
 
     spawn_on_the_mini(&machines, true).await;
 
@@ -1283,6 +1291,7 @@ async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_s
         },
     )
     .await;
+    tokio::join!(desktop.stop(WAIT), machines.mini.hub.stop(WAIT));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1340,6 +1349,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
+    let (_dir, app) = test_app();
     let serving = tokio::spawn(serve_direct(
         listener,
         Peer {
@@ -1347,7 +1357,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
             account: ACCOUNT.into(),
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            app,
             stun_server: NO_STUN.to_owned(),
         },
         shutdown.clone(),
@@ -1428,6 +1438,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
         .local_addr()
         .unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
+    let (_dir, app) = test_app();
     let serving = tokio::spawn(serve_direct(
         listener,
         Peer {
@@ -1435,7 +1446,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
             account: ACCOUNT.into(),
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            app,
             stun_server: NO_STUN.to_owned(),
         },
         shutdown.clone(),
@@ -1501,6 +1512,7 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let shutdown = tokio_util::sync::CancellationToken::new();
+    let (_dir, app) = test_app();
     let serving = tokio::spawn(serve_direct(
         listener,
         Peer {
@@ -1508,7 +1520,7 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
             account: ACCOUNT.into(),
             machine: MACHINE.into(),
             core: crate::core::CoreClient::new(core.url()).unwrap(),
-            app: test_app(),
+            app,
             stun_server: stun.to_string(),
         },
         shutdown.clone(),
@@ -1562,15 +1574,17 @@ async fn an_editor_moves_onto_a_punched_quic_path_and_keeps_talking_to_forge() {
         .expect("the direct listener stops cleanly");
 }
 
-fn direct_test_peer(core: &test_support::http::StubServer) -> Peer {
-    Peer {
+fn direct_test_peer(core: &test_support::http::StubServer) -> (tempfile::TempDir, Peer) {
+    let (dir, app) = test_app();
+    let peer = Peer {
         machine_secret: FORGE_SECRET,
         account: ACCOUNT.into(),
         machine: MACHINE.into(),
         core: crate::core::CoreClient::new(core.url()).unwrap(),
-        app: test_app(),
+        app,
         stun_server: NO_STUN.to_owned(),
-    }
+    };
+    (dir, peer)
 }
 
 async fn authenticate_direct_socket(
@@ -1639,12 +1653,8 @@ async fn an_idle_unauthenticated_direct_websocket_is_closed_after_its_auth_deadl
         per_peer: 1,
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (_dir, peer) = direct_test_peer(&core);
+    let serving = tokio::spawn(serve_direct_with(listener, peer, shutdown.clone(), policy));
 
     let (stream, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1728,12 +1738,8 @@ async fn one_peer_cannot_exhaust_direct_connections_for_a_legitimate_client() {
         per_peer: crate::handshakes::PER_PEER,
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (_dir, peer) = direct_test_peer(&core);
+    let serving = tokio::spawn(serve_direct_with(listener, peer, shutdown.clone(), policy));
 
     let mut stalled = Vec::with_capacity(policy.per_peer);
     for _ in 0..policy.per_peer {
@@ -1805,12 +1811,8 @@ async fn authenticating_a_direct_connection_releases_its_unauthenticated_peer_sl
         per_peer: 1,
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (_dir, peer) = direct_test_peer(&core);
+    let serving = tokio::spawn(serve_direct_with(listener, peer, shutdown.clone(), policy));
 
     let (first, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1852,12 +1854,8 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
         pong_timeout: std::time::Duration::from_millis(120),
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (_dir, peer) = direct_test_peer(&core);
+    let serving = tokio::spawn(serve_direct_with(listener, peer, shutdown.clone(), policy));
 
     let (dead, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
@@ -1905,12 +1903,8 @@ async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() 
         pong_timeout: std::time::Duration::from_millis(120),
         ..DirectPolicy::DEFAULT
     };
-    let serving = tokio::spawn(serve_direct_with(
-        listener,
-        direct_test_peer(&core),
-        shutdown.clone(),
-        policy,
-    ));
+    let (_dir, peer) = direct_test_peer(&core);
+    let serving = tokio::spawn(serve_direct_with(listener, peer, shutdown.clone(), policy));
 
     let (live, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
         .await
