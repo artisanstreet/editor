@@ -1980,7 +1980,8 @@ async fn a_codex_server_that_keeps_its_first_gateway_address_reaches_artisan_on_
     .unwrap();
     let hub = server.hub.clone();
     let store = server.store().clone();
-    tokio::spawn(server.run());
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
     let project = store
         .create_project(CreateProject {
             id: ProjectId::new(),
@@ -2046,6 +2047,11 @@ async fn a_codex_server_that_keeps_its_first_gateway_address_reaches_artisan_on_
         second["result"].is_object(),
         "the second turn's call on the cached address reaches Artisan: {second}"
     );
+    stop.cancel();
+    tokio::time::timeout(test_support::wait::LIVENESS, serving)
+        .await
+        .expect("the cached gateway server drains its connections")
+        .expect("the cached gateway server shuts down cleanly");
 }
 
 #[tokio::test(flavor = "multi_thread")]
