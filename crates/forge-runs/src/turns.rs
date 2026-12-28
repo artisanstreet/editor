@@ -327,14 +327,11 @@ impl Turns {
         self.held_changed();
     }
 
-    pub(crate) fn unsettled(&self) -> Vec<Settlement> {
-        self.0
-            .values()
-            .filter_map(|turn| match turn {
-                Turn::Unsettled(settlement) => Some(settlement.as_ref().clone()),
-                Turn::Live(_) | Turn::Deferred { .. } => None,
-            })
-            .collect()
+    pub(crate) fn unsettled(&self) -> impl Iterator<Item = &Settlement> {
+        self.0.values().filter_map(|turn| match turn {
+            Turn::Unsettled(settlement) => Some(settlement.as_ref()),
+            Turn::Live(_) | Turn::Deferred { .. } => None,
+        })
     }
 
     pub(crate) fn settled(&mut self, thread: &ThreadId) {

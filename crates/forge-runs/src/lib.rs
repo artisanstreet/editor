@@ -1405,14 +1405,14 @@ impl Hub {
     }
 
     async fn settle_unsettled(&self) -> bool {
-        if self.lock().unsettled().is_empty() {
+        if self.lock().unsettled().next().is_none() {
             return true;
         }
         let mut settled = true;
         let mut ended = Vec::new();
         {
             let _admission = self.inner.admission.lock().await;
-            let waiting = self.lock().unsettled();
+            let waiting: Vec<_> = self.lock().unsettled().cloned().collect();
             for settlement in waiting {
                 let thread = settlement.run.thread_id.clone();
                 let run = settlement.run.id.clone();
