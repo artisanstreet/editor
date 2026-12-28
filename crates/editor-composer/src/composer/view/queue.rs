@@ -88,10 +88,6 @@ fn row_height(theme: &ArtisanTheme) -> f32 {
     ROW.max(TextRole::Prose.line_px(theme))
 }
 
-fn stride(theme: &ArtisanTheme) -> f32 {
-    row_height(theme) + Divider::Seam.height(theme)
-}
-
 fn gutter() -> Element {
     Container::new()
         .width(super::PROMPT_PADDING_X)
@@ -249,9 +245,6 @@ impl List<'_> {
             .width(Length::Pct(100.0))
             .style(Style::new().flex_shrink(0.0))
             .child(row)
-            .children(
-                (self.order.last() != Some(item)).then(|| Divider::Seam.build(self.theme, 0.0)),
-            )
             .build()
             .with_key(slot_key(item));
         if open.is_some() {
@@ -278,7 +271,7 @@ impl List<'_> {
             let dispatch = Rc::clone(self.dispatch);
             let order = Rc::clone(&self.order);
             let item = item.clone();
-            let stride = stride(self.theme);
+            let stride = row_height(self.theme);
             slot.on_input(kind, EventPhase::Bubble, move |event| {
                 drag(event, &reorder, &item, &order, stride, &dispatch)
             })
@@ -312,7 +305,7 @@ impl List<'_> {
         let style = Style::new()
             .absolute_at(
                 Some(0.0),
-                Some(super::rows(index) * stride(self.theme)),
+                Some(super::rows(index) * row_height(self.theme)),
                 Some(0.0),
                 None,
             )
@@ -411,7 +404,6 @@ fn heading(theme: &ArtisanTheme) -> Element {
     Container::column()
         .width(Length::Pct(100.0))
         .child(line(Style::new(), Some(clock), label, None).build())
-        .child(Divider::Seam.build(theme, 0.0))
         .build()
         .with_key("composer-queue-heading")
 }
@@ -452,7 +444,7 @@ pub(super) fn list(
             .child(
                 Scroll::new()
                     .width(Length::Pct(100.0))
-                    .style(Style::new().max_height(Length::Px(stride(theme) * ROWS_SHOWN)))
+                    .style(Style::new().max_height(Length::Px(row_height(theme) * ROWS_SHOWN)))
                     .child(rows)
                     .build()
                     .with_key(ROWS),
