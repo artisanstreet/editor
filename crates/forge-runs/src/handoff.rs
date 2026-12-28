@@ -132,7 +132,7 @@ pub(crate) async fn context(
         thread: thread.clone(),
         session: previous,
     };
-    let mut transcript = read(hub, &source.thread, pending).await?;
+    let mut transcript = read(hub.store(), &source.thread, pending).await?;
     if transcript.entries.is_empty()
         && thread.spawned_by.is_none()
         && let Some(parent) = &thread.parent_thread_id
@@ -154,7 +154,7 @@ pub(crate) async fn context(
             thread: parent_thread,
             session,
         };
-        transcript = read(hub, &source.thread, &HashSet::new()).await?;
+        transcript = read(hub.store(), &source.thread, &HashSet::new()).await?;
     }
     if transcript.entries.is_empty() {
         return Ok(None);
@@ -173,11 +173,10 @@ pub(crate) async fn context(
 }
 
 async fn read(
-    hub: &Hub,
+    store: &forge_store::Store,
     thread: &Thread,
     pending: &HashSet<ItemId>,
 ) -> Result<Transcript, ContextError> {
-    let store = hub.store();
     let mut entries = Vec::new();
     let mut bytes = 0;
     let mut before = None;
@@ -206,12 +205,16 @@ async fn read(
         for item in page.items.into_iter().rev() {
             if pending.contains(&item.id)
                 || !item.status.is_terminal()
+                || matches!(
+                    item.kind,
+                    ItemKind::Notice { .. } | ItemKind::Compaction { summary: None, .. }
+                )
                 || (matches!(item.kind, ItemKind::UserMessage { .. })
                     && item.status != Status::Done)
             {
                 continue;
             }
-            if let Some(entry) = entry(hub, item).await? {
+            if let Some(entry) = entry(store, item).await? {
                 if bytes + entry.text.len() > HISTORY_BYTES {
                     omitted = true;
                     break 'pages;
@@ -228,8 +231,7 @@ async fn read(
     Ok(Transcript { entries, omitted })
 }
 
-async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
-    let store = hub.store();
+async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, ContextError> {
     let status = item.status;
     let id = item.id.clone();
     let item = store
