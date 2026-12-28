@@ -559,7 +559,7 @@ async fn behaviour_changes_reach_the_next_turn_of_an_existing_thread() {
                 EngineId::Antigravity => unreachable!("Antigravity has no behaviour switches"),
             }
         }
-        fixture.hub.shutdown();
+        fixture.hub.stop(test_support::wait::LIVENESS).await;
     }
 }
 
@@ -828,6 +828,7 @@ async fn a_cleared_session_runs_the_message_again_on_a_fresh_one() {
             .unwrap();
         fixture.settled().await;
     }
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
     let seen = seen.lock().unwrap();
     assert_eq!(
         *seen,
@@ -2881,6 +2882,7 @@ async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
     })
     .await
     .unwrap();
+    resumed.stop(test_support::wait::LIVENESS).await;
     let observed = observed.lock().unwrap();
     let delivered = observed
         .iter()
@@ -2904,8 +2906,6 @@ async fn shutdown_leaves_unclaimed_durable_threads_for_the_next_dispatcher() {
         24
     );
     assert!(observed.iter().all(|(thread, _)| threads.contains(thread)));
-    drop(observed);
-    resumed.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3183,6 +3183,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
         &tool.kind,
         ItemKind::Tool { approval: Some(approval), .. } if approval.decision == Some(Decision::AllowOnce)
     ));
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5744,6 +5745,7 @@ async fn a_turn_the_usage_limit_stopped_waits_parked_until_the_limit_resets() {
     let asked = asked.lock().unwrap().clone();
     assert!(asked[1].0.starts_with("The usage limit stopped this turn"));
     assert_eq!(fixture.thread().await.parked_until, None);
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -117,7 +117,7 @@ async fn a_background_result_that_could_not_be_delivered_is_delivered_after_reco
             .preview()
             .is_some_and(|text| text.contains("looks fine"))
     );
-    fixture.hub.shutdown();
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -232,7 +232,7 @@ async fn a_settled_agent_that_is_woken_works_again_and_reports_again() {
     release.notify_one();
     reported(&fixture, &agent, 2).await;
     agent_reaches(&fixture, &agent, Status::Done).await;
-    fixture.hub.shutdown();
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -330,5 +330,5 @@ async fn a_finished_agent_leaves_the_thread_overview_without_its_parent_asking()
         store.item(&agent).await.unwrap().unwrap().status,
         Status::Done
     );
-    fixture.hub.shutdown();
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }

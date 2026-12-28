@@ -630,6 +630,7 @@ async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conv
     ));
     let remaining = hub.agents(chat).await.unwrap();
     assert!(remaining.iter().all(|agent| agent.agent != task.agent));
+    hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

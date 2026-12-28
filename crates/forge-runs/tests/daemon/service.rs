@@ -1031,6 +1031,7 @@ async fn a_scheduled_reminder_arrives_while_the_summary_model_is_still_thinking(
     })
     .await;
     assert_eq!(latest.home()[0].source.item, message);
+    fixture.hub.stop(LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
