@@ -641,6 +641,51 @@ fn missing_final_index_record_cannot_return_a_short_successful_page() {
     .expect_err("a range ending on a missing record is refused");
 }
 #[test]
+fn stored_answers_stay_aligned_with_their_questions_across_different_page_boundaries() {
+    use artisan_api::{Collection, ItemKind, Question, QuestionAnswer};
+    let conn = database();
+    let questions = (0..257)
+        .map(|index| Question {
+            id: format!("q{index}"),
+            header: None,
+            text: format!("Prompt {index}").into(),
+            multi_select: false,
+            options: Vec::new().into(),
+        })
+        .collect::<Vec<_>>();
+    let answers = (0..257)
+        .map(|index| {
+            (index % 3 != 0).then(|| QuestionAnswer::Text {
+                text: format!("Answer {index} 🦆"),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut kind = ItemKind::Question {
+        blocking: true,
+        questions: Collection::Stored(
+            store(&stamped(&conn), &questions, &BTreeSet::new(), 0, 0).unwrap(),
+        ),
+        answers: Some(Collection::Stored(
+            store(&stamped(&conn), &answers, &BTreeSet::new(), 0, 0).unwrap(),
+        )),
+        answer_text: None,
+    };
+    let displayed = derive_answer_text(&conn, &mut kind, None).unwrap().unwrap();
+    let expected = (0..257)
+        .map(|index| {
+            let number = index + 1;
+            if index % 3 == 0 {
+                format!("Question {number}: You skipped this question.")
+            } else {
+                format!("Question {number}: Answer {index} 🦆")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert_eq!(displayed.inline(), Some(expected.as_str()));
+}
+
+#[test]
 fn canonical_answer_display_is_derived_once_and_free_text_stays_literal() {
     let conn = database();
     let options = (0..5000)

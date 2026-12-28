@@ -606,13 +606,14 @@ pub(crate) fn derive_answer_text<'a>(
                     .is_none_or(|page| index64 < page.start || index64 >= page.end)
                 {
                     cached = Some(
-                        range(
+                        read_range(
                             conn,
                             &reference.source.id,
                             CollectionQuery {
                                 offset: index64,
                                 limit: None,
                             },
+                            BATCH_ENTRIES,
                         )?
                         .ok_or_else(|| missing(&reference.source.id))?,
                     );
