@@ -25,6 +25,8 @@ pub enum CallToolError {
         #[source]
         source: Box<ForgeError>,
     },
+    #[error("There is no thread {thread}.")]
+    MissingThread { thread: ThreadId },
     #[error("thread {thread} disappeared while it was changed")]
     Vanished { thread: ThreadId },
     #[error("render the thread")]
@@ -53,6 +55,7 @@ impl CallToolError {
     pub(crate) fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
+            Self::MissingThread { .. } => Failure::Refused(self.to_string()),
             Self::Machines(error) => Failure::Refused(diagnostics::chain(error)),
             Self::Attach(error) => error.failure(),
             Self::Forge { source, .. } => source.failure(),
@@ -874,7 +877,24 @@ enum ReadScope<'a> {
 }
 
 pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
-    read_thread(hub, ReadScope::Bound(thread), args(arguments)?).await
+    let read = match args(arguments) {
+        Ok(read) => read,
+        Err(error) => {
+            if hub
+                .store()
+                .thread(thread)
+                .await
+                .map_err(forge("read the peer thread"))?
+                .is_none()
+            {
+                return Err(CallToolError::MissingThread {
+                    thread: thread.clone(),
+                });
+            }
+            return Err(error);
+        }
+    };
+    read_thread(hub, ReadScope::Bound(thread), read).await
 }
 
 async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<String> {
@@ -897,7 +917,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             .map_err(forge("read the transcript around the item"))?
         {
             forge_store::ItemContext::MissingThread(thread) => {
-                return Err(Refused(format!("There is no thread {thread}.")).into());
+                return Err(CallToolError::MissingThread { thread });
             }
             forge_store::ItemContext::MissingItem => {
                 let message = match required {
@@ -925,7 +945,9 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             )
             .await
             .map_err(forge("read a page of the thread"))?
-            .ok_or_else(|| Refused(format!("There is no thread {thread}.")))?;
+            .ok_or_else(|| CallToolError::MissingThread {
+                thread: thread.clone(),
+            })?;
         let older = page
             .more
             .then(|| page.items.first().map(|item| item.position))
