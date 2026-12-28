@@ -261,6 +261,31 @@ fn a_prefix_stops_before_a_split_character_and_still_reports_a_damaged_tail() {
 }
 
 #[test]
+fn full_reads_distinguish_an_empty_source_from_a_missing_source_or_missing_chunks() {
+    let conn = database();
+    let empty = store_source(&stamped(&conn), "").unwrap();
+    assert_eq!(source_text(&conn, &empty).unwrap(), "");
+
+    let source = ContentRef::from_text("missing text");
+    assert!(matches!(
+        source_text(&conn, &source),
+        Err(ContentError::Missing { .. })
+    ));
+    conn.execute(
+        include_str!("insert_inconsistent.sql"),
+        params![source.id.as_str(), source.bytes],
+    )
+    .unwrap();
+    assert!(matches!(
+        source_text(&conn, &source),
+        Err(ContentError::Damaged {
+            damage: Damage::MissingChunk,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn unknown_and_inconsistent_references_are_rejected_and_chunk_gaps_are_errors() {
     let conn = database();
     let source = stored(&conn, &"abcd".repeat(25000));

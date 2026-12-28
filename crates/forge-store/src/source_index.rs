@@ -140,37 +140,21 @@ pub(crate) enum Prepared {
     Built(PreparedIndex),
 }
 
-fn load_source(conn: &Connection, id: &ContentId) -> Result<Option<(ContentRef, String)>> {
-    let step = "content/size.sql";
-    let mut select = conn
-        .prepare_cached(include_str!("sql/content/size.sql"))
-        .at(step)?;
-    let mut rows = select.query([id.as_str()]).at(step)?;
-    let Some(row) = rows.next().at(step)? else {
-        return Ok(None);
-    };
-    let source = ContentRef {
-        id: id.clone(),
-        bytes: row.get(0).at(step)?,
-        lines: row.get(1).at(step)?,
-    };
-    let text = crate::content::source_text(conn, &source)?;
-    Ok(Some((source, text)))
-}
-
 pub(crate) fn prepare(
     conn: &Connection,
     id: &ContentId,
     query: &SourceIndexQuery,
 ) -> Result<Prepared> {
-    match range(conn, id, query)? {
+    let source = match range(conn, id, query)? {
         IndexState::Published(page) => return Ok(Prepared::Indexed(page)),
         IndexState::Missing => return Ok(Prepared::Missing),
-        IndexState::Unindexed(_) => {}
-    }
+        IndexState::Unindexed(source) => source,
+    };
     let format = query.format;
-    let Some((source, text)) = load_source(conn, id)? else {
-        return Ok(Prepared::Missing);
+    let text = match crate::content::source_text(conn, &source) {
+        Ok(text) => text,
+        Err(ContentError::Missing { .. }) => return Ok(Prepared::Missing),
+        Err(error) => return Err(error.into()),
     };
     if ContentRef::from_text(&text) != source {
         return Err(SourceIndexError::IdentityMismatch {

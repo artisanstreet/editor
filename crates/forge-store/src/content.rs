@@ -490,43 +490,39 @@ fn validate_reference(source: &ContentRef) -> Result<()> {
 }
 
 pub(crate) fn source_text(conn: &Connection, source: &ContentRef) -> Result<String> {
-    validate_reference(source)?;
-    read_chunks(conn, source, String::with_capacity, String::push_str)
+    read_stored(conn, source, String::with_capacity, String::push_str)
 }
 
 pub(crate) fn read_stored<T>(
     conn: &Connection,
     source: &ContentRef,
     init: impl FnOnce(usize) -> T,
-    visit: impl FnMut(&mut T, &str),
+    mut visit: impl FnMut(&mut T, &str),
 ) -> Result<T> {
     validate_reference(source)?;
     let id = &source.id;
-    let total = stored_bytes(conn, id)?.ok_or_else(|| ContentError::Missing {
-        content: id.clone(),
-    })?;
-    if total != source.bytes {
-        return Err(damaged(id, Damage::DescriptorMismatch));
-    }
-    read_chunks(conn, source, init, visit)
-}
-
-fn read_chunks<T>(
-    conn: &Connection,
-    source: &ContentRef,
-    init: impl FnOnce(usize) -> T,
-    mut visit: impl FnMut(&mut T, &str),
-) -> Result<T> {
-    let id = &source.id;
-    let total = source.bytes;
+    let step = "content/all_chunks.sql";
     let mut read = conn
         .prepare_cached(include_str!("sql/content/all_chunks.sql"))
-        .at("content/all_chunks.sql")?;
-    let mut rows = read.query([id.as_str()]).at("content/all_chunks.sql")?;
+        .at(step)?;
+    let total = source.bytes;
+    let mut rows = read.query(params![id.as_str(), total]).at(step)?;
+    let mut next = rows.next().at(step)?;
+    if next.is_none() {
+        let size = stored_bytes(conn, id)?.ok_or_else(|| ContentError::Missing {
+            content: id.clone(),
+        })?;
+        if size != total {
+            return Err(damaged(id, Damage::DescriptorMismatch));
+        }
+        if total != 0 {
+            return Err(damaged(id, Damage::MissingChunk));
+        }
+    }
     let mut output = init(to_usize(total));
     let mut offset = 0;
-    while let Some(row) = rows.next().at("content/all_chunks.sql")? {
-        let (start, text) = read_chunk(row, id, "content/all_chunks.sql")?;
+    while let Some(row) = next {
+        let (start, text) = read_chunk(row, id, step)?;
         if start != offset {
             return Err(damaged(id, Damage::ChunkGap));
         }
@@ -538,9 +534,7 @@ fn read_chunks<T>(
             return Err(damaged(id, Damage::DescriptorMismatch));
         }
         visit(&mut output, text);
-    }
-    if offset == 0 && total != 0 {
-        return Err(damaged(id, Damage::MissingChunk));
+        next = rows.next().at(step)?;
     }
     if offset != total {
         return Err(damaged(id, Damage::IncompleteRange));
@@ -551,9 +545,7 @@ fn read_chunks<T>(
 pub(crate) fn resolve(conn: &Connection, text: &TextContent) -> Result<String> {
     match text {
         TextContent::Inline(text) => Ok(text.clone()),
-        TextContent::Stored(source) => {
-            read_stored(conn, source, String::with_capacity, String::push_str)
-        }
+        TextContent::Stored(source) => source_text(conn, source),
     }
 }
 
