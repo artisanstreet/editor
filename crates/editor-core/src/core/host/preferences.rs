@@ -1,17 +1,12 @@
 use super::{HostCompletion, HostData, HostMessage};
 use crate::core::runtime::AbortOnDropHandle;
-use artisan_api::{EngineConfig, EngineId, ModelGroup};
+use artisan_api::{EngineConfig, EngineId};
 use std::collections::VecDeque;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::core) enum Choice {
-    ModelConfig { engine: EngineId, model: String },
-    ModelGroup { engine: EngineId, name: String },
-}
-#[derive(Clone, Debug, PartialEq)]
-pub(in crate::core) enum Preference {
-    ModelConfig(EngineConfig),
-    ModelGroup { engine: EngineId, group: ModelGroup },
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::core) struct Choice {
+    engine: EngineId,
+    model: String,
 }
 #[derive(Default)]
 enum Writer {
@@ -25,14 +20,14 @@ enum Writer {
 
 #[derive(Default)]
 pub(super) struct Preferences {
-    pending: VecDeque<(Choice, Preference)>,
-    saved: Vec<Preference>,
+    pending: VecDeque<(Choice, EngineConfig)>,
+    saved: Vec<EngineConfig>,
     writer: Writer,
     generation: u64,
 }
 
 impl HostData {
-    pub(in crate::core) fn take_choices(&mut self) -> Vec<Preference> {
+    pub(in crate::core) fn take_choices(&mut self) -> Vec<EngineConfig> {
         std::mem::take(&mut self.preferences.saved)
     }
 
@@ -40,34 +35,21 @@ impl HostData {
         let Some(model) = config.model.clone() else {
             return;
         };
-        let choice = Choice::ModelConfig {
+        let choice = Choice {
             engine: config.engine,
             model,
         };
-        self.remember_preference(choice, Preference::ModelConfig(config));
+        self.preferences.pending.retain(|(key, _)| key != &choice);
+        self.preferences.pending.push_back((choice, config));
+        self.retry_preferences();
     }
     pub fn pending_harness_config(&self, engine: EngineId) -> Option<&EngineConfig> {
         self.preferences
             .pending
             .iter()
             .rev()
-            .find_map(|(_, preference)| match preference {
-                Preference::ModelConfig(config) if config.engine == engine => Some(config),
-                Preference::ModelConfig(_) | Preference::ModelGroup { .. } => None,
-            })
-    }
-    pub fn remember_model_group(&mut self, engine: EngineId, name: String, open: bool) {
-        let choice = Choice::ModelGroup {
-            engine,
-            name: name.clone(),
-        };
-        self.remember_preference(
-            choice,
-            Preference::ModelGroup {
-                engine,
-                group: ModelGroup { name, open },
-            },
-        );
+            .map(|(_, config)| config)
+            .find(|config| config.engine == engine)
     }
     pub const fn preference_failure(&self) -> Option<&crate::core::Problem> {
         match &self.preferences.writer {
@@ -82,16 +64,11 @@ impl HostData {
         }
         self.pump_preferences();
     }
-    fn remember_preference(&mut self, choice: Choice, preference: Preference) {
-        self.preferences.pending.retain(|(key, _)| key != &choice);
-        self.preferences.pending.push_back((choice, preference));
-        self.retry_preferences();
-    }
     fn pump_preferences(&mut self) {
         if !matches!(self.preferences.writer, Writer::Idle) {
             return;
         }
-        let Some((choice, preference)) = self.preferences.pending.front().cloned() else {
+        let Some((choice, config)) = self.preferences.pending.front().cloned() else {
             return;
         };
         self.preferences.generation = self.preferences.generation.wrapping_add(1);
@@ -99,15 +76,10 @@ impl HostData {
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
         let task = crate::core::runtime::runtime().spawn(async move {
-            let result = match &preference {
-                Preference::ModelConfig(config) => client.set_model_config(config).await.map(drop),
-                Preference::ModelGroup { engine, group } => {
-                    client.set_model_group(*engine, group).await
-                }
-            };
+            let result = client.set_model_config(&config).await.map(drop);
             sender
                 .offer(HostCompletion::Preference(
-                    generation, choice, preference, result,
+                    generation, choice, config, result,
                 ))
                 .await;
         });
@@ -119,7 +91,7 @@ impl HostData {
         &mut self,
         generation: u64,
         choice: Choice,
-        preference: Preference,
+        config: EngineConfig,
         result: Result<(), crate::core::client::CallError>,
     ) -> bool {
         if self.preferences.generation != generation {
@@ -134,8 +106,8 @@ impl HostData {
             return true;
         }
         self.preferences.writer = Writer::Idle;
-        self.preferences.saved.push(preference.clone());
-        if self.preferences.pending.front() == Some(&(choice, preference)) {
+        self.preferences.saved.push(config.clone());
+        if self.preferences.pending.front() == Some(&(choice, config)) {
             self.preferences.pending.pop_front();
         }
         self.pump_preferences();

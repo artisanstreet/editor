@@ -299,11 +299,7 @@ impl ComposerOwner {
             ComposerAction::ToggleModelGroup { engine, name, open } => {
                 composer.picker.toggle_group(engine, name.clone(), open);
                 composer.refresh_picker(host);
-                let host_id = host.id.clone();
-                let instance = host.instance();
-                if let Some(host) = core.host_mut_if_instance(&host_id, instance) {
-                    host.remember_model_group(engine, name, !open);
-                }
+                core.remember_model_group(engine, name, !open);
             }
             ComposerAction::JumpEngine(engine) => {
                 self.tooltip.borrow_mut().clear();

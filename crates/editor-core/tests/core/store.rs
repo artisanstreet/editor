@@ -522,3 +522,21 @@ fn a_computer_that_joined_the_account_connects_when_computers_opens() {
         core.navigate(Screen::Settings(SettingsPage::Hosts));
     });
 }
+
+#[test]
+fn a_group_opened_in_the_model_picker_stays_open_after_the_editor_restarts() {
+    use artisan_api::EngineId;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    core.remember_model_group(EngineId::OpenCode, "Anthropic".into(), true);
+    core.remember_model_group(EngineId::OpenCode, "OpenAI".into(), true);
+    core.remember_model_group(EngineId::OpenCode, "Anthropic".into(), false);
+    let chosen = core.model_groups().clone();
+    drop(core);
+    let core = test_support::editor::core::reopen_core(directory.path());
+    assert_eq!(core.model_groups(), &chosen);
+    assert_eq!(
+        chosen[&EngineId::OpenCode],
+        [("Anthropic".to_owned(), false), ("OpenAI".to_owned(), true)].into()
+    );
+}
