@@ -789,7 +789,17 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
     async fn catch_up(&mut self, through: Seq) -> Result<(), ForwardError> {
         let mut after = self.cursor.last;
         while after < through {
-            let page = self.app.hub.store().changes_between(after, through).await?;
+            let page = self
+                .app
+                .hub
+                .store()
+                .changes_between_scoped(
+                    after,
+                    through,
+                    self.scope.summary,
+                    self.scope.thread.clone(),
+                )
+                .await?;
             for change in page.changes {
                 self.deliver(change.into()).await?;
             }

@@ -253,6 +253,11 @@ async fn replays_report_each_threads_current_edits_only_for_full_items() {
             .await
             .unwrap()
             .unwrap();
+        let caught_up = store
+            .changes_between_scoped(start, store.head(), true, Some(shown.clone()))
+            .await
+            .unwrap();
+        assert_eq!(caught_up.changes, scoped);
         assert_eq!(totals(scoped), [edited.clone(), None, edited]);
     }
 }
