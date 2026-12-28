@@ -6,8 +6,9 @@ SELECT json_object('id',id,'label',COALESCE(json_extract(body,'$.kind.label'),''
             'machine',json(json_extract(body,'$.kind.machine')),
             'config',json(COALESCE(
                 (SELECT json_extract(t.body,'$.config') FROM threads t WHERE t.id=json_extract(items.body,'$.kind.thread')),
-                (SELECT json_extract(t.body,'$.config') FROM threads t
-                    WHERE t.id=?1 AND json_extract(items.body,'$.kind.thread') IS NULL))),
+                CASE WHEN json_extract(items.body,'$.kind.thread') IS NULL THEN
+                    (SELECT json_extract(t.body,'$.config') FROM threads t WHERE t.id=?1)
+                END)),
             'background',json(CASE WHEN COALESCE(json_extract(body,'$.kind.background'),0)
                 OR (SELECT r.status FROM runs r WHERE r.id=items.run_id)!='running'
                 THEN 'true' ELSE 'false' END)) FROM items INDEXED BY items_live_by_thread
