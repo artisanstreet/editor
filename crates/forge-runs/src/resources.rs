@@ -826,18 +826,21 @@ impl Hub {
                 written.from_home,
             )
         });
-        let keep_at_view = match item {
+        let (keep_at_view, folder) = match item {
             Some(item) => self
                 .store()
-                .resource_kept_at_view(&thread.id, item)
+                .resource_view(thread, item)
                 .await
                 .map_err(ResourceError::KeptAtView)?,
-            None => false,
+            None => (false, None),
         };
-        let folder = self
-            .thread_folder(thread)
-            .await
-            .map_err(ResourceError::Folder)?;
+        let folder = match folder {
+            Some(folder) => folder,
+            None => self
+                .thread_folder(thread)
+                .await
+                .map_err(ResourceError::Folder)?,
+        };
         let written = written.clone();
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {

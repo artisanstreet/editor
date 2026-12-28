@@ -1,8 +1,8 @@
 use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
-use artisan_api::{ItemId, ThreadId};
-use rusqlite::OptionalExtension as _;
+use crate::read::JsonBody;
+use artisan_api::{ItemId, Project, ProjectId, Thread, ThreadId};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
@@ -35,7 +35,8 @@ operation_error!(
 );
 operation_error!(
     KeptAtViewError(StorageError),
-    "check whether item {item} of thread {thread} keeps its files when first viewed",
+    "read the first-view policy and project {project} folder for item {item} of thread {thread}",
+    project: ProjectId,
     thread: ThreadId,
     item: ItemId,
 );
@@ -143,25 +144,46 @@ impl Store {
         snapshot_path(&self.inner.resource_dir, thread, item, written, from_home)
     }
 
-    pub async fn resource_kept_at_view(
+    pub async fn resource_view(
         &self,
-        thread: &ThreadId,
+        thread: &Thread,
         item: &ItemId,
-    ) -> Result<bool, KeptAtViewError> {
-        let (thread_id, item_id) = (thread.clone(), item.clone());
+    ) -> Result<(bool, Option<PathBuf>), KeptAtViewError> {
+        let (thread_id, item_id) = (thread.id.clone(), item.clone());
+        let project = (!thread.project_id.is_scratch()).then(|| thread.project_id.clone());
         self.read(move |conn| {
-            conn.prepare_cached(include_str!("sql/resources/kept_at_view.sql"))
-                .at("resources/kept_at_view.sql")?
-                .query_row([item_id.as_str(), thread_id.as_str()], |row| {
-                    row.get::<_, bool>(0)
-                })
-                .optional()
-                .map(|kept| kept == Some(true))
-                .at("resources/kept_at_view.sql")
+            let Some(project) = project else {
+                let step = "resources/kept_at_view.sql";
+                return conn
+                    .prepare_cached(include_str!("sql/resources/kept_at_view.sql"))
+                    .at(step)?
+                    .query_row([item_id.as_str(), thread_id.as_str()], |row| {
+                        Ok((row.get(0)?, None))
+                    })
+                    .at(step);
+            };
+            let step = "resources/view_project.sql";
+            let (keep, body) = conn
+                .prepare_cached(concat!(
+                    include_str!("sql/resources/kept_at_view.sql"),
+                    include_str!("sql/resources/view_project.sql")
+                ))
+                .at(step)?
+                .query_row(
+                    [item_id.as_str(), thread_id.as_str(), project.as_str()],
+                    |row| Ok((row.get(0)?, row.get::<_, Option<JsonBody<Project>>>(1)?)),
+                )
+                .at(step)?;
+            let folder = body
+                .map(JsonBody::decode)
+                .transpose()?
+                .map(|project| PathBuf::from(project.path));
+            Ok((keep, folder))
         })
         .await
         .map_err(|cause| KeptAtViewError {
-            thread: thread.clone(),
+            project: thread.project_id.clone(),
+            thread: thread.id.clone(),
             item: item.clone(),
             cause: Box::new(cause),
         })
