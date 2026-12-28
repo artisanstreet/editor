@@ -363,7 +363,7 @@ impl ForgeClient {
         runtime().spawn(async move {
             let result = client.fetch_state().await;
             if tx.send(result).is_err() {
-                tracing::debug!("startup state prefetch completed after the client dropped");
+                tracing::trace!("prefetched state was no longer needed");
             }
         });
     }
@@ -411,15 +411,22 @@ impl ForgeClient {
         .await
     }
 
-    pub async fn state(&self) -> Result<State, CallError> {
-        let initial = std::mem::replace(
+    fn take_initial_state(&self) -> InitialState {
+        std::mem::replace(
             &mut *self
                 .initial_state
                 .lock()
                 .expect("invariant: initial_state mutex is never poisoned"),
             InitialState::Empty,
-        );
-        match initial {
+        )
+    }
+
+    pub(super) fn discard_prefetched_state(&self) {
+        drop(self.take_initial_state());
+    }
+
+    pub async fn state(&self) -> Result<State, CallError> {
+        match self.take_initial_state() {
             InitialState::Pending(rx) => match rx.await {
                 Ok(result) => result,
                 Err(_dropped) => self.fetch_state().await,

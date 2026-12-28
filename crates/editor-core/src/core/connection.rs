@@ -726,6 +726,9 @@ async fn load_snapshot(
     cursor: &mut Cursor,
     updates: &impl UpdateSink,
 ) -> Result<Option<Seq>, SessionError> {
+    if cursor.since.is_some() || !cursor.scope().active() {
+        client.discard_prefetched_state();
+    }
     if cursor.scope() == Demand::Activity {
         return Ok(Some(Seq::MAX));
     }
