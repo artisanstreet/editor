@@ -6,6 +6,26 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[test]
+fn writes_during_a_checkpoint_still_count_toward_the_next_wakeup() {
+    let counts = super::CommitCounts::default();
+    assert!(counts.record());
+    let in_flight = counts.pending();
+    assert!(!counts.record());
+    counts.checkpointed(in_flight);
+    assert_eq!(counts.pending(), 1);
+    for _ in 2..super::CHECKPOINT_AFTER_COMMITS {
+        assert!(!counts.record());
+    }
+    assert!(counts.record());
+    for _ in 1..super::CHECKPOINT_RETRY_COMMITS {
+        assert!(!counts.record());
+    }
+    assert!(counts.record());
+    counts.checkpointed(counts.pending());
+    assert!(counts.record());
+}
+
 #[tokio::test]
 async fn missing_content_is_reported_while_the_index_builder_is_occupied() {
     let dir = tempfile::tempdir().unwrap();

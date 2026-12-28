@@ -166,6 +166,7 @@ const WRITER_CACHE_KIB: i64 = 32 * 1024;
 const WAL_BACKSTOP_PAGES: i64 = 16 * 1024;
 const WAL_BACKSTOP_BYTES: u64 = WAL_BACKSTOP_PAGES.unsigned_abs() * 4096;
 const CHECKPOINT_AFTER_COMMITS: u64 = 512;
+const CHECKPOINT_RETRY_COMMITS: u64 = 64;
 const CHECKPOINT_AFTER: Duration = Duration::from_secs(15);
 const CHECKPOINT_RETRY: Duration = Duration::from_secs(1);
 const SLOW_READ: Duration = Duration::from_millis(500);
@@ -357,7 +358,7 @@ struct Inner {
     published: changes::Publishing,
     attention: broadcast::Sender<Attention>,
     revocations: broadcast::Sender<DeviceId>,
-    commits: Arc<AtomicU64>,
+    commits: Arc<CommitCounts>,
     lock_waits: Arc<watch::Sender<u64>>,
     readers: readers::Idle,
     reads: AtomicU64,
@@ -1026,7 +1027,7 @@ impl Store {
 
         let published = changes::Publishing::to(feed::Feed::new(UNREAD_LIVE));
         let (attention, _) = broadcast::channel(256);
-        let commits = Arc::new(AtomicU64::new(0));
+        let commits = Arc::new(CommitCounts::default());
         let lock_waits = Arc::new(watch::Sender::new(0));
         let (committed, wakes) = std::sync::mpsc::sync_channel(1);
         let mut writer = Writer::new(
@@ -1042,6 +1043,7 @@ impl Store {
         )
         .map_err(prepare)?;
         recover_after_opening(&mut writer, opened, &database)?;
+        commits.pending.store(0, Ordering::Release);
 
         let mut threads = Threads::default();
         let (jobs, queue) = mpsc::channel::<Job>(WRITE_QUEUE_CAPACITY);
@@ -1210,7 +1212,7 @@ impl Store {
 
     #[must_use]
     pub fn commits(&self) -> u64 {
-        self.inner.commits.load(Ordering::Acquire)
+        self.inner.commits.total.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -1401,9 +1403,37 @@ impl Inner {
     }
 }
 
+#[derive(Default)]
+struct CommitCounts {
+    total: AtomicU64,
+    pending: AtomicU64,
+}
+
+impl CommitCounts {
+    fn record(&self) -> bool {
+        self.total.fetch_add(1, Ordering::AcqRel);
+        let pending = self.pending.fetch_add(1, Ordering::AcqRel) + 1;
+        pending == 1
+            || pending >= CHECKPOINT_AFTER_COMMITS
+                && (pending - CHECKPOINT_AFTER_COMMITS).is_multiple_of(CHECKPOINT_RETRY_COMMITS)
+    }
+
+    fn pending(&self) -> u64 {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn checkpointed(&self, count: u64) {
+        let before = self.pending.fetch_sub(count, Ordering::AcqRel);
+        assert!(
+            before >= count,
+            "invariant: checkpoint covered {count} commits with only {before} pending"
+        );
+    }
+}
+
 fn spawn_checkpointer(
     conn: Connection,
-    commits: &Arc<AtomicU64>,
+    commits: &Arc<CommitCounts>,
     wakes: std::sync::mpsc::Receiver<()>,
 ) -> Result<std::thread::JoinHandle<()>, OpenStoreError> {
     let commits = Arc::clone(commits);
@@ -1418,15 +1448,13 @@ fn spawn_checkpointer(
 
 fn checkpoint_when_due(
     conn: &Connection,
-    commits: &AtomicU64,
+    commits: &CommitCounts,
     wakes: &std::sync::mpsc::Receiver<()>,
 ) {
     use std::sync::mpsc::RecvTimeoutError;
-    let mut checkpointed = commits.load(Ordering::Acquire);
     let mut waiting_since = None;
     loop {
-        let committed = commits.load(Ordering::Acquire);
-        let pending = committed.saturating_sub(checkpointed);
+        let pending = commits.pending();
         if pending == 0 {
             waiting_since = None;
             if wakes.recv().is_err() {
@@ -1451,7 +1479,7 @@ fn checkpoint_when_due(
         });
         match progress {
             Ok((0, log_frames, checkpointed_frames)) if checkpointed_frames >= log_frames => {
-                checkpointed = committed;
+                commits.checkpointed(pending);
                 waiting_since = None;
                 continue;
             }

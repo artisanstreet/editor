@@ -18,7 +18,6 @@ use serde::Deserialize as _;
 use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Writer) + Send>;
@@ -199,13 +198,15 @@ pub(crate) fn title_too_long(title: Option<&String>) -> Option<usize> {
 
 pub(crate) struct Commits {
     pub(crate) attention: tokio::sync::broadcast::Sender<crate::Attention>,
-    pub(crate) count: Arc<AtomicU64>,
+    pub(crate) count: Arc<crate::CommitCounts>,
     pub(crate) committed: std::sync::mpsc::SyncSender<()>,
 }
 
 impl Commits {
     fn note(&self) {
-        self.count.fetch_add(1, Ordering::AcqRel);
+        if !self.count.record() {
+            return;
+        }
         match self.committed.try_send(()) {
             Ok(()) | Err(std::sync::mpsc::TrySendError::Full(())) => {}
             Err(std::sync::mpsc::TrySendError::Disconnected(())) => {
