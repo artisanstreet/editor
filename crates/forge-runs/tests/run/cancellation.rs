@@ -591,6 +591,34 @@ async fn stays_stopped_after_restart(fixture: &Fixture) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_retry_does_not_wake_the_dispatcher_ahead_of_backoff() {
+    use futures::FutureExt;
+
+    let winding = WindingDown::new();
+    let fixture = stopping_fixture(&winding).await;
+    fixture.hub.shutdown();
+    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
+        .await
+        .unwrap();
+    let disk = durability::DiskFull::arming(&fixture, "runs");
+    disk.strike();
+    winding.release.notify_one();
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
+
+    let dispatch = &fixture.hub.inner.dispatch;
+    fixture.hub.resume_pending();
+    assert!(dispatch.notified().now_or_never().is_some());
+    assert!(!fixture.hub.settle_unsettled().await);
+    assert!(
+        dispatch.notified().now_or_never().is_none(),
+        "retrying a failed write must not start an immediate retry loop"
+    );
+    disk.clear();
+    assert!(fixture.hub.settle_unsettled().await);
+    assert_eq!(fixture.runs().await[0].status(), RunStatus::Interrupted);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_forge_shuts_down_during_is_not_resumed_on_restart() {
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
