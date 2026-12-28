@@ -277,6 +277,34 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     fixture.hub.shutdown();
 }
 
+async fn assert_peer_replies(hub: &Hub, child: &ThreadId, expected: &str) {
+    let store = hub.store();
+    for after in [
+        None,
+        Some(AgentState::Working),
+        Some(AgentState::WaitingForUser),
+    ] {
+        let reads = store.read_count();
+        let watched = hub
+            .watch_thread(
+                child,
+                artisan_api::PeerWatch {
+                    after,
+                    wait_seconds: 20,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(watched.state, AgentState::Done);
+        assert_eq!(watched.result.as_deref(), Some(expected));
+        assert_eq!(
+            store.read_count() - reads,
+            2,
+            "child context and the settled run with its reply"
+        );
+    }
+}
+
 #[tokio::test]
 async fn reading_a_long_agent_reply_does_not_publish_it_again() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
@@ -350,6 +378,7 @@ async fn reading_a_long_agent_reply_does_not_publish_it_again() {
         3,
         "task, child context and the settled run with its reply"
     );
+    assert_peer_replies(&fixture.hub, &child, &first).await;
     let waited = fixture
         .hub
         .wait_agents(&parent, &[agent.to_string()], false, Duration::ZERO)
@@ -359,6 +388,7 @@ async fn reading_a_long_agent_reply_does_not_publish_it_again() {
     assert_eq!(store.commits() - before, 0);
     let replacement = "b".repeat(first.len());
     store.upsert_item(answer(&replacement)).await.unwrap();
+    assert_peer_replies(&fixture.hub, &child, &replacement).await;
     let listed = fixture.hub.agents(&parent).await.unwrap();
     assert_eq!(listed[0].result.as_deref(), Some(replacement.as_str()));
     let stored = store.item(&agent).await.unwrap().unwrap();

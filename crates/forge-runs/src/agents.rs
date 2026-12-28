@@ -2051,9 +2051,28 @@ impl Hub {
         };
         let deadline = tokio::time::Instant::now()
             + Duration::from_secs(watch.wait_seconds).min(LONGEST_PEER_WATCH);
-        let mut observed = self.checked_child_state(thread, awaits_user).await?;
+        let mut awaits_user = awaits_user;
         loop {
-            let (state, error) = observed;
+            let (state, error) = if watch.after.is_some_and(AgentState::is_settled) {
+                self.checked_child_state(thread, awaits_user).await?
+            } else if let Some(state) = self.observed_child_state(thread, awaits_user) {
+                (state, None)
+            } else {
+                let snapshot = self
+                    .store()
+                    .child_run_result(thread)
+                    .await
+                    .map_err(AgentViewError::ChildResult)?;
+                let (state, error) = Self::agent_progress(snapshot.activity);
+                if state.is_settled() {
+                    return Ok(PeerAgent {
+                        state,
+                        result: snapshot.last_reply.map(forge_store::AgentReply::into_text),
+                        error,
+                    });
+                }
+                (state, error)
+            };
             if Some(state) != watch.after
                 || self.inner.shutdown.is_cancelled()
                 || tokio::time::Instant::now() >= deadline
@@ -2080,7 +2099,11 @@ impl Hub {
                 },
             }
             changes.mark_seen();
-            observed = self.child_state(thread).await?;
+            awaits_user = self
+                .store()
+                .awaits_user(thread)
+                .await
+                .map_err(AgentViewError::AwaitsUser)?;
         }
     }
 
