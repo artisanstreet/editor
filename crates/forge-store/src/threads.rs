@@ -164,6 +164,7 @@ impl AgentReply {
 pub enum WorkspaceQuery {
     Full,
     Compact,
+    Sidebar,
     Resume(Seq),
 }
 
@@ -669,11 +670,10 @@ impl Store {
                         Some(since),
                     )
                 }
-                WorkspaceQuery::Compact | WorkspaceQuery::Resume(_) => (
-                    snapshot(&tx, checkpoint, read::RunInclusion::ActiveOnly)?,
-                    None,
-                ),
-                WorkspaceQuery::Full => (snapshot(&tx, checkpoint, read::RunInclusion::All)?, None),
+                WorkspaceQuery::Full
+                | WorkspaceQuery::Compact
+                | WorkspaceQuery::Sidebar
+                | WorkspaceQuery::Resume(_) => (snapshot(&tx, checkpoint, query)?, None),
             };
             let result = finish(&tx, snapshot, resumed_from)?;
             tx.commit().at("end the read snapshot")?;
@@ -1445,7 +1445,7 @@ fn settings(
 fn snapshot(
     conn: &rusqlite::Connection,
     checkpoint: crate::rollbacks::Checkpoint,
-    runs: read::RunInclusion,
+    query: WorkspaceQuery,
 ) -> Result<Snapshot, StorageError> {
     let projects: Vec<Project> = read::many(
         conn,
@@ -1453,7 +1453,13 @@ fn snapshot(
         include_str!("sql/state/projects.sql"),
         [],
     )?;
-    let settings = settings(conn)?;
+    let (runs, settings) = match query {
+        WorkspaceQuery::Sidebar => (read::RunInclusion::ActiveOnly, serde_json::Map::new()),
+        WorkspaceQuery::Compact | WorkspaceQuery::Resume(_) => {
+            (read::RunInclusion::ActiveOnly, settings(conn)?)
+        }
+        WorkspaceQuery::Full => (read::RunInclusion::All, settings(conn)?),
+    };
     let page = read::threads_page(
         conn,
         &artisan_api::ThreadsQuery {
