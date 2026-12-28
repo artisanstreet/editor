@@ -404,6 +404,55 @@ async fn only_new_human_replies_advance_the_daemon_answer() {
 }
 
 #[tokio::test]
+async fn identical_daemon_completions_are_recorded_until_the_activity_window_stops_changing() {
+    use artisan_api::{Event, Run, RunId, RunOutcome, RunState, Seat, Usage, daemon::BOARD};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let thread = project.conversation();
+    for prior in 0..=64 {
+        let mut run = store
+            .upsert_run(Run {
+                id: RunId::new(),
+                thread_id: thread.clone(),
+                engine: EngineId::Claude,
+                config: None,
+                model: None,
+                state: RunState::Running,
+                usage: Usage::default(),
+                session_id: None,
+                seq: 0,
+                input_cutoff: 0,
+                started_at: 50,
+                continuation: None,
+                seat: Seat::Primary,
+            })
+            .await
+            .unwrap();
+        run.state = RunState::Finished {
+            outcome: RunOutcome::Done,
+            error: None,
+            ended_at: 100,
+        };
+        let before = store.head();
+        store.upsert_run(run).await.unwrap();
+        let changes = store.changes_since(before, 10).await.unwrap().unwrap();
+        let board_emitted = changes
+            .iter()
+            .any(|change| matches!(&change.event, Event::Setting { key, .. } if key == BOARD));
+        assert_eq!(board_emitted, prior < 64);
+    }
+    let board = store.daemon_board().await.unwrap();
+    assert_eq!(board.activity.len(), 64);
+    assert!(
+        board
+            .activity
+            .iter()
+            .all(|entry| entry.thread.as_ref() == Some(&thread))
+    );
+}
+
+#[tokio::test]
 async fn a_stale_activation_never_uses_the_next_profile() {
     use artisan_api::daemon::{InvalidProfile, PROFILE};
     use forge_store::daemon::ActivationError;
