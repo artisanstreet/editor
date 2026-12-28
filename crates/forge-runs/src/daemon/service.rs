@@ -347,9 +347,15 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
 async fn observe(
     hub: &Hub,
     active: &Active,
-    items: Vec<Observation>,
+    mut items: Vec<Observation>,
     cursor: Seq,
 ) -> Result<(), ServiceError> {
+    if items
+        .iter()
+        .all(|change| stimuli::unrelated_shell(&change.item))
+    {
+        items.clear();
+    }
     let mut entries = Vec::new();
     let mut events = Vec::new();
     let threads = hub.store().observation_threads(&items).await?;

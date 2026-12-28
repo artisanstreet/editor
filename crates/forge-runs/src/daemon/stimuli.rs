@@ -65,6 +65,8 @@ fn safe_label(text: &str, limit: usize) -> String {
         .collect()
 }
 
+const TEST_COMMAND_BYTES: u64 = 512;
+
 struct TestCommand<'a> {
     label: String,
     rerun: Option<&'a str>,
@@ -87,7 +89,7 @@ fn cargo_option(word: &str) -> bool {
 }
 
 fn test_command(raw: &str) -> Option<TestCommand<'_>> {
-    if raw.len() > 512
+    if raw.len() as u64 > TEST_COMMAND_BYTES
         || !raw
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b" ._:-/=".contains(&byte))
@@ -128,6 +130,21 @@ fn test_command(raw: &str) -> Option<TestCommand<'_>> {
         label,
         rerun: permitted.then_some(raw.trim()),
     })
+}
+
+pub(super) fn unrelated_shell(item: &Item) -> bool {
+    let ItemKind::Tool {
+        tool: ToolKind::Shell { command, .. },
+        ..
+    } = &item.kind
+    else {
+        return false;
+    };
+    command.byte_len() > TEST_COMMAND_BYTES
+        || command
+            .full()
+            .and_then(artisan_api::TextContent::inline)
+            .is_some_and(|raw| test_command(raw).is_none())
 }
 
 pub(super) enum Signal {
@@ -263,7 +280,7 @@ impl Batch {
         if profile.initiative(id) == Initiative::Passive && !self.subscribed(hub, id).await? {
             return Ok(None);
         }
-        if command.byte_len() > 512 {
+        if command.byte_len() > TEST_COMMAND_BYTES {
             return Ok(None);
         }
         let raw = hub
@@ -499,7 +516,7 @@ async fn recovered(
                 ..
             } = item.kind
                 && item.status == Status::Done
-                && command.byte_len() <= 512
+                && command.byte_len() <= TEST_COMMAND_BYTES
                 && suite_key(
                     &hub.store()
                         .borrow_text(command.require_full(&item.id)?)
