@@ -1,6 +1,7 @@
 pub mod activity;
 mod agent_names;
 pub mod antigravity;
+mod attention;
 mod browser;
 mod clock;
 mod content;
@@ -34,6 +35,7 @@ mod wire;
 mod workflow;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
+pub use attention::{AttentionPolicy, AttentionReason};
 pub use browser::{
     BrowserConnection, BrowserIcon, BrowserId, BrowserPairCode, Browsers, ListenProblem,
     PairedBrowser,

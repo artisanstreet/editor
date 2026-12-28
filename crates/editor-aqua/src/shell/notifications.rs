@@ -4,7 +4,9 @@ use artisan_api::daemon::{
     Profile,
     board::{Announcement, Board},
 };
-use artisan_api::{ProjectId, Run, RunStatus, Seq, Thread, ThreadId};
+use artisan_api::{
+    AttentionPolicy, AttentionReason, ProjectId, Run, RunOutcome, Seq, Thread, ThreadId,
+};
 use std::collections::{HashMap, HashSet};
 
 pub trait NotificationHost {
@@ -197,41 +199,40 @@ impl Notifications {
             return None;
         }
         let info = host.threads().get(thread)?;
-        if info.parent_thread_id.is_some() {
+        let reason = if now.waiting && !previous.waiting {
+            AttentionReason::Question
+        } else if previous.working && !now.working {
+            AttentionReason::Stopped(RunOutcome::of(host.run(thread)?.status())?)
+        } else {
+            return None;
+        };
+        let daemon = info
+            .is_daemon()
+            .then(|| host.daemon())
+            .flatten()
+            .map(|(profile, _)| profile);
+        let policy = AttentionPolicy {
+            assistant: daemon,
+            continues_after_restart: host.switch(HostSwitch::ContinueAfterRestart),
+        };
+        if !policy.notifies(info, reason) {
             return None;
         }
-        let daemon = if info.is_daemon() {
-            let (profile, _) = host.daemon()?;
-            if !now.waiting
-                && (!profile.notifications(&info.project_id)
-                    || profile.quiet(&info.project_id, info.activity_at))
-            {
-                return None;
-            }
-            Some(profile)
-        } else {
-            None
-        };
         let engine = daemon.map_or_else(
             || info.config.engine.display_name(),
             |profile| profile.name.as_str(),
         );
-        let body = if now.waiting && !previous.waiting {
-            format!("{engine} asked you a question.")
-        } else if previous.working && !now.working && !info.background_work {
-            match host.run(thread).map(Run::status) {
-                Some(RunStatus::Done) => "Finished.".to_owned(),
-                Some(RunStatus::Failed) if info.parked_until.is_some() => return None,
-                Some(RunStatus::Failed) => format!("{engine} ran into an error."),
-                Some(RunStatus::Interrupted) if host.switch(HostSwitch::ContinueAfterRestart) => {
-                    return None;
-                }
-                Some(RunStatus::Interrupted) => "Stopped because Forge shut down.".to_owned(),
-                Some(RunStatus::Refused) => format!("{engine} declined to continue."),
-                _ => return None,
+        let body = match reason {
+            AttentionReason::Question => format!("{engine} asked you a question."),
+            AttentionReason::Stopped(RunOutcome::Done) => "Finished.".to_owned(),
+            AttentionReason::Stopped(RunOutcome::Failed) => format!("{engine} ran into an error."),
+            AttentionReason::Stopped(RunOutcome::Interrupted) => {
+                "Stopped because Forge shut down.".to_owned()
             }
-        } else {
-            return None;
+            AttentionReason::Stopped(RunOutcome::Refused) => {
+                format!("{engine} declined to continue.")
+            }
+            AttentionReason::Stopped(RunOutcome::Cancelled) => return None,
         };
         let title = if daemon.is_some() {
             host.label(&info.project_id)
