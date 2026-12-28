@@ -5007,7 +5007,7 @@ async fn a_turn_running_when_forge_stopped_carries_on_after_the_restart() {
     assert_eq!(session.as_deref(), Some("session"));
     assert!(prompt.starts_with("Artisan restarted and interrupted this turn."));
     assert!(prompt.contains("background shell: cargo watch -x test"));
-    hub.shutdown();
+    hub.stop(test_support::wait::LIVENESS).await;
 }
 
 async fn interrupted_agent(fixture: &Fixture) -> (ItemId, ThreadId) {
