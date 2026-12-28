@@ -11,6 +11,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_seq", "SCAN items\n"],
     ),
     (
+        "state/changes_since.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/changes_since.sql")
+        ),
+        "items_seq",
+        &["TEMP B-TREE", "SCAN items"],
+    ),
+    (
         "state/changes_page.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
