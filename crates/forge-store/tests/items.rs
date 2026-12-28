@@ -125,6 +125,38 @@ async fn thread_in(store: &Store) -> ThreadId {
 }
 
 #[tokio::test]
+async fn a_new_notice_belongs_only_on_an_existing_root_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let root = thread_in(&store).await;
+    let parent = store.thread(&root).await.unwrap().unwrap();
+    let child = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: parent.project_id,
+            config: parent.config,
+            title: None,
+            parent_thread_id: Some(root.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let notice = ItemId::from("warning");
+    let before = store.read_count();
+    assert!(store.needs_root_notice(&root, &notice).await.unwrap());
+    assert_eq!(store.read_count() - before, 1);
+    assert!(!store.needs_root_notice(&child.id, &notice).await.unwrap());
+    assert!(
+        !store
+            .needs_root_notice(&ThreadId::new(), &notice)
+            .await
+            .unwrap()
+    );
+    put_running(&store, &root, "warning", None, running_shell(false)).await;
+    assert!(!store.needs_root_notice(&root, &notice).await.unwrap());
+}
+
+#[tokio::test]
 async fn an_item_is_visible_only_in_its_owning_project() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
