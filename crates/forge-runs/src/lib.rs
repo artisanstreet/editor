@@ -1482,8 +1482,8 @@ impl Hub {
                     }
                     let mut excluded = hub.active_thread_ids();
                     excluded.extend(hub.lock().waiting(passed_at).cloned());
-                    let next = match hub.store().pending_threads(1, excluded).await {
-                        Ok(threads) => threads.into_iter().next(),
+                    let mut candidates = match hub.store().pending_threads(2, excluded).await {
+                        Ok(threads) => threads.into_iter(),
                         Err(error) => {
                             tracing::error!(
                                 "read pending run candidates: {}",
@@ -1493,7 +1493,7 @@ impl Hub {
                             break;
                         }
                     };
-                    let Some(thread) = next else {
+                    let Some(thread) = candidates.next() else {
                         break;
                     };
                     unclaimed_at = None;
@@ -1508,6 +1508,9 @@ impl Hub {
                             failed = true;
                             break;
                         }
+                    }
+                    if candidates.as_slice().is_empty() {
+                        break;
                     }
                 }
                 failures = if failed {
