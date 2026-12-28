@@ -183,13 +183,13 @@ impl Ending {
         }
     }
 
-    fn error(&self) -> Option<&str> {
+    fn into_error(self) -> Option<String> {
         match self {
-            Self::DiskFull(message) => Some(message),
-            Self::Finished(outcome) => outcome.error(),
-            Self::Stopped(Cleanup::Confirmed) => None,
-            Self::Stopped(Cleanup::Failed(error)) => Some(error),
-            Self::Stopped(Cleanup::Unconfirmed) => Some(STOP_UNCONFIRMED),
+            Self::DiskFull(message) | Self::Stopped(Cleanup::Failed(message)) => Some(message),
+            Self::Finished(Outcome::Failed(failure)) => Some(failure.message),
+            Self::Stopped(Cleanup::Unconfirmed) => Some(STOP_UNCONFIRMED.to_owned()),
+            Self::Stopped(Cleanup::Confirmed)
+            | Self::Finished(Outcome::Done | Outcome::Cancelled | Outcome::Refused) => None,
         }
     }
 
@@ -2375,11 +2375,13 @@ async fn finish(
     park: Option<forge_store::Park>,
 ) -> crate::turns::Ended {
     let open = open_items(items);
-    if let Some(error) = ending.error() {
+    let disk_full = matches!(ending, Ending::DiskFull(_));
+    let error = ending.into_error();
+    if let Some(error) = &error {
         tracing::warn!(thread = %run.thread_id, run = %run.id, outcome = ?ended, failure_bytes = error.len(), "the run ended with a failure, shown in the thread");
     }
-    let note = match ending.error() {
-        Some(error) if !items.errored || matches!(ending, Ending::DiskFull(_)) => Some(new_item(
+    let note = match error.as_deref() {
+        Some(error) if !items.errored || disk_full => Some(new_item(
             ItemId::new(),
             &run.thread_id,
             Some(&run.id),
@@ -2387,7 +2389,7 @@ async fn finish(
             None,
             Status::Done,
             ItemKind::Error {
-                kind: if matches!(ending, Ending::DiskFull(_)) {
+                kind: if disk_full {
                     artisan_api::ErrorKind::DiskFull
                 } else {
                     artisan_api::ErrorKind::Execution
@@ -2398,18 +2400,16 @@ async fn finish(
         )),
         Some(_) | None => None,
     };
-    let error = ending.error().map(str::to_owned);
-    match run.finish(ended, error.clone(), hub.store().now()) {
-        Ok(()) => {}
-        Err(announced) if announced.ended == ended => {
-            if let RunState::Finished {
-                error: recorded, ..
-            } = &mut run.state
-            {
-                *recorded = error;
-            }
-        }
-        Err(announced) => unreachable!("invariant: {announced}"),
+    if let RunState::Finished {
+        outcome,
+        error: recorded,
+        ..
+    } = &mut run.state
+        && *outcome == ended
+    {
+        *recorded = error;
+    } else if let Err(announced) = run.finish(ended, error, hub.store().now()) {
+        unreachable!("invariant: {announced}");
     }
     let settlement = forge_store::Settlement {
         run: run.clone(),
