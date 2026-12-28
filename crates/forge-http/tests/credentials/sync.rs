@@ -129,6 +129,39 @@ fn signed_in(data: &Path) -> Engines {
 }
 
 #[tokio::test]
+async fn the_next_sync_uses_the_new_enrollment_on_the_same_server() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = StubServer::serve(Router::new().route(
+        "/v1/editor/credentials/list",
+        post({
+            let seen = Arc::clone(&seen);
+            move |headers: HeaderMap| async move {
+                seen.lock().unwrap().push(headers["x-ast-machine"].clone());
+                Json(json!({"account_id":"alice","entries":[]}))
+            }
+        }),
+    ))
+    .await;
+    let data = tempfile::tempdir().unwrap();
+    let mut endpoint = Endpoint::new(server.url());
+    let mut observed = Observed::default();
+    let mut reports = Reports::default();
+    for id in [1, 2] {
+        let engines = enrolled(data.path(), id);
+        synchronize(
+            data.path(),
+            &engines,
+            Some(&mut observed),
+            &mut reports,
+            &mut endpoint,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(seen.lock().unwrap().as_slice(), ["machine-1", "machine-2"]);
+}
+
+#[tokio::test]
 async fn a_separate_process_consuming_a_removal_updates_the_running_editors_status() {
     let server = core().await;
     let data = tempfile::tempdir().unwrap();
@@ -139,7 +172,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
         &service,
         Some(&mut observed),
         &mut Reports::default(),
-        server.url(),
+        &mut Endpoint::new(server.url()),
     )
     .await
     .unwrap();
@@ -148,13 +181,14 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
     let removed = StubServer::serve(Router::new().route("/v1/editor/credentials/list", post(|| async {
         Json(json!({"account_id":"alice","entries":[{"engine":"codex","seat":"primary","revision":2,"available":false}]}))
     }))).await;
+    let mut replacement = Endpoint::new(removed.url());
     let cli = Engines::new(data.path());
     synchronize(
         data.path(),
         &cli,
         None,
         &mut Reports::default(),
-        removed.url(),
+        &mut replacement,
     )
     .await
     .unwrap();
@@ -165,7 +199,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
         &service,
         Some(&mut observed),
         &mut Reports::default(),
-        removed.url(),
+        &mut replacement,
     )
     .await
     .unwrap();
@@ -175,6 +209,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
 #[tokio::test]
 async fn revocation_clears_imports_but_outages_preserve_them() {
     let core = core().await;
+    let mut endpoint = Endpoint::new(core.url());
     let first = tempfile::tempdir().unwrap();
     let source = signed_in(first.path());
     let slot = Slot::primary(EngineId::Codex);
@@ -184,7 +219,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &source,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -197,7 +232,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -209,12 +244,13 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         (StatusCode::UNAUTHORIZED, false),
     ] {
         let deny = StubServer::serve(Router::new().fallback(move || async move { status })).await;
+        let mut rejected = Endpoint::new(deny.url());
         let result = synchronize(
             second.path(),
             &replacement,
             None,
             &mut Reports::default(),
-            deny.url(),
+            &mut rejected,
         )
         .await;
         assert!(
@@ -227,7 +263,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
             &source,
             None,
             &mut Reports::default(),
-            deny.url(),
+            &mut rejected,
         )
         .await
         .unwrap_err();
@@ -238,7 +274,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -249,7 +285,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -285,6 +321,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
     .await;
 
     let first = tempfile::tempdir().unwrap();
+    let mut endpoint = Endpoint::new(server.url());
     let source = claude_computer(first.path(), 1);
     let claude_dir = source.home(EngineId::Claude).join(".claude");
     fs::create_dir_all(&claude_dir).unwrap();
@@ -306,7 +343,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
         &source,
         None,
         &mut Reports::default(),
-        server.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -319,7 +356,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
         &joined,
         None,
         &mut Reports::default(),
-        server.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -488,7 +525,7 @@ fn access_token(engines: &Engines) -> String {
 }
 
 async fn sync(data: &Path, engines: &Engines, reports: &mut Reports, url: &str) {
-    synchronize(data, engines, None, reports, url)
+    synchronize(data, engines, None, reports, &mut Endpoint::new(url))
         .await
         .expect("sync engine sign-ins");
 }
