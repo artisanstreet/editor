@@ -582,7 +582,11 @@ async fn list_workers(
                 .include_agents
                 .unwrap_or_else(|| name.ends_with("agents")),
             active,
-            live_threads: hub.active_thread_ids(),
+            live_threads: if active {
+                hub.active_thread_ids()
+            } else {
+                Vec::new()
+            },
             archived: Some(archived),
             unread,
             title: list.title.unwrap_or_default(),
