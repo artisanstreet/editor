@@ -243,7 +243,11 @@ impl Rendered<'_> {
                 .filter(|piece| piece.start == local)
                 .ok_or(SliceError::Offset { offset: end })?;
             end = from + piece.end;
-            text.push_str(&piece.text);
+            if text.is_empty() {
+                text = piece.text.into_owned();
+            } else {
+                text.push_str(&piece.text);
+            }
             if end >= wanted || end < to {
                 break;
             }
@@ -251,12 +255,12 @@ impl Rendered<'_> {
         Ok(Slice { text, end })
     }
 
-    async fn piece(
+    async fn piece<'a>(
         &self,
-        segment: &Segment,
+        segment: &'a Segment,
         local: u64,
         room: u64,
-    ) -> std::result::Result<Option<Piece>, RenderError> {
+    ) -> std::result::Result<Option<Piece<'a>>, RenderError> {
         match segment {
             Segment::Literal(literal) => {
                 let from = usize::try_from(local).expect("invariant: a literal fits in memory");
@@ -274,7 +278,7 @@ impl Rendered<'_> {
                 Ok(Some(Piece {
                     start: local,
                     end: (from + to) as u64,
-                    text: text.to_owned(),
+                    text: Cow::Borrowed(text),
                 }))
             }
             Segment::Source(source) => {
@@ -306,7 +310,7 @@ impl Rendered<'_> {
                 Ok(Some(Piece {
                     start: range.start,
                     end: range.start + text.len() as u64,
-                    text,
+                    text: Cow::Owned(text),
                 }))
             }
         }
@@ -328,10 +332,10 @@ fn within(mut text: String, room: usize) -> String {
     text
 }
 
-struct Piece {
+struct Piece<'a> {
     start: u64,
     end: u64,
-    text: String,
+    text: Cow<'a, str>,
 }
 
 pub(crate) fn time(ms: i64) -> impl std::fmt::Display {
