@@ -173,25 +173,35 @@ impl Store {
             })
     }
 
-    pub async fn resolve_prefix<'a>(
+    pub async fn stored_prefixes(
         &self,
-        text: &'a artisan_api::TextContent,
+        sources: Vec<artisan_api::ContentRef>,
         limit: usize,
-    ) -> Result<Cow<'a, str>, ResolveTextError> {
-        match text {
-            artisan_api::TextContent::Inline(value) => Ok(Cow::Borrowed(
-                value.split_at(value.floor_char_boundary(limit)).0,
-            )),
-            artisan_api::TextContent::Stored(source) => {
-                let source = source.clone();
-                self.read(move |conn| content::stored_prefix(conn, &source, limit))
-                    .await
-                    .map(Cow::Owned)
-                    .map_err(|cause| ResolveTextError {
-                        cause: Box::new(cause),
-                    })
-            }
+    ) -> Result<Vec<String>, ResolveTextError> {
+        const BATCH_BYTES: u64 = 1024 * 1024;
+        let mut prefixes = Vec::with_capacity(sources.len());
+        let mut sources = sources.into_iter().peekable();
+        while sources.peek().is_some() {
+            (sources, prefixes) = self
+                .read(move |conn| {
+                    let mut remaining = BATCH_BYTES;
+                    for index in 0..16 {
+                        let Some(source) =
+                            sources.next_if(|source| index == 0 || source.bytes <= remaining)
+                        else {
+                            break;
+                        };
+                        prefixes.push(content::stored_prefix(conn, &source, limit)?);
+                        remaining = remaining.saturating_sub(source.bytes);
+                    }
+                    Ok((sources, prefixes))
+                })
+                .await
+                .map_err(|cause| ResolveTextError {
+                    cause: Box::new(cause),
+                })?;
         }
+        Ok(prefixes)
     }
 
     pub async fn gc_content(&self) -> Result<usize, CollectContentError> {
