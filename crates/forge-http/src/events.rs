@@ -867,6 +867,7 @@ const fn activity_effect(event: &Event) -> ActivityEffect {
     match event {
         Event::EditorCall { .. } => ActivityEffect::Forward,
         Event::Reset => ActivityEffect::End,
+        Event::Thread { thread } if thread.parent_thread_id.is_some() => ActivityEffect::Nothing,
         Event::Thread { .. }
         | Event::ThreadRemoved { .. }
         | Event::Run { .. }
