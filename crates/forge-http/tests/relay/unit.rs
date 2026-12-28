@@ -202,7 +202,7 @@ pub(crate) fn test_app() -> crate::routes::App {
     app_in(Box::leak(Box::new(dir)).path().to_owned())
 }
 
-pub(super) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
+pub(crate) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
     let store = forge_store::Store::open(&dir).unwrap();
     let engines = forge_engines::Engines::new(&dir);
     app_with(forge_runs::Hub::new(store, engines, dir))
