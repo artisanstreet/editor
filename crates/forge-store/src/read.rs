@@ -18,6 +18,7 @@ const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
 pub const WAITING_ITEMS: usize = 1000;
 pub const MAX_SEARCH_BYTES: usize = 256;
+const MAX_REPLAY_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn to_body<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(StorageError::encode::<T>)
@@ -1455,7 +1456,8 @@ pub(crate) fn changes_since(
             since,
             limit.saturating_add(1),
             summary,
-            observed.map(ThreadId::as_str)
+            observed.map(ThreadId::as_str),
+            MAX_REPLAY_BYTES
         ])
         .at(step)?;
     let mut envelopes = Vec::new();
@@ -1475,7 +1477,7 @@ pub(crate) fn changes_since(
         let thread = optional(4).at(step)?;
         let position = row.get::<_, Option<Seq>>(5).at(step)?;
         bytes = bytes.saturating_add(body.len());
-        if envelopes.len() == limit || bytes > 16 * 1024 * 1024 {
+        if envelopes.len() == limit || bytes > MAX_REPLAY_BYTES {
             return Ok(None);
         }
         let of_item = || match (thread, position) {
