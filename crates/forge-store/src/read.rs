@@ -866,22 +866,24 @@ impl<'a> ChildStates<'a> {
         continuing: impl FnOnce() -> Result<bool>,
     ) -> Result<crate::ChildActivity> {
         use crate::ChildActivity;
-        use artisan_api::RunStatus;
+        use artisan_api::{RunOutcome, RunState};
         if self.has_runnable_input(child)? {
             return Ok(ChildActivity::RunnableInput);
         }
         let Some(run) = self.latest_run(child)? else {
             return Ok(ChildActivity::Cancelled);
         };
-        if matches!(run.status(), RunStatus::Failed | RunStatus::Interrupted) && continuing()? {
+        let RunState::Finished { outcome, error, .. } = run.state else {
+            return Ok(ChildActivity::Working);
+        };
+        if matches!(outcome, RunOutcome::Failed | RunOutcome::Interrupted) && continuing()? {
             return Ok(ChildActivity::Working);
         }
-        Ok(match run.status() {
-            RunStatus::Running => ChildActivity::Working,
-            RunStatus::Done => ChildActivity::Done,
-            RunStatus::Cancelled => ChildActivity::Cancelled,
-            RunStatus::Failed | RunStatus::Refused | RunStatus::Interrupted => {
-                ChildActivity::Failed(run.error().map(str::to_owned))
+        Ok(match outcome {
+            RunOutcome::Done => ChildActivity::Done,
+            RunOutcome::Cancelled => ChildActivity::Cancelled,
+            RunOutcome::Failed | RunOutcome::Refused | RunOutcome::Interrupted => {
+                ChildActivity::Failed(error)
             }
         })
     }
