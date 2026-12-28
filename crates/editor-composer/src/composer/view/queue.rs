@@ -20,7 +20,7 @@ use editor_ui::{
     chrome::card::Surfaces,
     form::Form,
     kit::{
-        Divider, Finish, IconButton, IconButtonSize, IconSize, KeySize, Radius, TextRole,
+        Divider, Finish, IconButton, IconButtonSize, IconSize, KeySize, Radius, Space, TextRole,
         control::bare_button, surface::Depth,
     },
     text::{
@@ -435,6 +435,7 @@ pub(super) fn list(
                 .iter()
                 .map(|message| list.slot(message, &queue.editing)),
         )
+        .child(Container::new().height(Space::S14.px()).build())
         .children(lifted)
         .build();
     Some(
