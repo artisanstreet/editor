@@ -94,6 +94,7 @@ async fn a_continue_whose_run_could_not_be_saved_is_still_waiting() {
         "{runs:#?}"
     );
     assert_eq!(continued.status(), RunStatus::Done, "{runs:#?}");
+    fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
