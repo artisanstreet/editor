@@ -388,17 +388,8 @@ async fn call<T: ToolSet>(
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
     if name == canonical
-        && let Err(message) = crate::validation::validate(
-            &Value::from_iter([
-                ("type", Value::from("object")),
-                ("properties", (tool.properties)()),
-                ("required", json!(tool.required)),
-                ("additionalProperties", Value::Bool(false)),
-            ]),
-            &arguments,
-            "arguments",
-            0,
-        )
+        && let Err(message) =
+            crate::validation::validate(&input_schema(&tool), &arguments, "arguments", 0)
     {
         return Ok(
             json!({"content":[{"type":"text","text":message}],"structuredContent":{"error":{"code":"invalid_arguments","message":message,"retryable":false}},"isError":true}),
@@ -440,27 +431,31 @@ fn failed<E: ToolError>(server: &str, caller: &ThreadId, tool: &str, error: &E) 
     }
 }
 
+fn input_schema(tool: &Tool) -> Value {
+    Value::from_iter([
+        ("type", Value::from("object")),
+        ("properties", (tool.properties)()),
+        ("required", json!(tool.required)),
+        ("additionalProperties", Value::Bool(false)),
+    ])
+}
+
 #[must_use]
 fn list(tools: &[Tool]) -> Vec<Value> {
     tools
         .iter()
         .map(|tool| {
-            let mut entry = json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": (tool.properties)(),
-                    "required": tool.required,
-                    "additionalProperties": false,
-                },
-                "annotations": {
+            let mut entry = Value::from_iter([
+                ("name", Value::from(tool.name)),
+                ("description", Value::from(tool.description)),
+                ("inputSchema", input_schema(tool)),
+                ("annotations", json!({
                     "readOnlyHint": tool.read_only,
                     "destructiveHint": tool.destructive,
                     "openWorldHint": matches!(tool.name, "install_harness" | "add_mcp_server" | "sign_in_mcp_server"),
                     "idempotentHint": tool.read_only,
-                },
-            });
+                })),
+            ]);
             if let Some(schema) = tool.output_schema { entry["outputSchema"] = schema(); }
             entry
         })
