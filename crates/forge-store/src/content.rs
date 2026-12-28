@@ -619,30 +619,8 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
         return Ok(None);
     };
     let mut total = EditTotals::default();
-    let mut offset = 0;
-    loop {
-        let stored_page;
-        let slice = match changes {
-            artisan_api::Collection::Inline(records) => records.as_slice(),
-            artisan_api::Collection::Stored(reference) => {
-                stored_page = crate::collection::range::<FileChange>(
-                    conn,
-                    &reference.source.id,
-                    artisan_api::CollectionQuery {
-                        offset,
-                        limit: None,
-                    },
-                )?
-                .ok_or_else(|| ContentError::Missing {
-                    content: reference.source.id.clone(),
-                })?;
-                if stored_page.total != reference.count {
-                    return Err(damaged(&reference.source.id, Damage::DescriptorMismatch));
-                }
-                stored_page.records.as_slice()
-            }
-        };
-        for diff in slice.iter().filter_map(stored_diff) {
+    crate::collection::visit_until(conn, changes, |change| {
+        if let Some(diff) = stored_diff(change) {
             let count = match diff {
                 TextContent::Inline(text) => diff::totals(text),
                 TextContent::Stored(source) => stored_diff_totals(conn, source)?,
@@ -650,17 +628,8 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
             total.added = total.added.saturating_add(count.added);
             total.removed = total.removed.saturating_add(count.removed);
         }
-        offset += slice.len() as u64;
-        match changes {
-            artisan_api::Collection::Inline(_) => break,
-            artisan_api::Collection::Stored(reference) if offset >= reference.count => break,
-            artisan_api::Collection::Stored(reference) => {
-                if slice.is_empty() {
-                    return Err(damaged(&reference.source.id, Damage::StalledPage));
-                }
-            }
-        }
-    }
+        Ok(std::ops::ControlFlow::Continue(()))
+    })?;
     Ok(Some(total))
 }
 
