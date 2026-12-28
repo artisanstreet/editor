@@ -1,4 +1,5 @@
 use crate::endpoints::DirectPort;
+use crate::events::Outgoing;
 use artisan_api::Envelope;
 use axum::{
     Json, Router,
@@ -145,9 +146,9 @@ async fn control(
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
-enum Frame {
+enum Frame<E> {
     Live {
-        envelope: Box<Envelope>,
+        envelope: E,
     },
     Committed,
     Holds {
@@ -165,7 +166,7 @@ struct Following {
 }
 
 impl Following {
-    fn holds_changed(&mut self) -> Option<Frame> {
+    fn holds_changed(&mut self) -> Option<Frame<Outgoing>> {
         let holds = self.hub.draining_holds();
         if holds == self.holds {
             return None;
@@ -174,7 +175,7 @@ impl Following {
         holds.map(|threads| Frame::Holds { threads })
     }
 
-    async fn next(&mut self) -> Option<Frame> {
+    async fn next(&mut self) -> Option<Frame<Outgoing>> {
         if let Some(frame) = self.holds_changed() {
             return Some(frame);
         }
@@ -182,21 +183,14 @@ impl Following {
             tokio::select! {
                 received = self.live.recv() => {
                     let envelope = match received {
-                        Ok(published) => Envelope::clone(&published),
-                        Err(RecvError::Lagged(_)) => Envelope {
-                            seq: None,
-                            live_revision: 0,
-                            edits: None,
-                            event: artisan_api::Event::Reset,
-                        },
+                        Ok(published) => Outgoing::Shared(published),
+                        Err(RecvError::Lagged(_)) => Outgoing::reset(),
                         Err(RecvError::Closed) => return None,
                     };
                     if matches!(envelope.event, artisan_api::Event::Browsers { .. }) {
                         continue;
                     }
-                    return Some(Frame::Live {
-                        envelope: Box::new(envelope),
-                    });
+                    return Some(Frame::Live { envelope });
                 }
                 changed = self.own_commits.changed() => {
                     changed.ok()?;
@@ -662,12 +656,13 @@ async fn relay(
             });
         }
         while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-            let frame: Frame = serde_json::from_slice(&pending[..end]).map_err(|source| {
-                RelayLiveError::Decode {
-                    generation: generation(),
-                    source,
-                }
-            })?;
+            let frame: Frame<Box<Envelope>> =
+                serde_json::from_slice(&pending[..end]).map_err(|source| {
+                    RelayLiveError::Decode {
+                        generation: generation(),
+                        source,
+                    }
+                })?;
             match frame {
                 Frame::Live { envelope } => hub.store().relay_live(envelope.event),
                 Frame::Committed => wake.committed.notify_one(),

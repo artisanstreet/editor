@@ -24,7 +24,8 @@ const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const HEARTBEAT_READ: Duration = Duration::from_secs(8);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
 pub(crate) enum Outgoing {
     Shared(Arc<Published>),
     Own(Box<Envelope>),
