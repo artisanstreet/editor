@@ -1626,12 +1626,13 @@ async fn read_for_peer(
     Json(arguments): Json<serde_json::Value>,
 ) -> Result<Json<artisan_api::PeerRead>> {
     let thread = ThreadId(id);
-    if app.hub.store().thread(&thread).await?.is_none() {
-        return Err(Missing::Thread(thread).into());
+    match forge_mcp::read_for_peer(&app.hub, &thread, arguments).await {
+        Ok(text) => Ok(Json(artisan_api::PeerRead { text })),
+        Err(forge_mcp::CallToolError::MissingThread { thread }) => {
+            Err(Missing::Thread(thread).into())
+        }
+        Err(error) => Err(error.into()),
     }
-    Ok(Json(artisan_api::PeerRead {
-        text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
-    }))
 }
 
 async fn watch_for_peer(

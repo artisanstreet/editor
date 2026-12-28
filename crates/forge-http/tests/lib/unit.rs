@@ -589,20 +589,29 @@ async fn refusals_name_what_is_missing_or_stale_and_which_route_accepts_a_settin
     let paired = editor.http.post(editor.url("/pair")).json(&pair);
     assert!(paired.send().await.unwrap().status().is_success());
 
-    let missing = editor
-        .http
-        .get(editor.url("/threads/no-such-thread"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(missing.status(), 404);
-    let error: artisan_api::ApiError = missing.json().await.unwrap();
-    assert_eq!(
-        error.failure,
-        artisan_api::Failure::Thread(artisan_api::ThreadFailure::NotFound {
-            thread: ThreadId("no-such-thread".into()),
-        })
-    );
+    let peer_read = editor.url("/threads/no-such-thread/read");
+    for request in [
+        editor.http.get(editor.url("/threads/no-such-thread")),
+        editor.http.post(&peer_read).json(&serde_json::json!({})),
+        editor
+            .http
+            .post(&peer_read)
+            .json(&serde_json::json!({"item":"missing"})),
+        editor
+            .http
+            .post(&peer_read)
+            .json(&serde_json::json!({"limit":"bad"})),
+    ] {
+        let missing = request.send().await.unwrap();
+        assert_eq!(missing.status(), 404);
+        let error: artisan_api::ApiError = missing.json().await.unwrap();
+        assert_eq!(
+            error.failure,
+            artisan_api::Failure::Thread(artisan_api::ThreadFailure::NotFound {
+                thread: ThreadId("no-such-thread".into()),
+            })
+        );
+    }
 
     let answer = artisan_api::Answer::Approval {
         decision: artisan_api::Decision::AllowOnce,
@@ -660,6 +669,25 @@ async fn refusals_name_what_is_missing_or_stale_and_which_route_accepts_a_settin
         })
         .await
         .unwrap();
+    let peer_read = editor.url(&format!("/threads/{}/read", said.thread_id));
+    for query in [
+        serde_json::json!({"thread":"no-such-thread"}),
+        serde_json::json!({"item":said.id}),
+    ] {
+        let reply = editor
+            .http
+            .post(&peer_read)
+            .json(&query)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<artisan_api::PeerRead>()
+            .await
+            .unwrap();
+        assert!(reply.text.contains("done"));
+    }
     let stale = editor
         .http
         .post(editor.url(&format!("/items/{}/answer", said.id)))
