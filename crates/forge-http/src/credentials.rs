@@ -8,7 +8,7 @@ use forge_engines::credentials::{
     AccessError, InvalidSlot, Login, RenewError, Renewal, Slot, Stored,
 };
 use forge_engines::{EngineChange, Engines};
-use protocol::{Client, Entry, RequestError};
+use protocol::{Client, Endpoint, Entry, RequestError};
 use state::{Action, Local, Origin, Record, Settlement, Status};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -108,7 +108,7 @@ fn observe<'a>(
 struct Sync<'a> {
     data: &'a Path,
     engines: &'a Engines,
-    client: Client,
+    client: Client<'a>,
     storage: Storage,
 }
 
@@ -400,7 +400,7 @@ async fn synchronize(
     engines: &Engines,
     mut observed: Option<&mut Observed>,
     reports: &mut Reports,
-    base_url: &str,
+    endpoint: &mut Endpoint<'_>,
 ) -> Result<(), SyncError> {
     if load_machine_identity(data)?.is_none() && !data.join("engine-logins").is_dir() {
         return Ok(());
@@ -419,7 +419,7 @@ async fn synchronize(
     let sync = Sync {
         data,
         engines,
-        client: Client::new(machine, base_url)?,
+        client: endpoint.client(machine)?,
         storage,
     };
     let entries = match sync.client.list().await {
@@ -473,7 +473,7 @@ pub async fn apply(data: &Path, engines: &Engines, core: Option<&str>) {
         engines,
         None,
         &mut reports,
-        &crate::core::core_base_url(core),
+        &mut Endpoint::new(&crate::core::core_base_url(core)),
     )
     .await
     {
@@ -499,6 +499,7 @@ fn accounts(engines: &Engines) -> [Accounts; EngineId::ALL.len()] {
 async fn watch(data: PathBuf, engines: Engines) {
     let mut changes = engines.subscribe();
     let base_url = crate::core::core_base_url(None);
+    let mut endpoint = Endpoint::new(&base_url);
     let mut observed = Observed::default();
     let mut reports = Reports::default();
     loop {
@@ -508,7 +509,7 @@ async fn watch(data: PathBuf, engines: Engines) {
             &engines,
             Some(&mut observed),
             &mut reports,
-            &base_url,
+            &mut endpoint,
         )
         .await
         {
