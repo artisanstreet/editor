@@ -162,6 +162,12 @@ pub enum AgentChild {
     },
 }
 
+enum ReportSource {
+    Local(artisan_api::Seq),
+    Remote,
+    Unavailable,
+}
+
 enum RemoteProgress {
     Stored(Option<String>),
     Incoming(PeerAgent),
@@ -1229,8 +1235,10 @@ impl Hub {
         let (info, update) = match child {
             AgentChild::Here(child) => {
                 let context = self.store().child_context(child).await?;
-                self.agent_view(&item, child, context.config, context.awaits_user)
-                    .await?
+                let (info, update, _) = self
+                    .agent_view(&item, child, context.config, context.awaits_user)
+                    .await?;
+                (info, update)
             }
             AgentChild::There { machine, thread } => {
                 let progress = RemoteProgress::Stored(None);
@@ -1254,9 +1262,9 @@ impl Hub {
         match activity {
             ChildActivity::WaitingForUser => (AgentState::WaitingForUser, None),
             ChildActivity::RunnableInput | ChildActivity::Working => (AgentState::Working, None),
-            ChildActivity::Done => (AgentState::Done, None),
+            ChildActivity::Done { .. } => (AgentState::Done, None),
             ChildActivity::Cancelled => (AgentState::Cancelled, None),
-            ChildActivity::Failed(error) => (AgentState::Failed, error),
+            ChildActivity::Failed { error, .. } => (AgentState::Failed, error),
         }
     }
 
@@ -1377,16 +1385,32 @@ impl Hub {
         child: &ThreadId,
         config: Option<EngineConfig>,
         awaits_user: bool,
-    ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let (progress, result) = if let Some(state) = self.observed_child_state(child, awaits_user)
-        {
-            ((state, None), None)
-        } else {
-            let snapshot = self.store().child_run_result(child).await?;
-            (Self::agent_progress(snapshot.activity), snapshot.last_reply)
-        };
-        self.describe_local_agent(item, child, config, progress, result, None)
-            .await
+    ) -> Result<(AgentInfo, Option<NewItem>, ReportSource), AgentViewError> {
+        use forge_store::ChildActivity;
+        let (progress, result, source) =
+            if let Some(state) = self.observed_child_state(child, awaits_user) {
+                ((state, None), None, ReportSource::Unavailable)
+            } else {
+                let snapshot = self.store().child_run_result(child).await?;
+                let source = match snapshot.activity {
+                    ChildActivity::Done { seq } | ChildActivity::Failed { seq, .. } => {
+                        ReportSource::Local(seq)
+                    }
+                    ChildActivity::WaitingForUser
+                    | ChildActivity::RunnableInput
+                    | ChildActivity::Working
+                    | ChildActivity::Cancelled => ReportSource::Unavailable,
+                };
+                (
+                    Self::agent_progress(snapshot.activity),
+                    snapshot.last_reply,
+                    source,
+                )
+            };
+        let (info, update) = self
+            .describe_local_agent(item, child, config, progress, result, None)
+            .await?;
+        Ok((info, update, source))
     }
 
     async fn describe_local_agent(
@@ -1802,10 +1826,10 @@ impl Hub {
             return Ok(());
         };
         let item = agent.item;
-        let (info, update) = self
+        let (info, update, source) = self
             .agent_view(&item, thread, Some(agent.config), agent.awaits_user)
             .await?;
-        self.settle(&item, &info, update).await
+        self.settle(&item, &info, update, source).await
     }
 
     async fn settle(
@@ -1813,6 +1837,7 @@ impl Hub {
         item: &Item,
         info: &AgentInfo,
         update: Option<NewItem>,
+        source: ReportSource,
     ) -> Result<(), SettleAgentError> {
         let store = self.store();
         let parent = item.thread_id.clone();
@@ -1827,11 +1852,11 @@ impl Hub {
             && !item.status.is_terminal()
             && info.state.is_settled()
             && info.state != AgentState::Cancelled
-            && (info.machine.is_some()
-                || store
-                    .latest_run(&info.thread)
-                    .await?
-                    .is_some_and(|run| run.seq > item.seq))
+            && match source {
+                ReportSource::Local(seq) => seq > item.seq,
+                ReportSource::Remote => true,
+                ReportSource::Unavailable => false,
+            }
             && !self.inner.agents.awaited(&item.id)
             && !self.stopping(&parent).await?;
         if !reports {
@@ -2020,7 +2045,8 @@ impl Hub {
                 .insert(item.id.clone(), error.clone()),
             None => self.inner.agents.remote_errors().remove(&item.id),
         };
-        self.settle(&item, &info, update).await?;
+        self.settle(&item, &info, update, ReportSource::Remote)
+            .await?;
         Ok(())
     }
 

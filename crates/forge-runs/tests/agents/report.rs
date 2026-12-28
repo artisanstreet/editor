@@ -95,6 +95,14 @@ async fn a_background_result_that_could_not_be_delivered_is_delivered_after_reco
     )
     .await;
     fixture.quiescent().await;
+    let pending = fixture.hub.store().item(&agent).await.unwrap().unwrap();
+    assert!(!pending.status.is_terminal());
+    fixture.hub.reconcile_agents().await;
+    assert_eq!(
+        fixture.hub.store().item(&agent).await.unwrap().unwrap(),
+        pending
+    );
+    assert_eq!(reports_from(&fixture, &agent).await, 0);
     disk.execute_batch(include_str!("drop_disk_full.sql"))
         .unwrap();
     fixture.hub.reconcile_agents().await;

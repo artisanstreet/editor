@@ -898,10 +898,13 @@ impl<'a> ChildStates<'a> {
             return Ok(ChildActivity::Working);
         }
         Ok(match outcome {
-            RunOutcome::Done => ChildActivity::Done,
+            RunOutcome::Done => ChildActivity::Done { seq: run.seq },
             RunOutcome::Cancelled => ChildActivity::Cancelled,
             RunOutcome::Failed | RunOutcome::Refused | RunOutcome::Interrupted => {
-                ChildActivity::Failed(error)
+                ChildActivity::Failed {
+                    seq: run.seq,
+                    error,
+                }
             }
         })
     }
@@ -931,9 +934,9 @@ impl<'a> ChildStates<'a> {
             ChildActivity::WaitingForUser
             | ChildActivity::RunnableInput
             | ChildActivity::Working => None,
-            ChildActivity::Done | ChildActivity::Cancelled | ChildActivity::Failed(_) => {
-                self.last_reply(child)?
-            }
+            ChildActivity::Done { .. }
+            | ChildActivity::Cancelled
+            | ChildActivity::Failed { .. } => self.last_reply(child)?,
         };
         Ok(crate::threads::ChildStateSnapshot {
             activity,

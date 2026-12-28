@@ -189,9 +189,9 @@ pub enum ChildActivity {
     WaitingForUser,
     RunnableInput,
     Working,
-    Done,
+    Done { seq: Seq },
     Cancelled,
-    Failed(Option<String>),
+    Failed { seq: Seq, error: Option<String> },
 }
 
 #[derive(Debug)]
