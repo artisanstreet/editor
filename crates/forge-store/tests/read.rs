@@ -121,6 +121,46 @@ async fn a_thread_read_distinguishes_a_missing_thread_from_an_empty_one_and_page
 }
 
 #[tokio::test]
+async fn the_inspector_keeps_shells_and_workflows_without_a_stored_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    for (id, position, tool) in [
+        (
+            "shell",
+            1,
+            serde_json::json!({"kind": "shell", "command": "cargo check"}),
+        ),
+        (
+            "read",
+            2,
+            serde_json::json!({"kind": "read", "path": "main.rs"}),
+        ),
+        (
+            "workflow",
+            3,
+            serde_json::json!({"kind": "workflow", "name": "review"}),
+        ),
+    ] {
+        let body = serde_json::json!({
+            "id": id, "thread_id": "t", "position": position, "seq": position,
+            "status": "running", "created_at": 1, "updated_at": 1,
+            "kind": {"type": "tool", "tool": tool}
+        });
+        conn.execute(
+            include_str!("schema/insert_legacy_item.sql"),
+            rusqlite::params![id, position, "running", body.to_string()],
+        )
+        .unwrap();
+    }
+    let summary = store.inspector(&ThreadId::from("t")).await.unwrap();
+    assert_eq!(summary.terminals.len(), 1);
+    assert_eq!(summary.terminals[0].command.inline(), Some("cargo check"));
+    assert_eq!(summary.workflows.len(), 1);
+    assert_eq!(summary.workflows[0].name.as_deref(), Some("review"));
+}
+
+#[tokio::test]
 async fn reconnect_finds_legacy_turn_holders_without_decoding_unrelated_running_messages() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

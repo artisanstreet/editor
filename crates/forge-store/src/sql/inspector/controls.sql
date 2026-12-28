@@ -2,7 +2,7 @@ SELECT CASE kind_type
     WHEN 'question' THEN json_object('Question', json_object(
         'id', id,
         'questions', json(json_extract(body, '$.kind.questions'))))
-    WHEN 'tool' THEN CASE json_extract(body, '$.kind.tool.kind')
+    ELSE CASE json_extract(body, '$.kind.tool.kind')
         WHEN 'shell' THEN json_object('Terminal', json_object(
             'id', id,
             'command', json_extract(body, '$.kind.tool.command'),
@@ -22,7 +22,7 @@ SELECT CASE kind_type
 END
 FROM items INDEXED BY items_live_by_thread
 WHERE thread_id=?1 AND status IN ('running','awaiting_user') AND (
-    (kind_type='tool' AND json_extract(body, '$.kind.tool.kind') IN ('shell','workflow'))
+    ((kind_type='tool' OR kind_type IS NULL) AND json_extract(body, '$.kind.tool.kind') IN ('shell','workflow'))
     OR (kind_type='question' AND status='awaiting_user' AND json_extract(body, '$.kind.answers') IS NULL)
 )
 ORDER BY position DESC
