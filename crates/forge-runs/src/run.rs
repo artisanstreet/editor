@@ -260,6 +260,8 @@ enum ApplyError {
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
     #[error(transparent)]
+    CheckNotice(#[from] forge_store::NeedsRootNoticeError),
+    #[error(transparent)]
     AgentLabels(#[from] forge_store::AgentLabelsError),
     #[error(transparent)]
     ByNative(#[from] forge_store::ItemByNativeError),
@@ -911,7 +913,7 @@ async fn execute(
         () = hub.inner.shutdown.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         prepared = preparing => prepared?,
     };
-    items.mcp_issues = mcp_issues;
+    items.mcp_issues = thread.parent_thread_id.is_none().then_some(mcp_issues);
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
     if let Some(live) = hub.lock().get_mut(&run.thread_id)
@@ -1289,16 +1291,11 @@ async fn show_mcp_issues(
     servers: Vec<artisan_api::McpServerIssue>,
 ) -> Result<(), ApplyError> {
     let store = hub.store();
-    if servers.is_empty()
-        || store
-            .thread(&run.thread_id)
-            .await?
-            .is_none_or(|thread| thread.parent_thread_id.is_some())
-    {
+    if servers.is_empty() {
         return Ok(());
     }
     let id = crate::mcp_issues::notice_id(&run.thread_id, &servers);
-    if store.item(&id).await?.is_some() {
+    if !store.needs_root_notice(&run.thread_id, &id).await? {
         return Ok(());
     }
     let mut kind = ItemKind::Notice {
@@ -1660,7 +1657,7 @@ struct Work {
     errored: bool,
     halted: bool,
     early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::TextContent>)>>,
-    mcp_issues: Vec<artisan_api::McpServerIssue>,
+    mcp_issues: Option<Vec<artisan_api::McpServerIssue>>,
 }
 
 impl Work {
@@ -1957,8 +1954,10 @@ async fn apply(
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
             }
-            if !forge_engines::capabilities(run.engine).reports_mcp_servers {
-                show_mcp_issues(hub, run, items.mcp_issues.clone()).await?;
+            if !forge_engines::capabilities(run.engine).reports_mcp_servers
+                && let Some(issues) = &items.mcp_issues
+            {
+                show_mcp_issues(hub, run, issues.clone()).await?;
             }
         }
         EngineEvent::SessionGone => {
@@ -2090,8 +2089,10 @@ async fn apply(
             hub.publish_live(&thread_id, target, text, append);
         }
         EngineEvent::McpServers(reported) => {
-            let issues = crate::mcp_issues::merged(reported, &items.mcp_issues);
-            show_mcp_issues(hub, run, issues).await?;
+            if let Some(configured) = &items.mcp_issues {
+                let issues = crate::mcp_issues::merged(reported, configured);
+                show_mcp_issues(hub, run, issues).await?;
+            }
         }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {

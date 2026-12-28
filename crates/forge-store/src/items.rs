@@ -229,6 +229,7 @@ operation_error!(AnswerQuestionError(AnswerFailure), "answer question {item}", i
 operation_error!(ValidateAnswersError(AnswerFailure), "check the answers to question {item}", item: ItemId);
 operation_error!(ResolveCollectionsError(ContentError), "resolve the collections of item {item}", item: ItemId);
 operation_error!(ReadItemError(StorageError), "read item {item}", item: ItemId);
+operation_error!(NeedsRootNoticeError(StorageError), "check notice {item} in root thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(ReadScopedItemError(StorageError), "read item {item} in project {project}", item: ItemId, project: ProjectId);
 operation_error!(AgentLabelsError(StorageError), "read agent labels for items {items:?}", items: Vec<ItemId>);
 operation_error!(NativeIdError(StorageError), "read the engine id of item {item}", item: ItemId);
@@ -1007,6 +1008,27 @@ impl Store {
                 item,
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn needs_root_notice(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+    ) -> Result<bool, NeedsRootNoticeError> {
+        let ids = (thread.clone(), item.clone());
+        self.read(move |conn| {
+            let (thread, item) = ids;
+            conn.prepare_cached(include_str!("sql/items/needs_root_notice.sql"))
+                .at("items/needs_root_notice.sql")?
+                .query_row(params![thread.as_str(), item.as_str()], |row| row.get(0))
+                .at("items/needs_root_notice.sql")
+        })
+        .await
+        .map_err(|cause| NeedsRootNoticeError {
+            item: item.clone(),
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
     }
 
     pub async fn item_in_project(
