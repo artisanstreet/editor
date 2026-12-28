@@ -389,6 +389,14 @@ pub struct StreamSeed {
 }
 
 pub(crate) fn stream_seed(conn: &Connection, since: Seq) -> Result<StreamSeed> {
+    stream_seed_scoped(conn, since, None)
+}
+
+pub(crate) fn stream_seed_scoped(
+    conn: &Connection,
+    since: Seq,
+    observed: Option<&ThreadId>,
+) -> Result<StreamSeed> {
     let mut active_runs = Vec::new();
     if since != 0 {
         let step = "state/seed_runs.sql";
@@ -412,7 +420,7 @@ pub(crate) fn stream_seed(conn: &Connection, since: Seq) -> Result<StreamSeed> {
         }
     }
     let waiting = items_awaiting_user(conn)?;
-    let turn_holders = items_holding_the_turn(conn)?;
+    let turn_holders = turn_holders_except(conn, observed)?;
     Ok(StreamSeed {
         active_runs,
         waiting,
@@ -437,11 +445,18 @@ pub(crate) fn items_awaiting_user(conn: &Connection) -> Result<Vec<artisan_api::
 }
 
 pub(crate) fn items_holding_the_turn(conn: &Connection) -> Result<Vec<artisan_api::PendingItem>> {
+    turn_holders_except(conn, None)
+}
+
+fn turn_holders_except(
+    conn: &Connection,
+    observed: Option<&ThreadId>,
+) -> Result<Vec<artisan_api::PendingItem>> {
     let step = "items/running.sql";
     let mut statement = conn
         .prepare_cached(include_str!("sql/items/running.sql"))
         .at(step)?;
-    let mut rows = statement.query([]).at(step)?;
+    let mut rows = statement.query([observed.map(ThreadId::as_str)]).at(step)?;
     let mut holders = Vec::new();
     while let Some(row) = rows.next().at(step)? {
         if item_body(row).at(step)?.holds_the_turn() {

@@ -609,6 +609,42 @@ async fn put_running(
 }
 
 #[tokio::test]
+async fn focusing_a_thread_switches_its_running_command_from_summary_to_full_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let shown = thread_in(&store).await;
+    let other = thread_in(&store).await;
+    let start = store.head();
+    put_running(&store, &shown, "build", None, running_shell(false)).await;
+    put_running(&store, &other, "test", None, running_shell(false)).await;
+
+    let (seed, backlog) = store
+        .stream_replay(start, 10, true, Some(shown))
+        .await
+        .unwrap();
+    assert_eq!(
+        seed.turn_holders,
+        [artisan_api::PendingItem {
+            id: ItemId::from("test"),
+            thread_id: other
+        }]
+    );
+    let changes = backlog.unwrap();
+    assert!(
+        matches!(&changes[0].event, artisan_api::Event::Item { item } if item.id.as_str() == "build" && item.holds_the_turn())
+    );
+    assert!(
+        matches!(&changes[1].event, artisan_api::Event::ItemState { id, holds_the_turn: Some(true), .. } if id.as_str() == "test")
+    );
+
+    let (sidebar, _) = store
+        .stream_replay(store.head(), 10, true, None)
+        .await
+        .unwrap();
+    assert_eq!(sidebar.turn_holders.len(), 2);
+}
+
+#[tokio::test]
 async fn resuming_and_reloading_a_workspace_include_waits_and_foreground_work() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
