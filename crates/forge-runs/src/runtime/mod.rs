@@ -454,7 +454,7 @@ impl crate::Hub {
             })
             .flatten()
             .collect();
-        let local: BTreeSet<ThreadId> = self.owned_thread_ids().into_iter().collect();
+        let local = self.owned_thread_ids();
         let unclaimed: BTreeSet<ThreadId> = self
             .store()
             .running_threads()
@@ -485,7 +485,7 @@ impl crate::Hub {
     async fn drain(&self) -> Result<Vec<ThreadId>, ControlError> {
         self.generation().ok_or(ControlError::Unmanaged)?.drained();
         let _admission = self.inner.admission.lock().await;
-        Ok(self.owned_thread_ids())
+        Ok(self.owned_thread_ids().into_iter().collect())
     }
 
     #[must_use]
@@ -497,7 +497,7 @@ impl crate::Hub {
     pub fn draining_holds(&self) -> Option<BTreeSet<ThreadId>> {
         self.generation()
             .filter(|generation| generation.draining())
-            .map(|_| self.owned_thread_ids().into_iter().collect())
+            .map(|_| self.owned_thread_ids())
     }
 
     pub fn peer_holds(&self, generation: &str, threads: BTreeSet<ThreadId>) {

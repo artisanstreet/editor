@@ -1320,13 +1320,12 @@ impl Hub {
         self.lock().get(thread_id).map(|run| run.id.clone())
     }
 
-    fn owned_thread_ids(&self) -> Vec<ThreadId> {
-        let ids: std::collections::BTreeSet<_> = self.lock().held().cloned().collect();
-        ids.into_iter().collect()
+    fn owned_thread_ids(&self) -> std::collections::BTreeSet<ThreadId> {
+        self.lock().held().cloned().collect()
     }
 
     pub fn active_thread_ids(&self) -> Vec<ThreadId> {
-        let mut ids: std::collections::BTreeSet<_> = self.owned_thread_ids().into_iter().collect();
+        let mut ids = self.owned_thread_ids();
         if let Some(generation) = &self.inner.generation {
             ids.extend(generation.foreign_threads());
         }
