@@ -929,6 +929,23 @@ fn preview(line: &str, found: Option<Range<usize>>) -> String {
     )
 }
 
+fn grep_sql(scope: &RecallScope, filter: &str, output: bool) -> (&'static str, String) {
+    let output = if output { "t.output" } else { "''" };
+    let (step, source) = if scope.skip_archived && scope.thread.is_none() {
+        (
+            "recall/grep/active.sql",
+            include_str!("sql/recall/grep/active.sql"),
+        )
+    } else {
+        ("recall/grep.sql", include_str!("sql/recall/grep.sql"))
+    };
+    let sql = source
+        .replace("__OUTPUT__", output)
+        .replace("__SCOPE__", filter)
+        .replace("__LIMIT__", &(GREP_SCAN_ROWS + 1).to_string());
+    (step, sql)
+}
+
 fn grep_rows(
     conn: &Connection,
     scope: &RecallScope,
@@ -944,19 +961,15 @@ fn grep_rows(
     let (filter, mut values) = scope.sql(2);
     let resume = query.cursor.unwrap_or(GrepCursor::Before { row: i64::MAX });
     values.insert(0, rusqlite::types::Value::Integer(resume.last_row()));
-    let output = if query.output { "t.output" } else { "''" };
-    let sql = include_str!("sql/recall/grep.sql")
-        .replace("__OUTPUT__", output)
-        .replace("__SCOPE__", &filter)
-        .replace("__LIMIT__", &(GREP_SCAN_ROWS + 1).to_string());
-    let mut statement = conn.prepare(&sql).at("recall/grep.sql")?;
+    let (step, sql) = grep_sql(scope, &filter, query.output);
+    let mut statement = conn.prepare(&sql).at(step)?;
     let mut rows = statement
         .query(rusqlite::params_from_iter(values))
-        .at("recall/grep.sql")?;
+        .at(step)?;
     let mut matches = Vec::new();
     let mut scanned = 0;
     let mut last = None;
-    while let Some(row) = rows.next().at("recall/grep.sql")? {
+    while let Some(row) = rows.next().at(step)? {
         scanned += 1;
         if scanned > GREP_SCAN_ROWS {
             return Ok(GrepPage {
@@ -964,23 +977,23 @@ fn grep_rows(
                 next: last.map(|row| GrepCursor::Before { row }),
             });
         }
-        let rowid: i64 = row.get(0).at("recall/grep.sql")?;
+        let rowid: i64 = row.get(0).at(step)?;
         last = Some(rowid);
         for (field, column) in [(GrepField::Text, 5), (GrepField::Output, 6)] {
             let body = row
                 .get_ref(column)
-                .at("recall/grep.sql")?
+                .at(step)?
                 .as_str()
                 .map_err(rusqlite::Error::from)
-                .at("recall/grep.sql")?;
+                .at(step)?;
             if !regex.is_match(body) {
                 continue;
             }
-            let thread_id = ThreadId::from(row.get::<_, String>(1).at("recall/grep.sql")?);
-            let thread_title: Option<String> = row.get(2).at("recall/grep.sql")?;
-            let item_id = ItemId::from(row.get::<_, String>(3).at("recall/grep.sql")?);
-            let kind: RecallKind = row.get(4).at("recall/grep.sql")?;
-            let created_at: Timestamp = row.get(7).at("recall/grep.sql")?;
+            let thread_id = ThreadId::from(row.get::<_, String>(1).at(step)?);
+            let thread_title: Option<String> = row.get(2).at(step)?;
+            let item_id = ItemId::from(row.get::<_, String>(3).at(step)?);
+            let kind: RecallKind = row.get(4).at(step)?;
+            let created_at: Timestamp = row.get(7).at(step)?;
             let lines: Vec<&str> = body.lines().collect();
             for (index, line) in lines.iter().enumerate() {
                 let number = u32::try_from(index + 1).unwrap_or(u32::MAX);

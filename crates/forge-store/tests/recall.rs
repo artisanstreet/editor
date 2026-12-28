@@ -262,6 +262,59 @@ fn shell(thread: &ThreadId, output: &str) -> NewItem {
 }
 
 #[tokio::test]
+async fn grep_across_unarchived_threads_keeps_scope_and_order_when_resuming() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let earlier = thread(&store, EngineId::Claude, "Earlier").await;
+    let later = thread(&store, EngineId::Claude, "Later").await;
+    let hidden = thread(&store, EngineId::Claude, "Archived").await;
+    let other = thread(&store, EngineId::Codex, "Other").await;
+    for entry in [
+        said(&earlier, "hit one"),
+        said(&hidden, "hit hidden"),
+        said(&other, "hit other"),
+        shell(&later, "hit two"),
+    ] {
+        store.upsert_item(entry).await.unwrap();
+    }
+    store
+        .update_thread(
+            &hidden,
+            UpdateThread {
+                archived: Some(true),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = RecallScope {
+        skip_archived: true,
+        engine: Some(EngineId::Claude),
+        ..RecallScope::default()
+    };
+    let mut query = grep("hit", true, 1);
+    let page = store
+        .recall_grep(scope.clone(), query.clone())
+        .await
+        .unwrap();
+    let [first] = page.matches.as_slice() else {
+        panic!("expected the newest visible match")
+    };
+    assert_eq!(first.thread_id, later);
+    assert_eq!(first.field, GrepField::Output);
+    assert_eq!(first.text, "hit two");
+    query.cursor = Some(page.next.unwrap());
+    query.max_matches = Some(5);
+    let rest = store.recall_grep(scope, query).await.unwrap();
+    let [last] = rest.matches.as_slice() else {
+        panic!("expected just the earlier visible match")
+    };
+    assert_eq!(last.thread_id, earlier);
+    assert_eq!(last.text, "hit one");
+    assert_eq!(rest.next, None);
+}
+
+#[tokio::test]
 async fn grep_pages_through_every_match_inside_one_item() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
