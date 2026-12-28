@@ -393,19 +393,24 @@ impl Fixture {
             || async {
                 let store = self.hub.store();
                 let before = store.head();
-                let idle = !self.hub.lock().holds(thread);
+                if self.hub.lock().holds(thread) {
+                    return None;
+                }
                 let waiting = store
                     .pending_threads(8, Vec::new())
                     .await
                     .unwrap()
                     .contains(thread);
+                if waiting || store.head() != before {
+                    return None;
+                }
                 let running = store
                     .latest_run(thread)
                     .await
                     .unwrap()
                     .is_some_and(|run| run.status() == RunStatus::Running);
                 let still_idle = !self.hub.lock().holds(thread);
-                (store.head() == before && idle && !waiting && !running && still_idle).then_some(())
+                (store.head() == before && !running && still_idle).then_some(())
             },
         )
         .await;
