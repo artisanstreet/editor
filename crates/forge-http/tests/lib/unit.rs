@@ -2378,6 +2378,18 @@ async fn approval_required_hosts_remain_readable_by_legacy_editors() {
     }
 }
 
+async fn check_peer_projects(editor: &Device, compact: &State) {
+    let legacy: artisan_api::PeerProjects =
+        serde_json::from_value(serde_json::to_value(compact).unwrap()).unwrap();
+    let selected: serde_json::Value =
+        get_json(editor, "/state?compact=true&projects_only=true").await;
+    assert_eq!(selected, serde_json::to_value(&legacy).unwrap());
+    assert_eq!(
+        serde_json::from_value::<artisan_api::PeerProjects>(selected).unwrap(),
+        legacy
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keeps_them() {
     use artisan_api::{ItemsPage, RunOutcome, ThreadsPage};
@@ -2425,6 +2437,7 @@ async fn compact_queries_strip_done_runs_and_unused_run_fields_while_legacy_keep
         .unwrap();
 
     let compact_state: State = get_json(&editor, "/state?compact=true").await;
+    check_peer_projects(&editor, &compact_state).await;
     assert!(!compact_state.runs.iter().any(|run| run.id == done_run.id));
     let kept = compact_state
         .runs
