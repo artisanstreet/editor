@@ -6,11 +6,10 @@ use crate::ui::rich::charts::keyboard::navigation_group;
 use crate::ui::rich::charts::scale::{f32_of, f32_of_count, f64_of, reading};
 use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::theme::{ArtisanTheme, Oklch, RadiusStep, RadiusTokens};
-use aqua_core::{BackgroundPaint, InputEvent, Insets, NamedKey};
+use aqua_core::{BackgroundPaint, Insets, NamedKey};
 use aqua_text::FontWeight;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
-use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -244,7 +243,7 @@ impl Heatmap {
                 } else {
                     row_canvas(&model, &theme, ramp, row, selection, probe)
                 };
-                let plot = ui::Container::new()
+                let inspected = ui::Container::new()
                     .style(
                         Style::new()
                             .flex_grow(1.0)
@@ -252,25 +251,20 @@ impl Heatmap {
                             .height(Length::Pct(100.0)),
                     )
                     .child(content)
-                    .build()
-                    .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-                        let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input
-                        else {
-                            return InputResponse::default();
-                        };
-                        let (x, y) = scene::fractions(&moving, pointer.position)
-                            .unwrap_or((f32::NAN, f32::NAN));
-                        let changed = state.hover(&key, row, columns, x, y);
-                        if changed {
-                            invalidate();
-                        }
-                        InputResponse::default()
-                    })
-                    .on_hover_change(move |hovered| {
-                        if !hovered && leaving.leave(&leave_key, row) {
-                            leave_invalidate();
-                        }
-                    });
+                    .build();
+                let plot = crate::ui::rich::inspect(inspected, move |position| {
+                    let (x, y) =
+                        scene::fractions(&moving, position).unwrap_or((f32::NAN, f32::NAN));
+                    let changed = state.hover(&key, row, columns, x, y);
+                    if changed {
+                        invalidate();
+                    }
+                })
+                .on_hover_change(move |hovered| {
+                    if !hovered && leaving.leave(&leave_key, row) {
+                        leave_invalidate();
+                    }
+                });
                 ui::Container::row()
                     .style(
                         Style::new()

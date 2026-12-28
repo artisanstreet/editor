@@ -546,6 +546,15 @@ impl EditorController {
         }
     }
 
+    fn native_model(&self) -> NativeEditorModel {
+        NativeEditorModel {
+            state: Rc::downgrade(&self.state),
+            event: Rc::clone(&self.event),
+            clipboard_text: Rc::clone(&self.clipboard_text),
+            follow_caret: Rc::clone(&self.native_follow_caret),
+        }
+    }
+
     pub fn element(&self, mode: Mode, theme: &ArtisanTheme, placeholder: &str) -> Element {
         wrap_prompt_scroll(
             self.element_with_chrome(mode, theme, placeholder, false, false),
@@ -553,7 +562,7 @@ impl EditorController {
             theme,
             false,
             false,
-            self.state.borrow().shown_suggestion().map(str::to_owned),
+            self,
             None,
         )
     }
@@ -615,13 +624,7 @@ impl EditorController {
         let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
-                leaf,
-                mode,
-                theme,
-                bare,
-                inset,
-                self.state.borrow().shown_suggestion().map(str::to_owned),
-                scroll_key,
+                leaf, mode, theme, bare, inset, self, scroll_key,
             ));
         if show_notice {
             root = root.child(
@@ -751,12 +754,7 @@ impl EditorController {
                 Mode::Code | Mode::Source | Mode::SingleLine => self.purpose,
             })
             .external_text_input(true)
-            .native_text_model(Rc::new(NativeEditorModel {
-                state: Rc::downgrade(&self.state),
-                event: Rc::clone(&self.event),
-                clipboard_text: Rc::clone(&self.clipboard_text),
-                follow_caret: Rc::clone(&self.native_follow_caret),
-            }))
+            .native_text_model(Rc::new(self.native_model()))
             .initial_external_selection(selection, marked)
             .multiline(mode != Mode::SingleLine)
             .text_style(metrics.text_style.clone())
@@ -876,13 +874,46 @@ fn token_presentation(
     Some((compiled.spans, glyphs))
 }
 
+fn suggestion_button(
+    theme: &ArtisanTheme,
+    model: NativeEditorModel,
+    suggestion: String,
+    height: f32,
+) -> Element {
+    crate::ui::kit::bare_button()
+        .style(
+            Style::new()
+                .min_width(px(48.0))
+                .min_height(px(height.max(40.0)))
+                .flex_shrink(0.0)
+                .align(aqua_ui::AlignItems::CENTER)
+                .justify(aqua_ui::JustifyContent::CENTER),
+        )
+        .child(
+            crate::ui::kit::TextRole::LabelStrong
+                .text(theme, "Use")
+                .build(),
+        )
+        .on_activate(move || {
+            model.edit(|editor| {
+                if editor.shown_suggestion() != Some(suggestion.as_str()) {
+                    return EditOutcome::Unchanged;
+                }
+                editor.replace_input(None, &suggestion, None)
+            });
+        })
+        .build()
+        .with_key("accept-suggestion")
+        .aria_label("Use suggested message")
+}
+
 fn wrap_prompt_scroll(
     leaf: Element,
     mode: Mode,
     theme: &ArtisanTheme,
     bare: bool,
     inset: bool,
-    suggestion: Option<String>,
+    controller: &EditorController,
     scroll_key: Option<&'static str>,
 ) -> Element {
     if mode != Mode::Prompt {
@@ -922,20 +953,55 @@ fn wrap_prompt_scroll(
             .align(aqua_ui::AlignItems::CENTER)
             .gap(8.0),
     );
-    if let Some(suggestion) = suggestion {
-        hint = hint
-            .child(
-                Text::new(suggestion)
-                    .text_style(metrics.text_style.clone())
-                    .color(metrics.placeholder)
-                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                    .build(),
-            )
-            .child(
+    let mut accept = None;
+    if let Some(suggestion) = controller
+        .state
+        .borrow()
+        .shown_suggestion()
+        .map(str::to_owned)
+    {
+        hint = hint.child(
+            Text::new(suggestion.clone())
+                .text_style(metrics.text_style.clone())
+                .color(metrics.placeholder)
+                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                .build(),
+        );
+        if theme.form.phone() {
+            accept = Some(suggestion_button(
+                theme,
+                controller.native_model(),
+                suggestion,
+                metrics.min_height(),
+            ));
+        } else {
+            hint = hint.child(
                 crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab")
                     .aria_label("Tab"),
             );
+        }
+    }
+    if theme.form.phone() {
+        return Container::row()
+            .style(
+                Style::new()
+                    .width(pct(100.0))
+                    .align(aqua_ui::AlignItems::CENTER),
+            )
+            .child(
+                Container::new()
+                    .style(
+                        Style::new()
+                            .flex_grow(1.0)
+                            .flex_basis(px(0.0))
+                            .min_width(px(0.0)),
+                    )
+                    .child(wrapper.child(hint.build()).child(scroll).build())
+                    .build(),
+            )
+            .children(accept)
+            .build();
     }
     wrapper.child(hint.build()).child(scroll).build()
 }

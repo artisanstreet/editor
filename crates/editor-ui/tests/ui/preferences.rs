@@ -365,3 +365,64 @@ fn font_preferences_keep_label_measurement_and_nested_text_in_sync() {
         );
     }
 }
+
+#[test]
+fn tapping_a_phone_suggestion_inserts_an_undoable_draft_and_ignores_a_stale_tap() {
+    use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
+    use aqua_text::{SharedFonts, SharedRuns};
+    use editor_ui::text::mount::{EditorController, EditorEvent};
+    use editor_ui::text::{Editor, Mode};
+    use std::{cell::Cell, rc::Rc};
+    let changed = Rc::new(Cell::new(false));
+    let notified = Rc::clone(&changed);
+    let controller =
+        EditorController::new(Editor::new("", Mode::Prompt), move |event| match event {
+            EditorEvent::Changed => notified.set(true),
+            EditorEvent::Submitted => panic!("a suggestion should stay editable"),
+            EditorEvent::PresentationChanged
+            | EditorEvent::SelectionChanged { .. }
+            | EditorEvent::List(_)
+            | EditorEvent::PastedFiles { .. } => {}
+        });
+    controller.set_suggestion(Some("Show the changes".into()));
+    let mut theme = ArtisanTheme::resolved();
+    theme.form = editor_ui::form::Form::Narrow;
+    let element = controller.element(Mode::Prompt, &theme, "");
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| element).unwrap();
+    app.set_viewport(390.0, 844.0, 1.0);
+    app.build_frame().unwrap();
+    let position = app
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.label == "Use suggested message")
+        .unwrap()
+        .bounds
+        .unwrap()
+        .center();
+    let mut tap = || {
+        let finger = |buttons| PointerEvent {
+            contact: 1,
+            kind: PointerKind::Touch,
+            position,
+            buttons,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
+        };
+        app.handle_input(&InputEvent::PointerDown(finger(1), PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerUp(finger(0), PointerButton::Primary));
+    };
+    tap();
+    let state = controller.state();
+    assert_eq!(state.borrow().text(), "Show the changes");
+    assert!(changed.get());
+    assert!(state.borrow_mut().undo());
+    assert_eq!(state.borrow().text(), "");
+    controller.set_suggestion(Some("A newer suggestion".into()));
+    tap();
+    assert_eq!(state.borrow().text(), "");
+    controller.set_suggestion(Some("Show the changes".into()));
+    state.borrow_mut().replace_input(None, "My own draft", None);
+    tap();
+    assert_eq!(state.borrow().text(), "My own draft");
+}

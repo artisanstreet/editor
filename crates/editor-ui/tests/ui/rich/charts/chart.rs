@@ -29,10 +29,10 @@ fn values_and_points_each_draw_their_series() {
 }
 
 #[test]
-fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() {
+fn the_keyboard_explorable_plot_announces_the_value_under_a_tap() {
     use super::{ChartState, Services, view};
     use crate::ui::theme::ArtisanTheme;
-    use aqua_core::Role;
+    use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind, Role};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::element::ui;
     use std::rc::Rc;
@@ -43,8 +43,14 @@ fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() 
     let (spec, model) = prepare(&value).expect("the fixture is a chart");
     let blank = || ui::Container::new().build();
     let services = Services {
-        press: Rc::new(|plot, _| plot),
-        frame: Rc::new(|plot, _, _, _, _, _| plot),
+        press: Rc::new(super::press),
+        frame: Rc::new(|plot, _, _, _, _, _| {
+            ui::Container::new()
+                .width(500.0)
+                .height(300.0)
+                .child(plot)
+                .build()
+        }),
         label: Rc::new(move |_| blank()),
         readout: Rc::new(move |_, _, _| blank()),
         legend: Rc::new(move |_, _| blank()),
@@ -53,17 +59,22 @@ fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() 
         navigation: Rc::new(|plot, _| plot),
     };
     let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let chart = view(
-        "chart",
-        &ArtisanTheme::resolved(),
-        &Arc::new(spec),
-        &Arc::new(model),
-        &ChartState::default(),
-        &services,
-        &invalidate,
-    );
+    let spec = Arc::new(spec);
+    let model = Arc::new(model);
+    let state = ChartState::default();
+    let chart = || {
+        view(
+            "chart",
+            &ArtisanTheme::resolved(),
+            &spec,
+            &model,
+            &state,
+            &services,
+            &invalidate,
+        )
+    };
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| chart).unwrap();
+    app.mount(|_| chart()).unwrap();
     app.set_viewport(600.0, 400.0, 1.0);
     app.build_frame().unwrap();
     let group = app
@@ -75,6 +86,39 @@ fn the_keyboard_explorable_plot_is_a_named_focusable_group_for_assistive_tech() 
     assert!(
         group.focusable,
         "assistive tech can focus the plot the keyboard reaches with Tab"
+    );
+    let origin = group.bounds.unwrap().center();
+    let finger = |position, buttons| PointerEvent {
+        kind: PointerKind::Touch,
+        position,
+        buttons,
+        contact: 1,
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
+    };
+    let mut gestures = aqua::touch::TouchGestures::default();
+    let mut send = |event| {
+        let inputs = gestures.input(&event, aqua::Instant::ZERO, |at| {
+            crate::ui::touch::target(&app, at, app.touch_target(at))
+        });
+        for input in inputs {
+            app.handle_input(&input);
+        }
+    };
+    send(InputEvent::PointerDown(
+        finger(origin, 1),
+        PointerButton::Primary,
+    ));
+    send(InputEvent::PointerUp(
+        finger(origin, 0),
+        PointerButton::Primary,
+    ));
+    app.refresh(vec![chart()]).unwrap();
+    app.build_frame().unwrap();
+    assert!(
+        app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|node| node.label.contains("latency: 2"))
     );
 }
 

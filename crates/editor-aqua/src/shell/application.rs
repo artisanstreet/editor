@@ -1898,7 +1898,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if self.views.takes_touches(self.ui.ui(), at) {
             aqua_core::TouchTarget::Contacts
         } else {
-            self.ui.touch_target(id, at)
+            crate::ui::touch::target(self.ui.ui(), at, self.ui.touch_target(id, at))
         }
     }
     fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {

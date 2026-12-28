@@ -50,3 +50,4 @@ pub mod switch;
 pub mod tab_card;
 pub mod text;
 pub mod theme;
+pub mod touch;

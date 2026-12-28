@@ -781,4 +781,43 @@ fn zoomed_comparison_pans_both_images_while_the_divider_stays_draggable() {
     input(&mut app, &mut preview, wheel(128.0));
     assert_eq!(preview.pan, Point::new(0.0, 0.0));
     assert_eq!(comparison_split(&app), 25.0);
+
+    pinch_then_drag_divider(&mut app, &mut preview, input);
+    assert!(image_bounds(&mut app)[0].w > viewport.w);
+    assert_eq!(comparison_split(&app), 50.0);
+}
+
+fn pinch_then_drag_divider(
+    app: &mut aqua::UiApp,
+    preview: &mut Preview,
+    input: impl Fn(&mut aqua::UiApp, &mut Preview, InputEvent),
+) {
+    let mut contacts = aqua::touch::TouchGestures::default();
+    let finger = |contact, x, buttons| aqua_core::PointerEvent {
+        contact,
+        kind: aqua_core::PointerKind::Touch,
+        ..pointer(x, buttons)
+    };
+    let down = |id, x| InputEvent::PointerDown(finger(id, x, 1), PointerButton::Primary);
+    let up = |id, x| InputEvent::PointerUp(finger(id, x, 0), PointerButton::Primary);
+    let mut send = |event| {
+        let inputs = contacts.input(&event, aqua::Instant::ZERO, |at| {
+            crate::ui::touch::target(app, at, app.touch_target(at))
+        });
+        for event in inputs {
+            input(app, preview, event);
+        }
+    };
+    for event in [
+        down(1, 300.0),
+        down(2, 500.0),
+        InputEvent::PointerMove(finger(2, 600.0, 1)),
+        up(2, 600.0),
+        up(1, 300.0),
+        down(3, 200.0),
+        InputEvent::PointerMove(finger(3, 400.0, 1)),
+        up(3, 400.0),
+    ] {
+        send(event);
+    }
 }
