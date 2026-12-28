@@ -290,7 +290,19 @@ async fn state_and_thread_pages_exclude_child_threads_and_global_prompt() {
         .await
         .unwrap();
 
+    store
+        .set_setting("theme".into(), serde_json::json!("dark"))
+        .await
+        .unwrap();
     let state = store.state_compact().await.unwrap();
+    let sidebar = store
+        .workspace(forge_store::WorkspaceQuery::Sidebar)
+        .await
+        .unwrap();
+    assert!(sidebar.snapshot.settings.is_empty());
+    assert_eq!(sidebar.snapshot.threads, state.threads);
+    assert_eq!(sidebar.snapshot.projects, state.projects);
+    assert_eq!(state.settings["theme"], "dark");
     assert!(state.threads.iter().any(|listed| listed.id == parent.id));
     assert!(!state.threads.iter().any(|listed| listed.id == child.id));
     assert!(!state.settings.contains_key("global_prompt"));

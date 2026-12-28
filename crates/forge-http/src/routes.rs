@@ -958,7 +958,8 @@ async fn state(
     Query(wire): Query<WireMode>,
 ) -> Result<Json<WorkspaceState>> {
     let query = match (wire.view, wire.compact, wire.resume) {
-        (events::View::Sidebar, ..) | (_, true, None) => forge_store::WorkspaceQuery::Compact,
+        (events::View::Sidebar, ..) => forge_store::WorkspaceQuery::Sidebar,
+        (_, true, None) => forge_store::WorkspaceQuery::Compact,
         (_, true, Some(since)) => forge_store::WorkspaceQuery::Resume(since),
         (_, false, _) => forge_store::WorkspaceQuery::Full,
     };
