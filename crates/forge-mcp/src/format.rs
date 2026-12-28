@@ -39,11 +39,20 @@ fn title(title: Option<&str>) -> &str {
         .unwrap_or("Untitled thread")
 }
 
-fn group(out: &mut String, last: &mut Option<ThreadId>, thread: &ThreadId, name: Option<&str>) {
-    if last.as_ref() != Some(thread) {
-        writeln!(out, "\n### {}\n", title(name))
-            .expect("invariant: writing to a String cannot fail");
-        *last = Some(thread.clone());
+const ROW_ALLOWANCE: usize = 128;
+
+fn group<'a>(
+    out: &mut String,
+    last: &mut Option<&'a ThreadId>,
+    thread: &'a ThreadId,
+    name: Option<&str>,
+) {
+    if *last != Some(thread) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "### {}\n", title(name)).expect("invariant: writing to a String cannot fail");
+        *last = Some(thread);
     }
 }
 
@@ -60,7 +69,12 @@ pub(crate) fn with_coverage(index: RecallIndex, answer: String) -> String {
 }
 
 pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
-    let mut out = String::new();
+    let capacity = page
+        .hits
+        .iter()
+        .map(|hit| ROW_ALLOWANCE + hit.snippet.len())
+        .sum();
+    let mut out = String::with_capacity(capacity);
     let mut last = None;
     for hit in &page.hits {
         group(
@@ -79,18 +93,36 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
         )
         .expect("invariant: writing to a String cannot fail");
     }
+    if !out.is_empty() {
+        out.push('\n');
+    }
     if let Some(next) = &page.next {
-        writeln!(out, "\nMore hits: call again with cursor {next}.")
+        writeln!(out, "More hits: call again with cursor {next}.\n")
             .expect("invariant: writing to a String cannot fail");
     } else if continued {
-        out.push_str("\nNo more hits.\n");
+        out.push_str("No more hits.\n\n");
     }
-    out.push_str("\nRead around a hit with thread_read and its item id.\n");
-    out.trim_start().to_owned()
+    out.push_str("Read around a hit with thread_read and its item id.\n");
+    out.shrink_to_fit();
+    out
 }
 
 pub(crate) fn grep(page: &GrepPage) -> String {
-    let mut out = String::new();
+    let capacity = page
+        .matches
+        .iter()
+        .map(|found| {
+            ROW_ALLOWANCE
+                + found.text.len()
+                + found
+                    .before
+                    .iter()
+                    .chain(&found.after)
+                    .map(|line| line.len() + 3)
+                    .sum::<usize>()
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     let mut last = None;
     for found in &page.matches {
         group(
@@ -117,11 +149,17 @@ pub(crate) fn grep(page: &GrepPage) -> String {
         writeln!(out, "More matches: call again with cursor {next}.")
             .expect("invariant: writing to a String cannot fail");
     }
-    out.trim().to_owned()
+    out.truncate(out.trim_end().len());
+    out.shrink_to_fit();
+    out
 }
 
 pub(crate) fn touches(touches: &[Touch]) -> String {
-    let mut out = String::new();
+    let capacity = touches
+        .iter()
+        .map(|touch| ROW_ALLOWANCE + touch.path.len())
+        .sum();
+    let mut out = String::with_capacity(capacity);
     let mut last = None;
     for touch in touches {
         group(
@@ -145,7 +183,8 @@ pub(crate) fn touches(touches: &[Touch]) -> String {
         )
         .expect("invariant: writing to a String cannot fail");
     }
-    out.trim_start().to_owned()
+    out.shrink_to_fit();
+    out
 }
 
 pub(crate) fn thread(hub: &Hub, thread: &Thread) -> String {
