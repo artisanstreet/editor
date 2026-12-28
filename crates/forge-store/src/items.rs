@@ -1683,16 +1683,17 @@ impl Tx<'_> {
         old: Option<Item>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
-        self.apply_with(new, old, native_id, saved_item)
+        self.apply_with(new, old.map(Prior::unplaced), native_id, saved_item)
     }
 
     fn apply_with<T>(
         &mut self,
         mut new: NewItem,
-        old: Option<Item>,
+        prior: Option<Prior>,
         native_id: Option<&str>,
         result: fn(Cow<'_, Item>) -> T,
     ) -> Result<T, WriteFailure> {
+        let old = prior.as_ref().map(|previous| &previous.item);
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1701,7 +1702,7 @@ impl Tx<'_> {
                 .take()
                 .filter(|label| !label.trim().is_empty())
                 .or_else(|| {
-                    old.as_ref().and_then(|item| match &item.kind {
+                    old.and_then(|item| match &item.kind {
                         ItemKind::Agent { label, .. } => label
                             .as_ref()
                             .filter(|label| !label.trim().is_empty())
@@ -1717,8 +1718,8 @@ impl Tx<'_> {
                         | ItemKind::Error { .. } => None,
                     })
                 });
-            let wakes = !new.status.is_terminal()
-                && old.as_ref().is_none_or(|item| item.status.is_terminal());
+            let wakes =
+                !new.status.is_terminal() && old.is_none_or(|item| item.status.is_terminal());
             *label = Some(match kept {
                 Some(kept) if !wakes => kept,
                 kept => {
@@ -1732,7 +1733,7 @@ impl Tx<'_> {
             if old.thread_id != new.thread_id {
                 return Err(WriteFailure::ItemMoved {
                     item: new.id,
-                    stored: old.thread_id,
+                    stored: old.thread_id.clone(),
                     requested: new.thread_id,
                 });
             }
@@ -1750,7 +1751,7 @@ impl Tx<'_> {
                 updated_at: old.updated_at,
                 kind,
             };
-            let saved = self.record_item(item, Some(Prior::unplaced(old)), None, result)?;
+            let saved = self.record_item(item, prior, None, result)?;
             self.set_native_id(&new.id, native_id)?;
             Ok(saved)
         } else {
