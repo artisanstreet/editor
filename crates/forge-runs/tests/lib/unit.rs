@@ -133,7 +133,7 @@ impl Harness for Unscripted {
 struct Fixture {
     hub: Hub,
     thread_id: ThreadId,
-    dir: tempfile::TempDir,
+    dir: Arc<tempfile::TempDir>,
     resident: usize,
     clock: Clock,
 }
@@ -229,7 +229,7 @@ async fn fixture_in(
     surroundings: Surroundings,
     phase: Option<runtime::Phase>,
 ) -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = Arc::new(tempfile::tempdir().unwrap());
     let data = dir.path().to_path_buf();
     install_fake(&data, engine);
     let clock = Clock::default();
@@ -258,11 +258,15 @@ async fn fixture_in(
         generation.set_phase(phase);
         generation
     });
+    let engine_home = Arc::clone(&dir);
     let hub = Hub::build(
         store,
         engines,
         artisan_paths::Paths::isolated(data.clone()),
-        harness_for,
+        Arc::new(move |engine| {
+            let _keep_home_alive = &engine_home;
+            harness_for(engine)
+        }),
         surroundings,
         generation,
     );

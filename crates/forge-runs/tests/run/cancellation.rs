@@ -704,9 +704,11 @@ async fn a_continue_acknowledged_during_a_stop_survives_a_crash_before_the_engin
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_lands_as_the_engine_returns_is_still_a_stop() {
     let stopper: Arc<std::sync::OnceLock<(Hub, ThreadId)>> = Arc::default();
-    let script_stopper = Arc::clone(&stopper);
+    let script_stopper = Arc::downgrade(&stopper);
     let fixture = fixture(Arc::new(move |_, io| {
-        let stopper = Arc::clone(&script_stopper);
+        let stopper = script_stopper
+            .upgrade()
+            .expect("the cancellation test is still running");
         Box::pin(async move {
             let (hub, thread) = stopper
                 .get()

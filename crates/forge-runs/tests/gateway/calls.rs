@@ -122,7 +122,7 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     let hub_slot: Arc<std::sync::OnceLock<Hub>> = Arc::new(std::sync::OnceLock::new());
     let during: Arc<Mutex<Vec<ActingDuringTheRun>>> = Arc::new(Mutex::new(Vec::new()));
     let fixture = fixture(Arc::new({
-        let hub_slot = Arc::clone(&hub_slot);
+        let hub_slot = Arc::downgrade(&hub_slot);
         let during = Arc::clone(&during);
         move |turn, _io| {
             let url = turn
@@ -133,6 +133,8 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
                 .expect("the run gets the gateway");
             let token = url.rsplit('/').next().expect("a token").to_owned();
             let acting = hub_slot
+                .upgrade()
+                .expect("the gateway test is still running")
                 .get()
                 .expect("the hub is set before the run")
                 .gateway_caller(&token);
@@ -214,7 +216,7 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
     let artisan_called = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let fixture = fixture(Arc::new({
-        let hub_slot = Arc::clone(&hub_slot);
+        let hub_slot = Arc::downgrade(&hub_slot);
         let admitted = Arc::clone(&admitted);
         let run_started = Arc::clone(&run_started);
         let title_open = Arc::clone(&title_open);
@@ -229,6 +231,8 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
                 .expect("the run gets the gateway");
             let token = url.rsplit('/').next().expect("a token").to_owned();
             let hub = hub_slot
+                .upgrade()
+                .expect("the gateway test is still running")
                 .get()
                 .expect("the hub is set before the run")
                 .clone();
@@ -298,7 +302,7 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
     let run_started = Arc::new(Notify::new());
     let artisan_called = Arc::new(Notify::new());
     let fixture = fixture(Arc::new({
-        let hub_slot = Arc::clone(&hub_slot);
+        let hub_slot = Arc::downgrade(&hub_slot);
         let admitted = Arc::clone(&admitted);
         let title_open = Arc::clone(&title_open);
         let run_started = Arc::clone(&run_started);
@@ -312,6 +316,8 @@ async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_threa
                 .expect("the run gets the gateway");
             let token = url.rsplit('/').next().expect("a token").to_owned();
             let hub = hub_slot
+                .upgrade()
+                .expect("the gateway test is still running")
                 .get()
                 .expect("the hub is set before the run")
                 .clone();
