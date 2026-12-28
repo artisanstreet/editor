@@ -66,9 +66,22 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
+        "pending/threads.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/by_sequence.sql"),
+            include_str!("../../src/sql/pending/ready_inputs.sql"),
+            include_str!("../../src/sql/pending/runnable_inputs.sql"),
+            include_str!("../../src/sql/pending/threads.sql")
+        ),
+        "items_pending_inputs",
+        &["items_thread_kind_position", "SCAN pending\n"],
+    ),
+    (
         "pending/running_inputs.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/by_position.sql"),
             include_str!("../../src/sql/pending/ready_inputs.sql"),
             include_str!("../../src/sql/pending/running_inputs.sql")
         ),
