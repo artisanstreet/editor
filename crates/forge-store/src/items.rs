@@ -1544,20 +1544,20 @@ fn answer(
     else {
         return Err(AnswerRefused::EngineStopped.into());
     };
-    collection::validate_answers(tx, questions, &answers)?;
     let input_id = ItemId(format!("answer-{id}"));
-    if item.status.is_terminal() {
+    if item.status != Status::AwaitingUser {
+        collection::validate_answers(tx, questions, &answers)?;
+        if !item.status.is_terminal() {
+            return Err(AnswerRefused::NotWaiting.into());
+        }
         if !collection::answers_equal(tx, saved.as_ref(), &answers)? {
             return Err(AnswerRefused::AnsweredDifferently.into());
         }
         return read::item(tx, &input_id)?.ok_or(AnswerFailure::NotFound);
     }
-    if item.status != Status::AwaitingUser {
-        return Err(AnswerRefused::NotWaiting.into());
-    }
     let mut display = answer_text.is_none().then(String::new);
     let mut text = String::from("Answers to the agent's questions:\n");
-    collection::visit_questions(tx, questions, |index, question| {
+    collection::render_answers(tx, questions, &answers, |index, question| {
         text.push_str(&content::resolve(tx, &question.text)?);
         text.push_str("\nAnswer: ");
         let rendered = answers[index]

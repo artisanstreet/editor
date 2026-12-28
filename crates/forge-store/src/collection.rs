@@ -933,7 +933,7 @@ pub(crate) fn visit_until<T: DeserializeOwned>(
     Ok(())
 }
 
-pub(crate) fn visit_questions(
+fn visit_questions(
     conn: &Connection,
     questions: &artisan_api::Collection<artisan_api::Question>,
     mut visit: impl FnMut(usize, &artisan_api::Question) -> Result<()>,
@@ -945,18 +945,49 @@ pub(crate) fn visit_questions(
         Ok(ControlFlow::Continue(()))
     })
 }
-pub(crate) fn validate_answers(
+fn visit_validated_answers(
     conn: &Connection,
     questions: &artisan_api::Collection<artisan_api::Question>,
     answers: &[Option<artisan_api::QuestionAnswer>],
+    mut visit: impl FnMut(usize, &artisan_api::Question),
 ) -> Result<()> {
     if questions.len() != answers.len() as u64 {
         return Err(AnswerRefused::CountMismatch.into());
     }
     visit_questions(conn, questions, |index, question| {
-        validate_answer(conn, question, answers[index].as_ref())
+        validate_answer(conn, question, answers[index].as_ref())?;
+        visit(index, question);
+        Ok(())
     })
 }
+
+pub(crate) fn validate_answers(
+    conn: &Connection,
+    questions: &artisan_api::Collection<artisan_api::Question>,
+    answers: &[Option<artisan_api::QuestionAnswer>],
+) -> Result<()> {
+    visit_validated_answers(conn, questions, answers, |_, _| {})
+}
+
+pub(crate) fn render_answers(
+    conn: &Connection,
+    questions: &artisan_api::Collection<artisan_api::Question>,
+    answers: &[Option<artisan_api::QuestionAnswer>],
+    mut render: impl FnMut(usize, &artisan_api::Question) -> Result<()>,
+) -> Result<()> {
+    if questions.inline().is_some() {
+        validate_answers(conn, questions, answers)?;
+        return visit_questions(conn, questions, render);
+    }
+    let mut rendered = Ok(());
+    visit_validated_answers(conn, questions, answers, |index, question| {
+        if rendered.is_ok() {
+            rendered = render(index, question);
+        }
+    })?;
+    rendered
+}
+
 pub(crate) fn answers_equal(
     conn: &Connection,
     saved: Option<&artisan_api::Collection<Option<artisan_api::QuestionAnswer>>>,

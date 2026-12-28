@@ -641,6 +641,37 @@ fn missing_final_index_record_cannot_return_a_short_successful_page() {
     .expect_err("a range ending on a missing record is refused");
 }
 #[test]
+fn invalid_answers_on_later_pages_take_precedence_over_display_errors() {
+    use artisan_api::{Collection, Question, QuestionAnswer};
+    let conn = database();
+    let questions = (0..=artisan_api::COLLECTION_RANGE_ENTRIES)
+        .map(|index| Question {
+            id: index.to_string(),
+            header: None,
+            text: format!("Prompt {index}").into(),
+            multi_select: false,
+            options: Vec::new().into(),
+        })
+        .collect::<Vec<_>>();
+    let mut answers = vec![None; questions.len()];
+    let saved =
+        Collection::Stored(store(&stamped(&conn), &questions, &BTreeSet::new(), 0, 0).unwrap());
+    let render = |index, _: &Question| {
+        assert_eq!(index, 0);
+        Err(ContentError::AnswerDisplayTooLarge)
+    };
+    assert!(matches!(
+        render_answers(&conn, &saved, &answers, render),
+        Err(ContentError::AnswerDisplayTooLarge)
+    ));
+    *answers.last_mut().unwrap() = Some(QuestionAnswer::Text { text: " ".into() });
+    assert!(matches!(
+        render_answers(&conn, &saved, &answers, render),
+        Err(ContentError::Refused(AnswerRefused::Invalid(_)))
+    ));
+}
+
+#[test]
 fn stored_answers_stay_aligned_with_their_questions_across_different_page_boundaries() {
     use artisan_api::{Collection, ItemKind, Question, QuestionAnswer};
     let conn = database();
