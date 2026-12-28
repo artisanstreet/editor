@@ -187,6 +187,10 @@ pub(crate) fn warnings(out: &mut String, warnings: &[String]) {
 }
 
 pub(crate) fn agent(info: &AgentInfo) -> String {
+    agents(std::slice::from_ref(info))
+}
+
+fn append_agent(out: &mut String, info: &AgentInfo, reply: Option<&str>) -> std::fmt::Result {
     let state = match info.state {
         AgentState::Working => "working",
         AgentState::WaitingForUser => "waiting for the user",
@@ -199,40 +203,52 @@ pub(crate) fn agent(info: &AgentInfo) -> String {
     } else {
         info.effort.as_deref()
     };
-    let setup: Vec<&str> = [info.model.as_deref(), reasoning]
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut out = format!(
-        "**{}** · {}{}{} · {state} `{}`\n",
-        info.task,
-        info.harness.display_name(),
-        if setup.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", setup.join(", "))
-        },
-        info.machine
-            .as_ref()
-            .map_or_else(String::new, |machine| format!(" on {}", machine.label)),
-        info.agent,
-    );
+    write!(out, "**{}** · {}", info.task, info.harness.display_name())?;
+    match (info.model.as_deref(), reasoning) {
+        (Some(model), Some(level)) => write!(out, " ({model}, {level})")?,
+        (Some(value), None) | (None, Some(value)) => write!(out, " ({value})")?,
+        (None, None) => {}
+    }
+    if let Some(machine) = &info.machine {
+        write!(out, " on {}", machine.label)?;
+    }
+    writeln!(out, " · {state} `{}`", info.agent)?;
     if let Some(error) = &info.error {
-        writeln!(out, "\nError: {error}").expect("invariant: writing to a String cannot fail");
+        writeln!(out, "\nError: {error}")?;
     }
-    if let Some(result) = &info.result {
-        writeln!(out, "\n{}", result.trim()).expect("invariant: writing to a String cannot fail");
+    if let Some(reply) = reply {
+        writeln!(out, "\n{reply}")?;
     }
-    warnings(&mut out, &info.warnings);
-    out
+    warnings(out, &info.warnings);
+    Ok(())
 }
 
 pub(crate) fn agents(infos: &[AgentInfo]) -> String {
-    infos
+    const HEADER_ALLOWANCE: usize = 128;
+    let rows: Vec<_> = infos
         .iter()
-        .map(agent)
-        .collect::<Vec<_>>()
-        .join("\n---\n\n")
+        .map(|info| (info, info.result.as_deref().map(str::trim)))
+        .collect();
+    let capacity = rows
+        .iter()
+        .map(|(info, reply)| {
+            HEADER_ALLOWANCE
+                + info.task.len()
+                + info.model.as_ref().map_or(0, String::len)
+                + info.machine.as_ref().map_or(0, |remote| remote.label.len())
+                + info.error.as_ref().map_or(0, String::len)
+                + reply.map_or(0, str::len)
+                + info.warnings.iter().map(String::len).sum::<usize>()
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
+    for (info, reply) in rows {
+        if !out.is_empty() {
+            out.push_str("\n---\n\n");
+        }
+        append_agent(&mut out, info, reply).expect("invariant: writing to a String cannot fail");
+    }
+    out
 }
 
 pub(crate) fn cell(text: &str) -> String {
