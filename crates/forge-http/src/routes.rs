@@ -711,7 +711,10 @@ route_errors! {
     Unpark(forge_store::UnparkError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
-    CreateThread(forge_store::CreateThreadError) => wire::create_thread,
+    CreateThread(forge_store::CreateEditorThreadError) => |error| match error {
+        forge_store::CreateEditorThreadError::Create(source) => wire::create_thread(source),
+        forge_store::CreateEditorThreadError::Remember(source) => wire::setting(&source.cause),
+    },
     Inspector(forge_store::InspectorError) => |error| wire::content(&error.cause),
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
@@ -1262,18 +1265,7 @@ async fn create_thread(
     AppState(app): AppState<App>,
     Json(request): Json<CreateThread>,
 ) -> Result<Json<Thread>> {
-    let started_by_user = request.parent_thread_id.is_none() && request.spawned_by.is_none();
-    let thread = app.hub.store().create_thread(request).await?;
-    if started_by_user {
-        app.hub
-            .store()
-            .set_setting(
-                artisan_api::LAST_PROJECT_KEY.into(),
-                serde_json::Value::String(thread.project_id.as_str().to_owned()),
-            )
-            .await?;
-    }
-    Ok(Json(thread))
+    Ok(Json(app.hub.store().create_editor_thread(request).await?))
 }
 
 async fn threads_page(

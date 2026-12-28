@@ -38,6 +38,68 @@ fn oversized_config() -> EngineConfig {
 }
 
 #[tokio::test]
+async fn a_retried_thread_selects_its_saved_project_even_if_the_request_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = store.create_project(project("/work/a")).await.unwrap();
+    let second = store.create_project(project("/work/b")).await.unwrap();
+    let mut request = thread(&first.id);
+    store.create_editor_thread(request.clone()).await.unwrap();
+    let before = store.commits();
+    store.create_editor_thread(thread(&first.id)).await.unwrap();
+    assert_eq!(store.commits() - before, 1);
+    store
+        .create_editor_thread(thread(&second.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting(artisan_api::LAST_PROJECT_KEY).await.unwrap(),
+        Some(serde_json::json!(second.id))
+    );
+    request.project_id = second.id;
+    let saved = store.create_editor_thread(request).await.unwrap();
+    assert_eq!(saved.project_id, first.id);
+    assert_eq!(
+        store.setting(artisan_api::LAST_PROJECT_KEY).await.unwrap(),
+        Some(serde_json::json!(first.id))
+    );
+}
+
+#[tokio::test]
+async fn a_full_settings_store_leaves_the_created_thread_available_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = store.create_project(project("/work/a")).await.unwrap();
+    let budget = usize::try_from(forge_store::SETTINGS_BYTES).unwrap();
+    store
+        .set_setting(
+            "padding".into(),
+            serde_json::Value::String("x".repeat(budget - 2)),
+        )
+        .await
+        .unwrap();
+    let request = thread(&project.id);
+    let error = store
+        .create_editor_thread(request.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, forge_store::CreateEditorThreadError::Remember(source)
+        if matches!(*source.cause, forge_store::SettingFailure::Write(forge_store::WriteFailure::SettingsFull { .. })))
+    );
+    let saved = store.thread(&request.id).await.unwrap().unwrap();
+    store
+        .set_setting("padding".into(), serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(store.create_editor_thread(request).await.unwrap(), saved);
+    assert_eq!(
+        store.setting(artisan_api::LAST_PROJECT_KEY).await.unwrap(),
+        Some(serde_json::json!(project.id))
+    );
+}
+
+#[tokio::test]
 async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
