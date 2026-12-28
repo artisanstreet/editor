@@ -176,7 +176,10 @@ impl Following {
     }
 
     async fn next(&mut self) -> Option<Frame<Outgoing>> {
-        if let Some(frame) = self.holds_changed() {
+        let holds_unchanged = self.holds.is_some()
+            && matches!(self.held.has_changed(), Ok(false))
+            && matches!(self.overlap.has_changed(), Ok(false));
+        if !holds_unchanged && let Some(frame) = self.holds_changed() {
             return Some(frame);
         }
         loop {
