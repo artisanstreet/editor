@@ -759,6 +759,19 @@ pub(crate) fn acknowledgement(run: &RunId) -> ItemId {
 }
 
 impl Tx<'_> {
+    fn save_board(
+        &mut self,
+        board: &Board,
+        replaced_bytes: Option<usize>,
+    ) -> Result<(), WriteFailure> {
+        let value = read::to_value(board)?;
+        match replaced_bytes {
+            Some(bytes) => self.replace_setting(BOARD.to_owned(), value, bytes),
+            None => self.save_setting(BOARD.to_owned(), value),
+        }
+        .map(drop)
+    }
+
     pub(crate) fn record_daemon_usage(
         &mut self,
         run: &artisan_api::Run,
@@ -779,7 +792,7 @@ impl Tx<'_> {
                     run.id
                 );
             };
-            let mut board = read_board(self)?;
+            let (mut board, stored_bytes) = stored_board(self)?;
             board.ledger.settle_charge(
                 &run.id,
                 run.usage
@@ -789,7 +802,7 @@ impl Tx<'_> {
             board
                 .ledger
                 .record_usage(&thread.project_id, role, run.started_at, usage);
-            board.record(Activity {
+            let event = Activity {
                 at: ended_at,
                 project: thread.project_id.clone(),
                 role,
@@ -800,8 +813,10 @@ impl Tx<'_> {
                     usage,
                 },
                 thread: Some(thread.id.clone()),
-            });
-            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            };
+            let different = board.activity.front() != Some(&event);
+            board.record(event);
+            self.save_board(&board, different.then_some(stored_bytes))?;
         }
         Ok(())
     }
@@ -822,10 +837,20 @@ impl Tx<'_> {
                 }
             )
         {
-            let mut board = read_board(self)?;
+            let (mut board, stored_bytes) = stored_board(self)?;
+            let last_answer = |board: &Board| {
+                (
+                    board.last_message.get(&thread.project_id).copied(),
+                    board.answered_through.get(&thread.project_id).copied(),
+                )
+            };
+            let before = last_answer(&board);
             board.observe_message(&thread.project_id, input.updated_at);
             board.answered(thread.project_id.clone(), input.seq);
-            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+            self.save_board(
+                &board,
+                (last_answer(&board) != before).then_some(stored_bytes),
+            )?;
         }
         Ok(())
     }
@@ -1001,9 +1026,16 @@ impl Tx<'_> {
                 .execute([])
                 .at("daemon/invalidate_all.sql")?,
         };
-        if let Some(mut board) = read::typed_setting::<Board>(self, BOARD)? {
-            board.invalidate(project.map(ProjectId::from).as_ref(), read::max_seq(self)?);
-            self.save_setting(BOARD.to_owned(), read::to_value(&board)?)?;
+        if let Some((mut board, stored_bytes)) = read::stored_setting::<Board>(self, BOARD)? {
+            let project = project.map(ProjectId::from);
+            let reset = |board: &Board| {
+                project
+                    .as_ref()
+                    .map_or(board.reset, |id| board.reset_after(id))
+            };
+            let before = reset(&board);
+            board.invalidate(project.as_ref(), read::max_seq(self)?);
+            self.save_board(&board, (reset(&board) != before).then_some(stored_bytes))?;
         }
         Ok(())
     }
