@@ -88,9 +88,7 @@ pub enum SpawnFailure {
 }
 
 fn check_capacity(conn: &rusqlite::Connection, parent: &ThreadId) -> Result<(), SpawnFailure> {
-    if let Some(limit) = read::subagent_limit(conn)?
-        && read::active_agents(conn, parent)? >= limit.get()
-    {
+    if let Some(limit) = read::reached_agent_limit(conn, parent)? {
         return Err(SpawnFailure::AtCapacity {
             parent: parent.clone(),
             limit,

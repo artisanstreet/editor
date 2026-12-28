@@ -1054,13 +1054,26 @@ pub(crate) fn subagent_limit(conn: &Connection) -> Result<artisan_api::SubagentL
     typed_setting(conn, artisan_api::SUBAGENT_LIMIT_KEY).map(Option::flatten)
 }
 
-pub(crate) fn active_agents(conn: &Connection, parent: &ThreadId) -> Result<u32> {
-    scalar(
-        conn,
-        "state/active_agents.sql",
-        include_str!("sql/state/active_agents.sql"),
-        [parent.as_str()],
-    )
+pub(crate) fn reached_agent_limit(
+    conn: &Connection,
+    parent: &ThreadId,
+) -> Result<artisan_api::SubagentLimit> {
+    let step = "state/active_agents.sql";
+    let capacity = conn
+        .prepare_cached(include_str!("sql/state/active_agents.sql"))
+        .at(step)?
+        .query_row([artisan_api::SUBAGENT_LIMIT_KEY, parent.as_str()], |row| {
+            Ok((
+                row.get::<_, JsonBody<artisan_api::SubagentLimit>>(0)?,
+                row.get::<_, u32>(1)?,
+            ))
+        })
+        .optional()
+        .at(step)?;
+    match capacity {
+        Some((limit, active)) => Ok(limit.decode()?.filter(|limit| active >= limit.get())),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn prompt_snapshot(conn: &Connection) -> Result<crate::PromptSnapshot> {
