@@ -821,12 +821,17 @@ async fn collect_blobs(store: &Store) {
 
 async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationToken) {
     loop {
-        if let Err(error) = hub.remove_inactive_threads().await {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "remove inactive threads"
-            );
-        }
+        let collected = match hub.remove_inactive_threads().await {
+            Ok(Some(forge_store::BlobCollection::Removed(_))) => true,
+            Ok(None | Some(forge_store::BlobCollection::Awaits { .. })) => false,
+            Err(error) => {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "remove inactive threads"
+                );
+                false
+            }
+        };
         if let Err(error) = store.gc_content().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),
@@ -842,7 +847,9 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
                 );
             }
         }
-        collect_blobs(&store).await;
+        if !collected {
+            collect_blobs(&store).await;
+        }
         if let Err(error) = store.gc_resource_snapshots().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),

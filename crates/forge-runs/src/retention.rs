@@ -64,9 +64,11 @@ impl std::fmt::Display for SettingKind {
 }
 
 impl Hub {
-    pub async fn remove_inactive_threads(&self) -> Result<usize, RemoveInactiveThreadsError> {
+    pub async fn remove_inactive_threads(
+        &self,
+    ) -> Result<Option<forge_store::BlobCollection>, RemoveInactiveThreadsError> {
         let Some(days) = self.retention_days().await? else {
-            return Ok(0);
+            return Ok(None);
         };
         let cutoff = self
             .store()
@@ -88,16 +90,16 @@ impl Hub {
                 self.forget_removed_thread(thread).await;
             }
         }
-        if total > 0 {
-            tracing::info!(removed = total, days, "removed inactive threads");
-            self.store().gc_blobs().await.map_err(|source| {
-                RemoveInactiveThreadsError::CollectBlobs {
-                    removed: total,
-                    source,
-                }
-            })?;
+        if total == 0 {
+            return Ok(None);
         }
-        Ok(total)
+        tracing::info!(removed = total, days, "removed inactive threads");
+        self.store().gc_blobs().await.map(Some).map_err(|source| {
+            RemoveInactiveThreadsError::CollectBlobs {
+                removed: total,
+                source,
+            }
+        })
     }
 
     async fn retention_days(&self) -> Result<Option<u32>, RemoveInactiveThreadsError> {
