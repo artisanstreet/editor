@@ -489,12 +489,9 @@ async fn recovered(
     };
     let through = hub.store().head();
     while after < through {
-        let changes = hub.store().daemon_changes(after, through).await?;
-        let Some(last) = changes.last() else {
-            break;
-        };
-        after = last.item.seq;
-        for change in changes {
+        let page = hub.store().daemon_changes(after, through).await?;
+        after = page.reached;
+        for change in page.items {
             let item = change.item;
             if let ItemKind::Tool {
                 tool: ToolKind::Shell { command, cwd, .. },
