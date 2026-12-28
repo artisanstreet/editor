@@ -87,6 +87,66 @@ async fn fixture() -> Fixture {
 }
 
 #[tokio::test]
+async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_order() {
+    use artisan_api::{ItemId, ItemKind, PlanStep, Status, StepStatus};
+
+    let fixture = fixture().await;
+    let store = fixture.hub.store();
+    let steps = (0..257)
+        .map(|index| PlanStep {
+            text: format!("Step {index} 🦊").into(),
+            status: StepStatus::Pending,
+        })
+        .collect::<Vec<_>>();
+    let plan = store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: fixture.threads[0].clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::Plan {
+                steps: steps.into(),
+                proposal: None,
+                approval: None,
+            },
+        })
+        .await
+        .unwrap();
+    let options = crate::transcript::Options {
+        whole: false,
+        output: true,
+    };
+    let before = store.read_count();
+    let preview =
+        crate::transcript::render(store, std::slice::from_ref(&plan), &options, String::new())
+            .await
+            .unwrap();
+    assert!(preview.contains("Step 49 🦊\n_207 more steps"));
+    assert!(!preview.contains("Step 50 🦊"));
+    assert_eq!(store.read_count() - before, 1);
+
+    let before = store.read_count();
+    let full = super::read_item(&fixture.hub, &plan, &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(store.read_count() - before, 2);
+    fixture.hub.shutdown();
+    let visible = full["text"].as_str().unwrap();
+    assert_eq!(full["total_bytes"], visible.len());
+    assert!(full["next_offset"].is_null());
+    let actual = visible
+        .lines()
+        .filter_map(|line| line.strip_prefix("- [Pending] "))
+        .collect::<Vec<_>>();
+    let expected = (0..257)
+        .map(|index| format!("Step {index} 🦊"))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
 async fn discovery_results_keep_the_contract_they_advertise() {
     let Fixture {
         _directory,

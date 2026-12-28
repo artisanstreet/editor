@@ -257,13 +257,38 @@ pub(crate) fn range<T: DeserializeOwned>(
     id: &ContentId,
     query: CollectionQuery,
 ) -> Result<Option<CollectionRange<T>>> {
+    read_range(conn, id, query, artisan_api::COLLECTION_RANGE_ENTRIES)
+}
+
+pub(crate) fn batch<T: DeserializeOwned>(
+    conn: &Connection,
+    id: &ContentId,
+    wanted: Range<u64>,
+) -> Result<Option<CollectionRange<T>>> {
+    const BATCH_ENTRIES: u32 = 256;
+    let count = u32::try_from(wanted.end.saturating_sub(wanted.start))
+        .unwrap_or(BATCH_ENTRIES)
+        .min(BATCH_ENTRIES);
+    let query = CollectionQuery {
+        offset: wanted.start,
+        limit: Some(count),
+    };
+    read_range(conn, id, query, BATCH_ENTRIES)
+}
+
+fn read_range<T: DeserializeOwned>(
+    conn: &Connection,
+    id: &ContentId,
+    query: CollectionQuery,
+    max_entries: u32,
+) -> Result<Option<CollectionRange<T>>> {
     if !id.is_valid() {
         return Err(ContentError::InvalidIdentity {
             content: id.clone(),
         });
     }
-    let limit = query.limit.unwrap_or(artisan_api::COLLECTION_RANGE_ENTRIES);
-    if !(1..=artisan_api::COLLECTION_RANGE_ENTRIES).contains(&limit) {
+    let limit = query.limit.unwrap_or(max_entries);
+    if !(1..=max_entries).contains(&limit) {
         return Err(ContentError::CollectionLimit { limit });
     }
     let step = "collection/header.sql";
