@@ -372,10 +372,17 @@ fn migrate_approvals(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn has_data_to_upgrade(database: &Path) -> Result<bool, SchemaError> {
-    backup::stored_version(database)
-        .map(|version| (1..MIGRATIONS.len()).contains(&version))
-        .map_err(SchemaError::Version)
+pub(crate) enum Preparation {
+    Ready(Upgrading<'static>),
+    Backup { version: usize },
+}
+
+pub(crate) fn preparation(database: &Path, target: usize) -> Result<Preparation, SchemaError> {
+    match backup::stored_version(database).map_err(SchemaError::Version)? {
+        0 => begin_empty(database).map(Preparation::Ready),
+        version if version < target => Ok(Preparation::Backup { version }),
+        _current_or_newer => Ok(Preparation::Ready(Upgrading::Unneeded)),
+    }
 }
 
 pub(crate) fn begin_empty(database: &Path) -> Result<Upgrading<'static>, SchemaError> {
@@ -404,16 +411,15 @@ fn safeguard_to<'lock>(
     target: usize,
     pace: &crate::progress::Progress,
 ) -> Result<Upgrading<'lock>, SchemaError> {
-    let version = backup::stored_version(database).map_err(SchemaError::Version)?;
-    if version == 0 || version >= target {
-        return begin_empty(database);
+    match preparation(database, target)? {
+        Preparation::Ready(upgrading) => Ok(upgrading),
+        Preparation::Backup { version } => backup::safeguard(lock, database, version, pace)
+            .map(Upgrading::Allowed)
+            .map_err(|source| SchemaError::Backup {
+                version,
+                source: Box::new(source),
+            }),
     }
-    backup::safeguard(lock, database, version, pace)
-        .map(Upgrading::Allowed)
-        .map_err(|source| SchemaError::Backup {
-            version,
-            source: Box::new(source),
-        })
 }
 
 pub(crate) fn upgrade(

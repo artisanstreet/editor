@@ -569,6 +569,28 @@ fn a_fresh_backup_of_a_database_untouched_for_months_is_not_taken_for_an_old_one
 }
 
 #[test]
+fn a_database_rolled_back_after_the_version_check_still_needs_a_backup_to_upgrade() {
+    let dir = tempfile::tempdir().expect("data dir");
+    let (database, previous) = released(dir.path());
+    let target = MIGRATIONS.len();
+    migrate_to(&mut open(&database), target, &upgrade()).expect("upgrade to the current schema");
+    let crate::schema::Preparation::Ready(current) =
+        crate::schema::preparation(&database, target).expect("check the current schema")
+    else {
+        panic!("current database unexpectedly needs an upgrade");
+    };
+    back_to(&database, previous).expect("another Forge restores the previous release");
+    let refused = crate::schema::upgrade(&mut open(&database), &current, &upgrade())
+        .expect_err("an earlier version check cannot authorize an upgrade");
+    assert!(
+        matches!(refused,crate::schema::SchemaError::Unsafeguarded{found,expected} if found==previous && expected==target),
+        "{refused:?}"
+    );
+    assert_eq!(version(&database), previous);
+    assert_eq!(keys(&database), ["released"]);
+}
+
+#[test]
 fn a_database_another_forge_filled_after_it_was_found_empty_is_not_migrated_without_a_backup() {
     let dir = tempfile::tempdir().expect("data dir");
     let database = dir.path().join("forge.sqlite3");
