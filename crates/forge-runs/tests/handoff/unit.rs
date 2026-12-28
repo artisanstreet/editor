@@ -3,6 +3,37 @@ use futures::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn a_large_plan_keeps_the_same_handoff_text_across_json_escapes_and_split_characters() {
+    use artisan_api::{PlanStep, StepStatus};
+
+    for padding in 0..4 {
+        for body in ["🦆", "\n\t", "\"\\", "ë"] {
+            let mut steps = vec![
+                PlanStep {
+                    text: body.repeat(3000).into(),
+                    status: StepStatus::Pending,
+                };
+                14
+            ];
+            steps[0].text = "a".repeat(padding).into();
+            let plan = ItemKind::Plan {
+                steps: steps.into(),
+                proposal: None,
+                approval: None,
+            };
+            let expected = serde_json::to_string(&plan).unwrap();
+            let mut stored = plan.clone();
+            forge_content::compact_settled(&mut stored).unwrap();
+            assert!(large_collection(&stored));
+            assert_eq!(
+                encode_prefix(&plan).unwrap(),
+                bounded(&expected, ENTRY_BYTES)
+            );
+        }
+    }
+}
+
+#[test]
 fn a_handoff_marks_a_truncated_source_even_when_its_prefix_fills_the_budget() {
     let prefix = "abcd🙂0123456789abcdef";
     assert_eq!(bounded_prefix(prefix.to_owned(), 24, 24), prefix);
