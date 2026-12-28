@@ -368,6 +368,33 @@ async fn grep_pages_through_every_match_inside_one_item() {
 }
 
 #[tokio::test]
+async fn grep_keeps_context_on_both_sides_of_a_page_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store, EngineId::Claude, "Build").await;
+    store
+        .upsert_item(shell(&thread, "start\r\nhit 1\r\n\r\nhit 2\r\nend\r\n"))
+        .await
+        .unwrap();
+    let mut query = grep("hit", true, 1);
+    query.context = 2;
+    let first = store
+        .recall_grep(RecallScope::default(), query.clone())
+        .await
+        .unwrap();
+    assert_eq!(first.matches[0].before, ["start"]);
+    assert_eq!(first.matches[0].after, ["", "hit 2"]);
+    query.cursor = Some(first.next.unwrap());
+    let second = store
+        .recall_grep(RecallScope::default(), query)
+        .await
+        .unwrap();
+    assert_eq!(second.matches[0].line, 4);
+    assert_eq!(second.matches[0].before, ["hit 1", ""]);
+    assert_eq!(second.matches[0].after, ["end"]);
+}
+
+#[tokio::test]
 async fn grep_shows_a_match_late_in_a_long_line() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();

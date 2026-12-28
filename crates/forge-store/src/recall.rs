@@ -9,6 +9,7 @@ use artisan_api::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::ops::Range;
 
@@ -994,8 +995,20 @@ fn grep_rows(
             let item_id = ItemId::from(row.get::<_, String>(3).at(step)?);
             let kind: RecallKind = row.get(4).at(step)?;
             let created_at: Timestamp = row.get(7).at(step)?;
-            let lines: Vec<&str> = body.lines().collect();
-            for (index, line) in lines.iter().enumerate() {
+            let mut lines = body.lines();
+            let mut window = VecDeque::with_capacity(2 * context + 1);
+            window.extend(lines.by_ref().take(context));
+            for index in 0.. {
+                if index > context {
+                    window.pop_front();
+                }
+                if let Some(next) = lines.next() {
+                    window.push_back(next);
+                }
+                let current = index.min(context);
+                let Some(&line) = window.get(current) else {
+                    break;
+                };
                 let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
                 if resume.skips(rowid, field, number) {
                     continue;
@@ -1012,15 +1025,9 @@ fn grep_rows(
                     created_at,
                     field,
                     line: number,
-                    before: lines[index.saturating_sub(context)..index]
-                        .iter()
-                        .map(around)
-                        .collect(),
+                    before: window.range(..current).map(around).collect(),
                     text: preview(line, Some(found.range())),
-                    after: lines[index + 1..(index + 1 + context).min(lines.len())]
-                        .iter()
-                        .map(around)
-                        .collect(),
+                    after: window.range(current + 1..).map(around).collect(),
                 });
                 if matches.len() >= max {
                     return Ok(GrepPage {
