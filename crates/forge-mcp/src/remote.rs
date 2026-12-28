@@ -325,11 +325,6 @@ struct CreateThere {
     project: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Projects {
-    projects: Vec<Project>,
-}
-
 async fn create_there(
     hub: &Hub,
     machines: &Machines,
@@ -536,10 +531,15 @@ async fn project_there(
                 step: "load this thread's project",
                 source: Box::new(source.into()),
             })?
-            .map_or_else(|| from.project_id.to_string(), |project| project.name),
+            .map_or_else(|| from.project_id.to_string(), |Project { name, .. }| name),
     };
-    let projects: Projects = machines
-        .call(machine, "GET", "/state?compact=true", None)
+    let projects: artisan_api::PeerProjects = machines
+        .call(
+            machine,
+            "GET",
+            "/state?compact=true&projects_only=true",
+            None,
+        )
         .await?;
     pick_project(&projects.projects, &wanted).ok_or_else(|| {
         let names: Vec<&str> = projects
@@ -557,7 +557,7 @@ async fn project_there(
     })
 }
 
-fn pick_project(projects: &[Project], wanted: &str) -> Option<ProjectId> {
+fn pick_project(projects: &[artisan_api::PeerProject], wanted: &str) -> Option<ProjectId> {
     let wanted = wanted.trim();
     projects
         .iter()

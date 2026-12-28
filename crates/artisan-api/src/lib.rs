@@ -91,6 +91,7 @@ pub use request::{
     ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile,
     WorkSpan, WriteDraft,
 };
+pub use request::{PeerProject, PeerProjects};
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
 pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};

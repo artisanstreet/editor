@@ -722,6 +722,7 @@ route_errors! {
     ReadDraft(forge_store::ReadDraftError) => internal,
     ReadItem(forge_store::ReadItemError) => internal,
     ReadProject(forge_store::ReadProjectError) => internal,
+    ReadProjects(forge_store::ReadProjectsError) => internal,
     ReadThread(forge_store::ReadThreadError) => internal,
     RemoveProject(forge_store::RemoveProjectError) => internal,
     SetDefaultAccess(forge_store::SetDefaultAccessError) => |error| wire::setting(&error.cause),
@@ -873,6 +874,8 @@ struct WireMode {
     #[serde(default)]
     compact: bool,
     #[serde(default)]
+    projects_only: bool,
+    #[serde(default)]
     desktop_approval: bool,
     rows: Option<artisan_api::RowsView>,
 }
@@ -955,10 +958,26 @@ struct WorkspaceState {
     state: State,
 }
 
-async fn state(
-    AppState(app): AppState<App>,
-    Query(wire): Query<WireMode>,
-) -> Result<Json<WorkspaceState>> {
+async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Response> {
+    if wire.projects_only {
+        let projects = app
+            .hub
+            .store()
+            .projects()
+            .await?
+            .into_iter()
+            .map(|project| artisan_api::PeerProject {
+                id: project.id,
+                name: project.name,
+                removed: project.removed,
+            })
+            .collect();
+        return Ok(Json(artisan_api::PeerProjects { projects }).into_response());
+    }
+    Ok(workspace(&app, wire).await?.into_response())
+}
+
+async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
     let query = match (wire.view, wire.compact, wire.resume) {
         (events::View::Sidebar, ..) => forge_store::WorkspaceQuery::Sidebar,
         (_, true, None) => forge_store::WorkspaceQuery::Compact,
