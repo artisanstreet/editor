@@ -3,6 +3,7 @@ use crate::entries::cursor::{self, AgentSources, Direction, Entry, Merged, TopLe
 use crate::entries::{NumberedThread, POSITION_MASK, VERSION};
 use crate::error::AtStep as _;
 use crate::error::StorageError;
+use crate::item_row::Prior;
 use artisan_api::{
     EditTotals, Envelope, Event, Item, ItemId, ItemsPage, ItemsQuery, Project, ProjectId, Run,
     RunId, Seq, Thread, ThreadEdits, ThreadId,
@@ -313,16 +314,16 @@ pub(crate) fn item_for_update<'a>(
     conn: &Connection,
     id: &ItemId,
     native_id: Option<&'a str>,
-) -> Result<(Option<Item>, Option<&'a str>)> {
+) -> Result<(Option<Prior>, Option<&'a str>)> {
     let Some(native_id) = native_id else {
-        return Ok((item(conn, id)?, None));
+        return Ok((item(conn, id)?.map(Prior::unplaced), None));
     };
     let step = "items/by_id_for_update.sql";
     let existing = conn
         .prepare_cached(include_str!("sql/items/by_id_for_update.sql"))
         .at(step)?
         .query_row(params![id.as_str(), native_id], |row| {
-            Ok((item_row(row)?, row.get::<_, bool>(4)?))
+            Ok((Prior::from_row(row)?, row.get::<_, bool>(14)?))
         })
         .optional()
         .at(step)?;

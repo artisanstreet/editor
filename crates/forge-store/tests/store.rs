@@ -269,10 +269,16 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
         .await
         .unwrap();
 
-    let done = store
-        .upsert_item(reply(&thread, "a1", None, "final", Status::Done))
-        .await
-        .unwrap();
+    let mut completion = reply(&thread, "a1", None, "final", Status::Done);
+    completion.native_id = Some("engine-draft".into());
+    let done = store.upsert_item(completion).await.unwrap();
+    assert_eq!(
+        store
+            .item_by_native(&thread, None, "engine-draft")
+            .await
+            .unwrap(),
+        Some(done.clone())
+    );
     assert_eq!(
         (done.position, done.created_at),
         (first.position, first.created_at)
