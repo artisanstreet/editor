@@ -1429,7 +1429,6 @@ impl Hub {
         for thread in ended {
             self.agent_attention(&thread).await;
         }
-        self.resume_pending();
         settled
     }
 
