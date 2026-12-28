@@ -691,7 +691,7 @@ async fn continue_prompt(
         return Ok(text);
     };
     let mut ended = Vec::new();
-    for item in hub.store().cancelled_items(&previous.id).await? {
+    for kind in hub.store().cancelled_work_kinds(&previous.id).await? {
         let summary = |shown: Option<&str>| {
             shown
                 .map(|text| {
@@ -704,7 +704,7 @@ async fn continue_prompt(
                 })
                 .filter(|text| !text.trim().is_empty())
         };
-        match &item.kind {
+        match &kind {
             ItemKind::Agent {
                 engine: None,
                 description,
