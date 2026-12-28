@@ -100,6 +100,7 @@ operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
 operation_error!(ChildContextError(StorageError), "read configuration and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
+operation_error!(ChildResultError(crate::ContentError), "read the run and final reply of child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
 operation_error!(RemoteAgentsError(StorageError), "read the agents thread {thread} runs on other machines", thread: ThreadId);
 operation_error!(LastReplyError(crate::ContentError), "read the last reply of thread {thread}", thread: ThreadId);
@@ -1206,6 +1207,23 @@ impl Store {
         })
         .await
         .map_err(|cause| ChildActivityError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn child_run_result(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildStateSnapshot, ChildResultError> {
+        let id = thread.clone();
+        self.read(move |conn| {
+            let mut states = read::ChildStates::new(conn);
+            let activity = states.activity(&id, || read::continue_pending(conn, &id))?;
+            states.with_reply(&id, activity)
+        })
+        .await
+        .map_err(|cause| ChildResultError {
             thread: thread.clone(),
             cause: Box::new(cause),
         })

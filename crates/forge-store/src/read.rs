@@ -898,6 +898,15 @@ impl<'a> ChildStates<'a> {
             let conn = self.conn;
             self.activity(child, || Ok(continue_request(conn, child)?.is_some()))?
         };
+        self.with_reply(child, activity)
+    }
+
+    pub(crate) fn with_reply(
+        &mut self,
+        child: &ThreadId,
+        activity: crate::ChildActivity,
+    ) -> Result<crate::threads::ChildStateSnapshot, ContentError> {
+        use crate::ChildActivity;
         let reply = match activity {
             ChildActivity::WaitingForUser
             | ChildActivity::RunnableInput

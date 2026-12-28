@@ -506,6 +506,8 @@ pub enum AgentViewError {
     #[error(transparent)]
     Activity(#[from] forge_store::ChildActivityError),
     #[error(transparent)]
+    ChildResult(#[from] forge_store::ChildResultError),
+    #[error(transparent)]
     LastReply(#[from] forge_store::LastReplyError),
     #[error(transparent)]
     Context(#[from] forge_store::ChildContextError),
@@ -1193,16 +1195,21 @@ impl Hub {
         self.checked_child_state(child, awaits_user).await
     }
 
+    fn observed_child_state(&self, child: &ThreadId, awaits_user: bool) -> Option<AgentState> {
+        if awaits_user {
+            Some(AgentState::WaitingForUser)
+        } else {
+            self.is_live(child).then_some(AgentState::Working)
+        }
+    }
+
     async fn checked_child_state(
         &self,
         child: &ThreadId,
         awaits_user: bool,
     ) -> Result<(AgentState, Option<String>), AgentViewError> {
-        if awaits_user {
-            return Ok((AgentState::WaitingForUser, None));
-        }
-        if self.is_live(child) {
-            return Ok((AgentState::Working, None));
+        if let Some(state) = self.observed_child_state(child, awaits_user) {
+            return Ok((state, None));
         }
         Ok(Self::agent_progress(
             self.store().child_run_activity(child).await?,
@@ -1217,8 +1224,8 @@ impl Hub {
         let (info, update) = match child {
             AgentChild::Here(child) => {
                 let context = self.store().child_context(child).await?;
-                let state = self.checked_child_state(child, context.awaits_user).await?;
-                self.agent_view(&item, child, context.config, state).await?
+                self.agent_view(&item, child, context.config, context.awaits_user)
+                    .await?
             }
             AgentChild::There { machine, thread } => {
                 (self.remote_view(&item, machine, thread).await?, None)
@@ -1357,14 +1364,16 @@ impl Hub {
         item: &Item,
         child: &ThreadId,
         config: Option<EngineConfig>,
-        (state, error): (AgentState, Option<String>),
+        awaits_user: bool,
     ) -> Result<(AgentInfo, Option<NewItem>), AgentViewError> {
-        let result = if state.is_settled() {
-            self.store().agent_reply(child).await?
+        let (progress, result) = if let Some(state) = self.observed_child_state(child, awaits_user)
+        {
+            ((state, None), None)
         } else {
-            None
+            let snapshot = self.store().child_run_result(child).await?;
+            (Self::agent_progress(snapshot.activity), snapshot.last_reply)
         };
-        self.describe_local_agent(item, child, config, (state, error), result, None)
+        self.describe_local_agent(item, child, config, progress, result, None)
             .await
     }
 
@@ -1778,10 +1787,9 @@ impl Hub {
         let Some(agent) = store.settling_agent(thread).await? else {
             return Ok(());
         };
-        let state = self.checked_child_state(thread, agent.awaits_user).await?;
         let item = agent.item;
         let (info, update) = self
-            .agent_view(&item, thread, Some(agent.config), state)
+            .agent_view(&item, thread, Some(agent.config), agent.awaits_user)
             .await?;
         self.settle(&item, &info, update).await
     }
