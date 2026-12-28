@@ -234,6 +234,7 @@ async fn read(
 async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, ContextError> {
     let status = item.status;
     let id = item.id.clone();
+    let large = large_collection(&item.kind);
     let item = store
         .resolve_item_collections(item)
         .await
@@ -283,7 +284,12 @@ async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, 
         });
     }
     let encode = |kind: &ItemKind| {
-        serde_json::to_string(kind)
+        let result = if large {
+            encode_prefix(kind)
+        } else {
+            serde_json::to_string(kind)
+        };
+        result
             .map(Cow::Owned)
             .map_err(|source| ContextError::Encode {
                 item: id.clone(),
@@ -321,6 +327,38 @@ async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, 
         user,
         text: format!("[{label}] ({status:?}):\n{}\n", bounded(&text, ENTRY_BYTES)),
     }))
+}
+
+fn large_collection(kind: &ItemKind) -> bool {
+    let mut large = false;
+    let Ok(()) = kind.try_visit_collection_sources(|source| {
+        large |= source.bytes > (2 * ENTRY_BYTES) as u64;
+        Ok::<_, Infallible>(())
+    });
+    large
+}
+
+fn encode_prefix(kind: &ItemKind) -> serde_json::Result<String> {
+    let mut bytes = vec![0; ENTRY_BYTES + 1];
+    let mut output = bytes.as_mut_slice();
+    if let Err(error) = serde_json::to_writer(&mut output, kind)
+        && !(output.is_empty() && error.io_error_kind() == Some(std::io::ErrorKind::WriteZero))
+    {
+        return Err(error);
+    }
+    let written = ENTRY_BYTES + 1 - output.len();
+    bytes.truncate(written);
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) if written > ENTRY_BYTES && error.utf8_error().error_len().is_none() => {
+            let boundary = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(boundary);
+            String::from_utf8(bytes).expect("invariant: the complete characters form valid UTF-8")
+        }
+        Err(error) => unreachable!("invariant: the JSON serializer emits UTF-8: {error}"),
+    };
+    Ok(bounded_prefix(text, written as u64, ENTRY_BYTES))
 }
 
 fn inline<'a>(text: &'a artisan_api::TextContent, id: &ItemId) -> Cow<'a, str> {
