@@ -94,6 +94,12 @@ async fn configure(
         .unwrap();
 }
 
+fn bound_socket() -> tokio::net::TcpSocket {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
+}
+
 async fn vacated() -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -111,10 +117,11 @@ async fn vacated_pair() -> (std::net::SocketAddr, std::net::SocketAddr) {
 async fn the_first_turn_leaves_out_a_server_nobody_listens_on() {
     let (fixture, seen) = recording_fixture().await;
     let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let down = bound_socket();
     configure(
         &fixture,
         up.local_addr().unwrap(),
-        vacated().await,
+        down.local_addr().unwrap(),
         "server",
     )
     .await;
@@ -134,9 +141,7 @@ struct Unanswered {
 
 #[cfg(target_os = "linux")]
 fn unanswered() -> Unanswered {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let listener = socket.listen(0).unwrap();
+    let listener = bound_socket().listen(0).unwrap();
     let address = listener.local_addr().unwrap();
     let mut queued = Vec::new();
     loop {
@@ -662,7 +667,8 @@ async fn a_config_change_checks_the_servers_again() {
     let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up_address = up.local_addr().unwrap();
     let _up = counting(up);
-    let down = vacated().await;
+    let reserved = bound_socket();
+    let down = reserved.local_addr().unwrap();
     configure(&fixture, up_address, down, "server").await;
     test_support::wait::eventually(
         "the configured MCP servers to be checked",
@@ -671,7 +677,7 @@ async fn a_config_change_checks_the_servers_again() {
     )
     .await;
 
-    let down_listener = counting(tokio::net::TcpListener::bind(down).await.unwrap());
+    let down_listener = counting(reserved.listen(1024).unwrap());
     configure(&fixture, up_address, down, "other-server").await;
     test_support::wait::eventually(
         "a config change to check the servers again",
