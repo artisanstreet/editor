@@ -4,7 +4,8 @@ use crate::Hub;
 use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source};
 use artisan_api::daemon::{BOARD, ENABLED, HOUR, PROFILE, Profile, Role};
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
+    CreateThread, EngineConfig, EngineId, Envelope, Event, ItemKind, ProjectId, Seq, Timestamp,
+    ToolKind,
 };
 use forge_store::daemon::{
     Activation, ActivationError, ChangesError, Conversation, Observation, ReadBoardError,
@@ -97,10 +98,21 @@ fn wake(event: &Event, active: bool) -> Wake {
     Wake::Skip
 }
 
-fn queued(feed: &forge_store::Subscription, active: bool, mut pending: Wake) -> Wake {
+fn notification(envelope: &Envelope, active: Option<&Active>) -> Wake {
+    let pending = wake(&envelope.event, active.is_some());
+    if pending == Wake::Schedule
+        && let (Some(active), Some(seq)) = (active, envelope.seq)
+        && seq <= active.scheduled_through
+    {
+        return Wake::Skip;
+    }
+    pending
+}
+
+fn queued(feed: &forge_store::Subscription, active: Option<&Active>, mut pending: Wake) -> Wake {
     for _ in 0..128 {
         match feed.try_recv() {
-            Ok(envelope) => pending = pending.max(wake(&envelope.event, active)),
+            Ok(envelope) => pending = pending.max(notification(&envelope, active)),
             Err(TryRecvError::Lagged(skipped)) => {
                 tracing::debug!(skipped, "rescan Daemon changes");
                 return Wake::Reload;
@@ -115,6 +127,7 @@ struct Active {
     since: Seq,
     profile: Profile,
     observed: Seq,
+    scheduled_through: Seq,
 }
 
 fn subscribe(hub: &Hub, observing: bool) -> forge_store::Subscription {
@@ -149,7 +162,7 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
     let mut due = None;
     let mut pending = Wake::Reload;
     while !hub.inner.shutdown.is_cancelled() {
-        pending = queued(&feed, active.is_some(), pending);
+        pending = queued(&feed, active.as_ref(), pending);
         if pending != Wake::Skip {
             let alternate = (pending == Wake::Reload).then(|| subscribe(&hub, !observing));
             due = match process(&hub, &mut active, pending, &mut job).await {
@@ -174,7 +187,7 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
             () = hub.inner.daemon.notified() => Wake::Reload,
             () = schedule::wait(hub.store().now(), due) => if active.is_some() { Wake::Schedule } else { Wake::Reload },
             message = feed.recv() => match message {
-                Ok(envelope) => wake(&envelope.event, active.is_some()),
+                Ok(envelope) => notification(&envelope, active.as_ref()),
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::debug!(skipped, "rescan Daemon changes");
                     Wake::Reload
@@ -212,6 +225,7 @@ async fn process(
             since,
             profile,
             observed,
+            scheduled_through: since,
         });
     }
     let Some(active) = state else {
@@ -236,6 +250,7 @@ async fn process(
             }
         }
     }
+    active.scheduled_through = hub.store().head();
     let board = hub.store().daemon_board().await?;
     let now = hub.store().now();
     let Some(next) = schedule::next(&board, &active.profile, now, job.is_some()) else {
@@ -500,3 +515,7 @@ async fn postpone(
         })
         .await
 }
+
+#[cfg(test)]
+#[path = "../../tests/daemon/service/wake.rs"]
+mod tests;
