@@ -73,6 +73,50 @@ async fn startup_distinguishes_missing_empty_and_active_conversations_in_project
 }
 
 #[tokio::test]
+async fn a_short_observation_page_covers_unrelated_changes_but_leaves_later_replies_for_next_time()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, other) = conversations(&store).await;
+    let chat = project.conversation();
+    let start = store.head();
+    let mut expected = Vec::new();
+    for index in 0..65 {
+        let reply = store
+            .daemon_post(chat.clone(), ItemId::new(), format!("Update {index}"))
+            .await
+            .unwrap();
+        expected.push(reply.id);
+    }
+    store
+        .daemon_post(other, ItemId::new(), "Unrelated".into())
+        .await
+        .unwrap();
+    let through = store.head();
+    let first = store.daemon_changes(start, through).await.unwrap();
+    assert!(first.reached < through);
+    let later = store
+        .daemon_post(chat, ItemId::new(), "Later".into())
+        .await
+        .unwrap();
+    let second = store.daemon_changes(first.reached, through).await.unwrap();
+    assert_eq!(second.reached, through);
+    let seen = first
+        .items
+        .into_iter()
+        .chain(second.items)
+        .map(|observation| observation.item.id)
+        .collect::<Vec<_>>();
+    assert_eq!(seen, expected);
+    let next = store
+        .daemon_changes(second.reached, store.head())
+        .await
+        .unwrap();
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].item.id, later.id);
+}
+
+#[tokio::test]
 async fn observations_use_persisted_thread_keys_even_when_the_embedded_id_is_stale() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -85,7 +129,11 @@ async fn observations_use_persisted_thread_keys_even_when_the_embedded_id_is_sta
             .await
             .unwrap();
     }
-    let mut page = store.daemon_changes(start, store.head()).await.unwrap();
+    let mut page = store
+        .daemon_changes(start, store.head())
+        .await
+        .unwrap()
+        .items;
     page[2].item.thread_id = ProjectId::new().conversation();
     let mut stale = store.thread(&first.conversation()).await.unwrap().unwrap();
     stale.id = second.conversation();
@@ -171,7 +219,7 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
     );
     let head = store.head();
     assert_eq!(
-        store.daemon_changes(start, head).await.unwrap(),
+        store.daemon_changes(start, head).await.unwrap().items,
         [forge_store::daemon::Observation {
             input_cutoff: reply.position,
             item: reply.clone()
@@ -186,7 +234,11 @@ async fn replays_only_new_completed_replies_and_posts_a_reminder_once() {
         .await
         .unwrap();
     let cursor = store.daemon_board().await.unwrap().cursor;
-    let changes = store.daemon_changes(cursor, store.head()).await.unwrap();
+    let changes = store
+        .daemon_changes(cursor, store.head())
+        .await
+        .unwrap()
+        .items;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].item.id, draft.id);
     assert_eq!(

@@ -118,6 +118,12 @@ pub struct Observation {
     pub input_cutoff: Seq,
 }
 
+#[derive(Debug)]
+pub struct ObservationPage {
+    pub items: Vec<Observation>,
+    pub reached: Seq,
+}
+
 const SUMMARY_BYTES: usize = 700;
 
 fn observations(
@@ -351,14 +357,20 @@ impl Store {
         &self,
         after: Seq,
         through: Seq,
-    ) -> Result<Vec<Observation>, ChangesError> {
+    ) -> Result<ObservationPage, ChangesError> {
+        const PAGE_ROWS: usize = 64;
         self.read(move |conn| {
-            observations(
+            let items = observations(
                 conn,
                 "daemon/changes.sql",
                 include_str!("sql/daemon/changes.sql"),
-                [after, through],
-            )
+                rusqlite::params![after, through, PAGE_ROWS],
+            )?;
+            let reached = items
+                .last()
+                .filter(|_| items.len() == PAGE_ROWS)
+                .map_or(through, |last| last.item.seq);
+            Ok(ObservationPage { items, reached })
         })
         .await
         .map_err(|cause| ChangesError {

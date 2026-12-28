@@ -219,8 +219,8 @@ async fn process(
     };
     if matches!(pending, Wake::Reload | Wake::Observe) {
         while active.observed < through {
-            let items = hub.store().daemon_changes(active.observed, through).await?;
-            let Some(last) = items.last() else {
+            let page = hub.store().daemon_changes(active.observed, through).await?;
+            let Some(last) = page.items.last() else {
                 active.observed = through;
                 break;
             };
@@ -229,8 +229,8 @@ async fn process(
                 hub.inner.daemon.notify_one();
                 return Ok(None);
             }
-            observe(hub, active, items, cursor).await?;
-            active.observed = cursor;
+            observe(hub, active, page.items, cursor).await?;
+            active.observed = page.reached;
             if hub.inner.shutdown.is_cancelled() {
                 return Ok(None);
             }
