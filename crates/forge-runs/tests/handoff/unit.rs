@@ -12,6 +12,60 @@ fn a_handoff_marks_a_truncated_source_even_when_its_prefix_fills_the_budget() {
     );
 }
 
+#[tokio::test]
+async fn a_handoff_skips_stored_notices_between_messages_without_loading_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(&dir.path().join("forge")).unwrap();
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: dir.path().display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Codex),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let reply = |text: &str| ItemKind::AssistantMessage {
+        text: text.into(),
+        phase: artisan_api::Phase::Final,
+    };
+    let notice = ItemKind::Notice {
+        kind: artisan_api::NoticeKind::Info,
+        text: "x".repeat(artisan_api::INLINE_TEXT_BYTES + 1).into(),
+    };
+    for kind in [reply("first"), notice, reply("last")] {
+        store
+            .upsert_item(NewItem {
+                id: ItemId::new(),
+                thread_id: thread.id.clone(),
+                parent_id: None,
+                run_id: None,
+                native_id: None,
+                status: Status::Done,
+                kind,
+            })
+            .await
+            .unwrap();
+    }
+    let before = store.read_count();
+    let history = read(&store, &thread, &HashSet::new()).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert!(!history.omitted);
+    assert_eq!(history.entries.len(), 2);
+    assert!(history.entries[0].text.ends_with("first\n"));
+    assert!(history.entries[1].text.ends_with("last\n"));
+}
+
 #[test]
 fn overflow_retains_the_request_and_latest_evidence_at_utf8_boundaries() {
     let transcript = Transcript {
