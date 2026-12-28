@@ -401,7 +401,7 @@ fn tapping_a_phone_suggestion_inserts_an_undoable_draft_and_ignores_a_stale_tap(
         .bounds
         .unwrap()
         .center();
-    let mut tap = || {
+    let mut tap = |position| {
         let finger = |buttons| PointerEvent {
             contact: 1,
             kind: PointerKind::Touch,
@@ -411,18 +411,25 @@ fn tapping_a_phone_suggestion_inserts_an_undoable_draft_and_ignores_a_stale_tap(
         };
         app.handle_input(&InputEvent::PointerDown(finger(1), PointerButton::Primary));
         app.handle_input(&InputEvent::PointerUp(finger(0), PointerButton::Primary));
+        app.tree().focused()
     };
-    tap();
+    let text = aqua_core::Point {
+        x: 12.0,
+        y: position.y,
+    };
+    assert!(tap(text).is_some());
+    assert_eq!(controller.state().borrow().text(), "");
+    tap(position);
     let state = controller.state();
     assert_eq!(state.borrow().text(), "Show the changes");
     assert!(changed.get());
     assert!(state.borrow_mut().undo());
     assert_eq!(state.borrow().text(), "");
     controller.set_suggestion(Some("A newer suggestion".into()));
-    tap();
+    tap(position);
     assert_eq!(state.borrow().text(), "");
     controller.set_suggestion(Some("Show the changes".into()));
     state.borrow_mut().replace_input(None, "My own draft", None);
-    tap();
+    tap(position);
     assert_eq!(state.borrow().text(), "My own draft");
 }

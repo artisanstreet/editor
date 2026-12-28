@@ -874,26 +874,16 @@ fn token_presentation(
     Some((compiled.spans, glyphs))
 }
 
-fn suggestion_button(
-    theme: &ArtisanTheme,
-    model: NativeEditorModel,
-    suggestion: String,
-    height: f32,
-) -> Element {
+fn suggestion_button(model: NativeEditorModel, suggestion: String, keycap: Element) -> Element {
     crate::ui::kit::bare_button()
         .style(
             Style::new()
-                .min_width(px(48.0))
-                .min_height(px(height.max(40.0)))
+                .min_height(px(44.0))
                 .flex_shrink(0.0)
                 .align(aqua_ui::AlignItems::CENTER)
                 .justify(aqua_ui::JustifyContent::CENTER),
         )
-        .child(
-            crate::ui::kit::TextRole::LabelStrong
-                .text(theme, "Use")
-                .build(),
-        )
+        .child(keycap)
         .on_activate(move || {
             model.edit(|editor| {
                 if editor.shown_suggestion() != Some(suggestion.as_str()) {
@@ -941,67 +931,46 @@ fn wrap_prompt_scroll(
             .width(pct(100.0))
             .min_width(px(0.0)),
     );
-    let mut hint = Container::new().style(
-        Style::new()
-            .absolute(aqua_ui::style::Absolute {
-                left: aqua_ui::style::Offset::Px(metrics.padding_x),
-                top: aqua_ui::style::Offset::Px(metrics.padding_y),
-                right: aqua_ui::style::Offset::Px(metrics.padding_x),
-                bottom: aqua_ui::style::Offset::Auto,
-            })
-            .height(px(metrics.line_height))
-            .align(aqua_ui::AlignItems::CENTER)
-            .gap(8.0),
-    );
-    let mut accept = None;
-    if let Some(suggestion) = controller
+    let Some(suggestion) = controller
         .state
         .borrow()
         .shown_suggestion()
         .map(str::to_owned)
-    {
-        hint = hint.child(
-            Text::new(suggestion.clone())
-                .text_style(metrics.text_style.clone())
-                .color(metrics.placeholder)
-                .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                .build(),
-        );
-        if theme.form.phone() {
-            accept = Some(suggestion_button(
-                theme,
-                controller.native_model(),
-                suggestion,
-                metrics.min_height(),
-            ));
-        } else {
-            hint = hint.child(
-                crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab")
-                    .aria_label("Tab"),
-            );
-        }
-    }
+    else {
+        return wrapper.child(scroll).build();
+    };
+    let text = Text::new(suggestion.clone())
+        .text_style(metrics.text_style.clone())
+        .color(metrics.placeholder)
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+        .build()
+        .exclude_from_hit_testing();
+    let keycap = crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab");
+    let hint = Container::row()
+        .style(
+            Style::new()
+                .absolute(aqua_ui::style::Absolute {
+                    left: aqua_ui::style::Offset::Px(metrics.padding_x),
+                    top: aqua_ui::style::Offset::Px(metrics.padding_y + metrics.line_height * 0.5),
+                    right: aqua_ui::style::Offset::Px(metrics.padding_x),
+                    bottom: aqua_ui::style::Offset::Auto,
+                })
+                .height(px(0.0))
+                .align(aqua_ui::AlignItems::CENTER)
+                .gap(8.0),
+        )
+        .child(text);
     if theme.form.phone() {
-        return Container::row()
-            .style(
-                Style::new()
-                    .width(pct(100.0))
-                    .align(aqua_ui::AlignItems::CENTER),
-            )
-            .child(
-                Container::new()
-                    .style(
-                        Style::new()
-                            .flex_grow(1.0)
-                            .flex_basis(px(0.0))
-                            .min_width(px(0.0)),
-                    )
-                    .child(wrapper.child(hint.build()).child(scroll).build())
-                    .build(),
-            )
-            .children(accept)
-            .build();
+        let button = suggestion_button(controller.native_model(), suggestion, keycap);
+        wrapper
+            .child(scroll)
+            .child(hint.child(button).build())
+            .build()
+    } else {
+        wrapper
+            .child(hint.child(keycap.aria_label("Tab")).build())
+            .child(scroll)
+            .build()
     }
-    wrapper.child(hint.build()).child(scroll).build()
 }
