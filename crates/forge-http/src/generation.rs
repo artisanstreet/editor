@@ -645,6 +645,7 @@ async fn relay(
     hub.store().relay_live(artisan_api::Event::Reset);
     wake.committed.notify_one();
     while let Some(chunk) = stream.next().await {
+        let mut scanned = pending.len();
         pending.extend_from_slice(&chunk.map_err(|source| RelayLiveError::Read {
             generation: generation(),
             source,
@@ -655,7 +656,8 @@ async fn relay(
                 bytes: LIVE_FRAME_BYTES,
             });
         }
-        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+        while let Some(offset) = pending[scanned..].iter().position(|byte| *byte == b'\n') {
+            let end = scanned + offset;
             let frame: Frame<Box<Envelope>> =
                 serde_json::from_slice(&pending[..end]).map_err(|source| {
                     RelayLiveError::Decode {
@@ -669,6 +671,7 @@ async fn relay(
                 Frame::Holds { threads } => hub.peer_holds(&member.id, threads),
             }
             pending.drain(..=end);
+            scanned = 0;
         }
     }
     Ok(())
