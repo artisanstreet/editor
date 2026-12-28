@@ -877,21 +877,17 @@ impl Store {
             database: database.clone(),
             source: Box::new(source),
         };
-        let held = if schema::has_data_to_upgrade(&database).map_err(migrate)? {
-            Some(
-                DataLock::acquire(dir).map_err(|source| OpenStoreError::HoldUpgrade {
+        let held;
+        let upgrading = match schema::preparation(&database, schema::version()).map_err(migrate)? {
+            schema::Preparation::Ready(upgrading) => upgrading,
+            schema::Preparation::Backup { .. } => {
+                held = DataLock::acquire(dir).map_err(|source| OpenStoreError::HoldUpgrade {
                     database: database.clone(),
                     source,
-                })?,
-            )
-        } else {
-            None
+                })?;
+                schema::safeguard(&held, &database, &environment.progress).map_err(migrate)?
+            }
         };
-        let upgrading = match &held {
-            Some(lock) => schema::safeguard(lock, &database, &environment.progress),
-            None => schema::begin_empty(&database),
-        }
-        .map_err(migrate)?;
         Self::start(
             database.clone(),
             blob_dir,
