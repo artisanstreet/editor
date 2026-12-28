@@ -11,6 +11,7 @@ fn project(id: &str, path: &str, removed: bool) -> Project {
         seq: 0,
         created_at: 0,
         removed,
+        web_url: None,
     }
 }
 

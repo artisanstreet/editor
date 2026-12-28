@@ -945,8 +945,7 @@ impl HostSnapshot for editor_core::HostData {
     }
 
     fn repository_url(&self, id: &ProjectId) -> Option<&str> {
-        self.repository(id)
-            .and_then(|repository| repository.web_url.as_deref())
+        self.repository_url(id)
     }
 
     fn is_waiting(&self, id: &ThreadId) -> bool {

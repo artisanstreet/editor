@@ -51,16 +51,14 @@ pub(super) fn label(host: &HostData, project: &ProjectId) -> String {
     if project.is_scratch() {
         return host.settings.daemon_profile().name.clone();
     }
-    host.repository(project)
-        .and_then(|repo| repo.web_url.as_deref())
-        .map_or_else(
-            || {
-                host.projects
-                    .get(project)
-                    .map_or_else(|| "Project".to_owned(), |project| project.name.clone())
-            },
-            crate::sidebar::list::qualified_label,
-        )
+    host.repository_url(project).map_or_else(
+        || {
+            host.projects
+                .get(project)
+                .map_or_else(|| "Project".to_owned(), |project| project.name.clone())
+        },
+        crate::sidebar::list::qualified_label,
+    )
 }
 
 fn quote_action(

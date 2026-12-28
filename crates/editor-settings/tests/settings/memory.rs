@@ -210,6 +210,7 @@ fn memories_group_into_every_project_and_each_project_by_name() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     let projects = BTreeMap::from([
         (app.clone(), project(&app, "zebra")),

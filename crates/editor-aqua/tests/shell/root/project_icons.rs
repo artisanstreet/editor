@@ -21,6 +21,7 @@ fn beside_a_project() -> Reader {
             seq: 200,
             created_at: 0,
             removed: false,
+            web_url: None,
         },
     });
     reader.forge.publish(Event::Thread {

@@ -156,6 +156,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 seq: 0,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
     }
@@ -468,6 +469,7 @@ fn a_failed_project_icon_offers_try_again_which_downloads_it_again() {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
     forge

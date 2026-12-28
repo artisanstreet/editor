@@ -141,6 +141,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     let listed = Thread {
         id: ThreadId::from("hold-thread"),

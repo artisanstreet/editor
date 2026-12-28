@@ -1152,7 +1152,11 @@ async fn create_project(
     if !path.is_dir() {
         return Err(Rejected::NotADirectory { path: request.path }.into());
     }
-    Ok(Json(app.hub.store().create_project(request).await?))
+    let project = app.hub.store().create_project(request).await?;
+    let id = project.id.clone();
+    let tasks = app.tasks.clone();
+    tasks.spawn(async move { app.learn_repository(&id).await });
+    Ok(Json(project))
 }
 
 async fn remove_project(
@@ -1263,6 +1267,59 @@ async fn project_icon(
     }))
 }
 
+impl App {
+    async fn keep_web_url(
+        &self,
+        id: &ProjectId,
+        repository: Option<&artisan_api::ProjectRepository>,
+    ) {
+        let web_url = repository.and_then(|repository| repository.web_url.clone());
+        if let Err(error) = self.hub.store().set_project_web_url(id, web_url).await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "keep a project's repository address"
+            );
+        }
+    }
+
+    async fn learn_repository(&self, id: &ProjectId) {
+        match self.hub.store().project(id).await {
+            Ok(Some(project)) if !project.removed => {
+                let repository = self
+                    .repositories
+                    .read(std::path::Path::new(&project.path))
+                    .await;
+                self.keep_web_url(id, repository.as_ref()).await;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                error = diagnostics::chain(&error),
+                "read a project before finding its repository"
+            ),
+        }
+    }
+
+    pub(crate) async fn learn_repositories(&self) {
+        use futures::StreamExt as _;
+        let projects = match self.hub.store().projects().await {
+            Ok(projects) => projects,
+            Err(error) => {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "list the projects before finding their repositories"
+                );
+                return;
+            }
+        };
+        futures::stream::iter(projects)
+            .filter(|project| std::future::ready(!project.removed && !project.id.is_scratch()))
+            .for_each_concurrent(4, |project| async move {
+                self.learn_repository(&project.id).await;
+            })
+            .await;
+    }
+}
+
 async fn project_repository(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
@@ -1273,9 +1330,10 @@ async fn project_repository(
         .store()
         .project(&id)
         .await?
-        .ok_or(Missing::Project(id))?;
+        .ok_or_else(|| Missing::Project(id.clone()))?;
     let path = PathBuf::from(project.path);
     let repository = app.repositories.read(&path).await;
+    app.keep_web_url(&id, repository.as_ref()).await;
     Ok(Json(repository))
 }
 

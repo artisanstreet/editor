@@ -28,6 +28,7 @@ fn project() -> Project {
         "id": "project",
         "name": "island-demo",
         "path": "/work/island-demo",
+        "web_url": "https://github.com/artisanstreet/island-demo",
         "seq": 1,
         "created_at": 0,
     }))
@@ -90,6 +91,11 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
             .projects
             .values()
             .any(|project| project.name == "island-demo")
+    );
+    assert_eq!(
+        restarted.repository_url(&artisan_api::ProjectId("project".into())),
+        Some("https://github.com/artisanstreet/island-demo"),
+        "projects stay grouped by repository before the machine answers"
     );
 }
 

@@ -116,6 +116,7 @@ fn project(id: &ProjectId) -> Event {
             seq: 199,
             created_at: 0,
             removed: false,
+            web_url: None,
         },
     }
 }

@@ -48,6 +48,7 @@ pub enum CreateProjectFailure {
 }
 
 operation_error!(CreateProjectError(CreateProjectFailure), "create project {project}", project: ProjectId);
+operation_error!(SetProjectWebUrlError(StorageError), "save the repository address of project {project}", project: ProjectId);
 operation_error!(RemoveProjectError(StorageError), "remove project {project}", project: ProjectId);
 operation_error!(UpdateThreadError(UpdateThreadFailure), "update thread {thread}", thread: ThreadId);
 #[derive(Debug, thiserror::Error)]
@@ -430,10 +431,34 @@ impl Store {
                 seq: 0,
                 created_at: tx.created_at(),
                 removed: false,
+                web_url: None,
             })?)
         })
         .await
         .map_err(|cause| CreateProjectError {
+            project,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn set_project_web_url(
+        &self,
+        id: &ProjectId,
+        web_url: Option<String>,
+    ) -> Result<(), SetProjectWebUrlError> {
+        let project = id.clone();
+        let id = id.clone();
+        self.write(move |tx| {
+            if let Some(project) = read::project(tx, &id)?
+                && !project.removed
+                && project.web_url != web_url
+            {
+                tx.write_project(Project { web_url, ..project })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|cause| SetProjectWebUrlError {
             project,
             cause: Box::new(cause),
         })

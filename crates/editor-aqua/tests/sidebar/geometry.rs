@@ -17,6 +17,7 @@ fn project(name: &str) -> Project {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     }
 }
 
