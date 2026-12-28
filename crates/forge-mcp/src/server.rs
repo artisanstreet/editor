@@ -272,7 +272,7 @@ pub async fn handle<T: ToolSet>(set: &T, caller: &GatewayCaller, body: Value) ->
         Value::Array(messages) => {
             let mut replies = Vec::new();
             for message in messages {
-                if let Some(reply) = one(set, caller, &message).await {
+                if let Some(reply) = one(set, caller, message).await {
                     replies.push(reply);
                 }
             }
@@ -282,7 +282,7 @@ pub async fn handle<T: ToolSet>(set: &T, caller: &GatewayCaller, body: Value) ->
         | Value::Bool(_)
         | Value::Number(_)
         | Value::String(_)
-        | Value::Object(_)) => one(set, caller, &message).await,
+        | Value::Object(_)) => one(set, caller, message).await,
     }
 }
 
@@ -317,15 +317,32 @@ pub fn refuse(refusal: &GatewayRefusal, body: &Value) -> Option<Value> {
     }
 }
 
-async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Option<Value> {
-    let (id, method, params) = match Envelope::parse(message) {
+enum Method<'a> {
+    Initialize(&'a Value),
+    Ping,
+    ListTools,
+    CallTool(Value),
+    Unknown(&'a str),
+}
+
+async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, mut message: Value) -> Option<Value> {
+    let (id, method, params) = match Envelope::parse(&message) {
         Envelope::Request { id, method, params } => (id, method, params),
         Envelope::Notification | Envelope::Response => return None,
         Envelope::Invalid { id, reason } => {
             return Some(error_reply(id.as_ref(), -32600, reason.message()));
         }
     };
-    let result = if method == "tools/call"
+    let method = match method {
+        "initialize" => Method::Initialize(params),
+        "ping" => Method::Ping,
+        "tools/list" => Method::ListTools,
+        "tools/call" => {
+            Method::CallTool(message.get_mut("params").map_or(Value::Null, Value::take))
+        }
+        name => Method::Unknown(name),
+    };
+    let result = if matches!(method, Method::CallTool(_))
         && let Err(refusal) = caller.may_call_tools()
     {
         Err((ENDED_CODE, format!("Artisan refused this call: {refusal}.")))
@@ -333,7 +350,7 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Op
         tokio::select! {
             biased;
             () = caller.finished() => Err((ENDED_CODE, ENDED.to_owned())),
-            result = dispatch(set, &caller.thread, method, params) => result,
+            result = dispatch(set, &caller.thread, method) => result,
         }
     };
     Some(match result {
@@ -349,29 +366,29 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, message: &Value) -> Op
 async fn dispatch<T: ToolSet>(
     set: &T,
     caller: &ThreadId,
-    method: &str,
-    params: &Value,
+    method: Method<'_>,
 ) -> Result<Value, (i64, String)> {
     match method {
-        "initialize" => Ok(initialize(set, params)),
-        "ping" => Ok(json!({})),
-        "tools/list" => {
+        Method::Initialize(params) => Ok(initialize(set, params)),
+        Method::Ping => Ok(json!({})),
+        Method::ListTools => {
             let tools = set.listed_tools(caller).await.map_err(|error| {
                 tracing::error!(thread = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
                 (-32603, "Forge couldn't list the tools for this conversation.".to_owned())
             })?;
             Ok(Value::from_iter([("tools", Value::Array(list(&tools)))]))
         }
-        "tools/call" => call(set, caller, params).await,
-        _ => Err((-32601, format!("Unknown method {method}"))),
+        Method::CallTool(params) => call(set, caller, params).await,
+        Method::Unknown(name) => Err((-32601, format!("Unknown method {name}"))),
     }
 }
 
 async fn call<T: ToolSet>(
     set: &T,
     caller: &ThreadId,
-    params: &Value,
+    mut params: Value,
 ) -> Result<Value, (i64, String)> {
+    let arguments = params.get_mut("arguments").map(Value::take);
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -382,9 +399,7 @@ async fn call<T: ToolSet>(
         .into_iter()
         .find(|tool| tool.name == canonical)
         .ok_or_else(|| (-32602, format!("Unknown tool {name}")))?;
-    let arguments = params
-        .get("arguments")
-        .cloned()
+    let arguments = arguments
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
     if name == canonical
