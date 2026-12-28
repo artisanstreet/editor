@@ -381,9 +381,11 @@ pub enum Queued {
     Sent { item: Box<Item> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SendQueued {
-    pub steer: Steer,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum QueuedChange {
+    Text { text: String },
+    Place { before: Option<ItemId> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

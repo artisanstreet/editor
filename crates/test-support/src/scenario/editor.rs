@@ -766,6 +766,26 @@ impl Editor {
 
     #[track_caller]
     pub fn drag(&mut self, from: (Role, &str), path: &[(f32, f32)], to: Option<(Role, &str)>) {
+        self.drag_with(PointerKind::Mouse, from, path, to);
+    }
+
+    #[track_caller]
+    pub fn finger(&mut self, from: (Role, &str), path: &[(f32, f32)]) {
+        self.drag_with(PointerKind::Touch, from, path, None);
+    }
+
+    #[track_caller]
+    fn drag_with(
+        &mut self,
+        kind: PointerKind,
+        from: (Role, &str),
+        path: &[(f32, f32)],
+        to: Option<(Role, &str)>,
+    ) {
+        let pointer = |at, buttons| PointerEvent {
+            kind,
+            ..pointer(at, buttons)
+        };
         let start = self.center(from.0, from.1);
         let target = to.map(|(role, label)| self.center(role, label));
         self.dispatch(&[

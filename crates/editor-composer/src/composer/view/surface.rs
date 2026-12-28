@@ -502,20 +502,12 @@ impl ComposerOwner {
             super::super::mentions::image_tokens(text, &thumbnails, muted)
         })));
         drop(pending);
-        let queue = match &controller.target {
-            ComposerTarget::Thread { thread, .. } => queue::queue(
-                theme,
-                host.queued(thread),
-                if host.has_live_run(thread) {
-                    queue::Pace::AfterTurn
-                } else {
-                    queue::Pace::Paused
-                },
-                controller.draft_editable(),
-                &self.dispatch,
-            ),
-            ComposerTarget::NewThread { .. } => None,
-        };
+        let queue = queue::list(
+            theme,
+            &controller.shown_queue(host),
+            &controller.queue,
+            &self.dispatch,
+        );
         let queue_button = (queue::by_touch(theme)
             && matches!(face, Primary::Send | Primary::InterruptSteer)
             && !disabled

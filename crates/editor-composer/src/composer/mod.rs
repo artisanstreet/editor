@@ -18,6 +18,7 @@ pub mod model_switch;
 pub mod persistence;
 pub mod picker;
 pub mod questionnaire;
+mod queue;
 pub mod quote;
 pub mod sliding_tab;
 pub mod spool;

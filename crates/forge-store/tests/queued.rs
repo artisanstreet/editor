@@ -1,8 +1,10 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId, Run, RunId,
-    RunOutcome, RunState, SendMessage, Steer, ThreadId, Usage, now,
+    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ProjectId, QueuedChange,
+    Run, RunId, RunOutcome, RunState, SendMessage, Steer, ThreadId, Usage, now,
 };
-use forge_store::{Delivered, InputFailure, Queueing, SendRejected, Settlement, Store};
+use forge_store::{
+    ChangeQueuedError, Delivered, InputFailure, Queueing, SendRejected, Settlement, Store,
+};
 
 struct Working {
     _dir: tempfile::TempDir,
@@ -112,6 +114,16 @@ impl Working {
             .unwrap()
     }
 
+    async fn change(
+        &self,
+        message: &SendMessage,
+        change: QueuedChange,
+    ) -> Result<(), ChangeQueuedError> {
+        self.store
+            .change_queued(self.thread.clone(), message.id.clone(), change)
+            .await
+    }
+
     async fn queued(&self) -> Vec<String> {
         let thread = self.store.thread(&self.thread).await.unwrap().unwrap();
         thread
@@ -134,6 +146,18 @@ impl Working {
             })
             .collect()
     }
+}
+
+#[track_caller]
+fn assert_not_queued(changed: Result<(), ChangeQueuedError>) {
+    let outcome = changed.map_err(|error| *error.cause);
+    assert!(
+        matches!(
+            outcome,
+            Err(InputFailure::Rejected(SendRejected::NotQueued(_)))
+        ),
+        "a message that left the queue can't be changed, got {outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -212,38 +236,71 @@ async fn an_idle_thread_sends_at_once_and_a_retry_never_doubles_a_message() {
     assert_eq!(world.pending().await, ["later"]);
 }
 
+fn text(text: &str) -> QueuedChange {
+    QueuedChange::Text { text: text.into() }
+}
+
 #[tokio::test]
-async fn a_queued_message_is_released_or_removed_only_once() {
+async fn an_edited_message_goes_out_with_its_new_text_and_keeps_its_place() {
+    let world = working().await;
+    let run = world.begin().await;
+    let first = message("first");
+    world.queue(first.clone()).await;
+    world.queue(message("second")).await;
+    world
+        .change(&first, text("first,\n  reworded"))
+        .await
+        .unwrap();
+    assert_eq!(world.queued().await, ["first, reworded", "second"]);
+
+    world.end(run, RunOutcome::Done).await;
+    assert_eq!(world.pending().await, ["first,\n  reworded"]);
+    assert_not_queued(world.change(&first, text("too late")).await);
+    assert_eq!(world.pending().await, ["first,\n  reworded"]);
+}
+
+#[tokio::test]
+async fn moved_messages_go_out_in_their_new_order() {
+    let world = working().await;
+    let run = world.begin().await;
+    let [a, b, c] = ["a", "b", "c"].map(message);
+    for queued in [&a, &b, &c] {
+        world.queue(queued.clone()).await;
+    }
+    let place = |before: Option<&SendMessage>| QueuedChange::Place {
+        before: before.map(|message| message.id.clone()),
+    };
+    world.change(&c, place(Some(&a))).await.unwrap();
+    assert_eq!(world.queued().await, ["c", "a", "b"]);
+    world.change(&a, place(None)).await.unwrap();
+    assert_eq!(world.queued().await, ["c", "b", "a"]);
+
+    world.end(run, RunOutcome::Done).await;
+    assert_eq!(world.pending().await, ["c"]);
+    world.change(&a, place(Some(&c))).await.unwrap();
+    assert_eq!(
+        world.queued().await,
+        ["a", "b"],
+        "a message dropped above one that has just been sent goes first"
+    );
+    assert_not_queued(world.change(&c, place(None)).await);
+}
+
+#[tokio::test]
+async fn a_queued_message_is_removed_only_once() {
     let world = working().await;
     let _run = world.begin().await;
-    let (released, removed) = (message("released"), message("removed"));
-    world.queue(released.clone()).await;
+    let removed = message("removed");
     world.queue(removed.clone()).await;
-    let store = &world.store;
-    store
-        .release_queued(world.thread.clone(), released.id.clone())
-        .await
-        .unwrap();
-    store
-        .remove_queued(world.thread.clone(), removed.id.clone())
-        .await
-        .unwrap();
-    assert_eq!(world.pending().await, ["released"]);
+    let remove = || {
+        world
+            .store
+            .remove_queued(world.thread.clone(), removed.id.clone())
+    };
+    remove().await.unwrap();
     assert!(world.queued().await.is_empty());
-    let again = store
-        .release_queued(world.thread.clone(), released.id)
-        .await
-        .unwrap_err();
     assert!(matches!(
-        *again.cause,
-        InputFailure::Rejected(SendRejected::NotQueued(_))
-    ));
-    let again = store
-        .remove_queued(world.thread.clone(), removed.id)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        *again.cause,
+        *remove().await.unwrap_err().cause,
         InputFailure::Rejected(SendRejected::NotQueued(_))
     ));
 }

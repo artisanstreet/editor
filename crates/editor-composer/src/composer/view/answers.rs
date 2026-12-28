@@ -134,6 +134,9 @@ impl ComposerOwner {
                     .map(|thread| ComposerEffect::StopFailed(host.clone(), thread)),
             );
         }
+        if self.controller.borrow_mut().take_opened_queued() {
+            effects.push(ComposerEffect::FocusQueued);
+        }
         let edited_here = self.controller.borrow().editor.borrow().paint_revision() != revision;
         let visible = ComposerVisible::capture(&self.controller.borrow());
         let changed =

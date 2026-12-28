@@ -202,11 +202,22 @@ impl ComposerOwner {
                 queue(&mut composer, host, &mut effects);
                 effects.push(ComposerEffect::FocusEditor);
             }
-            ComposerAction::SendQueued(item) => composer.send_queued(host, item),
             ComposerAction::RemoveQueued(item) => composer.remove_queued(host, item),
-            ComposerAction::EditQueued(item) => {
-                composer.edit_queued(host, item);
+            ComposerAction::EditQueued(item) => composer.edit_queued(host, item),
+            ComposerAction::SaveQueued(item, focus) => {
+                if composer.save_queued(host, &item) && focus == super::super::queue::Focus::Prompt
+                {
+                    effects.push(ComposerEffect::FocusEditor);
+                }
+            }
+            ComposerAction::DiscardQueued(item) => {
+                composer.discard_queued(&item);
                 effects.push(ComposerEffect::FocusEditor);
+            }
+            ComposerAction::QueueLifted => {}
+            ComposerAction::PlaceQueued(placement) => composer.place_queued(host, placement),
+            ComposerAction::NudgeQueued(item, direction) => {
+                composer.nudge_queued(host, &item, direction);
             }
             ComposerAction::Editor(EditorEvent::Submitted | EditorEvent::ShiftSubmitted)
             | ComposerAction::Queue

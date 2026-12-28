@@ -3,12 +3,12 @@ use crate::read;
 use crate::writer::{InputFailure, Tx, WriteFailure};
 use crate::{Acceptance, Item, NewItem, SendRejected, Store};
 use artisan_api::{
-    EngineId, ItemId, ItemKind, QueuedMessage, SendMessage, Status, Thread, ThreadId,
+    EngineId, ItemId, ItemKind, QueuedChange, QueuedMessage, SendMessage, Status, Thread, ThreadId,
 };
 use rusqlite::{OptionalExtension as _, params};
 
 operation_error!(QueueMessageError(InputFailure), "queue message {item} in thread {thread}", item: ItemId, thread: ThreadId);
-operation_error!(ReleaseQueuedError(InputFailure), "send queued message {item} of thread {thread}", item: ItemId, thread: ThreadId);
+operation_error!(ChangeQueuedError(InputFailure), "change queued message {item} of thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(RemoveQueuedError(InputFailure), "remove queued message {item} of thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(ReadQueuedError(StorageError), "read queued message {item} of thread {thread}", item: ItemId, thread: ThreadId);
 
@@ -79,24 +79,21 @@ impl Store {
         })
     }
 
-    pub async fn release_queued(
+    pub async fn change_queued(
         &self,
         thread: ThreadId,
         item: ItemId,
-    ) -> Result<(Item, EngineId), ReleaseQueuedError> {
+        change: QueuedChange,
+    ) -> Result<(), ChangeQueuedError> {
         let (id, target) = (item.clone(), thread.clone());
-        self.write(move |tx| {
-            let thread = tx.queueing_thread(&target)?;
-            let engine = thread.config.engine;
-            let message = queued(tx, &target, &id)?.ok_or(SendRejected::NotQueued(id))?;
-            Ok::<_, InputFailure>((tx.deliver_queued(thread, message)?, engine))
-        })
-        .await
-        .map_err(|cause| ReleaseQueuedError {
-            item,
-            thread,
-            cause: Box::new(cause),
-        })
+        let bytes = crate::encoded::len(&change);
+        self.write_carrying(bytes, move |tx| tx.change_queued(&target, id, change))
+            .await
+            .map_err(|cause| ChangeQueuedError {
+                item,
+                thread,
+                cause: Box::new(cause),
+            })
     }
 }
 
@@ -120,6 +117,23 @@ fn queued(
 fn without(mut thread: Thread, id: &ItemId) -> Thread {
     thread.queued.retain(|message| message.id != *id);
     thread
+}
+
+fn placed(
+    mut queue: Vec<QueuedMessage>,
+    id: &ItemId,
+    before: Option<&ItemId>,
+) -> Option<Vec<QueuedMessage>> {
+    let from = queue.iter().position(|message| message.id == *id)?;
+    let message = queue.remove(from);
+    let to = before.map_or(queue.len(), |next| {
+        queue
+            .iter()
+            .position(|message| message.id == *next)
+            .unwrap_or(0)
+    });
+    queue.insert(to, message);
+    Some(queue)
 }
 
 impl Tx<'_> {
@@ -214,6 +228,50 @@ impl Tx<'_> {
         }
     }
 
+    fn change_queued(
+        &mut self,
+        thread: &ThreadId,
+        id: ItemId,
+        change: QueuedChange,
+    ) -> Result<(), InputFailure> {
+        let mut thread = self.queueing_thread(thread)?;
+        match change {
+            QueuedChange::Text { text } => {
+                let Some(message) = queued(self, &thread.id, &id)? else {
+                    return Err(SendRejected::NotQueued(id).into());
+                };
+                crate::writer::check_text(text.len() as u64)?;
+                let message = SendMessage { text, ..message };
+                let step = "queued/update.sql";
+                self.prepare_cached(include_str!("sql/queued/update.sql"))
+                    .at(step)?
+                    .execute(params![
+                        id.as_str(),
+                        thread.id.as_str(),
+                        read::to_body(&message)?
+                    ])
+                    .at(step)?;
+                *thread
+                    .queued
+                    .iter_mut()
+                    .find(|waiting| waiting.id == id)
+                    .unwrap_or_else(|| {
+                        unreachable!(
+                            "invariant: stored queued message {id} is listed on its thread"
+                        )
+                    }) = QueuedMessage::of(&message);
+            }
+            QueuedChange::Place { before } => {
+                let Some(order) = placed(thread.queued, &id, before.as_ref()) else {
+                    return Err(SendRejected::NotQueued(id).into());
+                };
+                thread.queued = order;
+            }
+        }
+        self.write_thread_metadata(thread)?;
+        Ok(())
+    }
+
     fn drop_queued(&self, thread: &ThreadId, id: &ItemId) -> Result<bool, StorageError> {
         let step = "queued/delete.sql";
         let dropped = self
@@ -225,21 +283,19 @@ impl Tx<'_> {
     }
 
     pub(crate) fn deliver_next_queued(&mut self, id: &ThreadId) -> Result<(), WriteFailure> {
-        let Some(thread) =
-            read::thread(self, id)?.filter(|thread| !thread.archived && !thread.queued.is_empty())
-        else {
+        let Some(thread) = read::thread(self, id)?.filter(|thread| !thread.archived) else {
+            return Ok(());
+        };
+        let Some(next) = thread.queued.first().map(|message| message.id.clone()) else {
             return Ok(());
         };
         if self.has_waiting_turn(id)? {
             return Ok(());
         }
-        let step = "queued/next.sql";
-        let body: String = self
-            .prepare_cached(include_str!("sql/queued/next.sql"))
-            .at(step)?
-            .query_row([id.as_str()], |row| row.get(0))
-            .at(step)?;
-        self.deliver_queued(thread, read::from_body(&body)?)?;
+        let message = queued(self, id, &next)?.unwrap_or_else(|| {
+            unreachable!("invariant: queued message {next} listed on thread {id} is stored")
+        });
+        self.deliver_queued(thread, message)?;
         Ok(())
     }
 

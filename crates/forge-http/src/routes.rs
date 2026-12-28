@@ -227,9 +227,10 @@ fn queue_routes() -> Router<App> {
         .route("/threads/{id}/queue", post(queue_message))
         .route(
             "/threads/{id}/queue/{item}",
-            get(queued_message).delete(remove_queued),
+            get(queued_message)
+                .patch(change_queued)
+                .delete(remove_queued),
         )
-        .route("/threads/{id}/queue/{item}/send", post(send_queued))
 }
 
 fn desktop_routes() -> Router<App> {
@@ -771,6 +772,7 @@ route_errors! {
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
     ReadQueued(forge_store::ReadQueuedError) => internal,
+    ChangeQueued(forge_store::ChangeQueuedError) => |error| wire::input(&error.cause),
     RemoveQueued(forge_store::RemoveQueuedError) => |error| wire::input(&error.cause),
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
@@ -1666,14 +1668,13 @@ async fn remove_queued(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn send_queued(
+async fn change_queued(
     AppState(app): AppState<App>,
     Path((thread, item)): Path<(ThreadId, ItemId)>,
-    Json(request): Json<artisan_api::SendQueued>,
-) -> Result<Json<Item>> {
-    Ok(Json(
-        app.hub.send_queued(&thread, &item, request.steer).await?,
-    ))
+    Json(change): Json<artisan_api::QueuedChange>,
+) -> Result<StatusCode> {
+    app.hub.store().change_queued(thread, item, change).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn send_from_peer(

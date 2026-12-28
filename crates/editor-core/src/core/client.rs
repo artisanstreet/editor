@@ -1132,16 +1132,16 @@ impl ForgeClient {
         .await
     }
 
-    pub async fn send_queued(
+    pub async fn change_queued(
         &self,
         thread: &ThreadId,
         item: &ItemId,
-        steer: artisan_api::Steer,
-    ) -> Result<Item, CallError> {
-        self.call(self.json(
-            reqwest::Method::POST,
-            &format!("/threads/{thread}/queue/{item}/send"),
-            &artisan_api::SendQueued { steer },
+        change: &artisan_api::QueuedChange,
+    ) -> Result<(), CallError> {
+        self.call_empty(self.json(
+            reqwest::Method::PATCH,
+            &format!("/threads/{thread}/queue/{item}"),
+            change,
         ))
         .await
     }

@@ -513,7 +513,6 @@ impl SendError {
             }),
             Self::Store(store) => input(&store.cause),
             Self::Queue(queue) => input(&queue.cause),
-            Self::Release(release) => input(&release.cause),
             Self::Peer { source, .. } => source.wire(),
             Self::ReadThread(_)
             | Self::Route { .. }

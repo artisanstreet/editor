@@ -86,8 +86,8 @@ pub use request::{
     DirListing, DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode,
     InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
     ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
-    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, Queued, QueuedMessage,
-    SendMessage, SendQueued, SettleThread, Skill, State, Steer, ThreadCursor, ThreadEdits,
+    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, Queued, QueuedChange,
+    QueuedMessage, SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadEdits,
     ThreadGoal, ThreadGoalState, ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery,
     UpdateThread, UploadedFile, WorkSpan, WriteDraft,
 };

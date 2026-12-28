@@ -48,6 +48,7 @@ impl RootViews {
                 | ComposerEffect::StopFailed(..)
                 | ComposerEffect::OpenSent { .. }
                 | ComposerEffect::FocusEditor
+                | ComposerEffect::FocusQueued
                 | ComposerEffect::NewProject
                 | ComposerEffect::OpenQuestionSource(_)
                 | ComposerEffect::RetryQuestionPage

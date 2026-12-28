@@ -130,10 +130,15 @@ pub(crate) fn check_input(
     images: &[BlobHash],
     blob_dir: &std::path::Path,
 ) -> Result<(), InputFailure> {
+    check_text(bytes)?;
+    crate::blobs::input_images(blob_dir, images).map(drop)
+}
+
+pub(crate) fn check_text(bytes: u64) -> Result<(), InputFailure> {
     if bytes > MAX_MESSAGE_TEXT_BYTES {
         return Err(SendRejected::TextTooLarge { bytes }.into());
     }
-    crate::blobs::input_images(blob_dir, images).map(drop)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

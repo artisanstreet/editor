@@ -664,54 +664,6 @@ impl Hub {
         }
     }
 
-    pub async fn send_queued(
-        &self,
-        thread_id: &ThreadId,
-        item: &ItemId,
-        steer: artisan_api::Steer,
-    ) -> Result<Item, SendError> {
-        let route = self.route(thread_id).map_err(|source| SendError::Route {
-            thread: thread_id.clone(),
-            source,
-        })?;
-        if let Some(member) = route {
-            return runtime::request_as(
-                &member,
-                &runtime::Command::SendQueued {
-                    thread: thread_id.clone(),
-                    item: item.clone(),
-                    steer,
-                },
-            )
-            .await
-            .map_err(|source| SendError::Peer {
-                thread: thread_id.clone(),
-                item: item.clone(),
-                source: Box::new(source),
-            });
-        }
-        self.send_queued_here(thread_id, item, steer).await
-    }
-
-    async fn send_queued_here(
-        &self,
-        thread_id: &ThreadId,
-        item: &ItemId,
-        steer: artisan_api::Steer,
-    ) -> Result<Item, SendError> {
-        let (hub, thread, queued) = (self.clone(), thread_id.clone(), item.clone());
-        self.finish_accepting(thread_id, item.clone(), async move {
-            let thread = hub.sendable_thread(&thread).await?;
-            let (item, engine) = hub
-                .store()
-                .release_queued(thread.id.clone(), queued)
-                .await?;
-            hub.dispatch_saved(&thread, &item, engine, steer).await;
-            Ok(item)
-        })
-        .await
-    }
-
     async fn sendable_thread(
         &self,
         thread_id: &ThreadId,
