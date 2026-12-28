@@ -215,20 +215,25 @@ struct Contour {
 }
 
 impl Contour {
-    fn of(card: &Card) -> Self {
-        let (wall, radius) = card
+    fn sides(card: &Card) -> (Option<Self>, Self) {
+        let foot = card.inner.y;
+        let lift = card
             .lip
             .as_ref()
-            .map_or((card.inner.x, 0.0), |lip| (lip.right, lip.right_fillet));
-        Self {
-            foot: card.inner.y,
-            lift: card
-                .lip
-                .as_ref()
-                .map_or(0.0, |lip| LIFT.min((card.inner.y - lip.top) * 0.5).max(0.0)),
+            .map_or(0.0, |lip| LIFT.min((foot - lip.top) * 0.5).max(0.0));
+        let side = |wall, radius| Self {
+            foot,
+            lift,
             wall,
             radius,
             end: wall + radius,
+        };
+        match &card.lip {
+            Some(lip) => (
+                (lip.left_fillet > 0.0).then(|| side(-lip.left, lip.left_fillet)),
+                side(lip.right, lip.right_fillet),
+            ),
+            None => (None, side(card.inner.x, 0.0)),
         }
     }
 
@@ -292,9 +297,25 @@ fn pixel_steps(from: f32, to: f32, step: f32, scale: f32) -> Vec<f32> {
 }
 
 pub fn fade_profile(bounds: Rect, sheet: Rect, tab: Rect, scale: f32) -> Vec<Band> {
+    let (left, right) = Contour::sides(&card(sheet, lip(sheet, tab), EDGE));
+    let Some(left) = left else {
+        return side_profile(bounds, &right, scale);
+    };
+    let middle =
+        ((right.wall.midpoint(-left.wall) * scale).round() / scale).clamp(bounds.x, bounds.right());
+    let mirrored = Rect::from_edges(-middle, bounds.y, -bounds.x, bounds.bottom());
+    let mut bands = side_profile(mirrored, &left, scale);
+    for band in &mut bands {
+        band.bounds.x = -band.bounds.right();
+    }
+    let rest = Rect::from_edges(middle, bounds.y, bounds.right(), bounds.bottom());
+    bands.extend(side_profile(rest, &right, scale));
+    bands
+}
+
+fn side_profile(bounds: Rect, contour: &Contour, scale: f32) -> Vec<Band> {
     const COLUMN: f32 = 1.0;
     const ROW: f32 = 6.0;
-    let contour = Contour::of(&card(sheet, lip(sheet, tab), EDGE));
     let reach = bounds.h - LIFT;
     let flat = |left: f32, right: f32, top: f32| Band {
         bounds: Rect::from_edges(left, top, right, top + reach),
@@ -316,7 +337,6 @@ pub fn fade_profile(bounds: Rect, sheet: Rect, tab: Rect, scale: f32) -> Vec<Ban
     let cells = columns.windows(2).flat_map(|column| {
         let (left, right) = (within(column[0]), within(column[1]));
         let middle = column[0].midpoint(column[1]);
-        let contour = &contour;
         rows.windows(2).map(move |row| Band {
             bounds: Rect::from_edges(left, row[0], right, row[1]),
             depth: [
@@ -338,7 +358,7 @@ fn corner_depth(from_side: f32, radius: f32) -> f32 {
 }
 
 pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> Vec<PathCommand> {
-    let contour = Contour::of(&card(sheet, lip(sheet, tab), curve_inset));
+    let (leading, trailing) = Contour::sides(&card(sheet, lip(sheet, tab), curve_inset));
     let Card {
         inner,
         radius,
@@ -351,7 +371,9 @@ pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> V
     };
     let top = |x: f32| {
         let corner = depth(x, left_corner, right_corner);
-        let edge = contour.at(x);
+        let edge = leading
+            .as_ref()
+            .map_or_else(|| trailing.at(x), |left| left.at(-x).max(trailing.at(x)));
         if corner > 0.0 {
             edge.max(inner.y + corner)
         } else {
@@ -370,8 +392,9 @@ pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> V
                 right.mul_add(turn.sin() - 1.0, inner.right()),
             ]
         });
-        let mut across = contour
+        let mut across = trailing
             .steps()
+            .chain(leading.iter().flat_map(Contour::steps).map(|x| -x))
             .chain(turns)
             .chain([bounds.x, bounds.right()])
             .filter(|x| (bounds.x..=bounds.right()).contains(x))

@@ -1987,15 +1987,76 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         }
     }
 }
+fn corner_forge() -> test_support::editor::forge::StubForge {
+    use test_support::editor::forge::{StubForge, empty_state, thread};
+
+    let mut state = empty_state();
+    let selected = thread("corner-thread", 1, 1);
+    state.projects.push(artisan_api::Project {
+        id: selected.project_id.clone(),
+        path: "/corner".into(),
+        name: "corner".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    });
+    state.threads.push(selected);
+    state.head = 1;
+    editor_aqua::core::runtime::runtime().block_on(StubForge::serve(state, axum::Router::new()))
+}
+
+fn sheet_corners(
+    ui: &aqua::UiApp,
+    sheet: aqua_core::Rect,
+    width: f32,
+) -> Vec<(&'static str, aqua_core::Rect)> {
+    use aqua_core::Rect;
+    const CORNER: f32 = 20.0;
+    if width < 500.0 {
+        let active = ui.find_debug_selector("artisan-active-thread-tab").unwrap();
+        let tab = ui.tree().visual_rect(active).unwrap();
+        let bend = editor_aqua::frame::strip::RADIUS.px();
+        return [
+            ("left tab", tab.x - bend),
+            ("right tab", tab.right() + bend),
+        ]
+        .into_iter()
+        .map(|(name, x)| {
+            (
+                name,
+                Rect::from_edges(x - 4.0, sheet.y - 3.0, x + 4.0, sheet.y + 1.0),
+            )
+        })
+        .collect();
+    }
+    let right = sheet.right() - CORNER;
+    let bottom = sheet.bottom() - CORNER;
+    [
+        ("top right", right, sheet.y),
+        ("bottom right", right, bottom),
+        ("bottom left", sheet.x, bottom),
+    ]
+    .into_iter()
+    .map(|(name, x, y)| (name, Rect::from_edges(x, y, x + CORNER, y + CORNER)))
+    .collect()
+}
+
 #[test]
 fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
     use aqua_core::{Rect, Size};
     use test_support::editor::shell::{crop, render_frame};
 
-    const CORNER: f32 = 20.0;
     const SHEET_MARGIN: f32 = 12.0;
+    let forge = corner_forge();
     let corners = |width: f32, count: u64| {
-        let mut opened = ThreadShell::open("corner-host", "corner-thread", Motion::Reduced);
+        let mut opened =
+            ThreadShell::open_stubbed(&forge, "corner-host", "corner-thread", Motion::Reduced);
+        opened
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .drain_domains(&mut opened.shell.core, &opened.resources.images);
         opened.workspace().conversation_mut().landing = None;
         replies(&mut opened, count);
         let mut window = opened.window("corner");
@@ -2040,11 +2101,11 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
             ..thread
         };
         let image = render_frame(&runtime, &ui, Size::new(width, 700.0));
-        let (left, right) = (sheet.x, sheet.right() - CORNER);
-        let (top, bottom) = (sheet.y, sheet.bottom() - CORNER);
-        let shots = [(right, top), (right, bottom), (left, bottom)]
-            .map(|(x, y)| crop(&image, Rect::from_edges(x, y, x + CORNER, y + CORNER)));
-        if count > 1 {
+        let shots = sheet_corners(&ui, sheet, width)
+            .into_iter()
+            .map(|(name, rect)| (name, crop(&image, rect)))
+            .collect::<Vec<_>>();
+        if count > 1 && width >= 500.0 {
             let card = keyed(&ui, "composer-card").unwrap();
             let below = Rect::from_edges(card.x, card.bottom(), card.right(), sheet.bottom());
             let transcript =
@@ -2059,15 +2120,12 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
         }
         (fade, shots)
     };
-    for width in [1000.0, 1800.0] {
+    for width in [320.0, 430.0, 1000.0, 1800.0] {
         let (resting, expected) = corners(width, 1);
         let (scrolled, painted) = corners(width, 40);
         test_support::assert_near!(resting, 0.0);
         test_support::assert_near!(scrolled, 1.0);
-        for (name, (expected, painted)) in ["top right", "bottom right", "bottom left"]
-            .into_iter()
-            .zip(expected.iter().zip(&painted))
-        {
+        for ((name, expected), (_, painted)) in expected.iter().zip(&painted) {
             assert!(
                 expected == painted,
                 "scrolling the thread repainted the {name} corner of the sheet in a {width}px window"

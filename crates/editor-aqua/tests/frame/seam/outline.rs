@@ -309,3 +309,40 @@ fn the_fade_keeps_one_brightness_at_one_distance_from_the_tab_curve() {
         }
     }
 }
+
+#[test]
+fn inset_tabs_keep_the_scroll_fade_and_text_inside_both_shoulders() {
+    use editor_aqua::frame::seam::outline::{EDGE, LIFT, TEXT_EDGE, content_clip, fade_profile};
+    let sheet = Rect::from_edges(5.0, 43.0, 315.0, 545.0);
+    let bounds = Rect::from_edges(7.0, sheet.y + EDGE - LIFT, 313.0, 84.0);
+    let tab = Rect::from_edges(38.0, 3.0, 176.0, 43.0);
+    let center = sheet.x + tab.x.midpoint(tab.right());
+    for inset in [EDGE, TEXT_EDGE] {
+        let mut sides = [0, 0];
+        for command in content_clip(bounds, sheet, tab, inset) {
+            if let PathCommand::Move(p) | PathCommand::Line(p) = command {
+                let x = p.x + bounds.x;
+                let y = p.y + bounds.y;
+                if y < sheet.y + inset - 0.01 {
+                    assert!(
+                        x > sheet.x + tab.x - LIFT && x < sheet.x + tab.right() + LIFT,
+                        "content escapes the tab at {x}, {y}"
+                    );
+                    sides[usize::from(x > center)] += 1;
+                }
+            }
+        }
+        assert!(sides.into_iter().all(|count| count > 1));
+    }
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let bands = fade_profile(bounds, sheet, tab, scale);
+        for (x, lift) in [(26.0, 0.0), (center, LIFT), (202.0, 0.0)] {
+            let mut at = bands
+                .iter()
+                .filter(|band| band.bounds.x <= x && x < band.bounds.right());
+            let top = at.next().unwrap().bounds.y;
+            test_support::assert_near!(top, sheet.y + EDGE - lift);
+            assert!(at.next().is_none(), "overlapping fades at {x} at {scale}x");
+        }
+    }
+}
