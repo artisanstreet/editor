@@ -1,14 +1,29 @@
 use super::*;
 async fn fixture_on_disk(
+    watchers: usize,
     script: impl FnOnce(tokio::sync::watch::Receiver<u64>) -> Script,
     free: Arc<AtomicU64>,
 ) -> (Fixture, tokio::sync::watch::Receiver<u64>) {
-    let (counted, probes) = tokio::sync::watch::channel(0);
+    let watchers = u64::try_from(watchers).unwrap();
+    let (counted, probes) = tokio::sync::watch::channel(0_u64);
     let harness: Arc<dyn Harness> = Arc::new(Scripted(script(probes.clone())));
     let probe = disk::Probe {
         free_space: Arc::new(move |_| {
             let available = free.load(Ordering::Relaxed);
-            counted.send_modify(|probes| *probes += 1);
+            let mut initial_sample = None;
+            counted.send_modify(|probes| {
+                *probes += 1;
+                if watchers > 1 && *probes <= watchers * PATHS_PER_CHECK {
+                    initial_sample = Some(probes.next_multiple_of(watchers));
+                }
+            });
+            if let Some(target) = initial_sample {
+                test_support::wait::wait_until(
+                    "each run to sample the same path before any checks the next",
+                    test_support::wait::LIVENESS,
+                    || *counted.borrow() >= target,
+                );
+            }
             Ok(available)
         }),
         every: Duration::from_millis(10),
@@ -77,6 +92,7 @@ fn errors(items: &[Item]) -> Vec<String> {
 async fn a_low_disk_tells_the_agent_once_to_free_space() {
     let free = Arc::new(AtomicU64::new(7 * GIB + GIB / 2));
     let (fixture, _probes) = fixture_on_disk(
+        1,
         |probes| {
             Arc::new(move |_turn, mut io| {
                 let mut probes = probes.clone();
@@ -135,6 +151,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
 async fn a_full_disk_stops_the_run_and_says_why() {
     let free = Arc::new(AtomicU64::new(50 * GIB));
     let (fixture, mut probes) = fixture_on_disk(
+        1,
         |_| {
             Arc::new(|_turn, io| {
                 Box::pin(async move {
@@ -177,6 +194,7 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
     let free = Arc::new(AtomicU64::new(2 * GIB));
     let disk = Arc::clone(&free);
     let (fixture, _probes) = fixture_on_disk(
+        1,
         |probes| {
             Arc::new(move |_turn, mut io| {
                 let disk = Arc::clone(&disk);
@@ -216,6 +234,7 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
 async fn a_run_sent_on_a_full_disk_stops_if_it_keeps_filling_it() {
     let free = Arc::new(AtomicU64::new(2 * GIB));
     let (fixture, mut probes) = fixture_on_disk(
+        1,
         |_| {
             Arc::new(|_turn, io| {
                 Box::pin(async move {
@@ -247,6 +266,7 @@ async fn a_run_sent_on_a_full_disk_stops_if_it_keeps_filling_it() {
 async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Vec<String>) {
     let free = Arc::new(AtomicU64::new(from));
     let (fixture, mut probes) = fixture_on_disk(
+        1,
         |_| {
             Arc::new(|_turn, io| {
                 Box::pin(async move {
@@ -313,6 +333,7 @@ impl Crowd {
         let free = Arc::new(AtomicU64::new(50 * GIB));
         let (asks, asked) = tokio::sync::watch::channel(Vec::new());
         let (fixture, probes) = fixture_on_disk(
+            threads,
             |_| {
                 Arc::new(move |_turn, mut io| {
                     let asks = asks.clone();
