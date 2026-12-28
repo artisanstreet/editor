@@ -1,6 +1,7 @@
 use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use crate::read::JsonBody;
 use artisan_api::{Project, ProjectId, Run, Thread, ThreadCursor, ThreadId};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
@@ -223,9 +224,9 @@ impl Store {
                     ],
                     |row| {
                         Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, JsonBody<Thread>>(0)?,
+                            row.get::<_, JsonBody<Project>>(1)?,
+                            row.get::<_, Option<JsonBody<Run>>>(2)?,
                             row.get::<_, bool>(3)?,
                         ))
                     },
@@ -235,9 +236,9 @@ impl Store {
                 .map(|row| {
                     let (thread, project, run, awaiting_user) = row.at("discovery.sql")?;
                     Ok(Worker {
-                        thread: crate::read::from_body(&thread)?,
-                        project: crate::read::from_body(&project)?,
-                        latest_run: run.map(|s| crate::read::from_body(&s)).transpose()?,
+                        thread: thread.decode()?,
+                        project: project.decode()?,
+                        latest_run: run.map(JsonBody::decode).transpose()?,
                         awaiting_user,
                     })
                 })
