@@ -61,6 +61,9 @@ fn the_first_page_ranks_hits_the_way_the_search_index_does() {
         "STRASSE",
         "straße x heron",
         "heron heron",
+        "grey heron grey",
+        "heron grey heron",
+        "grey smør heron grey smør heron grey smør heron grey",
         "heron absent grey",
     ] {
         let words = indexed_words(query);
