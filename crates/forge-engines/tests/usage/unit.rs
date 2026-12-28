@@ -83,12 +83,14 @@ fn forecasts_share_general_activity_and_keep_other_models_separate_after_backfil
     };
     forecaster
         .history
-        .record_scan(
+        .record_scans(
             EngineId::Claude,
-            &home.path().join("session.jsonl"),
-            1,
-            &[turn],
-            &[],
+            &[history::ScannedLog {
+                path: home.path().join("session.jsonl"),
+                offset: 1,
+                activity: vec![turn],
+                readings: Vec::new(),
+            }],
         )
         .unwrap();
     assert!(matches!(predict().as_slice(), [Some(_), None, Some(_)]));
