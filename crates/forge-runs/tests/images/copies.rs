@@ -109,7 +109,7 @@ async fn engines_get_pristine_bytes_and_overwrite_only_thread_copies_that_outliv
         .send_message(&fixture.thread_id, with_image("this one again", &blob.hash))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1, "the steer joined the live run");
 
     let blobs = store.blob_dir();
@@ -342,7 +342,7 @@ async fn late_session_preparation_cannot_recreate_a_removed_threads_image_folder
         .send_message(&fixture.thread_id, with_image("keep this", &blob.hash))
         .await
         .unwrap();
-    let run = fixture.settled().await.pop().unwrap();
+    let run = fixture.settled_runs().await.pop().unwrap();
     fixture.quiescent().await;
     let folder = image_folder(&fixture, &fixture.thread_id);
     assert!(folder.is_dir());
@@ -453,7 +453,7 @@ async fn threads_with_any_id_run_with_their_images_inside_forges_folder() {
             .send_message(&thread.id, with_image("and a picture", &blob.hash))
             .await
             .unwrap();
-        let runs = fixture.settled_of(&thread.id).await;
+        let runs = fixture.settled_runs_of(&thread.id).await;
         assert!(
             runs.iter().all(|run| run.status() == RunStatus::Done),
             "thread {id:?} failed: {runs:?}"
@@ -535,7 +535,7 @@ async fn a_run_whose_image_cannot_be_copied_starts_with_its_image_and_says_the_p
         .send_message(&fixture.thread_id, with_image("see this", &blob.hash))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
 
     assert!(
         runs.iter().all(|run| run.status() == RunStatus::Done),

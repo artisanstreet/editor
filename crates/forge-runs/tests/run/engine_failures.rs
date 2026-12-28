@@ -23,7 +23,7 @@ async fn an_engine_that_dies_with_secrets_on_stderr_keeps_them_out_of_the_log_an
         .send_message(&fixture.thread_id, message("go"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
 
     assert_eq!(runs[0].status(), RunStatus::Failed);
     let shown: Vec<String> = fixture

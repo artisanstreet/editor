@@ -51,7 +51,10 @@ async fn stopped_turn(fixture: &Fixture) {
         })
         .await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    assert_eq!(fixture.settled().await[0].status(), RunStatus::Cancelled);
+    assert_eq!(
+        fixture.settled_runs().await[0].status(),
+        RunStatus::Cancelled
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -83,7 +86,7 @@ async fn a_continue_whose_run_could_not_be_saved_is_still_waiting() {
     );
     disk.clear();
     fixture.hub.resume_pending();
-    let mut runs = fixture.settled().await;
+    let mut runs = fixture.settled_runs().await;
     runs.sort_by_key(|run| run.started_at);
     let continued = runs
         .last()

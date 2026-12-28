@@ -33,7 +33,7 @@ async fn flagged_turn(to: &'static str) -> (RunStatus, Vec<String>) {
         .send_message(&fixture.thread_id, message("work"))
         .await
         .unwrap();
-    let runs = tokio::time::timeout(test_support::wait::LIVENESS, fixture.settled())
+    let runs = tokio::time::timeout(test_support::wait::LIVENESS, fixture.settled_runs())
         .await
         .unwrap();
     let replies = fixture
