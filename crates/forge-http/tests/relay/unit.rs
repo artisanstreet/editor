@@ -197,9 +197,10 @@ async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
     );
 }
 
-pub(crate) fn test_app() -> crate::routes::App {
+pub(crate) fn test_app() -> (tempfile::TempDir, crate::routes::App) {
     let dir = tempfile::tempdir().unwrap();
-    app_in(Box::leak(Box::new(dir)).path().to_owned())
+    let app = app_in(dir.path().to_owned());
+    (dir, app)
 }
 
 pub(crate) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {

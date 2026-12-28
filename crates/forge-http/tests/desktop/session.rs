@@ -82,7 +82,11 @@ impl Connector for Service {
     }
 }
 
-async fn app(service: Service, platform: HostPlatform, expected: Setup) -> App {
+async fn app(
+    service: Service,
+    platform: HostPlatform,
+    expected: Setup,
+) -> (tempfile::TempDir, App) {
     let here = Here::start(service, platform);
     let mut facts = here.facts();
     tokio::time::timeout(
@@ -92,10 +96,14 @@ async fn app(service: Service, platform: HostPlatform, expected: Setup) -> App {
     .await
     .expect("the service answers")
     .expect("the link stays");
-    App {
-        desktop: Arc::new(Desktop::Here(here)),
-        ..crate::relay::tests::test_app()
-    }
+    let (dir, app) = crate::relay::tests::test_app();
+    (
+        dir,
+        App {
+            desktop: Arc::new(Desktop::Here(here)),
+            ..app
+        },
+    )
 }
 
 struct Answer {
@@ -151,7 +159,7 @@ const fn ready(access: Entrance) -> Setup {
 #[tokio::test]
 async fn a_viewer_learns_the_platform_and_whether_someone_must_approve() {
     let setup = ready(Entrance::AskSomeone);
-    let app = app(
+    let (_dir, app) = app(
         Service::Running(ServiceAccess::AskSomeone),
         HostPlatform::Windows,
         setup.clone(),
@@ -166,7 +174,7 @@ async fn a_viewer_learns_the_platform_and_whether_someone_must_approve() {
 
 #[tokio::test]
 async fn a_plan_without_remote_desktop_is_refused_in_both_protocols() {
-    let app = app(
+    let (_dir, app) = app(
         Service::Running(ServiceAccess::Unattended),
         HostPlatform::Linux,
         ready(Entrance::Unattended),
@@ -186,7 +194,7 @@ async fn a_plan_without_remote_desktop_is_refused_in_both_protocols() {
 
 #[tokio::test]
 async fn requests_recorded_from_released_viewers_still_get_replies_they_can_read() {
-    let app = app(
+    let (_dir, app) = app(
         Service::Running(ServiceAccess::Unattended),
         HostPlatform::Linux,
         ready(Entrance::Unattended),
@@ -234,7 +242,7 @@ async fn a_missing_or_older_service_says_what_to_do() {
             EntryFailure::ServiceOutdated,
         ),
     ] {
-        let app = app(service, HostPlatform::Windows, setup).await;
+        let (_dir, app) = app(service, HostPlatform::Windows, setup).await;
         let open = Request::Open {
             version: PROTOCOL.agree(PROTOCOL).unwrap(),
             name: "Laptop".into(),
@@ -248,7 +256,7 @@ async fn a_missing_or_older_service_says_what_to_do() {
 
 #[tokio::test]
 async fn inside_wsl_the_viewer_is_sent_to_the_windows_computer() {
-    let app = crate::relay::tests::test_app();
+    let (_dir, app) = crate::relay::tests::test_app();
     let computer = "Office".to_owned();
     assert_eq!(
         ask(&app, Access::Direct, hello()).await,
@@ -271,7 +279,7 @@ async fn inside_wsl_the_viewer_is_sent_to_the_windows_computer() {
 
 #[tokio::test]
 async fn a_largest_clipboard_image_fits_and_anything_larger_is_turned_away() {
-    let app = crate::relay::tests::test_app();
+    let (_dir, app) = crate::relay::tests::test_app();
     for (size, expected) in [
         (BODY_LIMIT, StatusCode::OK),
         (BODY_LIMIT + 1, StatusCode::PAYLOAD_TOO_LARGE),

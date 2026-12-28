@@ -10,8 +10,8 @@ const OTHER_MACHINE: &str = "mch_22222222222222222222222222";
 struct LocalForge {
     address: std::net::SocketAddr,
     core: test_support::http::StubServer,
-    _data: tempfile::TempDir,
     _serve: tokio_util::task::AbortOnDropHandle<()>,
+    _data: [tempfile::TempDir; 2],
 }
 
 async fn enrolled_forge() -> LocalForge {
@@ -24,8 +24,9 @@ async fn enrolled_forge() -> LocalForge {
     };
     std::fs::write(data.path().join("ast_account.json"), account.encode()).unwrap();
     let core = stub_core(PeerCheck::Direct).await;
+    let (app_dir, app) = test_app();
     let router = super::router(
-        test_app(),
+        app,
         data.path().to_owned(),
         crate::core::CoreClient::new(core.url()).unwrap(),
     );
@@ -35,8 +36,8 @@ async fn enrolled_forge() -> LocalForge {
     LocalForge {
         address,
         core,
-        _data: data,
         _serve: tokio_util::task::AbortOnDropHandle::new(serve),
+        _data: [data, app_dir],
     }
 }
 
