@@ -75,7 +75,7 @@ async fn play(turn: fn() -> Vec<EngineEvent>) -> (Fixture, artisan_api::Run) {
         .send_message(&fixture.thread_id, message("go"))
         .await
         .unwrap();
-    let run = fixture.settled().await.remove(0);
+    let run = fixture.settled_runs().await.remove(0);
     (fixture, run)
 }
 

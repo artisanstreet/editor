@@ -119,7 +119,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
         .send_message(&fixture.thread_id, message("build it"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Done, "{:?}", runs[0].error());
     let items = fixture.items().await;
     let told = texts(&items)
@@ -171,7 +171,7 @@ async fn a_full_disk_stops_the_run_and_says_why() {
     observed_disk(&mut probes).await;
     assert!(fixture.hub.is_live(&fixture.thread_id));
     free.store(2 * GIB, Ordering::Relaxed);
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Failed);
     let items = fixture.items().await;
     assert!(items.iter().any(|item| matches!(
@@ -223,7 +223,7 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
         .send_message(&fixture.thread_id, message("clear the build caches"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Done, "{:?}", runs[0].error());
     let items = fixture.items().await;
     assert_eq!(errors(&items), <[String; 0]>::default());
@@ -254,7 +254,7 @@ async fn a_run_sent_on_a_full_disk_stops_if_it_keeps_filling_it() {
     observed_disk(&mut probes).await;
     assert!(fixture.hub.is_live(&fixture.thread_id));
     free.store(GIB / 2, Ordering::Relaxed);
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Failed);
     let shown = errors(&fixture.items().await);
     assert!(
@@ -288,7 +288,7 @@ async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Ve
         assert!(fixture.hub.is_live(&fixture.thread_id));
         free.store(next, Ordering::Relaxed);
     }
-    let runs = tokio::time::timeout(test_support::wait::LIVENESS, fixture.settled())
+    let runs = tokio::time::timeout(test_support::wait::LIVENESS, fixture.settled_runs())
         .await
         .expect("the guard stops the run");
     (runs[0].status(), errors(&fixture.items().await))
@@ -480,7 +480,7 @@ async fn a_full_disk_stops_every_running_thread() {
     crowd.everyone_checks_again().await;
     crowd.free.store(2 * GIB, Ordering::Relaxed);
     for thread in &crowd.threads {
-        let runs = crowd.fixture.settled_of(thread).await;
+        let runs = crowd.fixture.settled_runs_of(thread).await;
         assert_eq!(runs[0].status(), RunStatus::Failed);
         let shown = errors(&crowd.fixture.items_of(thread).await);
         assert!(

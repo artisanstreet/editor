@@ -77,7 +77,7 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
         .await
         .unwrap();
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     let [first] = runs.as_slice() else {
         panic!("one run answers the message, got {runs:?}");
     };
@@ -105,7 +105,7 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
     fixture
         .wait_for(|items| replies(items, "The render finished."))
         .await;
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     let woken = runs
         .iter()
         .find(|run| run.id != first.id)
@@ -145,7 +145,7 @@ async fn stopping_or_archiving_a_parked_thread_ends_its_background_jobs() {
             .send_message(&fixture.thread_id, message("render them all"))
             .await
             .unwrap();
-        let original = fixture.settled().await;
+        let original = fixture.settled_runs().await;
         assert!(
             fixture.thread().await.background_work,
             "the thread shows as working while its job runs"
@@ -246,7 +246,7 @@ async fn a_wake_request_whose_session_is_gone_starts_no_run() {
         .wait_for(|items| items.iter().all(|item| item.status != Status::Running))
         .await;
 
-    let before = fixture.settled().await;
+    let before = fixture.settled_runs().await;
 
     let store = fixture.hub.store();
     store.request_wake(fixture.thread_id.clone()).await.unwrap();
@@ -265,5 +265,5 @@ async fn a_wake_request_whose_session_is_gone_starts_no_run() {
     .await;
     let ids =
         |runs: &[artisan_api::Run]| -> Vec<_> { runs.iter().map(|run| run.id.clone()).collect() };
-    assert_eq!(ids(&fixture.settled().await), ids(&before));
+    assert_eq!(ids(&fixture.settled_runs().await), ids(&before));
 }

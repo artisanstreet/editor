@@ -381,11 +381,11 @@ impl Fixture {
         })
     }
 
-    async fn settled(&self) -> Vec<artisan_api::Run> {
-        self.settled_of(&self.thread_id).await
+    async fn settled(&self) {
+        self.settled_of(&self.thread_id).await;
     }
 
-    async fn settled_of(&self, thread: &ThreadId) -> Vec<artisan_api::Run> {
+    async fn settled_of(&self, thread: &ThreadId) {
         test_support::wait::while_progressing(
             "the run to settle",
             test_support::wait::LIVENESS,
@@ -414,6 +414,14 @@ impl Fixture {
             },
         )
         .await;
+    }
+
+    async fn settled_runs(&self) -> Vec<artisan_api::Run> {
+        self.settled_runs_of(&self.thread_id).await
+    }
+
+    async fn settled_runs_of(&self, thread: &ThreadId) -> Vec<artisan_api::Run> {
+        self.settled_of(thread).await;
         let state = self.hub.store().state().await.unwrap();
         state
             .runs
@@ -685,7 +693,7 @@ async fn a_message_runs_and_the_reply_is_stored() {
         .send_message(&fixture.thread_id, message("Fix the login bug\nplease"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Done);
     assert_eq!(runs[0].session_id.as_deref(), Some("session-1"));
@@ -741,7 +749,7 @@ async fn a_message_whose_sender_hangs_up_mid_send_is_still_delivered() {
         || async { !fixture.items().await.is_empty() },
     )
     .await;
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(
         runs.iter()
             .map(artisan_api::Run::status)
@@ -1059,7 +1067,7 @@ async fn a_steer_reaches_the_live_run() {
         .send_message(&fixture.thread_id, message("also add tests"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert!(matches!(
         fixture
             .hub
@@ -1425,7 +1433,7 @@ async fn cancel_ends_the_run_and_settles_open_items() {
         .unwrap();
     fixture.wait_for(|items| items.len() == 2).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Cancelled);
     let items = fixture.items().await;
     assert_eq!(items[1].status, Status::Cancelled);
@@ -1983,7 +1991,7 @@ async fn failed_preparation_fails_its_input_without_a_retry_loop() {
         .send_message(&fixture.thread_id, message("retry after installing"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
     let input = fixture.hub.store().item(&input.id).await.unwrap().unwrap();
@@ -2466,7 +2474,7 @@ async fn a_coordinator_event_error_settles_the_run_and_open_outputs() {
         .send_message(&fixture.thread_id, message("generate"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
     assert!(runs[0].ended_at().is_some());
@@ -2535,7 +2543,7 @@ printf '%s\n' '{"type":"result","subtype":"success","result":"Native reply","usa
         )
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Done);
     let items = fixture.items().await;
     assert!(items.iter().any(|item| item.id == question.id && item.status == Status::Done && matches!(&item.kind, ItemKind::Question { answers: Some(answers), .. } if answers.inline() == Some(vec![Some(artisan_api::QuestionAnswer::Choices { ids: vec!["option-0".into()].into() })].as_slice()))));
@@ -3184,7 +3192,7 @@ async fn an_approval_is_answered_on_the_item_it_gates() {
         )
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert!(runs.iter().all(|run| run.status() == RunStatus::Done));
     let tool = fixture.by_native("execution").await;
     assert_eq!(tool.status, Status::Done);
@@ -3997,7 +4005,10 @@ async fn invalid_slash_commands_never_persist_or_start_the_engine() {
             .unwrap_err();
     }
     assert_eq!(fixture.items().await, <[Item; 0]>::default());
-    assert_eq!(fixture.settled().await, <[artisan_api::Run; 0]>::default());
+    assert_eq!(
+        fixture.settled_runs().await,
+        <[artisan_api::Run; 0]>::default()
+    );
 }
 
 struct Asking {
@@ -4074,7 +4085,7 @@ async fn a_completed_session_only_requests_suggestions_on_engines_with_side_quer
             .send_message(&fixture.thread_id, message("one"))
             .await
             .unwrap();
-        let runs = fixture.settled().await;
+        let runs = fixture.settled_runs().await;
         fixture.quiescent().await;
         assert_eq!(runs[0].status(), RunStatus::Done, "{engine}");
         assert_eq!(
@@ -4121,7 +4132,7 @@ async fn a_new_turn_prevents_a_pending_side_query_from_reaching_the_harness() {
             .unwrap();
     }
     hub.send_message(thread, message("one")).await.unwrap();
-    let first = fixture.settled().await;
+    let first = fixture.settled_runs().await;
     fixture.quiescent().await;
     hub.store()
         .set_setting(SUGGESTIONS_KEY.to_owned(), serde_json::json!(true))
@@ -4609,7 +4620,7 @@ async fn a_switch_without_a_summary_fails_without_delivering_the_new_message() {
         )
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(
         prompts.lock().unwrap().len(),
         1,
@@ -4833,7 +4844,10 @@ async fn a_stopped_turn_continues_without_a_message() {
         })
         .await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    assert_eq!(fixture.settled().await[0].status(), RunStatus::Cancelled);
+    assert_eq!(
+        fixture.settled_runs().await[0].status(),
+        RunStatus::Cancelled
+    );
 
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
     test_support::wait::eventually(
@@ -4842,7 +4856,7 @@ async fn a_stopped_turn_continues_without_a_message() {
         || async { asked.lock().unwrap().len() >= 2 },
     )
     .await;
-    let continued = fixture.settled().await.remove(0);
+    let continued = fixture.settled_runs().await.remove(0);
     assert_eq!(
         continued.continuation,
         Some(artisan_api::Continuation::Requested)
@@ -4911,7 +4925,10 @@ async fn continuing_a_turn_stopped_before_its_message_sends_the_message() {
     )
     .await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    assert_eq!(fixture.settled().await[0].status(), RunStatus::Cancelled);
+    assert_eq!(
+        fixture.settled_runs().await[0].status(),
+        RunStatus::Cancelled
+    );
     let stopped = fixture.items().await;
     assert!(
         stopped
@@ -4922,7 +4939,7 @@ async fn continuing_a_turn_stopped_before_its_message_sends_the_message() {
     );
 
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
-    let continued = fixture.settled().await.remove(0);
+    let continued = fixture.settled_runs().await.remove(0);
     assert_eq!(continued.status(), RunStatus::Done);
     assert_eq!(continued.continuation, None);
     let asked = asked.lock().unwrap().clone();
@@ -5806,7 +5823,7 @@ async fn with_retrying_off_a_turn_failed_at_capacity_stays_failed() {
         .send_message(&fixture.thread_id, message("refactor the parser"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Failed);
     assert_eq!(fixture.thread().await.parked_until, None);
@@ -5888,7 +5905,7 @@ async fn compaction_always_inherits_the_source_model_and_settings() {
                 .send_message(&fixture.thread_id, message_on(destination, "continue task"))
                 .await
                 .unwrap();
-            let runs = fixture.settled().await;
+            let runs = fixture.settled_runs().await;
             assert!(
                 runs.iter().all(|run| run.status() == RunStatus::Done),
                 "{runs:?}"
@@ -5993,7 +6010,7 @@ async fn a_missing_session_summarizes_tool_history_with_correct_roles() {
         )
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert!(
         runs.iter().all(|run| run.status() == RunStatus::Done),
         "{runs:?}"
@@ -6068,7 +6085,7 @@ async fn cancel_during_handoff_waits_for_the_forks_cleanup() {
         .await
         .unwrap();
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert!(cleaned.load(Ordering::SeqCst));
     assert!(runs.iter().any(|run| run.status() == RunStatus::Cancelled));
 }
@@ -6137,7 +6154,7 @@ async fn a_stop_during_a_handoff_that_never_winds_down_says_the_engine_did_not_c
 
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     let stopped = runs
         .iter()
         .find(|run| run.status() == RunStatus::Cancelled)
@@ -6359,7 +6376,7 @@ async fn renaming_before_the_session_arrives_skips_the_title_query() {
     .unwrap()
     .unwrap();
     harness.resume.notify_one();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     fixture.quiescent().await;
     assert_eq!(runs[0].session_id.as_deref(), Some("late session"));
     assert_eq!(fixture.thread().await.title.as_deref(), Some("Sidebar"));

@@ -50,7 +50,7 @@ async fn large_outputs_are_fitted_and_only_missing_or_corrupt_images_become_noti
         .send_message(&fixture.thread_id, message("draw"))
         .await
         .unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
 
     assert_eq!(runs[0].status(), RunStatus::Done, "{:?}", runs[0].error());
     for (index, why) in ["read", "keep"].into_iter().enumerate() {

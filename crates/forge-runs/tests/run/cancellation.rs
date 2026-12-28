@@ -55,7 +55,7 @@ async fn a_stop_is_published_at_once_while_the_adapter_cleans_up_and_drains_its_
             RunStatus::Cancelled
         );
         release.notify_one();
-        let runs = fixture.settled().await;
+        let runs = fixture.settled_runs().await;
         assert!(cleaned.load(Ordering::SeqCst));
         assert_eq!(runs.last().unwrap().status(), RunStatus::Cancelled);
         assert_eq!(fixture.items().await.iter().filter(|item| matches!(&item.kind, ItemKind::AssistantMessage { text, .. } if text.inline() == Some("stopped"))).count(), 300);
@@ -87,7 +87,7 @@ async fn a_stop_the_engine_fails_to_clean_up_stays_a_continuable_stop() {
         .await
         .unwrap();
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(
         runs.last().unwrap().status(),
         RunStatus::Cancelled,
@@ -263,7 +263,7 @@ async fn cancellation_rejects_answers_and_goal_updates_while_cleanup_is_pending(
     );
     release.notify_one();
     assert_eq!(
-        fixture.settled().await.last().unwrap().status(),
+        fixture.settled_runs().await.last().unwrap().status(),
         RunStatus::Cancelled,
         "cleanup must still complete cancellation after rejecting inputs"
     );
@@ -318,10 +318,13 @@ async fn an_input_the_engine_acknowledges_while_stopping_is_not_sent_again() {
         .await
         .unwrap();
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    assert_eq!(fixture.settled().await[0].status(), RunStatus::Cancelled);
+    assert_eq!(
+        fixture.settled_runs().await[0].status(),
+        RunStatus::Cancelled
+    );
 
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
-    let continued = fixture.settled().await.remove(0);
+    let continued = fixture.settled_runs().await.remove(0);
 
     assert_eq!(
         continued.continuation,
@@ -438,7 +441,7 @@ async fn continue_pressed_while_a_stop_winds_down_carries_the_turn_on_once_it_ha
         .expect("pressing Continue twice queues it once");
     winding.release.notify_one();
 
-    let continued = fixture.settled().await.remove(0);
+    let continued = fixture.settled_runs().await.remove(0);
     assert_eq!(continued.status(), RunStatus::Done);
     assert_eq!(
         continued.continuation,
@@ -494,7 +497,7 @@ async fn a_stop_that_cannot_be_saved_says_so_instead_of_succeeding() {
     );
     disk.clear();
     winding.release.notify_one();
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Cancelled, "{runs:#?}");
     assert_eq!(winding.turns(), 1);
 }
@@ -547,7 +550,7 @@ async fn stop_then_continue_then_stop_leaves_the_turn_stopped() {
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
     winding.release.notify_one();
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(winding.turns(), 1, "the last Stop wins over the Continue");
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status(), RunStatus::Cancelled);
@@ -741,7 +744,7 @@ async fn a_stop_that_lands_as_the_engine_returns_is_still_a_stop() {
         .await
         .unwrap();
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Cancelled, "{runs:#?}");
     assert_eq!(runs[0].error(), Some("provider refused to stop"));
     assert_eq!(
@@ -878,7 +881,7 @@ async fn a_second_stop_cancels_a_continue_still_waiting_on_an_unsaved_stop() {
     disk.clear();
     fixture.hub.settle_unsettled().await;
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(winding.turns(), 1, "the second Stop wins over the Continue");
     assert_eq!(
         runs.iter()
@@ -957,7 +960,7 @@ async fn a_continue_pressed_while_the_stop_is_unsaved_brings_back_the_unread_mes
     disk.clear();
     fixture.hub.resume_pending();
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs[0].status(), RunStatus::Done, "{runs:#?}");
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 2, "{asked:?}");
@@ -1071,7 +1074,7 @@ async fn a_continue_pressed_as_a_finished_turn_ends_adds_no_error() {
     drop(admission);
     saved.saved().await.expect("the stop is saved");
 
-    let runs = fixture.settled().await;
+    let runs = fixture.settled_runs().await;
     assert_eq!(runs.len(), 1, "{runs:#?}");
     assert_eq!(runs[0].status(), RunStatus::Done);
     assert!(
