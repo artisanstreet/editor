@@ -99,6 +99,18 @@ pub enum UpdateThreadFailure {
 pub const MAX_TITLE_BYTES: usize = 1024;
 pub const MAX_CONFIG_BYTES: usize = 16 * 1024;
 
+pub(crate) enum ItemTarget<T> {
+    Existing(T),
+    LookupThread,
+    KnownThread { number: Option<i64> },
+}
+
+impl<T> From<Option<T>> for ItemTarget<T> {
+    fn from(existing: Option<T>) -> Self {
+        existing.map_or(Self::LookupThread, Self::Existing)
+    }
+}
+
 pub(crate) enum ConfigProblem {
     ContextWindow,
     TooLarge { bytes: usize },
@@ -797,37 +809,40 @@ impl Tx<'_> {
     pub(crate) fn record_item<T>(
         &mut self,
         mut item: Item,
-        old: Option<Prior>,
+        target: impl Into<ItemTarget<Prior>>,
         native_id: Option<&str>,
         result: impl FnOnce(Cow<'_, Item>) -> T,
     ) -> Result<T, WriteFailure> {
-        crate::content::normalize(
-            &self.stamped(),
-            &mut item,
-            old.as_ref().map(|old| &old.item),
-        )?;
+        let target = target.into();
+        let old = match &target {
+            ItemTarget::Existing(prior) => Some(&prior.item),
+            ItemTarget::LookupThread | ItemTarget::KnownThread { .. } => None,
+        };
+        crate::content::normalize(&self.stamped(), &mut item, old)?;
         let question = item.status == Status::AwaitingUser
-            && old
-                .as_ref()
-                .is_none_or(|prior| prior.item.status != Status::AwaitingUser);
-        let (previous, thread) = if let Some(old) = old {
-            item.thread_id = old.item.thread_id.clone();
-            item.position = old.item.position;
-            item.seq = old.item.seq;
-            item.updated_at = old.item.updated_at;
-            if item == old.item {
-                return Ok(result(Cow::Owned(old.item)));
+            && old.is_none_or(|item| item.status != Status::AwaitingUser);
+        let (previous, thread) = match target {
+            ItemTarget::Existing(old) => {
+                item.thread_id = old.item.thread_id.clone();
+                item.position = old.item.position;
+                item.seq = old.item.seq;
+                item.updated_at = old.item.updated_at;
+                if item == old.item {
+                    return Ok(result(Cow::Owned(old.item)));
+                }
+                let (stored, number) = old.load(self)?;
+                (
+                    Some(stored),
+                    crate::entries::number(self, &item.thread_id, number)?,
+                )
             }
-            let (stored, number) = old.load(self)?;
-            (
-                Some(stored),
-                crate::entries::number(self, &item.thread_id, number)?,
-            )
-        } else {
-            (
+            ItemTarget::LookupThread => (
                 None,
                 crate::entries::number_for_insert(self, &item.thread_id)?,
-            )
+            ),
+            ItemTarget::KnownThread { number } => {
+                (None, crate::entries::number(self, &item.thread_id, number)?)
+            }
         };
         item.seq = self.next_seq();
         item.updated_at = self.updated_at();
@@ -897,7 +912,7 @@ impl Tx<'_> {
             })?;
         }
         let existing = read::item(self, &new.id)?;
-        let (item, created) = self.admit_input(new, existing, blob_dir)?;
+        let (item, created) = self.admit_input(new, existing.into(), blob_dir)?;
         if created {
             let thread = self.activity_thread(&item.thread_id)?;
             self.answered_daemon(&thread, &item)?;
@@ -909,26 +924,30 @@ impl Tx<'_> {
     pub(crate) fn admit_input(
         &mut self,
         new: crate::NewItem,
-        existing: Option<Item>,
+        target: ItemTarget<Item>,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool), InputFailure> {
-        if let Some(existing) = existing {
-            if existing.thread_id == new.thread_id
-                && let (
-                    ItemKind::UserMessage {
-                        text: previous,
-                        images: attached,
-                        ..
-                    },
-                    ItemKind::UserMessage { text, images, .. },
-                ) = (&existing.kind, &new.kind)
-                && attached == images
-                && crate::content::replay_input_text(&self.stamped(), previous, text)?
-            {
-                return Ok((existing, false));
+        let insert: ItemTarget<Prior> = match target {
+            ItemTarget::LookupThread => ItemTarget::LookupThread,
+            ItemTarget::KnownThread { number } => ItemTarget::KnownThread { number },
+            ItemTarget::Existing(existing) => {
+                if existing.thread_id == new.thread_id
+                    && let (
+                        ItemKind::UserMessage {
+                            text: previous,
+                            images: attached,
+                            ..
+                        },
+                        ItemKind::UserMessage { text, images, .. },
+                    ) = (&existing.kind, &new.kind)
+                    && attached == images
+                    && crate::content::replay_input_text(&self.stamped(), previous, text)?
+                {
+                    return Ok((existing, false));
+                }
+                return Err(SendRejected::IdConflict(new.id).into());
             }
-            return Err(SendRejected::IdConflict(new.id).into());
-        }
+        };
         if let ItemKind::UserMessage { text, images, .. } = &new.kind {
             if text.byte_len() > MAX_MESSAGE_TEXT_BYTES {
                 return Err(SendRejected::TextTooLarge {
@@ -938,7 +957,12 @@ impl Tx<'_> {
             }
             crate::blobs::input_images(blob_dir, images)?;
         }
-        let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        let item = self.record_item(
+            crate::fresh_item(new, self.created_at()),
+            insert,
+            None,
+            saved_item,
+        )?;
         Ok((item, true))
     }
 

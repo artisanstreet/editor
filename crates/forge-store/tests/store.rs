@@ -1122,6 +1122,20 @@ async fn replaying_a_send_cannot_change_config_or_title() {
         .await
         .unwrap();
     assert!(created);
+    let (follow_up, created, _) = store
+        .send_message(
+            thread.clone(),
+            artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "Follow up".into(),
+                config: None,
+                ..command.clone()
+            },
+            Acceptance::default(),
+        )
+        .await
+        .unwrap();
+    assert!(created);
     let head = store.head();
     let mut replay = command;
     replay.config = Some(EngineConfig::new(EngineId::OpenCode));
@@ -1141,6 +1155,13 @@ async fn replaying_a_send_cannot_change_config_or_title() {
     assert!(!created);
     assert_eq!(again, input);
     assert_eq!(store.head(), head);
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    let page = store.transcript_page(&thread, None, query).await.unwrap();
+    assert_eq!(page.items, [input, follow_up]);
     let thread = store.thread(&thread).await.unwrap().unwrap();
     assert_eq!(thread.config.engine, EngineId::Codex);
     assert_eq!(thread.title.as_deref(), Some("First title"));
