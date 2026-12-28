@@ -776,11 +776,19 @@ impl Store {
             })
     }
 
-    pub async fn cancelled_items(&self, run: &RunId) -> Result<Vec<Item>, CancelledItemsError> {
+    pub async fn cancelled_work_kinds(
+        &self,
+        run: &RunId,
+    ) -> Result<Vec<ItemKind>, CancelledItemsError> {
+        #[derive(serde::Deserialize)]
+        struct Work {
+            kind: ItemKind,
+        }
+
         let stopped = run.clone();
         let run = run.clone();
         self.read(move |conn| {
-            read::items(
+            read::many::<Work>(
                 conn,
                 "items/cancelled.sql",
                 include_str!("sql/items/cancelled.sql"),
@@ -788,6 +796,7 @@ impl Store {
             )
         })
         .await
+        .map(|items| items.into_iter().map(|item| item.kind).collect())
         .map_err(|cause| CancelledItemsError {
             run: stopped,
             cause: Box::new(cause),
