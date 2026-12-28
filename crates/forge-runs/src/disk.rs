@@ -50,30 +50,44 @@ pub(crate) struct Disk {
     mount: PathBuf,
 }
 
-impl Disk {
+enum Pressure {
+    Low(Disk),
+    Stable,
+    Recovered(DiskId),
+}
+
+impl Pressure {
+    fn measured(free: u64, id: DiskId, mount: impl FnOnce(&DiskId) -> PathBuf) -> Self {
+        if free < WARN {
+            let mount = mount(&id);
+            Self::Low(Disk { id, mount })
+        } else if free >= REARM {
+            Self::Recovered(id)
+        } else {
+            Self::Stable
+        }
+    }
+
     #[cfg(unix)]
-    fn holding(path: &Path) -> std::io::Result<Self> {
+    fn at(path: &Path, free: u64) -> std::io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let path = path.canonicalize()?;
         let device = path.metadata()?.dev();
-        let mount = path
-            .ancestors()
-            .take_while(|folder| {
-                folder
-                    .metadata()
-                    .is_ok_and(|metadata| metadata.dev() == device)
-            })
-            .last()
-            .unwrap_or(&path)
-            .to_path_buf();
-        Ok(Self {
-            id: DiskId(device),
-            mount,
-        })
+        Ok(Self::measured(free, DiskId(device), |id| {
+            path.ancestors()
+                .take_while(|folder| {
+                    folder
+                        .metadata()
+                        .is_ok_and(|metadata| metadata.dev() == id.0)
+                })
+                .last()
+                .unwrap_or(&path)
+                .to_path_buf()
+        }))
     }
 
     #[cfg(windows)]
-    fn holding(path: &Path) -> std::io::Result<Self> {
+    fn at(path: &Path, free: u64) -> std::io::Result<Self> {
         use std::path::{Component, Prefix};
         let path = path.canonicalize()?;
         let mount = match path.components().next() {
@@ -98,10 +112,7 @@ impl Disk {
             )
             | None => path,
         };
-        Ok(Self {
-            id: DiskId(mount.clone()),
-            mount,
-        })
+        Ok(Self::measured(free, DiskId(mount), |id| id.0.clone()))
     }
 }
 
@@ -121,7 +132,7 @@ pub(crate) struct Shortage {
 pub(crate) enum Finding {
     Full { path: PathBuf, free: u64 },
     Low(Shortage),
-    Recovered(Disk, Reading),
+    Recovered(DiskId, Reading),
 }
 
 pub(crate) struct Watch {
@@ -155,8 +166,8 @@ impl Watch {
             paths
                 .into_iter()
                 .filter_map(|path| {
-                    match probe(&path).and_then(|free| Ok((Disk::holding(&path)?, free))) {
-                        Ok((disk, free)) => Some((path, disk, free)),
+                    match probe(&path).and_then(|free| Ok((Pressure::at(&path, free)?, free))) {
+                        Ok((pressure, free)) => Some((path, pressure, free)),
                         Err(error) => {
                             tracing::debug!(path = %path.display(), "read free disk space: {error}");
                             None
@@ -195,19 +206,15 @@ impl Watch {
         }
         measured
             .into_iter()
-            .filter_map(|(_, disk, free)| {
-                if free < WARN {
-                    Some(Finding::Low(Shortage {
-                        disk,
-                        reading,
-                        free,
-                        stop_below,
-                    }))
-                } else if free >= REARM {
-                    Some(Finding::Recovered(disk, reading))
-                } else {
-                    None
-                }
+            .filter_map(|(_, pressure, free)| match pressure {
+                Pressure::Low(disk) => Some(Finding::Low(Shortage {
+                    disk,
+                    reading,
+                    free,
+                    stop_below,
+                })),
+                Pressure::Recovered(id) => Some(Finding::Recovered(id, reading)),
+                Pressure::Stable => None,
             })
             .collect()
     }
@@ -226,9 +233,9 @@ pub(crate) struct Cleanups {
 }
 
 impl Cleanups {
-    fn outdated(&self, disk: &Disk, reading: Reading) -> bool {
+    fn outdated(&self, id: &DiskId, reading: Reading) -> bool {
         self.changed
-            .get(&disk.id)
+            .get(id)
             .is_some_and(|changed| reading.started < *changed)
     }
 
@@ -237,7 +244,7 @@ impl Cleanups {
         Shortage { disk, reading, .. }: &Shortage,
         live: impl FnOnce(&RunId) -> bool,
     ) -> bool {
-        if self.outdated(disk, *reading) {
+        if self.outdated(&disk.id, *reading) {
             return false;
         }
         match self.requests.get(&disk.id) {
@@ -266,12 +273,12 @@ impl Cleanups {
         }
     }
 
-    pub(crate) fn recovered(&mut self, disk: &Disk, reading: Reading) {
-        if self.outdated(disk, reading) {
+    pub(crate) fn recovered(&mut self, id: &DiskId, reading: Reading) {
+        if self.outdated(id, reading) {
             return;
         }
-        self.changed.insert(disk.id.clone(), reading.finished);
-        self.requests.remove(&disk.id);
+        self.changed.insert(id.clone(), reading.finished);
+        self.requests.remove(id);
     }
 }
 
