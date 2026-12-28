@@ -112,6 +112,9 @@ async fn daemon_ignores_live_output_before_and_after_activation_but_observes_she
         .unwrap();
     ready(&fixture).await;
     stream();
+    let unrelated = test_result(&fixture, "rg test", false).await;
+    let board = board_when(&fixture, |board| board.cursor >= unrelated.seq).await;
+    assert!(board.pending.is_empty());
     let finished = test_result(&fixture, "cargo test", true).await;
     board_when(&fixture, |board| board.cursor >= finished.seq).await;
 }
@@ -179,6 +182,7 @@ async fn replay_keeps_cross_thread_test_order_and_advances_over_an_archived_tail
             kind: test_shell("cargo test", true),
         })
     };
+    test_result(&fixture, "rg test", false).await;
     test_result(&fixture, "cargo test", false).await;
     passed(recovery).await.unwrap();
     let failed = test_result(&fixture, "cargo test", false).await;
