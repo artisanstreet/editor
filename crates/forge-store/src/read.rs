@@ -401,12 +401,13 @@ pub(crate) fn stream_seed(conn: &Connection, since: Seq) -> Result<StreamSeed> {
             ])
             .at(step)?;
         while let Some(row) = rows.next().at(step)? {
-            let run = row.get::<_, JsonBody<Run>>(0).at(step)?.decode()?;
-            active_runs.push(Run {
-                config: None,
-                session_id: None,
-                ..run
-            });
+            if let Some(run) = row.get::<_, Option<JsonBody<Run>>>(0).at(step)? {
+                active_runs.push(Run {
+                    config: None,
+                    session_id: None,
+                    ..run.decode()?
+                });
+            }
         }
     }
     let waiting = items_awaiting_user(conn)?;
