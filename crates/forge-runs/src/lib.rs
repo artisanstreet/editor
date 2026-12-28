@@ -1355,7 +1355,7 @@ impl Hub {
     }
 
     pub fn local_active_count(&self) -> usize {
-        self.owned_thread_ids().len()
+        self.lock().held().count()
     }
 
     #[must_use]
