@@ -305,9 +305,25 @@ fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Attention {
+    ThreadOnly,
+    #[default]
+    CheckAgent,
+}
+
+impl Attention {
+    pub(crate) async fn changed(self, hub: &Hub, thread: &ThreadId) {
+        match self {
+            Self::ThreadOnly => hub.agent_thread_moved(thread),
+            Self::CheckAgent => hub.agent_attention(thread).await,
+        }
+    }
+}
+
 pub(crate) enum Drove {
     Nothing,
-    Concluded(RunStatus),
+    Concluded(RunStatus, Attention),
 }
 
 #[expect(
@@ -389,13 +405,14 @@ pub(crate) async fn drive(
         Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
-    if thread.spawned_by.is_some() {
-        hub.agent_attention(thread_id).await;
+    let attention = if thread.spawned_by.is_some() {
+        Attention::CheckAgent
     } else {
-        hub.agent_thread_moved(thread_id);
-    }
+        Attention::ThreadOnly
+    };
+    attention.changed(hub, thread_id).await;
 
-    let mut items = Work::new(hub, &thread, first_run, &pending);
+    let mut items = Work::new(hub, &thread, first_run, &pending, attention);
     items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
@@ -436,7 +453,7 @@ pub(crate) async fn drive(
     }
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
-    Ok(Drove::Concluded(status))
+    Ok(Drove::Concluded(status, attention))
 }
 
 fn unstarted(
@@ -553,6 +570,7 @@ async fn fail_unstarted(
             attempted,
         )
         .await,
+        Attention::CheckAgent,
     ))
 }
 
@@ -1628,6 +1646,7 @@ impl<V> Recent<V> {
 
 #[derive(Default)]
 struct Work {
+    attention: Attention,
     recovery: crate::daemon::Recovery,
     binary: Option<forge_engines::BinaryLease>,
     by_key: HashMap<String, Tracked>,
@@ -1656,6 +1675,7 @@ impl Work {
         thread: &artisan_api::Thread,
         first: bool,
         messages: &[artisan_api::Item],
+        attention: Attention,
     ) -> Self {
         let early_title = if first && !thread.is_daemon() && thread.spawned_by.is_none() {
             hub.inner.side.untitled(&thread.id);
@@ -1674,6 +1694,7 @@ impl Work {
             None
         };
         Self {
+            attention,
             early_title,
             ..Self::default()
         }
@@ -2030,7 +2051,7 @@ async fn apply(
                     != (item.status == Status::AwaitingUser);
                 *tracked_status = item.status;
                 if asked {
-                    hub.agent_attention(&thread_id).await;
+                    items.attention.changed(hub, &thread_id).await;
                 }
                 if item.status.is_terminal() && !item.is_agent {
                     items.settle(&key);
@@ -2301,7 +2322,7 @@ async fn apply_item(
         items.settle(&key);
     }
     if asked {
-        hub.agent_attention(&thread_id).await;
+        items.attention.changed(hub, &thread_id).await;
     }
     if finished_text {
         hub.forget_live(
