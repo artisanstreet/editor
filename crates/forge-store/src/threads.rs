@@ -28,6 +28,14 @@ pub enum StreamReplayError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum CreateEditorThreadError {
+    #[error(transparent)]
+    Create(#[from] CreateThreadError),
+    #[error(transparent)]
+    Remember(#[from] crate::SetSettingError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum CreateProjectFailure {
     #[error("Forge already has {limit} projects")]
     TooMany { limit: usize },
@@ -455,13 +463,55 @@ impl Store {
     }
 
     pub async fn create_thread(&self, request: CreateThread) -> Result<Thread, CreateThreadError> {
-        let thread = request.id.clone();
-        self.write(move |tx| tx.create_thread(request, None).map_err(Staged::Failed))
-            .await
-            .map_err(|staged| match staged {
-                Staged::Failed(error) => error,
-                Staged::Storage(source) => CreateThreadError::Storage { thread, source },
+        self.create_thread_with(request, |_, thread| thread).await
+    }
+
+    pub async fn create_editor_thread(
+        &self,
+        request: CreateThread,
+    ) -> Result<Thread, CreateEditorThreadError> {
+        if request.parent_thread_id.is_some() || request.spawned_by.is_some() {
+            return Ok(self.create_thread(request).await?);
+        }
+        let key = artisan_api::LAST_PROJECT_KEY;
+        let (thread, selected) = self
+            .create_thread_with(request, move |tx, thread| {
+                let selected = read::setting(tx, key).map(|previous| {
+                    previous.as_ref().and_then(serde_json::Value::as_str)
+                        == Some(thread.project_id.as_str())
+                });
+                (thread, selected)
             })
+            .await?;
+        let current = selected.map_err(|source| crate::SetSettingError {
+            key: key.to_owned(),
+            cause: Box::new(source.into()),
+        })?;
+        if !current {
+            self.set_setting(
+                key.to_owned(),
+                serde_json::Value::String(thread.project_id.as_str().to_owned()),
+            )
+            .await?;
+        }
+        Ok(thread)
+    }
+
+    async fn create_thread_with<T: Send + 'static>(
+        &self,
+        request: CreateThread,
+        finish: impl FnOnce(&rusqlite::Connection, Thread) -> T + Send + 'static,
+    ) -> Result<T, CreateThreadError> {
+        let thread = request.id.clone();
+        self.write(move |tx| {
+            let created = tx.create_thread(request, None).map_err(Staged::Failed)?;
+            Ok(finish(tx, created))
+        })
+        .await
+        .map_err(|staged| match staged {
+            Staged::Failed(error) => error,
+            Staged::Storage(source) => CreateThreadError::Storage { thread, source },
+        })
     }
 
     pub async fn update_thread(
