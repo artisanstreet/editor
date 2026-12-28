@@ -60,3 +60,56 @@ async fn selecting_a_computer_bypasses_busy_background_connections_even_after_le
     drop(occupied);
     assert!(older.start().now_or_never().unwrap().is_some());
 }
+
+#[tokio::test]
+async fn a_full_refresh_after_resuming_ignores_the_earlier_startup_snapshot() {
+    use artisan_api::tls::Identity;
+    use axum::{Json, Router, routing::get};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use test_support::editor::forge::{TlsServer, empty_state};
+    use test_support::wait::within;
+
+    let requested = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::clone(&requested);
+    let head = Arc::new(AtomicU64::new(9));
+    let router = Router::new().route(
+        "/state",
+        get(move || {
+            let mut state = empty_state();
+            state.head = head.fetch_add(1, Ordering::SeqCst);
+            started.notify_one();
+            async move { Json(state) }
+        }),
+    );
+    let server = super::runtime()
+        .spawn(TlsServer::serve(router))
+        .await
+        .unwrap();
+    let identity = Identity::generate("editor").unwrap();
+    let client =
+        super::ForgeClient::new(server.address(), server.fingerprint(), &identity).unwrap();
+    let (updates, _receiver) = tokio::sync::mpsc::channel(2);
+    let mut cursor = Cursor::restored(Some(9), super::BackgroundStarts::default());
+
+    client.prefetch_state();
+    within(
+        "initial state request",
+        std::time::Duration::from_secs(10),
+        requested.notified(),
+    )
+    .await;
+    assert_eq!(
+        super::load_snapshot(&client, &mut cursor, &updates)
+            .await
+            .unwrap(),
+        Some(10)
+    );
+    cursor.since = None;
+    assert_eq!(
+        super::load_snapshot(&client, &mut cursor, &updates)
+            .await
+            .unwrap(),
+        Some(11)
+    );
+}
