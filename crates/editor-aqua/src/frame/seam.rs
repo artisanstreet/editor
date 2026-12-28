@@ -80,14 +80,13 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             motion.place(sheet);
             motion.target(local, tab, clock.now(), true);
             drop(motion);
-            let drawer_width = tree
+            let panel = tree
                 .sole_node_with_key(key)
-                .and_then(|id| tree.visual_rect(id))
-                .map_or(0.0, |drawer| (drawer.right() - sheet.x).max(0.0));
-            measured.set(Some((sheet, drawer_width)));
+                .and_then(|id| tree.visual_rect(id));
+            measured.set(Some((sheet, panel)));
         })
         .on_paint(move |bounds| {
-            let Some((sheet, drawer_width)) = geometry.get() else {
+            let Some((sheet, panel)) = geometry.get() else {
                 return Vec::new();
             };
             let local = sheet.translate(-bounds.x, -bounds.y);
@@ -101,8 +100,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             ];
             parameters.push(f32::from(u8::from(theme.colors.mode.is_dark())));
             parameters.push(f32::from(u8::from(theme.colors.contrast == Contrast::High)));
-            parameters.push(drawer_width);
-            vec![DisplayItem::Shape {
+            let mut items = vec![DisplayItem::Shape {
                 bounds,
                 damage: Rect::from_edges(
                     sheet.x - 24.0,
@@ -117,7 +115,20 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 }),
                 target,
                 transition: transition(reduced, target),
-            }]
+            }];
+            if let Some(panel) = panel
+                && let Some(drawer) =
+                    outline::Drawer::new(local, Some(target), panel.translate(-bounds.x, -bounds.y))
+            {
+                let clip = Rect::from_edges(
+                    sheet.x,
+                    bounds.y,
+                    panel.right(),
+                    sheet.y - outline::LIFT + 1.0,
+                );
+                items.extend(drawer_fill(&theme, bounds, clip, &drawer));
+            }
+            items
         })
         .build()
         .with_key("artisan-thread-outline")
@@ -130,8 +141,37 @@ fn drawer_key() -> u64 {
     ))
 }
 
+fn drawer_fill(
+    theme: &ArtisanTheme,
+    bounds: Rect,
+    clip: Rect,
+    drawer: &outline::Drawer,
+) -> [DisplayItem; 3] {
+    let path = Arc::new(VectorPath {
+        commands_local: drawer.cap(),
+        origin_window_logical: bounds.origin(),
+        element_transform: Transform2D::IDENTITY,
+        style: PathPaint::Fill {
+            rule: FillRule::NonZero,
+        },
+        background: BackgroundPaint::Solid(crate::ui::kit::surface::drawer::header_color(theme)),
+    });
+    [
+        DisplayItem::PushClip {
+            bounds: clip,
+            radius: 0.0,
+        },
+        DisplayItem::VectorPath {
+            transformed_window_logical_bounds: bounds,
+            path,
+        },
+        DisplayItem::PopClip,
+    ]
+}
+
 pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motion>>) -> Element {
     let outline = Outline::of(theme);
+    let theme = *theme;
     let key = drawer_key();
     let geometry = Rc::new(Cell::new(None));
     let measured = Rc::clone(&geometry);
@@ -144,17 +184,27 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
             );
         })
         .on_paint(move |bounds| {
-            let Some(sheet) = geometry.get() else {
+            let Some(panel) = geometry.get() else {
                 return Vec::new();
             };
-            let drawer = sheet.translate(-bounds.x, -bounds.y);
-            let tab = motion.borrow().destination();
-            outline
-                .paths(bounds, |inset| outline::drawer(drawer, tab, inset))
+            let motion = motion.borrow();
+            let (sheet, _) = motion.placement();
+            let local = |rect: Rect| rect.translate(-bounds.x, -bounds.y);
+            let Some(drawer) =
+                outline::Drawer::new(local(sheet), motion.destination(), local(panel))
+            else {
+                return Vec::new();
+            };
+            let clip = Rect::from_edges(sheet.x, sheet.y - outline::LIFT, panel.right(), panel.y);
+            let edges = outline
+                .paths(bounds, |inset| drawer.edge(inset))
                 .map(|path| DisplayItem::VectorPath {
                     transformed_window_logical_bounds: bounds,
                     path,
-                })
+                });
+            drawer_fill(&theme, bounds, clip, &drawer)
+                .into_iter()
+                .chain(edges)
                 .collect()
         })
         .build()
@@ -163,7 +213,6 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
 
 const DARK: usize = 8;
 const HIGH_CONTRAST: usize = 9;
-const DRAWER_WIDTH: usize = 10;
 
 #[expect(
     clippy::disallowed_types,
@@ -230,21 +279,6 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         transformed_window_logical_bounds: bounds,
         path: fill,
     });
-    let width = parameters[DRAWER_WIDTH];
-    if let Some(tab) = tab.and_then(outline::header).filter(|_| width > 0.0) {
-        let radius = Radius::Field.px().min(tab.w * 0.5).min(tab.h * 0.5);
-        let mut color = crate::ui::kit::surface::drawer::header_color(theme);
-        color.a *= (width / tab.right()).min(1.0);
-        items.push(DisplayItem::BackgroundPaint {
-            bounds: tab.translate(bounds.x, bounds.y),
-            corners: aqua_core::CornerRadii {
-                top_left: radius,
-                top_right: radius,
-                ..aqua_core::CornerRadii::default()
-            },
-            background: BackgroundPaint::Solid(color),
-        });
-    }
     let outline = Outline::of(theme);
     items.extend(
         outline

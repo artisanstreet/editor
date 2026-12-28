@@ -1,5 +1,5 @@
 use crate::frame::strip::RADIUS as TAB;
-use crate::ui::kit::Radius;
+use crate::ui::kit::{Inset, Radius};
 use aqua_core::vector::PathCommand;
 use aqua_core::{Point, Rect};
 
@@ -21,53 +21,47 @@ fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
     (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
 }
 
-pub fn header(tab: Rect) -> Option<Rect> {
-    let gap = crate::ui::kit::Inset::Edge.px();
-    (tab.w > 2.0 * gap && tab.h > gap)
-        .then(|| Rect::from_edges(tab.x + gap, tab.y + gap, tab.right() - gap, tab.bottom()))
+#[derive(Debug)]
+pub struct Drawer {
+    body: Rect,
+    tab: Option<Rect>,
 }
 
-pub fn drawer(drawer: Rect, tab: Option<Rect>, inset: f32) -> Option<Vec<PathCommand>> {
-    let gutter = crate::ui::kit::Inset::Edge.px();
-    let right = drawer.right() - inset;
-    let bottom = drawer.bottom() - inset;
-    let left = drawer.x + inset;
-    if right <= left.max(gutter) || bottom <= drawer.y {
-        return None;
+impl Drawer {
+    pub fn new(sheet: Rect, tab: Option<Rect>, panel: Rect) -> Option<Self> {
+        let gap = Inset::Edge.px();
+        let body = Rect::from_edges(
+            sheet.x,
+            panel.y - gap,
+            panel.right() + gap,
+            panel.bottom() + gap,
+        );
+        if body.w <= 2.0 * gap || body.h <= 2.0 * gap {
+            return None;
+        }
+        let progress = (body.w / (panel.w + 2.0 * gap)).clamp(0.0, 1.0);
+        let tab = tab
+            .filter(|tab| body.right() > tab.x + 2.0 * gap)
+            .map(|tab| {
+                Rect::from_edges(
+                    tab.x.max(body.x),
+                    (tab.y - body.y).mul_add(progress, body.y),
+                    body.right(),
+                    body.y,
+                )
+            });
+        Some(Self { body, tab })
     }
-    let half = (right - left) * 0.5;
-    let radius = (Radius::Well.px() - inset)
-        .min(half)
-        .min((bottom - drawer.y) * 0.5);
-    let line = |x, y| PathCommand::Line(Point::new(x, y));
-    let Some(tab) = tab
-        .and_then(header)
-        .filter(|tab| (tab.right() - drawer.right()).abs() < 1.0 && (tab.x - drawer.x).abs() < 1.0)
-    else {
-        let bend = radius.min((right - gutter) * 0.5);
-        return Some(vec![
-            PathCommand::Move(Point::new(right, drawer.y)),
-            line(right, bottom - bend),
-            arc(bend, true, right - bend, bottom),
-            line((gutter + radius).min(right - bend), bottom),
-        ]);
-    };
-    let top = tab.y + inset;
-    let cap = (Radius::Field.px() - inset)
-        .min(half)
-        .min((bottom - top) * 0.5);
-    Some(vec![
-        PathCommand::Move(Point::new(left + cap, top)),
-        line(right - cap, top),
-        arc(cap, true, right, top + cap),
-        line(right, bottom - radius),
-        arc(radius, true, right - radius, bottom),
-        line(left + radius, bottom),
-        arc(radius, true, left, bottom - radius),
-        line(left, top + cap),
-        arc(cap, true, left + cap, top),
-        PathCommand::Close,
-    ])
+
+    pub fn edge(&self, inset: f32) -> Option<Vec<PathCommand>> {
+        let depth = Inset::Edge.px() + inset;
+        (self.body.w > 2.0 * depth && self.body.h > 2.0 * depth)
+            .then(|| trace(self.body, self.tab, depth))
+    }
+
+    pub(super) fn cap(&self) -> Vec<PathCommand> {
+        split(self.body, self.tab, Inset::Edge.px()).0
+    }
 }
 
 struct Card {

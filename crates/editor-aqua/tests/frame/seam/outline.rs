@@ -139,26 +139,49 @@ fn transcript_fade_tracks_the_tab_when_the_panel_moves_and_the_title_resizes() {
 }
 
 #[test]
-fn the_open_drawer_wraps_the_tab_and_releases_it_while_sliding() {
-    use editor_aqua::frame::seam::outline::{drawer, header};
-    for edge in [238.4, 628.0] {
-        let tab = Rect::from_edges(0.0, 4.0, edge, 42.0);
-        let title = header(tab).unwrap();
-        let panel = Rect::from_edges(title.x, title.bottom(), title.right(), 480.0);
-        for inset in [0.5, 1.5] {
-            let path = drawer(panel, Some(tab), inset).unwrap();
-            let PathCommand::Move(start) = path[0] else {
-                panic!("the inset outline must start above the drawer");
-            };
-            assert!(start.y < panel.y && start.y > tab.y);
-            assert_eq!(path.last(), Some(&PathCommand::Close));
-            let moving = panel.translate(-32.0, 0.0);
-            let path = drawer(moving, Some(tab), inset).unwrap();
-            assert_eq!(
-                path[0],
-                PathCommand::Move(Point::new(moving.right() - inset, panel.y))
-            );
-            assert!(drawer(panel.translate(-edge, 0.0), Some(tab), inset).is_none());
+fn drawer_rises_with_the_list_and_keeps_one_contour_under_the_menu() {
+    use editor_aqua::frame::seam::outline::Drawer;
+    use editor_aqua::ui::kit::Inset;
+
+    let gap = Inset::Edge.px();
+    for (origin, offset, width) in [(0.0, 0.0, 238.4), (5.0, 38.0, 176.0)] {
+        let sheet = Rect::from_edges(origin, 43.0, 720.0, 550.0);
+        let tab = Rect::from_edges(origin + offset, 3.0, origin + width, sheet.y);
+        let top = if offset > 0.0 { sheet.y + gap } else { sheet.y };
+        let panel = Rect::from_edges(origin + gap, top, tab.right() - gap, 480.0);
+        assert!(Drawer::new(sheet, Some(tab), panel.translate(-width, 0.0)).is_none());
+        for progress in [0.35, 0.5, 0.8, 1.0] {
+            let moving = panel.translate(width * (progress - 1.0), 0.0);
+            let drawer = Drawer::new(sheet, Some(tab), moving).unwrap();
+            for inset in [0.5, 1.5] {
+                let path = drawer.edge(inset).unwrap();
+                let points = path
+                    .iter()
+                    .filter_map(|command| match command {
+                        PathCommand::Move(p)
+                        | PathCommand::Line(p)
+                        | PathCommand::Arc { to: p, .. } => Some(*p),
+                        PathCommand::Close
+                        | PathCommand::Quadratic { .. }
+                        | PathCommand::Cubic { .. } => None,
+                    })
+                    .collect::<Vec<_>>();
+                let highest = points.iter().map(|p| p.y).reduce(f32::min).unwrap();
+                let expected = (tab.y + gap - top).mul_add(progress, top + inset);
+                test_support::assert_near!(highest, expected);
+                assert!(
+                    points
+                        .iter()
+                        .any(|p| (p.x - moving.right() + inset).abs() < 0.01 && p.y < top)
+                );
+                assert!(
+                    points
+                        .iter()
+                        .any(|p| (p.x - panel.x - inset).abs() < 0.01 && p.y > top)
+                );
+                assert!(points.iter().all(|p| p.y >= sheet.y || p.x >= tab.x));
+                assert_eq!(path.last(), Some(&PathCommand::Close));
+            }
         }
     }
 }

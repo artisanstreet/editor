@@ -347,11 +347,8 @@ fn the_open_drawer_tracks_the_lip_and_stays_inside_the_conversation() {
     ] {
         let lip = Some(Rect::from_edges(left, 4.0, left + width, 42.0));
         assert!(navigation.fit(&app, lip));
-        test_support::assert_near!(navigation.interaction.width, width.min(900.0));
-        test_support::assert_near!(
-            navigation.interaction.left + navigation.interaction.width,
-            (left + width).min(900.0)
-        );
+        assert_eq!(navigation.interaction.stepped, left > 0.0);
+        test_support::assert_near!(navigation.interaction.width, (left + width).min(900.0));
         assert!(!navigation.fit(&app, lip));
     }
 }
