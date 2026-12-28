@@ -334,7 +334,7 @@ struct Piece {
     text: String,
 }
 
-pub(crate) fn time(ms: i64) -> String {
+pub(crate) fn time(ms: i64) -> impl std::fmt::Display {
     let seconds = ms.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
     let rest = seconds.rem_euclid(86_400);
@@ -347,11 +347,14 @@ pub(crate) fn time(ms: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        rest / 3600,
-        rest % 3600 / 60
-    )
+    std::fmt::from_fn(move |out| {
+        write!(
+            out,
+            "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+            rest / 3600,
+            rest % 3600 / 60
+        )
+    })
 }
 
 fn status_suffix(status: artisan_api::Status) -> String {
