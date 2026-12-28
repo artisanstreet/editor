@@ -202,7 +202,7 @@ impl Store {
         self.read(move |conn| {
             let limit = query.limit.clamp(1, 200) as usize;
             let mut statement = conn
-                .prepare(include_str!("sql/discovery.sql"))
+                .prepare_cached(include_str!("sql/discovery.sql"))
                 .at("discovery.sql")?;
             let rows = statement
                 .query_map(
