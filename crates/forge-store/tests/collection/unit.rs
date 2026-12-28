@@ -87,6 +87,8 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
         },
     )
     .expect_err("a limit over the range cap is refused");
+    let saved = artisan_api::Collection::Stored(reference);
+    assert_eq!(resolve::<PlanStep>(&conn, &saved).unwrap(), original);
 }
 #[test]
 fn a_reader_finishes_a_saved_plan_if_cleanup_runs_between_pages() {
@@ -380,6 +382,8 @@ fn rollback_and_missing_index_cannot_publish_partial_collections() {
         },
     )
     .expect_err("a range over a missing record is refused");
+    let saved = artisan_api::Collection::Stored(reference);
+    resolve::<PlanStep>(&conn, &saved).expect_err("a handoff cannot omit a missing step");
 }
 #[test]
 fn selected_labels_follow_answer_order_across_pages_and_number_unselected_duplicates() {
