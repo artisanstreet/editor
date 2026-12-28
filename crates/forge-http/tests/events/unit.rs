@@ -306,6 +306,45 @@ async fn send_activity_with_an_unchanged_count(
 }
 
 #[tokio::test]
+async fn the_activity_feed_wakes_for_unread_root_threads_but_skips_their_children() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let root = new_thread(&store, project.id).await;
+    let activity = Since::from_events_path("/events?view=activity").unwrap();
+    let changes = store.follow(move |event| activity.sends(event));
+    let child = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: root.project_id,
+            config: root.config,
+            title: None,
+            parent_thread_id: Some(root.id.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    store.mark_unread(&child.id).await.unwrap().unwrap();
+    assert_eq!(store.activity().await.unwrap().unread, 0);
+    store.mark_unread(&root.id).await.unwrap().unwrap();
+    let first = tokio::time::timeout(test_support::wait::LIVENESS, changes.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Change::Event(change) if matches!(
+        &change.event, Event::Thread { thread } if thread.id == root.id && thread.is_unread()
+    )));
+    assert_eq!(store.activity().await.unwrap().unread, 1);
+}
+
+#[tokio::test]
 async fn settled_counts_skip_unsettled_activity_and_children_but_track_restored_threads() {
     use artisan_api::{CreateProject, ProjectId, UpdateThread};
 
