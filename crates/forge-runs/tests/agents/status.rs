@@ -598,11 +598,14 @@ async fn a_peer_wait_ends_on_shutdown_even_when_the_thread_stays_idle() {
 }
 
 #[tokio::test]
-async fn a_peer_waiting_for_an_ordinary_thread_sees_it_start_before_the_turn_ends() {
-    let fixture = fixture(Arc::new(|_, io| {
+async fn a_peer_sees_an_ordinary_thread_start_and_finish() {
+    let finish = Arc::new(Notify::new());
+    let release = Arc::clone(&finish);
+    let fixture = fixture(Arc::new(move |_, _| {
+        let release = Arc::clone(&release);
         Box::pin(async move {
-            io.cancel.cancelled().await;
-            Outcome::cancelled()
+            release.notified().await;
+            Outcome::done()
         })
     }))
     .await;
@@ -628,6 +631,18 @@ async fn a_peer_waiting_for_an_ordinary_thread_sees_it_start_before_the_turn_end
     };
     let (seen, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(12), watch), send);
     assert_eq!(seen.unwrap().unwrap().state, AgentState::Working);
-    hub.cancel(thread).await.unwrap();
+    let watch = hub.watch_thread(
+        thread,
+        artisan_api::PeerWatch {
+            after: Some(AgentState::Working),
+            wait_seconds: 20,
+        },
+    );
+    let (seen, ()) = tokio::join!(
+        biased;
+        tokio::time::timeout(Duration::from_secs(12), watch),
+        async { finish.notify_one() }
+    );
+    assert_eq!(seen.unwrap().unwrap().state, AgentState::Done);
     fixture.settled().await;
 }

@@ -1554,12 +1554,12 @@ impl Hub {
             ))
             .await;
             cancel.cancel();
-            let status = match drove {
-                Ok(run::Drove::Concluded(status)) => Some(status),
+            let (status, attention) = match drove {
+                Ok(run::Drove::Concluded(status, attention)) => (Some(status), attention),
                 Ok(run::Drove::Nothing) => {
                     hub.end_live(&thread_id, &run_id, turns::Ended::Settled)
                         .await;
-                    None
+                    (None, run::Attention::CheckAgent)
                 }
                 Err(error) => {
                     let spans = diagnostics::Spans::capture();
@@ -1570,12 +1570,12 @@ impl Hub {
                         turns::Ended::Settled
                     };
                     hub.end_live(&thread_id, &run_id, ended).await;
-                    None
+                    (None, run::Attention::CheckAgent)
                 }
             };
             if !hub.inner.shutdown.is_cancelled() {
                 hub.resume_pending();
-                hub.agent_attention(&thread_id).await;
+                attention.changed(&hub, &thread_id).await;
             }
             if status == Some(artisan_api::RunStatus::Done)
                 && !thread_id.is_daemon()

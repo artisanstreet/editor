@@ -2060,7 +2060,10 @@ async fn a_claimed_initial_input_is_not_delivered_again_as_a_steer() {
     ))
     .await
     .unwrap();
-    assert!(matches!(drove, run::Drove::Concluded(RunStatus::Done)));
+    assert!(matches!(
+        drove,
+        run::Drove::Concluded(RunStatus::Done, run::Attention::ThreadOnly)
+    ));
     assert_eq!(
         fixture
             .hub
