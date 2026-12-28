@@ -48,6 +48,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_position", "SCAN items"],
     ),
     (
+        "state/active_agents.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/active_agents.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN items"],
+    ),
+    (
         "items/held_agent_labels.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
