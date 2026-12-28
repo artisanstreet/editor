@@ -193,8 +193,6 @@ pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
 
 pub const CURATED_MODELS_KEY: &str = "curated_models";
 
-pub const SHOW_ALL_MODELS_KEY: &str = "show_all_models";
-
 pub const ZOOM_KEY: &str = "zoom";
 
 const ZOOM_PERCENTS: &[Option<u32>] = &[
@@ -316,16 +314,6 @@ pub const SETTINGS: &[SettingDecl] = &[
     EngineBehaviour::CodexBackgroundCompaction.declaration(),
     EngineBehaviour::OpenCodeCodeMode.declaration(),
     SettingDecl {
-        key: crate::HIDE_BAD_MODEL_OPTIONS_KEY,
-        owner: SettingOwner::Editor,
-        scope: SettingScope::Account,
-        kind: SettingKind::Bool,
-        default: "true",
-        label: "Hide bad model options",
-        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible. An explicit curated_models value takes priority.",
-        needs_approval: false,
-    },
-    SettingDecl {
         key: crate::MODEL_CUSTOMIZATIONS_KEY,
         owner: SettingOwner::Forge,
         scope: SettingScope::Account,
@@ -419,22 +407,12 @@ pub const SETTINGS: &[SettingDecl] = &[
     },
     SettingDecl {
         key: CURATED_MODELS_KEY,
-        owner: SettingOwner::Editor,
-        scope: SettingScope::Account,
-        kind: SettingKind::SystemSwitch,
-        default: "null",
-        label: "Curated models",
-        description: "Turn on to show recommended models and options, or off to show all. Set to null to resume the separate show_all_models and hide_bad_model_options choices. Reads reflect the switch in Settings.",
-        needs_approval: false,
-    },
-    SettingDecl {
-        key: SHOW_ALL_MODELS_KEY,
-        owner: SettingOwner::Editor,
+        owner: SettingOwner::Forge,
         scope: SettingScope::Account,
         kind: SettingKind::Bool,
-        default: "false",
-        label: "Show all models",
-        description: "List every Claude and ChatGPT model in the picker. An explicit curated_models value takes priority.",
+        default: "true",
+        label: "Curated models",
+        description: "Show the newest model of each family and the recommended reasoning levels. Off, the model picker shows everything the engine offers.",
         needs_approval: false,
     },
     SettingDecl {

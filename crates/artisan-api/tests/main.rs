@@ -5,6 +5,8 @@ mod desktop_shared;
 mod failure;
 #[path = "model.rs"]
 mod model;
+#[path = "model/lineup.rs"]
+mod model_lineup;
 #[path = "request.rs"]
 mod request;
 #[path = "rows.rs"]

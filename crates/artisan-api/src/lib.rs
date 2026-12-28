@@ -75,10 +75,10 @@ pub use item::{
 pub use memory::{Memory, MemoryKind, MemoryScope, MemorySummary, ReviseMemory};
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
-    HIDE_BAD_MODEL_OPTIONS_KEY, MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl,
-    ModelCustomization, ModelCustomizationsError, ModelEvidence, ModelIdentity, ModelSpecification,
-    OptionOrigin, ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel,
-    model_customizations, model_customizations_value, token_label,
+    MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl, ModelCustomization,
+    ModelCustomizationsError, ModelEvidence, ModelIdentity, ModelSpecification, OptionOrigin,
+    ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel, curated_model,
+    model_customizations, model_customizations_value, token_label, visible_models,
 };
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
@@ -97,10 +97,10 @@ pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY,
-    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingScope,
-    SettingValueError, SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values,
-    setting_decl, superseded_setting, switch_decl,
+    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SUBAGENT_LIMIT_KEY,
+    SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingScope, SettingValueError,
+    SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl,
+    superseded_setting, switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,

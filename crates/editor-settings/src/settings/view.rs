@@ -138,9 +138,6 @@ pub enum ViewAction {
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
-    SetShowAllModels(bool),
-    SetHideBadModelOptions(bool),
-    SetCuratedModels(bool),
     SetHighContrast(bool),
     MotionMenu(bool),
     SetReducedMotion(Option<bool>),
@@ -450,21 +447,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetDarkMode(enabled) => {
             controller.set_editor_setting(core, "dark_mode", enabled.into());
         }
-        ViewAction::SetShowAllModels(enabled) => {
-            controller.set_editor_setting(core, artisan_api::SHOW_ALL_MODELS_KEY, enabled.into());
-        }
-        ViewAction::SetHideBadModelOptions(enabled) => {
-            controller.set_editor_setting(
-                core,
-                artisan_api::HIDE_BAD_MODEL_OPTIONS_KEY,
-                enabled.into(),
-            );
-        }
         ViewAction::SetTheme(choice) => {
             controller.set_editor_setting(core, "theme", choice.as_str().into());
-        }
-        ViewAction::SetCuratedModels(curated) => {
-            controller.set_editor_setting(core, artisan_api::CURATED_MODELS_KEY, curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
             controller.set_editor_setting(core, "high_contrast", choice.into());
@@ -2286,17 +2270,9 @@ fn interface_rows(
         move |value| emit(ViewAction::SetCacheWarnings(value))
     })
     .build();
-    let curated = Switch::new(
-        "settings-switch-models",
-        *theme,
-        preferences.curated_models(),
-        "Curated models",
-    )
-    .on_change({
-        let emit = Rc::clone(&emit);
-        move |value| emit(ViewAction::SetCuratedModels(value))
-    })
-    .build();
+    let curated = core
+        .active_host()
+        .map(|host| curated_models_row(theme, core, host, &emit));
     [
         (!core.daemon_enabled()).then(|| streaming_row(controller, theme, core, Rc::clone(&emit))),
         Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
@@ -2312,7 +2288,7 @@ fn interface_rows(
                 cache_warnings,
             )
         }),
-        Some(Row::setting("Curated models", "picker show all", curated)),
+        curated,
         Some(Row::setting(
             "Model options",
             "customize customizations rules picker labels reasoning speed visibility",
@@ -2333,6 +2309,33 @@ fn interface_rows(
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn curated_models_row(
+    theme: &ArtisanTheme,
+    core: &Core,
+    host: &HostData,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Row<Element> {
+    let send = Rc::clone(emit);
+    let id = host.id.clone();
+    let instance = host.instance();
+    let control = Switch::new(
+        "settings-switch-models",
+        *theme,
+        core.curated_models(host),
+        "Curated models",
+    )
+    .on_change(move |curated| {
+        send(ViewAction::SetHostSetting(
+            id.clone(),
+            instance,
+            HostSwitch::CuratedModels.key(),
+            curated,
+        ));
+    })
+    .build();
+    Row::setting("Curated models", "picker show all", control)
 }
 
 fn font_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2577,7 +2580,7 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 7],
+    [bool; 5],
     Option<bool>,
     editor_core::ThemePreference,
     u32,
@@ -2592,8 +2595,6 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
             preferences.cache_warnings.on(),
             preferences.lower_refresh_rate.on(),
             preferences.graphics_vsync.on(),
-            preferences.hide_bad_model_options.on(),
-            preferences.show_all_models.on(),
             preferences.high_contrast.on(),
         ],
         preferences.reduced_motion,
@@ -2619,6 +2620,7 @@ impl ViewSnapshot {
             "you_should_know",
             "summary_titles",
             "artisan_system_prompt",
+            artisan_api::CURATED_MODELS_KEY,
             artisan_api::THREAD_RETENTION_DAYS_KEY,
         ];
         let host_keys = host_keys

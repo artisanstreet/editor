@@ -1,5 +1,4 @@
-use artisan_api::{EngineId, Model};
-use editor_aqua::composer::model_line::visible_models;
+use artisan_api::{EngineId, Model, visible_models};
 
 fn catalog(ids: &[&str]) -> Vec<Model> {
     ids.iter()

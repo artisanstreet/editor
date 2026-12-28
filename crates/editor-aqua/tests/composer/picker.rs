@@ -4,7 +4,7 @@ use editor_aqua::composer::picker::{Axis, AxisKey, AxisKeyResult, PickerState};
 #[test]
 fn keyboard_selection_and_hidden_choices_use_the_same_available_effort() {
     let mut picker = PickerState::default();
-    picker.hide_bad_model_options = true;
+    picker.curated = true;
     let model = Model {
         id: "claude-opus-5-5".into(),
         efforts: ["low", "medium", "high", "xhigh", "max"]
@@ -27,7 +27,7 @@ fn keyboard_selection_and_hidden_choices_use_the_same_available_effort() {
     let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
     let selected = options.iter().find(|option| option.selected).unwrap();
     assert_eq!(selected.apply.effort.as_deref(), Some("high"));
-    picker.hide_bad_model_options = false;
+    picker.curated = false;
     let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
     let selected = options.iter().find(|option| option.selected).unwrap();
     assert_eq!(selected.apply.effort.as_deref(), Some("max"));

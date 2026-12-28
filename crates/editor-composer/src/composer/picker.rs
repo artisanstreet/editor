@@ -297,8 +297,7 @@ impl AxisCursor {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PickerState {
-    show_all_models: bool,
-    pub hide_bad_model_options: bool,
+    pub curated: bool,
     pub(crate) customizations: Vec<artisan_api::ModelCustomization>,
     pub menu: Option<Menu>,
     pub(crate) open_serial: u64,
@@ -328,9 +327,7 @@ impl PickerState {
         core: &editor_core::Core,
         host: &editor_core::HostData,
     ) {
-        let preferences = core.settings().preferences();
-        self.show_all_models = preferences.show_all_models.on();
-        self.hide_bad_model_options = preferences.hide_bad_model_options.on();
+        self.curated = core.curated_models(host);
         let customizations = host.settings.model_customizations();
         if self.customizations != customizations {
             self.customizations.clear();
@@ -368,7 +365,7 @@ impl PickerState {
                 .map(|speed| speed.id.clone())
         });
         let spec = model.specification(config.engine, &self.customizations);
-        let hide = self.hide_bad_model_options;
+        let hide = self.curated;
         let mut choices = spec.visible_choices(axis, &effective, hide);
         if axis == Axis::Thinking {
             choices.extend(spec.visible_choices(Axis::Special, &effective, hide));
@@ -489,10 +486,10 @@ impl PickerState {
             && let Some(status) = host.engines.get(&config.engine)
             && let Some(model) = status.models.iter().find(|model| model.id == id)
         {
-            let selected = if self.show_all_models {
-                model
+            let selected = if self.curated {
+                artisan_api::curated_model(config.engine, &status.models, id).unwrap_or(model)
             } else {
-                super::model_line::curated_model(config.engine, &status.models, id).unwrap_or(model)
+                model
             };
             if selected.id != id {
                 config.model = Some(selected.id.clone());
@@ -506,9 +503,7 @@ impl PickerState {
     }
 
     fn curate_reasoning(&self, model: &Model, config: &mut EngineConfig) {
-        if self.hide_bad_model_options
-            && matches!(config.engine, EngineId::Claude | EngineId::Codex)
-        {
+        if self.curated && matches!(config.engine, EngineId::Claude | EngineId::Codex) {
             model.curate_reasoning(config, &self.customizations);
         }
     }
@@ -593,11 +588,10 @@ impl PickerState {
             return;
         }
         let chosen = chosen.filter(|_| current_engine == Some(engine));
-        let models: Vec<_> =
-            super::model_line::visible_models(engine, &status.models, self.show_all_models)
-                .into_iter()
-                .map(|index| (index, &status.models[index]))
-                .collect();
+        let models: Vec<_> = artisan_api::visible_models(engine, &status.models, !self.curated)
+            .into_iter()
+            .map(|index| (index, &status.models[index]))
+            .collect();
         if models.iter().all(|(_, model)| model.group.is_none()) {
             rows.push(ModelRow::Engine(engine));
             rows.extend(sectioned(engine, &models));

@@ -1249,10 +1249,6 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
     use crate::composer::picker::Axis;
     use artisan_api::{EngineConfig, EngineId, Model};
     let mut projects = ProjectsHost::with_projects(0);
-    projects
-        .core
-        .set_setting("curated_models", false.into())
-        .unwrap();
     let host = projects.core.host_mut(&projects.id).unwrap();
     let mut status = antigravity_with_two_models();
     status.engine = EngineId::Codex;
@@ -1272,16 +1268,17 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
         effort: Some("max".into()),
         ..EngineConfig::new(EngineId::Codex)
     };
-    host.settings.replace(
+    let settings = |curated: bool| {
         serde_json::Map::from_iter([
+            (artisan_api::CURATED_MODELS_KEY.into(), curated.into()),
             ("default_engine_config".into(), serde_json::json!(saved)),
             (
                 artisan_api::MODEL_CONFIGS_KEY.into(),
                 serde_json::json!({"codex/gpt-5-astra":saved}),
             ),
-        ]),
-        1,
-    );
+        ])
+    };
+    host.settings.replace(settings(false), 1);
     let owner = draft_owner(&projects);
     assert_eq!(owner.effective_config(projects.host()).unwrap(), saved);
     let options =
@@ -1293,8 +1290,10 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
     owner.controller.borrow_mut().config = Some(ultra.apply);
     projects
         .core
-        .set_setting("curated_models", true.into())
-        .unwrap();
+        .host_mut(&projects.id)
+        .unwrap()
+        .settings
+        .replace(settings(true), 2);
     owner.controller.borrow_mut().sync(&projects.core);
     for draft in [&owner, &draft_owner(&projects)] {
         let config = draft.effective_config(projects.host()).unwrap();

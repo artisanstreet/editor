@@ -12,7 +12,6 @@ pub mod hosts;
 pub mod image_marks;
 pub mod mentions;
 pub mod model_hover;
-pub mod model_line;
 pub mod model_list;
 pub mod model_switch;
 pub mod persistence;

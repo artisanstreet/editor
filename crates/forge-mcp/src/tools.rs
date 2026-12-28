@@ -1526,9 +1526,6 @@ pub(crate) async fn call(
                         "positive integer or null for unlimited".to_owned()
                     }
                     artisan_api::SettingKind::Bool => "true or false".to_owned(),
-                    artisan_api::SettingKind::SystemSwitch if decl.key == artisan_api::CURATED_MODELS_KEY => {
-                        "true, false or null to restore individual choices".to_owned()
-                    }
                     artisan_api::SettingKind::SystemSwitch => {
                         "true, false or null to follow the system".to_owned()
                     }
@@ -1628,11 +1625,6 @@ pub(crate) async fn call(
                 }
             }
             let note = navigate_if_asked(hub, set.navigate_user, setting_page(&set.key)).await;
-            if decl.key == artisan_api::CURATED_MODELS_KEY && set.value.is_null() {
-                return Ok(format!(
-                    "The model picker now follows show_all_models and hide_bad_model_options.{note}"
-                ));
-            }
             Ok(format!(
                 "{} (`{}`) is now `{}`.{note}",
                 decl.label, set.key, set.value

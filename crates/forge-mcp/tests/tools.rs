@@ -374,9 +374,9 @@ async fn older_editors_can_answer_the_settings_list_one_key_at_a_time() {
         .subscribe_only(|event| matches!(event, Event::EditorCall { .. }));
     let listing = call("list_settings", json!({}));
     for (key, reply) in [
-        ("hide_bad_model_options", EditorReply::Ok(json!(false))),
-        ("curated_models", EditorReply::Ok(json!(true))),
-        ("show_all_models", EditorReply::Error("closed".into())),
+        ("notifications", EditorReply::Ok(json!(false))),
+        ("daemon_groove", EditorReply::Ok(json!(true))),
+        ("cache_warnings", EditorReply::Error("closed".into())),
     ] {
         let question =
             test_support::wait::within("the next setting", Duration::from_secs(10), asks.recv())
@@ -400,13 +400,11 @@ async fn older_editors_can_answer_the_settings_list_one_key_at_a_time() {
     .await
     .unwrap()
     .to_string();
-    assert!(
-        listed.contains("`hide_bad_model_options` | `false`"),
-        "{listed}"
-    );
+    assert!(listed.contains("`notifications` | `false`"), "{listed}");
+    assert!(listed.contains("`daemon_groove` | `true`"), "{listed}");
     assert!(listed.contains("`curated_models` | `true`"), "{listed}");
     assert!(
-        listed.contains("`show_all_models` | the Editor isn't open"),
+        listed.contains("`cache_warnings` | the Editor isn't open"),
         "{listed}"
     );
     hub.shutdown();
@@ -450,10 +448,7 @@ async fn the_replaced_dark_mode_setting_is_not_listed_and_points_to_theme_when_s
         .unwrap();
     let listed = listing.await.unwrap().to_string();
     assert!(listed.contains("`suggestions` | `false`"), "{listed}");
-    assert!(
-        listed.contains("`hide_bad_model_options` | `false`"),
-        "{listed}"
-    );
+    assert!(listed.contains("`notifications` | `false`"), "{listed}");
     let retention = artisan_api::THREAD_RETENTION_DAYS_KEY;
     assert!(
         listed.contains(&format!("`{retention}` | `null`")),

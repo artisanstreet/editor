@@ -42,7 +42,7 @@ pub(crate) struct Settled {
 struct Change {
     revision: u64,
     key: String,
-    value: serde_json::Value,
+    value: Option<serde_json::Value>,
 }
 
 enum Queue {
@@ -168,6 +168,14 @@ impl SettingsSaves {
     }
 
     pub(crate) fn submit(&mut self, key: String, value: serde_json::Value) -> u64 {
+        self.write(key, Some(value))
+    }
+
+    pub(crate) fn remove(&mut self, key: String) {
+        self.write(key, None);
+    }
+
+    fn write(&mut self, key: String, value: Option<serde_json::Value>) -> u64 {
         self.latest += 1;
         let revision = self.latest;
         self.latest_by_key.insert(key.clone(), revision);
@@ -311,7 +319,10 @@ async fn write_queued(files: EditorFiles, writer: Arc<Writer>, saved: DeliverySe
         let save = move || {
             files.update_settings(|settings| {
                 for change in batch {
-                    settings.insert(change.key, change.value);
+                    match change.value {
+                        Some(value) => settings.insert(change.key, value),
+                        None => settings.remove(&change.key),
+                    };
                 }
             })
         };

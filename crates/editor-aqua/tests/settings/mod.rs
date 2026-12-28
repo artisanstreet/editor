@@ -1735,37 +1735,6 @@ fn a_second_writer_staging_the_same_setting_hands_over_instead_of_crashing() {
 }
 
 #[test]
-fn curated_models_overrides_both_legacy_choices_with_one_setting() {
-    use editor_aqua::settings::{
-        controller::SettingsController,
-        view::{ViewAction, dispatch},
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(dir.path());
-    core.set_setting(artisan_api::SHOW_ALL_MODELS_KEY, true.into())
-        .unwrap();
-    core.set_setting(artisan_api::HIDE_BAD_MODEL_OPTIONS_KEY, false.into())
-        .unwrap();
-    let mut controller = SettingsController::default();
-    assert!(dispatch(
-        &mut controller,
-        &mut core,
-        ViewAction::SetCuratedModels(true)
-    ));
-    let preferences = core.settings().preferences();
-    assert!(!preferences.show_all_models.on());
-    assert!(preferences.hide_bad_model_options.on());
-    assert!(dispatch(
-        &mut controller,
-        &mut core,
-        ViewAction::SetCuratedModels(false)
-    ));
-    let preferences = core.settings().preferences();
-    assert!(preferences.show_all_models.on());
-    assert!(!preferences.hide_bad_model_options.on());
-}
-
-#[test]
 fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() {
     use editor_aqua::core::client::ForgeFault;
     use editor_aqua::core::{ConnectionStatus, Problem, Screen, SettingsPage};
