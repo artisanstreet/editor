@@ -294,12 +294,18 @@ async fn reading_a_long_agent_reply_does_not_publish_it_again() {
     let before = store.commits();
     let listed = fixture.hub.agents(&parent).await.unwrap();
     assert_eq!(listed[0].result, status.result);
+    let reads = store.read_count();
     let direct = fixture
         .hub
         .agent_status(&parent, agent.as_str())
         .await
         .unwrap();
     assert_eq!(direct.result, status.result);
+    assert_eq!(
+        store.read_count() - reads,
+        3,
+        "task, child context and the settled run with its reply"
+    );
     let waited = fixture
         .hub
         .wait_agents(&parent, &[agent.to_string()], false, Duration::ZERO)
