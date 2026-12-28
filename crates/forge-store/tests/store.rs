@@ -2032,12 +2032,14 @@ async fn settling_an_edit_changes_totals_starting_at_its_own_event() {
         if id == "edit" {
             item.kind = ItemKind::Tool {
                 tool: ToolKind::Edit {
-                    changes: vec![FileChange {
-                        path: "file".into(),
-                        op: FileOp::Modify,
-                        diff: Some("@@ -0,0 +1 @@\n+added\n".into()),
-                    }]
-                    .into(),
+                    changes: (0..129)
+                        .map(|index| FileChange {
+                            path: format!("file-{index}"),
+                            op: FileOp::Modify,
+                            diff: Some("@@ -0,0 +1 @@\n+added\n".into()),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
                 },
                 title: None,
                 output: None,
@@ -2061,7 +2063,7 @@ async fn settling_an_edit_changes_totals_starting_at_its_own_event() {
         .await
         .unwrap();
     let edited = ThreadEdits::Edited(EditTotals {
-        added: 1,
+        added: 129,
         removed: 0,
     });
     for expected in [ThreadEdits::Unedited, edited.clone(), edited] {
