@@ -7,7 +7,7 @@ pub(crate) use repair::repair_report;
 use super::inference::{InferenceError, Query, infer};
 use crate::{Hub, SpawnAgent, SpawnAgentError};
 use artisan_api::daemon::board::{Activity, Board, Condition, Incident, Source, Trigger};
-use artisan_api::daemon::{DAY, ENABLED, Initiative, Profile, Role};
+use artisan_api::daemon::{DAY, Initiative, Profile, Role};
 use artisan_api::{
     Item, ItemId, ItemKind, ProjectId, Status, Thread, ThreadId, Timestamp, ToolKind,
 };
@@ -577,10 +577,7 @@ pub(super) async fn respond(
     let Some(mut text) = propose(hub, incident, action, explicit).await? else {
         return finish(hub, incident, "Skipped a low-priority update.", None).await;
     };
-    if !hub.enabled(ENABLED).await
-        || profile != &hub.daemon_profile().await?
-        || profile.quiet(id, hub.store().now())
-    {
+    if !hub.accepts_daemon_reply(id, profile).await? {
         return Ok(());
     }
     let current = hub.store().daemon_board().await?;

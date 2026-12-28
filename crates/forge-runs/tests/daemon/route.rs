@@ -61,6 +61,42 @@ pub(super) async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
     fixture
 }
 
+#[tokio::test]
+async fn late_replies_require_an_enabled_daemon_and_the_original_profile() {
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("no requests expected"))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let project = ProjectId::scratch();
+    let original = hub.daemon_profile().await.unwrap();
+    let accepts = || hub.accepts_daemon_reply(&project, &original);
+
+    assert!(!accepts().await.unwrap());
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert!(accepts().await.unwrap());
+    store
+        .set_setting(PROFILE.into(), json!({"personality": "Brief"}))
+        .await
+        .unwrap();
+    assert!(!accepts().await.unwrap());
+    store
+        .set_setting(PROFILE.into(), json!({"name": ""}))
+        .await
+        .unwrap();
+    assert!(matches!(
+        accepts().await,
+        Err(daemon::RouteError::Profile(_))
+    ));
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    assert!(!accepts().await.unwrap());
+    hub.stop(test_support::wait::LIVENESS).await;
+}
+
 async fn ask(fixture: &Fixture, text: &str) {
     fixture
         .hub
