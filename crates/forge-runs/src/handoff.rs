@@ -244,41 +244,34 @@ async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, 
         })?;
     item.require_full()?;
     let mut kind = item.kind;
-    let needs_resolution = |text: &artisan_api::TextContent| {
-        text.inline().is_none_or(|value| value.len() > ENTRY_BYTES)
-    };
-    let mut texts = Vec::new();
-    let Ok(()) = kind.try_visit_texts(|text| {
-        if needs_resolution(text) {
-            texts.push(text.clone());
+    let mut sources = Vec::new();
+    let Ok(()) = kind.try_visit_texts_mut(|text| {
+        match text {
+            artisan_api::TextContent::Stored(source) => sources.push(source.clone()),
+            artisan_api::TextContent::Inline(value) => {
+                if value.len() > ENTRY_BYTES {
+                    let total = value.len() as u64;
+                    *value = bounded_prefix(std::mem::take(value), total, ENTRY_BYTES);
+                }
+            }
         }
         Ok::<(), Infallible>(())
     });
-    if !texts.is_empty() {
-        let mut resolved = Vec::with_capacity(texts.len());
-        for text in texts {
-            let prefix = store
-                .resolve_prefix(&text, ENTRY_BYTES)
-                .await
-                .map_err(|source| ContextError::Text {
-                    item: id.clone(),
-                    source,
-                })?;
-            resolved.push(bounded_prefix(
-                prefix.into_owned(),
-                text.byte_len(),
-                ENTRY_BYTES,
-            ));
-        }
-        let mut resolved = resolved.into_iter();
+    if !sources.is_empty() {
+        let mut resolved = store
+            .stored_prefixes(sources, ENTRY_BYTES)
+            .await
+            .map_err(|source| ContextError::Text {
+                item: id.clone(),
+                source,
+            })?
+            .into_iter();
         let Ok(()) = kind.try_visit_texts_mut(|text| {
-            if needs_resolution(text) {
-                *text = resolved
-                    .next()
-                    .unwrap_or_else(|| {
-                        unreachable!("invariant: item {id} visits the texts it was resolved from")
-                    })
-                    .into();
+            if let artisan_api::TextContent::Stored(source) = text {
+                let prefix = resolved.next().unwrap_or_else(|| {
+                    unreachable!("invariant: item {id} visits the texts it was resolved from")
+                });
+                *text = bounded_prefix(prefix, source.bytes, ENTRY_BYTES).into();
             }
             Ok::<(), Infallible>(())
         });

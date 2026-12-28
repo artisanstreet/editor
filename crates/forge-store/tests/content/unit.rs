@@ -185,6 +185,49 @@ fn stored_edit_counts_are_not_zeroed_when_status_changes() {
     };
     assert_eq!(edit_totals(&conn, &tool).unwrap(), Some(expected));
 }
+#[tokio::test]
+async fn stored_prefixes_keep_order_across_batches_and_report_damage_past_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(dir.path()).unwrap();
+    let sources = store
+        .write(|tx| {
+            std::iter::repeat_n(17_000, 17)
+                .chain([1_100_000, 550_000, 550_000])
+                .enumerate()
+                .map(|(index, size)| {
+                    store_source(&tx.stamped(), &format!("{index:02}🙂{}", "x".repeat(size)))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let prefixes = store.stored_prefixes(sources.clone(), 4).await.unwrap();
+    assert_eq!(
+        prefixes,
+        (0..20).map(|i| format!("{i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(store.read_count() - before, 5);
+
+    let damaged = sources[19].id.clone();
+    store
+        .write(move |tx| {
+            tx.execute(include_str!("drop_tail_chunks.sql"), [damaged.as_str()])
+                .unwrap();
+            Ok::<_, StorageError>(())
+        })
+        .await
+        .unwrap();
+    let error = store.stored_prefixes(sources, 4).await.unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        ContentError::Damaged {
+            damage: Damage::IncompleteRange,
+            ..
+        }
+    ));
+}
+
 #[test]
 fn a_prefix_stops_before_a_split_character_and_still_reports_a_damaged_tail() {
     let conn = database();
