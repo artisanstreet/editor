@@ -91,6 +91,7 @@ async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_or
     use artisan_api::{ItemId, ItemKind, PlanStep, Status, StepStatus};
 
     let fixture = fixture().await;
+    fixture.hub.stop(std::time::Duration::from_secs(5)).await;
     let store = fixture.hub.store();
     let steps = (0..257)
         .map(|index| PlanStep {
@@ -132,7 +133,6 @@ async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_or
         .await
         .unwrap();
     assert_eq!(store.read_count() - before, 2);
-    fixture.hub.shutdown();
     let visible = full["text"].as_str().unwrap();
     assert_eq!(full["total_bytes"], visible.len());
     assert!(full["next_offset"].is_null());
