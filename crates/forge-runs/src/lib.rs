@@ -1154,7 +1154,7 @@ impl Hub {
         } = run::prepare(
             self,
             thread,
-            images::FolderMode::Existing,
+            run::Purpose::Auxiliary,
             &launch,
             forge_engines::UserInput::default(),
             lease.as_ref().map(|lease| lease.path().to_path_buf()),

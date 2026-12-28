@@ -364,7 +364,7 @@ async fn late_session_preparation_cannot_recreate_a_removed_threads_image_folder
     let late = run::prepare(
         &fixture.hub,
         &thread,
-        images::FolderMode::Existing,
+        run::Purpose::Auxiliary,
         &launch,
         forge_engines::UserInput::default(),
         Some(lease.path().to_path_buf()),

@@ -887,7 +887,7 @@ async fn execute(
         let prepared = prepare(
             hub,
             thread,
-            crate::images::FolderMode::Create,
+            Purpose::Turn,
             &launch,
             input,
             items
@@ -913,7 +913,7 @@ async fn execute(
         () = hub.inner.shutdown.cancelled() => return Ok(Ending::Stopped(Cleanup::Confirmed)),
         prepared = preparing => prepared?,
     };
-    items.mcp_issues = thread.parent_thread_id.is_none().then_some(mcp_issues);
+    items.mcp_issues = mcp_issues;
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
     if let Some(live) = hub.lock().get_mut(&run.thread_id)
@@ -1317,10 +1317,27 @@ async fn show_mcp_issues(
     Ok(())
 }
 
+pub(crate) enum Purpose {
+    Turn,
+    Auxiliary,
+}
+
+impl Purpose {
+    fn options(self, thread: &artisan_api::Thread) -> (crate::images::FolderMode, bool) {
+        match self {
+            Self::Turn => (
+                crate::images::FolderMode::Create,
+                thread.parent_thread_id.is_none(),
+            ),
+            Self::Auxiliary => (crate::images::FolderMode::Existing, false),
+        }
+    }
+}
+
 pub(crate) struct Prepared {
     pub(crate) turn: Turn,
     pub(crate) gateway: crate::gateway::GatewayPass,
-    pub(crate) mcp_issues: Vec<artisan_api::McpServerIssue>,
+    pub(crate) mcp_issues: Option<Vec<artisan_api::McpServerIssue>>,
 }
 
 async fn image_folder(
@@ -1381,7 +1398,14 @@ async fn materialize(
     thread: &ThreadId,
     engine: EngineId,
     mut customisation: forge_engines::Customisation,
-) -> Result<(forge_engines::Launch, Vec<artisan_api::McpServerIssue>), PrepareError> {
+    report_issues: bool,
+) -> Result<
+    (
+        forge_engines::Launch,
+        Option<Vec<artisan_api::McpServerIssue>>,
+    ),
+    PrepareError,
+> {
     let checks = hub
         .mcp()
         .reachability()
@@ -1399,11 +1423,13 @@ async fn materialize(
                 source: Box::new(crate::extensions::CustomisationError::Skills(source)),
             })?;
         let reachability = owner.mcp().reachability();
-        let configured = customisation
-            .mcp_servers
-            .iter()
-            .map(|server| server.name.clone())
-            .collect();
+        let configured = report_issues.then(|| {
+            customisation
+                .mcp_servers
+                .iter()
+                .map(|server| server.name.clone())
+                .collect()
+        });
         let launch = owner
             .engines()
             .materialize(engine, customisation, |servers| {
@@ -1417,12 +1443,16 @@ async fn materialize(
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
-    let answering = launch
-        .mcp_servers
-        .iter()
-        .map(|server| server.name.as_str())
-        .collect();
-    let issues = hub.mcp().issues(configured, answering).await;
+    let issues = if let Some(configured) = configured {
+        let answering = launch
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        Some(hub.mcp().issues(configured, answering).await)
+    } else {
+        None
+    };
     Ok((launch, issues))
 }
 
@@ -1496,7 +1526,7 @@ async fn apply_launch_settings(
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
-    folder: crate::images::FolderMode,
+    purpose: Purpose,
     session: &LaunchSession,
     input: UserInput,
     binary: Option<PathBuf>,
@@ -1512,6 +1542,7 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = working_folder(hub, thread, &input.text).await?;
+    let (folder, report_issues) = purpose.options(thread);
     let isolated = thread.is_automatic_repair();
     let (mut launch, mcp_issues, gateway) = if isolated {
         (
@@ -1519,7 +1550,7 @@ pub(crate) async fn prepare(
                 env: forge_engines::Engines::launch_env(engine, &binary, &home),
                 ..forge_engines::Launch::default()
             },
-            Vec::new(),
+            report_issues.then(Vec::new),
             crate::gateway::GatewayPass::isolated(hub.clone()),
         )
     } else {
@@ -1530,7 +1561,8 @@ pub(crate) async fn prepare(
                     engine,
                     source: Box::new(source),
                 })?;
-        let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
+        let (mut launch, mcp_issues) =
+            materialize(hub, &thread.id, engine, customisation, report_issues).await?;
         launch.env.splice(
             0..0,
             forge_engines::Engines::launch_env(engine, &binary, &home),

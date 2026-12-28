@@ -58,6 +58,67 @@ async fn launch_warnings_follow_configured_order_and_sign_in_takes_priority() {
     hub.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_auxiliary_launch_keeps_the_server_without_reading_its_warning_status() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    store
+        .save_prompt_version(0, "Use the docs".into())
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .set_setting(
+            "mcp_servers".into(),
+            serde_json::json!([{ "name": "docs", "command": "local" }]),
+        )
+        .await
+        .unwrap();
+    store
+        .set_setting(
+            artisan_api::MCP_AUTH_KEY.into(),
+            serde_json::json!({"docs": "needs_token"}),
+        )
+        .await
+        .unwrap();
+    let thread = fixture.thread().await;
+    let binary = hub.engines().lease(thread.config.engine).unwrap();
+    let launch = async |purpose| {
+        let before = store.read_count();
+        let prepared = run::prepare(
+            hub,
+            &thread,
+            purpose,
+            &launch::LaunchSession::fresh(),
+            forge_engines::UserInput::default(),
+            Some(binary.path().to_path_buf()),
+            &artisan_api::Seat::Primary,
+        )
+        .await
+        .unwrap();
+        let reads = store.read_count() - before;
+        assert!(
+            prepared
+                .turn
+                .launch
+                .mcp_servers
+                .iter()
+                .any(|server| server.name == "docs")
+        );
+        (prepared.mcp_issues, reads)
+    };
+    let (warnings, turn_reads) = launch(run::Purpose::Turn).await;
+    let (omitted, auxiliary_reads) = launch(run::Purpose::Auxiliary).await;
+    assert!(matches!(
+        warnings.as_deref(),
+        Some([issue]) if issue.name == "docs" && issue.problem == McpServerProblem::NeedsToken
+    ));
+    assert!(omitted.is_none());
+    assert_eq!(turn_reads, auxiliary_reads + 1);
+    hub.shutdown();
+}
+
 #[tokio::test]
 async fn a_thread_warns_about_mcp_servers_once_until_the_problems_change() {
     let reported = Arc::new(Mutex::new(vec!["notion"]));
