@@ -215,6 +215,24 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["SCAN", "TEMP B-TREE"],
     ),
     (
+        "daemon/working.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/daemon/working.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN items"],
+    ),
+    (
+        "daemon/delegated.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/daemon/delegated.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN task"],
+    ),
+    (
         "inspector/agents.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
