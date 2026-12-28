@@ -1883,6 +1883,15 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
         .into(),
         answers: None,
     };
+    store.upsert_item(ask.clone()).await.unwrap();
+    let mut answered = ask.clone();
+    answered.id = "answered".into();
+    let ItemKind::Question { answers, .. } = &mut answered.kind else {
+        panic!("expected a question")
+    };
+    *answers = Some(vec![None].into());
+    store.upsert_item(answered).await.unwrap();
+    ask.id = "second".into();
     store.upsert_item(ask).await.unwrap();
     for n in 0..101 {
         store
@@ -1892,7 +1901,14 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
     }
     let summary = store.inspector(&thread).await.unwrap();
     assert_eq!(summary.goal.unwrap().objective, "finish the reform".into());
-    assert_eq!(summary.questions[0].id.as_str(), "ask");
+    assert_eq!(
+        summary
+            .questions
+            .iter()
+            .map(|question| question.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ask", "second"]
+    );
     goal.id = "completed-goal".into();
     goal.kind = ItemKind::Notice {
         kind: artisan_api::NoticeKind::Goal {

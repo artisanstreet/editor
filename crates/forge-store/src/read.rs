@@ -1611,7 +1611,17 @@ pub(crate) fn inspector(
     thread: &ThreadId,
     known_outline: Option<Seq>,
 ) -> Result<artisan_api::InspectorSummary, ContentError> {
-    use artisan_api::{InspectorSummary, InspectorTerminal, InspectorWorkflow};
+    use artisan_api::{
+        InspectorSummary, InspectorTerminal, InspectorWorkflow, ThreadQuestionnaire,
+    };
+
+    #[derive(serde::Deserialize)]
+    enum Control {
+        Terminal(InspectorTerminal),
+        Workflow(InspectorWorkflow),
+        Question(ThreadQuestionnaire),
+    }
+
     let snapshot =
         rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
             .at("begin a read snapshot")?;
@@ -1635,27 +1645,29 @@ pub(crate) fn inspector(
             ))
         })
         .at(step)?;
-    let terminals: Vec<InspectorTerminal> = many(
-        conn,
-        "inspector/terminals.sql",
-        include_str!("sql/inspector/terminals.sql"),
-        [thread.as_str()],
-    )?;
+    let mut terminals = Vec::new();
+    let mut workflows = Vec::new();
+    let mut questions = Vec::new();
+    {
+        let step = "inspector/controls.sql";
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/inspector/controls.sql"))
+            .at(step)?;
+        let rows = statement
+            .query_map([thread.as_str()], |row| row.get::<_, JsonBody<Control>>(0))
+            .at(step)?;
+        for row in rows {
+            match row.at(step)?.decode()? {
+                Control::Terminal(terminal) => terminals.push(terminal),
+                Control::Workflow(workflow) => workflows.push(workflow),
+                Control::Question(question) => questions.push(question),
+            }
+        }
+    }
+    questions.reverse();
     let agents = live_agents(conn, thread)?;
-    let workflows: Vec<InspectorWorkflow> = many(
-        conn,
-        "inspector/workflows.sql",
-        include_str!("sql/inspector/workflows.sql"),
-        [thread.as_str()],
-    )?;
     let plan = current_plan(conn, thread)?;
     let goal = current_goal(conn, number.map(|n| NumberedThread::new(thread, n)))?;
-    let questions = many(
-        conn,
-        "inspector/questions.sql",
-        include_str!("sql/inspector/questions.sql"),
-        [thread.as_str()],
-    )?;
     let outline = if known_outline == Some(outline_revision) {
         Vec::new()
     } else {
