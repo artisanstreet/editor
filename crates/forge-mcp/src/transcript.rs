@@ -1,6 +1,6 @@
 use artisan_api::{
-    Collection, CollectionQuery, ContentId, ContentQuery, ContentRef, Item, ItemId, ItemKind,
-    Phase, TextContent, ToolBody, ToolKind,
+    Collection, ContentId, ContentQuery, ContentRef, Item, ItemId, ItemKind, Phase, TextContent,
+    ToolBody, ToolKind,
 };
 use forge_store::Store;
 use std::borrow::Cow;
@@ -549,17 +549,7 @@ async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'sta
             while offset < wanted {
                 let page = doc
                     .store
-                    .collection_range::<T>(
-                        &reference.source.id,
-                        CollectionQuery {
-                            offset,
-                            limit: Some(
-                                u32::try_from(wanted - offset)
-                                    .unwrap_or(u32::MAX)
-                                    .min(artisan_api::COLLECTION_RANGE_ENTRIES),
-                            ),
-                        },
-                    )
+                    .collection_batch::<T>(&reference.source.id, offset..wanted)
                     .await?
                     .ok_or_else(|| ResolveError::Gone {
                         id: reference.source.id.clone(),
@@ -571,7 +561,11 @@ async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'sta
                     });
                 }
                 offset = page.end;
-                records.extend(page.records);
+                if records.is_empty() {
+                    records = page.records;
+                } else {
+                    records.extend(page.records);
+                }
             }
             Ok((Cow::Owned(records), reference.count - offset))
         }

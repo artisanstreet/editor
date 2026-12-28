@@ -136,6 +136,20 @@ impl Store {
             })
     }
 
+    pub async fn collection_batch<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        id: &ContentId,
+        wanted: std::ops::Range<u64>,
+    ) -> Result<Option<artisan_api::CollectionRange<T>>, CollectionRangeError> {
+        let content = id.clone();
+        self.read(move |conn| collection::batch(conn, &content, wanted))
+            .await
+            .map_err(|cause| CollectionRangeError {
+                content: id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn resolve_text(
         &self,
         text: &artisan_api::TextContent,
