@@ -29,8 +29,15 @@ const fn who(kind: RecallKind) -> &'static str {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn one_line(out: &mut String, text: &str) {
+    let mut words = text.split_whitespace();
+    if let Some(first) = words.next() {
+        out.push_str(first);
+        for word in words {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
 }
 
 fn title(title: Option<&str>) -> &str {
@@ -83,15 +90,10 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
             &hit.thread_id,
             hit.thread_title.as_deref(),
         );
-        writeln!(
-            out,
-            "- **{}**, {}: {} `{}`",
-            who(hit.kind),
-            time(hit.created_at),
-            one_line(&hit.snippet),
-            hit.item_id,
-        )
-        .expect("invariant: writing to a String cannot fail");
+        write!(out, "- **{}**, {}: ", who(hit.kind), time(hit.created_at))
+            .expect("invariant: writing to a String cannot fail");
+        one_line(&mut out, &hit.snippet);
+        writeln!(out, " `{}`", hit.item_id).expect("invariant: writing to a String cannot fail");
     }
     if !out.is_empty() {
         out.push('\n');
@@ -291,7 +293,13 @@ pub(crate) fn agents(infos: &[AgentInfo]) -> String {
 }
 
 pub(crate) fn cell(text: &str) -> String {
-    one_line(text).replace('|', "\\|")
+    let mut out = String::new();
+    one_line(&mut out, text);
+    if out.contains('|') {
+        out.replace('|', "\\|")
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
