@@ -704,8 +704,13 @@ async fn a_summarised_catch_up_says_which_running_items_hold_the_turn() {
             thread_id: thread,
         }]
     );
+    let backlog = backlog.expect("the changes fit one page");
+    let caught_up = store
+        .changes_between_scoped(0, store.head(), true, None)
+        .await
+        .unwrap();
+    assert_eq!(caught_up.changes, backlog);
     let states: Vec<(String, Option<bool>)> = backlog
-        .expect("the changes fit one page")
         .into_iter()
         .filter_map(|envelope| {
             if let artisan_api::Event::ItemState {
