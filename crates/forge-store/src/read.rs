@@ -47,10 +47,10 @@ pub(crate) fn untag<T: DeserializeOwned>(tag: String) -> Result<T> {
     from_value(serde_json::Value::String(tag))
 }
 
-struct JsonBody<T>(serde_json::Result<T>);
+pub(crate) struct JsonBody<T>(serde_json::Result<T>);
 
 impl<T> JsonBody<T> {
-    fn decode(self) -> Result<T> {
+    pub(crate) fn decode(self) -> Result<T> {
         self.0.map_err(StorageError::decode::<T>)
     }
 }
