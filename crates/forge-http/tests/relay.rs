@@ -896,8 +896,9 @@ impl forge_engines::Harness for Parked {
     }
 }
 
-fn parked_desktop() -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
-    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap())).path();
+fn parked_desktop(
+    dir: &std::path::Path,
+) -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
     let engine_dir = dir.join("engines").join("claude");
     let entry = engine_dir
         .join("versions/1.0.0")
@@ -941,7 +942,8 @@ async fn an_agent_drives_a_browser_paired_with_another_machine_of_its_account() 
     use forge_mcp::ToolSet as _;
 
     let caller = artisan_api::ThreadId::new();
-    let (desktop, mut running) = parked_desktop();
+    let dir = tempfile::tempdir().unwrap();
+    let (desktop, mut running) = parked_desktop(dir.path());
     let machines = linked_machines(
         desktop,
         test_app(),
@@ -1034,7 +1036,8 @@ async fn an_agent_uses_the_apps_of_the_computer_it_names() {
     use forge_mcp::ToolSet as _;
 
     let caller = artisan_api::ThreadId::new();
-    let (desktop, mut running) = parked_desktop();
+    let dir = tempfile::tempdir().unwrap();
+    let (desktop, mut running) = parked_desktop(dir.path());
     let machines = linked_machines(
         desktop,
         test_app(),
@@ -1092,11 +1095,9 @@ async fn an_agent_uses_the_apps_of_the_computer_it_names() {
 }
 
 fn replaying_mini(
+    dir: &std::path::Path,
     caller: &artisan_api::ThreadId,
 ) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
-    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
-        .path()
-        .to_owned();
     let header = format!(
         "[A Claude Code agent in the Artisan thread \"Plan the release\" on desktop (artisan://thread/{DESKTOP}/{caller}) sent this message, not the user.]\n\nSay hello"
     );
@@ -1115,12 +1116,12 @@ fn replaying_mini(
     .unwrap()
     .replace("Say hello", &escaped(&escaped(&header)));
     let engine = test_support::replay::ReplayingEngine::install_transcript(
-        &dir,
+        dir,
         "replay_engine",
         artisan_api::EngineId::Claude,
         &test_support::transcript::Transcript::parse(&reply).unwrap(),
     );
-    (app_in(dir), engine)
+    (app_in(dir.to_owned()), engine)
 }
 
 async fn quiet_side_queries(app: &crate::routes::App) {
@@ -1195,7 +1196,8 @@ async fn spawn_on_the_mini(machines: &TwoMachines, background: bool) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
     let caller = artisan_api::ThreadId::new();
-    let (mini, _engine) = replaying_mini(&caller);
+    let dir = tempfile::tempdir().unwrap();
+    let (mini, _engine) = replaying_mini(dir.path(), &caller);
     quiet_side_queries(&mini).await;
     let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
 
@@ -1238,7 +1240,8 @@ async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_agent_on_another_machine_reports_back_to_the_thread_that_started_it() {
     let caller = artisan_api::ThreadId::new();
-    let (mini, _engine) = replaying_mini(&caller);
+    let dir = tempfile::tempdir().unwrap();
+    let (mini, _engine) = replaying_mini(dir.path(), &caller);
     quiet_side_queries(&mini).await;
     let machines = two_machines(mini, artisan_api::EngineId::Claude, caller).await;
 
