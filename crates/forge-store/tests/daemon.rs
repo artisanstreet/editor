@@ -479,6 +479,63 @@ async fn forgetting_a_source_rejects_a_late_checkpoint_and_removes_the_briefing_
 }
 
 #[tokio::test]
+async fn project_resets_keep_other_checkpoints_until_a_global_memory_changes() {
+    use artisan_api::daemon::board::{Entry, Source};
+    use forge_store::daemon::Checkpoint;
+    use forge_store::memories::{MemoryKind, MemoryScope, NewMemory};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (first, _) = conversations(&store).await;
+    let (second, _) = conversations(&store).await;
+    for project in [&first, &second] {
+        let message = store
+            .daemon_post(project.conversation(), ItemId::new(), "Ready".into())
+            .await
+            .unwrap();
+        let source = Source {
+            thread: message.thread_id,
+            item: message.id,
+            seq: message.seq,
+        };
+        let now = store.now();
+        let entry = Entry {
+            project: project.clone(),
+            at: now,
+            source: source.clone(),
+            text: "Ready".into(),
+        };
+        store
+            .update_daemon(move |board| board.update(entry, now))
+            .await
+            .unwrap();
+        let checkpoint = Checkpoint {
+            source,
+            text: "Ready".into(),
+            written: now,
+        };
+        assert!(store.save_checkpoint(project, checkpoint).await.unwrap());
+    }
+
+    store.clear_checkpoint(&first).await.unwrap();
+    assert!(store.checkpoint(&first).await.unwrap().is_none());
+    assert!(store.checkpoint(&second).await.unwrap().is_some());
+
+    for body in ["Tabs", "Spaces"] {
+        let memory = NewMemory::new(
+            MemoryScope::Global,
+            "style",
+            MemoryKind::Feedback,
+            "Indentation",
+            body,
+        )
+        .unwrap();
+        store.remember(memory).await.unwrap();
+    }
+    assert!(store.checkpoint(&second).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn a_disabled_cancelled_or_rescheduled_reminder_cannot_post_a_stale_message() {
     use artisan_api::daemon::{
         HOUR, PROFILE,

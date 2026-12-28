@@ -254,6 +254,26 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
     assert_eq!(late.status, Status::Done);
     assert_eq!(text(&late), "final!");
 
+    let finished = store.head();
+    let stale = store
+        .set_item_status(late.id.clone(), Status::Running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(store.item(&late.id).await.unwrap(), Some(late));
+
+    let mut update = reply(&thread, "a1", None, "final!", Status::Running);
+    update.native_id = Some("engine-reply".into());
+    let saved = store.record_engine_item(update).await.unwrap();
+    assert_eq!(saved.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(
+        store.native_id(&first.id).await.unwrap().as_deref(),
+        Some("engine-reply")
+    );
+
     let page = store
         .items_page(
             &thread,
@@ -399,21 +419,23 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         };
         tool.native_id = Some("toolu_1".into());
         store.upsert_item(tool).await.unwrap();
-        let mut question = reply(&thread, "q1", Some(&live.id), "", Status::AwaitingUser);
-        question.kind = ItemKind::Question {
-            answer_text: None,
-            blocking: true,
-            questions: vec![Question {
-                id: "q".into(),
-                header: None,
-                text: "Which?".into(),
-                multi_select: false,
-                options: Vec::new().into(),
-            }]
-            .into(),
-            answers: None,
-        };
-        store.upsert_item(question).await.unwrap();
+        for (id, blocking) in [("q1", true), ("q2", false)] {
+            let mut question = reply(&thread, id, Some(&live.id), "", Status::AwaitingUser);
+            question.kind = ItemKind::Question {
+                answer_text: None,
+                blocking,
+                questions: vec![Question {
+                    id: "q".into(),
+                    header: None,
+                    text: "Which?".into(),
+                    multi_select: false,
+                    options: Vec::new().into(),
+                }]
+                .into(),
+                answers: None,
+            };
+            store.upsert_item(question).await.unwrap();
+        }
         (thread, live, finished, store.head())
     };
 
@@ -433,24 +455,14 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         store.native_id(&tool.id).await.unwrap().as_deref(),
         Some("toolu_1")
     );
-    assert_eq!(
-        store
-            .item(&ItemId::from("q1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Cancelled
-    );
-    assert_eq!(
-        store
-            .item(&ItemId::from("m1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Done
-    );
+    for (id, status) in [
+        ("q1", Status::Cancelled),
+        ("q2", Status::AwaitingUser),
+        ("m1", Status::Done),
+    ] {
+        let item = store.item(&ItemId::from(id)).await.unwrap().unwrap();
+        assert_eq!(item.status, status, "{id}");
+    }
 
     let changes = store.changes_since(seen, 100).await.unwrap().unwrap();
     assert!(changes.iter().any(|envelope| matches!(&envelope.event,

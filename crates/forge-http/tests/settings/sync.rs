@@ -83,9 +83,20 @@ struct Computer {
 
 impl Computer {
     fn new(url: &str, id: u8) -> Self {
+        Self::with_clock(url, id, artisan_api::WallClock::system())
+    }
+
+    fn with_clock(url: &str, id: u8, clock: artisan_api::WallClock) -> Self {
         let data = tempfile::tempdir().unwrap();
         let hub = Hub::new(
-            forge_store::Store::open(data.path()).unwrap(),
+            forge_store::Store::open_in(
+                data.path(),
+                forge_store::Environment {
+                    clock,
+                    ..forge_store::Environment::system()
+                },
+            )
+            .unwrap(),
             forge_engines::Engines::new(data.path()),
             data.path().to_owned(),
         );
@@ -668,6 +679,30 @@ async fn model_sync_retries_individually_if_only_some_models_fit() {
     mini.set("reserved", Value::Null).await;
     mini.sync().await;
     assert_eq!(mini.setting(key).await, desktop.setting(key).await);
+}
+
+#[tokio::test]
+async fn two_checkouts_of_the_same_repository_break_memory_ties_by_project_id() {
+    let server = serve(Core::default()).await;
+    let clock = artisan_api::WallClock::new(|| 1_700_000_000_000);
+    let mut desktop = Computer::with_clock(server.url(), 1, clock);
+    let mut mini = Computer::new(server.url(), 2);
+    let remote = "https://github.com/artisanstreet/editor";
+    let last = desktop.project("z-editor", remote).await;
+    let first = desktop.project("a-editor", remote).await;
+    let there = mini.project("mini-editor", remote).await;
+    desktop.remember(last, "style", "tabs").await;
+    desktop.remember(first, "style", "spaces").await;
+    desktop
+        .remember(MemoryScope::Global, "style", "global")
+        .await;
+    desktop.sync().await;
+    mini.sync().await;
+
+    let memories = mini.memories().await;
+    assert_eq!(memories.len(), 2);
+    assert!(memories.contains(&(there, "tabs".to_owned())));
+    assert!(memories.contains(&(MemoryScope::Global, "global".to_owned())));
 }
 
 #[tokio::test]

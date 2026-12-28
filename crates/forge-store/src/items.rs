@@ -2,7 +2,7 @@ use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use crate::item_row::Prior;
-use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem};
+use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem, saved_item};
 use crate::{
     AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
     content, fresh_item, read,
@@ -13,12 +13,19 @@ use artisan_api::{
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub(crate) const TRANSCRIPT_UNCHANGED: &str = concat!(
     include_str!("sql/state/max_seq.sql"),
     include_str!("sql/state/transcript_unchanged.sql")
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemStatus {
+    pub status: Status,
+    pub is_agent: bool,
+}
 
 #[derive(Debug)]
 pub enum TranscriptRefresh {
@@ -305,9 +312,25 @@ fn pending_turn(
 
 impl Store {
     pub async fn upsert_item(&self, new: NewItem) -> Result<Item, UpsertItemError> {
+        self.upsert_with(new, saved_item).await
+    }
+
+    pub async fn record_engine_item(&self, new: NewItem) -> Result<ItemStatus, UpsertItemError> {
+        self.upsert_with(new, |saved| ItemStatus {
+            status: saved.status,
+            is_agent: matches!(saved.kind, ItemKind::Agent { .. }),
+        })
+        .await
+    }
+
+    async fn upsert_with<T: Send + 'static>(
+        &self,
+        new: NewItem,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, UpsertItemError> {
         let (item, thread) = (new.id.clone(), new.thread_id.clone());
         let bytes = crate::encoded::len(&new.kind);
-        self.write_carrying(bytes, move |tx| tx.upsert_item(new))
+        self.write_carrying(bytes, move |tx| tx.upsert_with(new, result))
             .await
             .map_err(|cause| UpsertItemError {
                 item,
@@ -486,26 +509,27 @@ impl Store {
         let (accepting, into) = (thread.clone(), run.clone());
         self.write(move |tx| {
             for id in ids {
-                if let Some(old) = read::item(tx, &id)? {
+                let prior = Prior::for_revision(tx, &id, |old| {
                     if old.thread_id != thread {
                         return Err(WriteFailure::ItemMoved {
-                            item: id,
-                            stored: old.thread_id,
-                            requested: thread,
+                            item: id.clone(),
+                            stored: old.thread_id.clone(),
+                            requested: thread.clone(),
                         });
                     }
                     if !matches!(old.kind, ItemKind::UserMessage { .. }) {
-                        return Err(WriteFailure::NotAnInput { item: id });
+                        return Err(WriteFailure::NotAnInput { item: id.clone() });
                     }
-                    if matches!(old.status, Status::Running | Status::Cancelled) {
-                        let mut item = old.clone();
-                        if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
-                            *steer = delivered == crate::Delivered::Steer;
-                        }
-                        item.run_id = Some(run.clone());
-                        item.status = Status::Done;
-                        tx.save_revision(item, Prior::unplaced(old))?;
+                    Ok(matches!(old.status, Status::Running | Status::Cancelled))
+                })?;
+                if let Some(prior) = prior {
+                    let mut item = prior.item.clone();
+                    if let ItemKind::UserMessage { steer, .. } = &mut item.kind {
+                        *steer = delivered == crate::Delivered::Steer;
                     }
+                    item.run_id = Some(run.clone());
+                    item.status = Status::Done;
+                    tx.save_revision(item, prior)?;
                 }
             }
             Ok(())
@@ -522,17 +546,16 @@ impl Store {
         &self,
         id: ItemId,
         status: Status,
-    ) -> Result<Option<Item>, SetItemStatusError> {
+    ) -> Result<Option<ItemStatus>, SetItemStatusError> {
         let item = id.clone();
         self.write(move |tx| {
             let Some(old) = read::item(tx, &id)? else {
                 return Ok(None);
             };
-            let item = Item {
-                status: old.next_status(status),
-                ..old.clone()
-            };
-            tx.save_item(item, Some(old)).map(Some)
+            let status = old.next_status(status);
+            let is_agent = matches!(old.kind, ItemKind::Agent { .. });
+            tx.save_status(Prior::unplaced(old), status)?;
+            Ok(Some(ItemStatus { status, is_agent }))
         })
         .await
         .map_err(|cause| SetItemStatusError {
@@ -837,17 +860,18 @@ impl Store {
                 Status::Cancelled
             };
             for id in open {
-                if let Some(old) = read::item(tx, &id)?
-                    && !old.status.is_terminal()
-                {
+                let prior = Prior::for_revision(tx, &id, |old| {
+                    if old.status.is_terminal() {
+                        return Ok(false);
+                    }
                     if old.thread_id != run.thread_id {
                         return Err(WriteFailure::ItemMoved {
-                            item: id,
-                            stored: old.thread_id,
-                            requested: run.thread_id,
+                            item: id.clone(),
+                            stored: old.thread_id.clone(),
+                            requested: run.thread_id.clone(),
                         });
                     }
-                    if run.status() != RunStatus::Cancelled
+                    let leave_question_open = run.status() != RunStatus::Cancelled
                         && old.status == Status::AwaitingUser
                         && matches!(
                             old.kind,
@@ -855,19 +879,16 @@ impl Store {
                                 blocking: false,
                                 ..
                             }
-                        )
-                    {
-                        continue;
-                    }
-                    let item = Item {
-                        status: if old.status == Status::AwaitingUser {
-                            Status::Cancelled
-                        } else {
-                            status
-                        },
-                        ..old.clone()
+                        );
+                    Ok(!leave_question_open)
+                })?;
+                if let Some(prior) = prior {
+                    let next = if prior.item.status == Status::AwaitingUser {
+                        Status::Cancelled
+                    } else {
+                        status
                     };
-                    tx.save_revision(item, Prior::unplaced(old))?;
+                    tx.save_status(prior, next)?;
                 }
             }
             let current = tx.settle_thread(&run, background_work, park, &attempted)?;
@@ -886,15 +907,11 @@ impl Store {
             };
             if let Some(undelivered) = undelivered {
                 for id in attempted {
-                    if let Some(old) = read::item(tx, &id)?
-                        && old.status == Status::Running
-                        && matches!(old.kind, ItemKind::UserMessage { .. })
-                    {
-                        let input = Item {
-                            status: undelivered,
-                            ..old.clone()
-                        };
-                        tx.save_revision(input, Prior::unplaced(old))?;
+                    if let Some(prior) = Prior::for_revision(tx, &id, |old| {
+                        Ok(old.status == Status::Running
+                            && matches!(old.kind, ItemKind::UserMessage { .. }))
+                    })? {
+                        tx.save_status(prior, undelivered)?;
                     }
                 }
             }
@@ -1583,10 +1600,18 @@ impl Tx<'_> {
         Ok(saved)
     }
 
-    pub(crate) fn upsert_item(&mut self, mut new: NewItem) -> Result<Item, WriteFailure> {
+    pub(crate) fn upsert_item(&mut self, new: NewItem) -> Result<Item, WriteFailure> {
+        self.upsert_with(new, saved_item)
+    }
+
+    fn upsert_with<T>(
+        &mut self,
+        mut new: NewItem,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         let requested = new.native_id.take();
         let (old, native_id) = read::item_for_update(self, &new.id, requested.as_deref())?;
-        self.apply_item(new, old, native_id)
+        self.apply_with(new, old, native_id, result)
     }
 
     pub(crate) fn update_agent(
@@ -1606,10 +1631,20 @@ impl Tx<'_> {
 
     pub(crate) fn apply_item(
         &mut self,
-        mut new: NewItem,
+        new: NewItem,
         old: Option<Item>,
         native_id: Option<&str>,
     ) -> Result<Item, WriteFailure> {
+        self.apply_with(new, old, native_id, saved_item)
+    }
+
+    fn apply_with<T>(
+        &mut self,
+        mut new: NewItem,
+        old: Option<Item>,
+        native_id: Option<&str>,
+        result: fn(Cow<'_, Item>) -> T,
+    ) -> Result<T, WriteFailure> {
         if new.thread_id.is_daemon() {
             self.normalize_acknowledgement(&mut new, old.is_none())?;
         }
@@ -1645,7 +1680,7 @@ impl Tx<'_> {
                 }
             });
         }
-        let item = if let Some(old) = old {
+        if let Some(old) = old {
             if old.thread_id != new.thread_id {
                 return Err(WriteFailure::ItemMoved {
                     item: new.id,
@@ -1667,14 +1702,13 @@ impl Tx<'_> {
                 updated_at: old.updated_at,
                 kind,
             };
-            let item = self.save_item(item, Some(old))?;
-            self.set_native_id(&item.id, native_id)?;
-            item
+            let saved = self.record_item(item, Some(Prior::unplaced(old)), None, result)?;
+            self.set_native_id(&new.id, native_id)?;
+            Ok(saved)
         } else {
             let created_at = self.now();
-            self.save_native_item(fresh_item(new, created_at), None, native_id)?
-        };
-        Ok(item)
+            self.record_item(fresh_item(new, created_at), None, native_id, result)
+        }
     }
 
     fn message_target(

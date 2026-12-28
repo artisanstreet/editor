@@ -47,6 +47,14 @@ impl Placement {
         }
     }
 
+    fn preserves_metadata(&self, stored: &StoredRow) -> bool {
+        stored.paired_edits
+            && self.edits == stored.placement.edits
+            && self.outline == stored.placement.outline
+            && self.kind_type == stored.placement.kind_type
+            && self.parent_id == stored.placement.parent_id
+    }
+
     pub(crate) fn preserves_edits(&self, previous: Option<&Stored>) -> bool {
         match previous {
             None => self.edits.is_none(),
@@ -141,7 +149,30 @@ impl Prior {
     }
 
     pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let item = crate::read::item_row(row)?;
+        Self::with_placement(crate::read::item_row(row)?, row)
+    }
+
+    pub(crate) fn for_revision(
+        conn: &Connection,
+        id: &ItemId,
+        revise: impl FnOnce(&Item) -> Result<bool, crate::writer::WriteFailure>,
+    ) -> Result<Option<Self>, crate::writer::WriteFailure> {
+        let step = "items/for_revision.sql";
+        let mut statement = conn
+            .prepare_cached(include_str!("sql/items/for_revision.sql"))
+            .at(step)?;
+        let mut rows = statement.query([id.as_str()]).at(step)?;
+        let Some(row) = rows.next().at(step)? else {
+            return Ok(None);
+        };
+        let item = crate::read::item_row(row).at(step)?;
+        if !revise(&item)? {
+            return Ok(None);
+        }
+        Ok(Some(Self::with_placement(item, row).at(step)?))
+    }
+
+    pub(crate) fn with_placement(item: Item, row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let (stored, number) = StoredRow::columns(row, 4)?;
         Ok(Self {
             item,
@@ -237,7 +268,23 @@ fn insert(
 
 fn update(conn: &Connection, item: &Item, placement: &Placement, stored: &StoredRow) -> Result<()> {
     let body = to_body(item)?;
-    if tag(&item.status) == stored.status {
+    let status = tag(&item.status);
+    let moved = *placement != stored.placement;
+    if moved && placement.preserves_metadata(stored) {
+        conn.prepare_cached(include_str!("sql/items/update_run.sql"))
+            .at("items/update_run.sql")?
+            .execute(params![
+                stored.rowid,
+                item.seq,
+                body,
+                status,
+                placement.run_id,
+                placement.work
+            ])
+            .at("items/update_run.sql")?;
+        return Ok(());
+    }
+    if status == stored.status {
         conn.prepare_cached(include_str!("sql/items/update.sql"))
             .at("items/update.sql")?
             .execute(params![stored.rowid, item.seq, body])
@@ -245,10 +292,10 @@ fn update(conn: &Connection, item: &Item, placement: &Placement, stored: &Stored
     } else {
         conn.prepare_cached(include_str!("sql/items/update_status.sql"))
             .at("items/update_status.sql")?
-            .execute(params![stored.rowid, item.seq, body, tag(&item.status)])
+            .execute(params![stored.rowid, item.seq, body, status])
             .at("items/update_status.sql")?;
     }
-    if *placement == stored.placement {
+    if !moved {
         return Ok(());
     }
     conn.prepare_cached(include_str!("sql/items/set_placement.sql"))

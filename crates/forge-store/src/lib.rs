@@ -78,10 +78,10 @@ pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentPageError,
     AgentTargetsError, AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError,
     CancelInputsError, CancelledItemsError, CarriedItemsError, ContinuationChainError,
-    ContinuePendingError, InsertMessageError, ItemByNativeError, ItemContextError, ItemsPageError,
-    NativeIdError, NextParkedError, PendingInputsError, PendingRequest, PendingRequestsError,
-    PendingThreadsError, PendingTurn, PendingTurnError, ReadContinueError, ReadItemError,
-    ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
+    ContinuePendingError, InsertMessageError, ItemByNativeError, ItemContextError, ItemStatus,
+    ItemsPageError, NativeIdError, NextParkedError, PendingInputsError, PendingRequest,
+    PendingRequestsError, PendingThreadsError, PendingTurn, PendingTurnError, ReadContinueError,
+    ReadItemError, ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
     SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRefresh,
@@ -1270,7 +1270,7 @@ impl Store {
 
     pub async fn recover_thread(&self, thread: ThreadId) -> Result<(), RecoverThreadError> {
         let recovered = thread.clone();
-        self.write(move |tx| tx.recover_threads(Some(vec![recovered])))
+        self.write(move |tx| tx.recover_threads(Some(&recovered)))
             .await
             .map_err(|cause| RecoverThreadError {
                 thread,

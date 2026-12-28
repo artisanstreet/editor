@@ -335,6 +335,8 @@ impl Local {
                 }
                 let selection = if repositories.is_empty() {
                     MemorySelection::Global
+                } else if self.projects.len() == repositories.len() {
+                    MemorySelection::AllUnordered
                 } else {
                     MemorySelection::All
                 };
@@ -351,7 +353,7 @@ impl Local {
             };
             let item = Item::Memory {
                 project,
-                name: memory.entry.name.as_str().to_owned(),
+                name: memory.entry.name.into(),
             };
             let value = MemoryValue {
                 kind: memory.entry.kind,

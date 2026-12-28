@@ -445,6 +445,55 @@ async fn an_agent_is_not_started_when_an_attachment_cannot_be_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn updating_a_missing_thread_refuses_the_target_before_applying_any_part_of_the_edit() {
+    let forge = forge(Permissions::Auto).await;
+    let gone = ThreadId::new();
+    for request in [
+        json!({"thread":gone,"title":"New name","unread":true}),
+        json!({"thread":gone,"archived":false}),
+        json!({"thread":gone,"title":"x".repeat(forge_store::MAX_TITLE_BYTES+1)}),
+        json!({"thread":gone,"settled":true}),
+        json!({"thread":gone,"unread":true}),
+        json!({"thread":gone,"model":"sonnet"}),
+        json!({"thread":gone,"unread":false}),
+    ] {
+        let refused = forge.call("update_thread", request).await;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["content"][0]["text"],
+            format!("There is no thread {gone}."),
+            "{refused}"
+        );
+    }
+    forge.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_combined_thread_update_preserves_the_edits_when_changing_settings() {
+    let forge = forge(Permissions::Auto).await;
+    let target = forge
+        .thread("Other work", EngineConfig::new(EngineId::Claude))
+        .await;
+    let result = forge.call(
+        "update_thread",
+        json!({"thread":target,"title":"  Revised  ","archived":true,"settled":true,"unread":true,"model":"sonnet","permissions":"full"}),
+    ).await;
+    let saved = forge.store.thread(&target).await.unwrap().unwrap();
+    forge.hub.shutdown();
+
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(
+        result.to_string().contains("Permissions stay auto"),
+        "{result}"
+    );
+    assert_eq!(saved.title.as_deref(), Some("Revised"));
+    assert!(saved.archived && saved.marked_unread);
+    assert_eq!(saved.settled_seq, saved.activity_seq);
+    assert_eq!(saved.config.model.as_deref(), Some("sonnet"));
+    assert_eq!(saved.config.permissions, Permissions::Auto);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changing_a_threads_settings_keeps_the_rest_and_never_raises_access_past_the_callers() {
     let forge = forge(Permissions::Auto).await;
     let target = forge

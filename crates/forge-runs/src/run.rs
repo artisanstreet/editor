@@ -821,12 +821,10 @@ async fn execute(
     let preparing = async {
         let mut input = UserInput::default();
         for item in pending {
-            let next = images
-                .deliver(
-                    &hub.user_input(item, engine, thread.parent_thread_id.as_ref())
-                        .await?,
-                )
-                .await;
+            let message = hub
+                .user_input(item, engine, thread.parent_thread_id.as_ref())
+                .await?;
+            let next = images.deliver(message).await;
             if !input.text.is_empty() && !next.text.is_empty() {
                 input.text.push_str("\n\n");
             }
@@ -842,16 +840,23 @@ async fn execute(
                 )
                 .expect("invariant: a String accepts text");
             }
-            input.text.push_str(&next.text);
-            input.images.extend(next.images);
-            input.id = next.id;
+            if input.text.is_empty() && input.images.is_empty() {
+                input = next;
+            } else {
+                input.text.push_str(&next.text);
+                input.images.extend(next.images);
+                input.id = next.id;
+            }
         }
         if let Some(prompt) = carry_on {
             input.id = ItemId::new();
             input.text = prompt;
         }
-        if let Some(context) = &handoff {
-            input.text = format!("{context}\n\n{}", input.text);
+        if let Some(mut context) = handoff {
+            context.reserve_exact(input.text.len() + 2);
+            context.push_str("\n\n");
+            context.push_str(&input.text);
+            input.text = context;
         }
         let initial_ids: Vec<_> = pending.iter().map(|item| item.id.clone()).collect();
         let initial_ack = input.id.clone();
@@ -938,7 +943,7 @@ async fn execute(
                             continue;
                         }
                         delivered.insert(message.id().clone());
-                        let input = images.deliver(&message).await;
+                        let input = images.deliver(message).await;
                         match steer {
                             artisan_api::Steer::Queue => Input::Steer(input),
                             artisan_api::Steer::Interrupt => Input::InterruptSteer(input),
@@ -2025,7 +2030,7 @@ async fn apply(
                 if asked {
                     hub.agent_attention(&thread_id).await;
                 }
-                if item.status.is_terminal() && !matches!(item.kind, ItemKind::Agent { .. }) {
+                if item.status.is_terminal() && !item.is_agent {
                     items.settle(&key);
                 }
             }
@@ -2278,7 +2283,7 @@ async fn apply_item(
     }
     hub.snapshot_resources(&thread_id, &id, shown).await;
     let saved = store
-        .upsert_item(new_item(
+        .record_engine_item(new_item(
             id.clone(),
             &thread_id,
             Some(&owner),
@@ -2290,7 +2295,7 @@ async fn apply_item(
         .await?;
     let asked = (before == Some(Status::AwaitingUser)) != (saved.status == Status::AwaitingUser);
     tracked.store(parent_id, saved.status);
-    if saved.status.is_terminal() && !matches!(saved.kind, ItemKind::Agent { .. }) {
+    if saved.status.is_terminal() && !saved.is_agent {
         items.settle(&key);
     }
     if asked {

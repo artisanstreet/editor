@@ -358,6 +358,43 @@ impl<E: From<StorageError>> Attempt<E> {
     }
 }
 
+pub(crate) fn saved_item(saved: Cow<'_, Item>) -> Item {
+    saved.into_owned()
+}
+
+fn interrupted_items(conn: &Connection, scope: Option<&str>) -> Result<Vec<Prior>> {
+    let step = "recovery/items.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/recovery/items.sql"))
+        .at(step)?;
+    let mut rows = statement.query([scope]).at(step)?;
+    let mut interrupted = Vec::new();
+    while let Some(row) = rows.next().at(step)? {
+        let item = read::item_row(row).at(step)?;
+        if matches!(
+            item.kind,
+            ItemKind::Question {
+                blocking: false,
+                ..
+            }
+        ) && item.status == Status::AwaitingUser
+        {
+            continue;
+        }
+        if matches!(
+            item.kind,
+            ItemKind::Agent {
+                thread: Some(_),
+                ..
+            }
+        ) {
+            continue;
+        }
+        interrupted.push(Prior::with_placement(item, row).at(step)?);
+    }
+    Ok(interrupted)
+}
+
 fn held_elsewhere(failure: &StorageError) -> bool {
     matches!(
         failure,
@@ -730,7 +767,7 @@ impl Tx<'_> {
         item: Item,
         old: Option<Item>,
     ) -> Result<Item, WriteFailure> {
-        self.save_native_item(item, old.map(Prior::unplaced), None)
+        self.record_item(item, old.map(Prior::unplaced), None, saved_item)
     }
 
     pub(crate) fn save_status(
@@ -749,18 +786,7 @@ impl Tx<'_> {
         self.record_item(item, Some(prior), None, |saved| saved.seq)
     }
 
-    pub(crate) fn save_native_item(
-        &mut self,
-        item: Item,
-        old: Option<Prior>,
-        native_id: Option<&str>,
-    ) -> Result<Item, WriteFailure> {
-        self.record_item(item, old, native_id, |saved: Cow<'_, Item>| {
-            saved.into_owned()
-        })
-    }
-
-    fn record_item<T>(
+    pub(crate) fn record_item<T>(
         &mut self,
         mut item: Item,
         old: Option<Prior>,
@@ -1225,16 +1251,11 @@ impl Tx<'_> {
 
     pub(crate) fn recover_threads(
         &mut self,
-        threads: Option<Vec<ThreadId>>,
+        thread: Option<&ThreadId>,
     ) -> Result<(), WriteFailure> {
-        let scope = threads.map(|threads| to_body(&threads)).transpose()?;
+        let scope = thread.map(ThreadId::as_str);
         let ended_at = self.now();
-        let runs: Vec<Run> = read::many(
-            self,
-            "recovery/runs.sql",
-            include_str!("sql/recovery/runs.sql"),
-            [&scope],
-        )?;
+        let runs = read::recovery_runs(self, scope)?;
         if scope.is_none() {
             self.sql
                 .prepare_cached(include_str!("sql/continues/forget_wakes.sql"))
@@ -1246,7 +1267,7 @@ impl Tx<'_> {
             .sql
             .prepare_cached(include_str!("sql/recovery/background_work.sql"))
             .at("recovery/background_work.sql")?
-            .query_map([&scope], |row| row.get(0))
+            .query_map([scope], |row| row.get(0))
             .at("recovery/background_work.sql")?
             .collect::<rusqlite::Result<_>>()
             .at("recovery/background_work.sql")?;
@@ -1256,45 +1277,25 @@ impl Tx<'_> {
         let interrupted = runs.len();
         let restart = !runs.is_empty() && self.restart_enabled()?;
         let mut continued = 0;
-        for mut run in runs {
+        let keys_match = runs.iter().all(|(id, run)| *id == run.id);
+        for (_, mut run) in runs {
+            let previous = if keys_match {
+                Some(run.clone())
+            } else {
+                read::run(self, &run.id)?
+            };
             run.finish(RunOutcome::Interrupted, None, ended_at)
                 .expect("invariant: recovery reads only runs that are still running");
-            let saved = self.save_run(run, None)?;
+            let saved = self.save_run_over(run, previous, None)?;
             if restart && self.continue_after_restart(&saved)? {
                 continued += 1;
             }
         }
-        let items: Vec<Item> = read::items(
-            self,
-            "recovery/items.sql",
-            include_str!("sql/recovery/items.sql"),
-            [&scope],
-        )?;
-        let mut cancelled = 0;
-        for mut item in items {
-            if matches!(
-                item.kind,
-                ItemKind::Question {
-                    blocking: false,
-                    ..
-                }
-            ) && item.status == Status::AwaitingUser
-            {
-                continue;
-            }
-            if matches!(
-                item.kind,
-                ItemKind::Agent {
-                    thread: Some(_),
-                    ..
-                }
-            ) {
-                continue;
-            }
-            let old = item.clone();
-            item.status = item.status.advance(Status::Cancelled);
-            self.save_revision(item, Prior::unplaced(old))?;
-            cancelled += 1;
+        let items = interrupted_items(self, scope)?;
+        let cancelled = items.len();
+        for prior in items {
+            let status = prior.item.status.advance(Status::Cancelled);
+            self.save_status(prior, status)?;
         }
         if interrupted + cancelled > 0 {
             tracing::info!(
@@ -1407,17 +1408,17 @@ impl Tx<'_> {
     ) -> Result<bool, WriteFailure> {
         if !thread.archived && (thread.is_daemon() || thread.is_drone()) {
             for id in attempted {
-                if let Some(old) = read::item(self, id)?
-                    && old.thread_id == run.thread_id
-                    && old.status == Status::Done
-                    && matches!(old.kind, ItemKind::UserMessage { .. })
-                {
+                if let Some(prior) = Prior::for_revision(self, id, |old| {
+                    Ok(old.thread_id == run.thread_id
+                        && old.status == Status::Done
+                        && matches!(old.kind, ItemKind::UserMessage { .. }))
+                })? {
                     let input = Item {
                         run_id: None,
                         status: Status::Running,
-                        ..old.clone()
+                        ..prior.item.clone()
                     };
-                    self.save_revision(input, Prior::unplaced(old))?;
+                    self.save_revision(input, prior)?;
                 }
             }
         } else if !self.may_carry_on(run, Some(thread))? {

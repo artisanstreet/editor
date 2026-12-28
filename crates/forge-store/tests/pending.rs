@@ -67,6 +67,40 @@ async fn a_bounded_input_batch_attempts_only_the_inputs_it_loaded() {
     assert_eq!(rest.cutoff, last);
 }
 #[tokio::test]
+async fn a_late_acceptance_keeps_the_first_delivery_and_ignores_missing_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let input = message("still waiting".into(), Vec::new());
+    let id = input.id.clone();
+    store
+        .send_message(thread.clone(), input, Acceptance::default())
+        .await
+        .unwrap();
+    let run = RunId::new();
+    store
+        .accept_inputs(
+            thread.clone(),
+            run.clone(),
+            vec![ItemId::new(), id.clone(), id.clone()],
+            Delivered::Steer,
+        )
+        .await
+        .unwrap();
+    let accepted = store.item(&id).await.unwrap().unwrap();
+    assert_eq!(accepted.run_id.as_ref(), Some(&run));
+    assert!(matches!(
+        accepted.kind,
+        artisan_api::ItemKind::UserMessage { steer: true, .. }
+    ));
+    store
+        .accept_inputs(thread, RunId::new(), vec![id.clone()], Delivered::Initial)
+        .await
+        .unwrap();
+    assert_eq!(store.item(&id).await.unwrap(), Some(accepted));
+}
+
+#[tokio::test]
 async fn byte_budget_preserves_one_oversized_message_without_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

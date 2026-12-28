@@ -78,6 +78,43 @@ async fn remembering_a_name_again_replaces_it_and_only_its_scope_sees_it() {
 }
 
 #[tokio::test]
+async fn edits_and_imports_keep_same_named_memories_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let global = MemoryScope::Global;
+    let project = MemoryScope::Project(ProjectId::new());
+    let other = MemoryScope::Project(ProjectId::new());
+    let name = MemoryName::parse("style").unwrap();
+
+    for (scope, body) in [
+        (&project, "Tabs"),
+        (&global, "Spaces"),
+        (&other, "Two spaces"),
+    ] {
+        assert!(
+            store
+                .remember_unless_known(memory(scope, "style", body))
+                .await
+                .unwrap()
+        );
+    }
+    let edit = forge_store::memories::MemoryRevision::new("Formatting", "Four spaces").unwrap();
+    store
+        .revise_memory(&global, &name, edit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.forget(&project, &name).await.unwrap());
+    assert!(store.memory(&project, &name).await.unwrap().is_none());
+    for (scope, expected) in [(&global, "Four spaces"), (&other, "Two spaces")] {
+        assert_eq!(
+            store.memory(scope, &name).await.unwrap().unwrap().body,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_batch_matches_individual_scope_lookups_in_one_read() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -108,6 +145,47 @@ async fn a_batch_matches_individual_scope_lookups_in_one_read() {
     let found = store.read_memories(&project, &names).await.unwrap();
     assert_eq!(found, expected);
     assert_eq!(store.read_count() - before, 1, "one read for all names");
+}
+
+#[tokio::test]
+async fn memory_search_keeps_stronger_late_matches_and_only_the_latest_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = ProjectId::new();
+    let here = MemoryScope::Project(project.clone());
+    for name in ["archive", "build", "cache"] {
+        store
+            .remember(memory(&MemoryScope::Global, name, "Blue"))
+            .await
+            .unwrap();
+    }
+    store
+        .remember(memory(&here, "obsolete", "Blue"))
+        .await
+        .unwrap();
+    store
+        .remember(memory(&here, "obsolete", "Red"))
+        .await
+        .unwrap();
+    store.remember(memory(&here, "blue", "Teal")).await.unwrap();
+    store
+        .remember(memory(&here, "sky-blue", "Blue"))
+        .await
+        .unwrap();
+
+    let all = store.search_memories(&project, "BLUE", 20).await.unwrap();
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0].memory.entry.name.as_str(), "sky-blue");
+    assert_eq!(all[1].memory.entry.name.as_str(), "blue");
+    for limit in 0..=all.len() {
+        assert_eq!(
+            store
+                .search_memories(&project, "Blue", limit)
+                .await
+                .unwrap(),
+            all[..limit]
+        );
+    }
 }
 
 #[tokio::test]
