@@ -1,4 +1,6 @@
 use artisan_api::{BlobRef, ProjectRepository};
+use axum::body::Bytes;
+use sha2::Digest as _;
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -91,8 +93,36 @@ pub(crate) struct Repositories {
 struct Observation {
     touched: Option<Instant>,
     repository: Option<(Instant, Option<ProjectRepository>)>,
-    avatar: Option<(Instant, Option<Vec<u8>>)>,
+    avatar: Option<(Instant, Option<Avatar>)>,
 }
+
+#[derive(Clone)]
+pub(crate) struct Avatar {
+    digest: [u8; 32],
+    bytes: Bytes,
+}
+
+impl Avatar {
+    pub(crate) fn into_parts(self) -> (IconSource, Bytes) {
+        (IconSource::Avatar(self.digest), self.bytes)
+    }
+}
+
+impl Observation {
+    fn remember_avatar(&mut self, downloaded: Option<Vec<u8>>) -> Option<Avatar> {
+        let avatar = downloaded.map(|bytes| Avatar {
+            digest: sha2::Sha256::digest(&bytes).into(),
+            bytes: bytes.into(),
+        });
+        let retained = avatar.as_ref().map(|image| Avatar {
+            digest: image.digest,
+            bytes: Bytes::copy_from_slice(&image.bytes),
+        });
+        self.avatar = Some((Instant::now(), retained));
+        avatar
+    }
+}
+
 impl Repositories {
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -154,7 +184,7 @@ impl Repositories {
         self.refresh(path, &mut entry).await;
         entry.repository.as_ref().and_then(|(_, repo)| repo.clone())
     }
-    pub(crate) async fn avatar(&self, path: &Path) -> Option<Vec<u8>> {
+    pub(crate) async fn avatar(&self, path: &Path) -> Option<Avatar> {
         let _permit = self.slot().await;
         let entry = self.entry(path).await;
         let mut entry = entry.lock().await;
@@ -190,8 +220,7 @@ impl Repositories {
             }
             None => None,
         };
-        entry.avatar = Some((Instant::now(), avatar.clone()));
-        avatar
+        entry.remember_avatar(avatar)
     }
 }
 

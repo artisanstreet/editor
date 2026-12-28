@@ -18,7 +18,6 @@ use forge_runs::Hub;
 use forge_runs::failure as wire;
 use forge_store::ImageVariant;
 use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::CompressionLevel;
@@ -1222,14 +1221,14 @@ async fn project_icon(
         }
     }
     let root = PathBuf::from(&project.path);
-    let Some(bytes) = app.repositories.avatar(&root).await else {
+    let Some(avatar) = app.repositories.avatar(&root).await else {
         return Ok(Json(None));
     };
-    let source = IconSource::Avatar(sha2::Sha256::digest(&bytes).into());
+    let (source, bytes) = avatar.into_parts();
     let icon = if let Some(icon) = app.icons.get(&source, store) {
         icon
     } else {
-        let icon = match store.put_image(bytes).await {
+        let icon = match store.put_image(bytes.into()).await {
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");

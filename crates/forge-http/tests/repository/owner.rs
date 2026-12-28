@@ -142,6 +142,29 @@ async fn untrusted_gitlab_and_gitea_remotes_do_not_fetch_avatars() {
     }
 }
 #[tokio::test]
+async fn cached_avatar_bytes_restore_an_evicted_project_icon() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(&dir.path().join("store")).unwrap();
+    let repositories = Repositories::new().unwrap();
+    let icons = Icons::default();
+    let entry = repositories.entry(dir.path()).await;
+    let image = webp::Encoder::from_rgb(&[14, 173, 217], 1, 1).encode_lossless();
+    let downloaded = {
+        let mut observation = entry.lock().await;
+        observation.repository = Some((Instant::now(), None));
+        observation.remember_avatar(Some(image.to_vec())).unwrap()
+    };
+    let (source, bytes) = downloaded.into_parts();
+    let blob = store.put_image(bytes.into()).await.unwrap();
+    icons.insert(source, Icon::Blob(blob.clone()));
+    let (source, bytes) = repositories.avatar(dir.path()).await.unwrap().into_parts();
+    assert!(matches!(icons.get(&source, &store), Some(Icon::Blob(hit)) if hit == blob));
+
+    std::fs::remove_file(store.blob_path(&blob.hash).unwrap()).unwrap();
+    assert!(icons.get(&source, &store).is_none());
+    assert_eq!(store.put_image(bytes.into()).await.unwrap(), blob);
+}
+#[tokio::test]
 async fn a_large_local_icon_is_fitted_before_it_is_stored() {
     let folder = tempfile::tempdir().unwrap();
     let store = forge_store::Store::open(&folder.path().join("store")).unwrap();
