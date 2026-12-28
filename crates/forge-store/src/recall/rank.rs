@@ -12,6 +12,7 @@ const LENGTH_WEIGHT: f64 = 0.75;
 const PATH_WEIGHT: f64 = 0.5;
 const CONVERSATION_WEIGHT: f64 = 3.0;
 const LEAST_RARITY: f64 = 1e-6;
+const RECENT_WORDS: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Position {
@@ -75,7 +76,12 @@ impl Statistics {
             .at("recall/rows_with_word.sql")?;
         let contains_nul = words.iter().any(|word| word.contains('\0'));
         let mut rows_with_word = Vec::with_capacity(words.len());
-        for word in words {
+        for (index, word) in words.iter().enumerate() {
+            let start = index.saturating_sub(RECENT_WORDS);
+            if let Some(offset) = words[start..index].iter().rposition(|prior| prior == word) {
+                rows_with_word.push(rows_with_word[start + offset]);
+                continue;
+            }
             let count = holding
                 .query_row([super::phrase(word)], |row| row.get::<_, u64>(0))
                 .at("recall/rows_with_word.sql")?;
