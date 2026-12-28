@@ -1764,7 +1764,8 @@ impl Tx<'_> {
         &self,
         thread_id: &ThreadId,
         message: &SendMessage,
-    ) -> Result<(Thread, Option<Item>), InputFailure> {
+    ) -> Result<(Thread, crate::writer::ItemTarget<Item>), InputFailure> {
+        use crate::writer::ItemTarget;
         let step = "items/message_target.sql";
         let mut query = self
             .prepare_cached(include_str!("sql/items/message_target.sql"))
@@ -1780,12 +1781,14 @@ impl Tx<'_> {
             .at(step)?
             .map_err(StorageError::decode::<Thread>)?;
         content::check_source_bytes(message.text.len() as u64)?;
-        let existing = if matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
-            None
+        let target = if matches!(row.get_ref(1).at(step)?, rusqlite::types::ValueRef::Null) {
+            ItemTarget::KnownThread {
+                number: row.get(5).at(step)?,
+            }
         } else {
-            Some(read::item_row(row).at(step)?)
+            ItemTarget::Existing(read::item_row(row).at(step)?)
         };
-        Ok((thread, existing))
+        Ok((thread, target))
     }
 
     fn send_message(
@@ -1795,7 +1798,7 @@ impl Tx<'_> {
         acceptance: Acceptance,
         blob_dir: &std::path::Path,
     ) -> Result<(Item, bool, EngineId), InputFailure> {
-        let (mut thread, existing) = self.message_target(&thread_id, &message)?;
+        let (mut thread, target) = self.message_target(&thread_id, &message)?;
         let engine = thread.config.engine;
         let (item, created) = self.admit_input(
             NewItem {
@@ -1813,7 +1816,7 @@ impl Tx<'_> {
                     sender: acceptance.sender.clone(),
                 },
             },
-            existing,
+            target,
             blob_dir,
         )?;
         if created {
