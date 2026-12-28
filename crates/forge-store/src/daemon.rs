@@ -31,6 +31,7 @@ operation_error!(ObservationThreadsError(StorageError), "read threads {threads:?
 operation_error!(WorkersError(StorageError), "read active workers in {thread}", thread: ThreadId);
 operation_error!(UpdatesError(StorageError), "read updates in {thread} after input {after} and before {before}", thread: ThreadId, after: Seq, before: Seq);
 operation_error!(RecentError(StorageError), "read recent messages of {thread}", thread: ThreadId);
+operation_error!(IncidentTargetError(StorageError), "check incident {item} for project {project}", item: ItemId, project: ProjectId);
 operation_error!(ActiveError(StorageError), "check for live threads in {project}", project: ProjectId);
 operation_error!(ReminderError(WriteFailure), "deliver reminder {id} to project {project}", id: ItemId, project: ProjectId);
 operation_error!(RepairReportError(WriteFailure),"record the repair result for {agent} in {thread}",agent:ItemId,thread:ThreadId);
@@ -52,6 +53,13 @@ pub enum ActivationError {
 pub struct Activation {
     pub since: Seq,
     pub profile: Profile,
+}
+
+#[derive(Debug)]
+pub enum IncidentTarget {
+    Handled,
+    Removed,
+    Ready(artisan_api::Project),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -641,6 +649,40 @@ impl Store {
         .await
         .map_err(|cause| RecentError {
             thread: id.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn incident_target(
+        &self,
+        project: &ProjectId,
+        item: &ItemId,
+    ) -> Result<IncidentTarget, IncidentTargetError> {
+        let ids = (project.clone(), item.clone());
+        self.read(move |conn| {
+            let step = "daemon/incident_target.sql";
+            let (project, item) = ids;
+            let mut statement = conn
+                .prepare_cached(include_str!("sql/daemon/incident_target.sql"))
+                .at(step)?;
+            let mut rows = statement
+                .query([project.as_str(), item.as_str()])
+                .at(step)?;
+            let Some(row) = rows.next().at(step)? else {
+                return Ok(IncidentTarget::Handled);
+            };
+            let body = row
+                .get::<_, Option<read::JsonBody<artisan_api::Project>>>(0)
+                .at(step)?;
+            Ok(match body.map(read::JsonBody::decode).transpose()? {
+                Some(project) if !project.removed => IncidentTarget::Ready(project),
+                Some(_) | None => IncidentTarget::Removed,
+            })
+        })
+        .await
+        .map_err(|cause| IncidentTargetError {
+            item: item.clone(),
+            project: project.clone(),
             cause: Box::new(cause),
         })
     }

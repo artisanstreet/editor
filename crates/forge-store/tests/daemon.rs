@@ -31,6 +31,44 @@ async fn conversations(store: &Store) -> (ProjectId, ThreadId) {
 }
 
 #[tokio::test]
+async fn a_delivered_incident_stays_handled_after_the_project_is_removed() {
+    use forge_store::daemon::IncidentTarget;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (project, _) = conversations(&store).await;
+    let incident = ItemId::incident();
+    let before = store.read_count();
+    assert!(matches!(
+        store.incident_target(&project, &incident).await.unwrap(),
+        IncidentTarget::Ready(target) if target.id == project
+    ));
+    assert_eq!(store.read_count() - before, 1);
+    store
+        .daemon_post(
+            project.conversation(),
+            incident.clone(),
+            "Build failed".into(),
+        )
+        .await
+        .unwrap();
+    store.remove_project(&project).await.unwrap();
+    assert!(matches!(
+        store.incident_target(&project, &incident).await.unwrap(),
+        IncidentTarget::Handled
+    ));
+    for id in [project, ProjectId::new()] {
+        assert!(matches!(
+            store
+                .incident_target(&id, &ItemId::incident())
+                .await
+                .unwrap(),
+            IncidentTarget::Removed
+        ));
+    }
+}
+
+#[tokio::test]
 async fn startup_distinguishes_missing_empty_and_active_conversations_in_project_order() {
     use forge_store::daemon::Conversation;
 
