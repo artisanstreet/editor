@@ -92,8 +92,17 @@ pub(crate) struct Repositories {
 #[derive(Default)]
 struct Observation {
     touched: Option<Instant>,
-    repository: Option<(Instant, Option<ProjectRepository>)>,
-    avatar: Option<(Instant, Option<Avatar>)>,
+    repository: Option<(Instant, Option<Arc<ObservedRepository>>)>,
+}
+
+struct ObservedRepository {
+    details: ProjectRepository,
+    avatar: Mutex<AvatarCache>,
+}
+
+#[derive(Default)]
+struct AvatarCache {
+    current: Option<(Instant, Option<Avatar>)>,
 }
 
 #[derive(Clone)]
@@ -109,6 +118,32 @@ impl Avatar {
 }
 
 impl Observation {
+    async fn refresh(&mut self, path: &Path) -> Option<Arc<ObservedRepository>> {
+        self.touched = Some(Instant::now());
+        if let Some((at, repository)) = &self.repository
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return repository.clone();
+        }
+        let details = read(path).await;
+        if let Some((at, current)) = &mut self.repository
+            && current.as_ref().map(|repository| &repository.details) == details.as_ref()
+        {
+            *at = Instant::now();
+            return current.clone();
+        }
+        let repository = details.map(|details| {
+            Arc::new(ObservedRepository {
+                details,
+                avatar: Mutex::default(),
+            })
+        });
+        self.repository = Some((Instant::now(), repository.clone()));
+        repository
+    }
+}
+
+impl AvatarCache {
     fn remember_avatar(&mut self, downloaded: Option<Vec<u8>>) -> Option<Avatar> {
         let avatar = downloaded.map(|bytes| Avatar {
             digest: sha2::Sha256::digest(&bytes).into(),
@@ -118,7 +153,7 @@ impl Observation {
             digest: image.digest,
             bytes: Bytes::copy_from_slice(&image.bytes),
         });
-        self.avatar = Some((Instant::now(), retained));
+        self.current = Some((Instant::now(), retained));
         avatar
     }
 }
@@ -162,34 +197,23 @@ impl Repositories {
         entries.insert(path.to_owned(), Arc::clone(&entry));
         entry
     }
-    async fn refresh(&self, path: &Path, entry: &mut Observation) {
-        entry.touched = Some(Instant::now());
-        if entry
-            .repository
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2))
-        {
-            return;
-        }
-        let repository = read(path).await;
-        if entry.repository.as_ref().map(|(_, repo)| repo) != Some(&repository) {
-            entry.avatar = None;
-        }
-        entry.repository = Some((Instant::now(), repository));
-    }
     pub(crate) async fn read(&self, path: &Path) -> Option<ProjectRepository> {
         let _permit = self.slot().await;
         let entry = self.entry(path).await;
-        let mut entry = entry.lock().await;
-        self.refresh(path, &mut entry).await;
-        entry.repository.as_ref().and_then(|(_, repo)| repo.clone())
+        entry
+            .lock()
+            .await
+            .refresh(path)
+            .await
+            .map(|repository| repository.details.clone())
     }
+
     pub(crate) async fn avatar(&self, path: &Path) -> Option<Avatar> {
         let _permit = self.slot().await;
         let entry = self.entry(path).await;
-        let mut entry = entry.lock().await;
-        self.refresh(path, &mut entry).await;
-        if let Some((at, avatar)) = &entry.avatar {
+        let repository = entry.lock().await.refresh(path).await?;
+        let mut cache = repository.avatar.lock().await;
+        if let Some((at, avatar)) = &cache.current {
             let ttl = if avatar.is_some() {
                 Duration::from_secs(300)
             } else {
@@ -199,28 +223,19 @@ impl Repositories {
                 return avatar.clone();
             }
         }
-        let avatar = match entry
-            .repository
-            .as_ref()
-            .and_then(|(_, repo)| repo.as_ref())
-        {
-            Some(repo) => {
-                let limit = Duration::from_secs(8);
-                let fetched = tokio::time::timeout(limit, owner_avatar(&self.http, repo))
-                    .await
-                    .unwrap_or(Err(AvatarError::Slow(limit)));
-                fetched.unwrap_or_else(|error| {
-                    tracing::debug!(
-                        "owner avatar for {}: {}",
-                        path.display(),
-                        diagnostics::chain(&error)
-                    );
-                    None
-                })
-            }
-            None => None,
-        };
-        entry.remember_avatar(avatar)
+        let limit = Duration::from_secs(8);
+        let fetched = tokio::time::timeout(limit, owner_avatar(&self.http, &repository.details))
+            .await
+            .unwrap_or(Err(AvatarError::Slow(limit)));
+        let avatar = fetched.unwrap_or_else(|error| {
+            tracing::debug!(
+                "owner avatar for {}: {}",
+                path.display(),
+                diagnostics::chain(&error)
+            );
+            None
+        });
+        cache.remember_avatar(avatar)
     }
 }
 
