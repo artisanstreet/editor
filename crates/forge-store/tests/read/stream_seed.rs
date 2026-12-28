@@ -12,7 +12,10 @@ fn the_stream_cursor_filters_the_existing_window_without_backfilling_from_older_
     let mut save = conn
         .prepare(include_str!("../../src/sql/runs/save.sql"))
         .unwrap();
-    for seq in 1..=crate::threads::LIVE_RUNS as u64 + 1 {
+    for seq in [1, 3, 4, 2]
+        .into_iter()
+        .chain(5..=crate::threads::LIVE_RUNS as u64 + 1)
+    {
         let run = Run {
             id: RunId::new(),
             thread_id: ThreadId::new(),
@@ -38,13 +41,13 @@ fn the_stream_cursor_filters_the_existing_window_without_backfilling_from_older_
         .unwrap();
     }
     assert!(super::stream_seed(&conn, 0).unwrap().active_runs.is_empty());
-    let seed = super::stream_seed(&conn, 2).unwrap();
+    let seed = super::stream_seed(&conn, 3).unwrap();
     assert_eq!(
         seed.active_runs
             .iter()
             .map(|run| run.seq)
             .collect::<Vec<_>>(),
-        [2]
+        [2, 3]
     );
     let run = &seed.active_runs[0];
     assert!(run.config.is_none() && run.session_id.is_none());
