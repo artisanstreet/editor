@@ -742,7 +742,7 @@ impl Account {
         {
             self.report("Couldn't remove the saved sign-in on this device.", &error);
         }
-        self.management.close();
+        self.management.forget();
         self.session = None;
         if let Some(LocalAccount::Upgrading { marketplace }) = self.local {
             self.local = match self.binding {
@@ -1399,7 +1399,7 @@ impl Account {
                     verified: true,
                 };
                 if switched {
-                    self.management.close();
+                    self.management.forget();
                     self.reset_fleet();
                 }
                 if let Err(error) = self.persist() {
