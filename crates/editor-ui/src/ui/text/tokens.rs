@@ -3,7 +3,6 @@ use std::ops::Range;
 
 use super::editor::{StyledToken, TokenGlyph};
 use crate::ui::carved::face::Outline;
-use crate::ui::media_frame::MediaFrame;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_text::{InlineCellError, StyledSpan, TextStyle};
 
@@ -25,7 +24,7 @@ pub(crate) fn image_paint(
     aqua_ui::tree::TextInlinePaintContent::Image {
         image,
         size: text_size_px,
-        roundness: MediaFrame::thumb_roundness(),
+        roundness: 0.30,
         rings: Outline::of(theme).rings(),
     }
 }
