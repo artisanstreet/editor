@@ -22,7 +22,7 @@ impl ComposerOwner {
 
     pub fn advance_model_menu(&self, app: &mut aqua::UiApp, now: web_time::Instant) -> ModelUpdate {
         use super::super::model_list::ListUpdate;
-        let controller = self.controller.borrow();
+        let mut controller = self.controller.borrow_mut();
         if controller.picker.menu != Some(super::super::picker::Menu::Model) {
             return ModelUpdate::Unchanged;
         }
@@ -30,12 +30,10 @@ impl ComposerOwner {
             .model_popup
             .as_ref()
             .is_none_or(|popup| !popup.is_animating(app));
-        if opened
+        let mut hover = self.model_hover.borrow_mut();
+        let mut rebuild = opened
             && controller.picker.axis.is_none()
-            && (self.model_hover.borrow_mut().advance(now) || self.options_deferred.take())
-        {
-            return ModelUpdate::Rebuild;
-        }
+            && (hover.advance(now) || self.options_deferred.take());
         let mut changed = false;
         let layout = self.model_layout.borrow();
         if let Some((layout, height)) = layout.as_ref()
@@ -50,7 +48,7 @@ impl ComposerOwner {
                 now,
                 self.reduced_motion,
             ) {
-                ListUpdate::EngineChanged => return ModelUpdate::Rebuild,
+                ListUpdate::EngineChanged => rebuild = true,
                 ListUpdate::ScrollTo(y) => {
                     changed |= app
                         .tree_mut()
@@ -58,8 +56,21 @@ impl ComposerOwner {
                 }
                 ListUpdate::Unchanged => {}
             }
+            if opened
+                && hover
+                    .shown()
+                    .is_some_and(|target| !super::model_menu::row_visible(app, node, target))
+            {
+                hover.hide();
+                self.passing.set(false);
+                controller.picker.axis = None;
+                controller.picker.axis_cursor = None;
+                rebuild = true;
+            }
         }
-        if changed {
+        if rebuild {
+            ModelUpdate::Rebuild
+        } else if changed {
             ModelUpdate::Repaint
         } else {
             ModelUpdate::Unchanged
