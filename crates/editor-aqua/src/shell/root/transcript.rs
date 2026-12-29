@@ -208,6 +208,17 @@ impl RootViews {
                 paint: crate::ui::scroll_edge::EdgePaint::Gradient,
             }
             .advance(ui, reduced, now);
+            let list = crate::settings::ui::list_edge_color(&theme);
+            moving |= EdgeSurface {
+                edges: &workspace.settings.list_edges,
+                scroller: crate::settings::ui::LIST,
+                top: crate::settings::ui::LIST_EDGE_TOP,
+                bottom: crate::settings::ui::LIST_EDGE_BOTTOM,
+                top_color: list,
+                bottom_color: list,
+                paint: crate::ui::scroll_edge::EdgePaint::Gradient,
+            }
+            .advance(ui, reduced, now);
         }
         if let Some(composer) = &workspace.composer {
             moving |= composer.advance_edges(ui, &theme, reduced, now);

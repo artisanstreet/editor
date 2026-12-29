@@ -202,6 +202,7 @@ pub struct SettingsController {
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
     pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
+    pub list_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) open_licence: Option<usize>,
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
     pub(crate) skill_pending: std::collections::HashSet<String>,
@@ -289,6 +290,7 @@ impl Default for SettingsController {
             )),
             scroll_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            list_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             open_licence: None,
             diagnostics_result: None,
             skill_pending: std::collections::HashSet::new(),
@@ -363,6 +365,11 @@ impl SettingsController {
             self.expanded.clear();
             self.sync(core);
         }
+    }
+
+    #[must_use]
+    pub fn account_field(&self) -> Option<Rc<RefCell<Editor>>> {
+        self.management.field.clone()
     }
 
     pub fn clear_search(&self) -> bool {

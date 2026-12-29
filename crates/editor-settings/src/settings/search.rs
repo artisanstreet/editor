@@ -106,7 +106,6 @@ impl<T> Row<T> {
 pub enum Body<T> {
     Rows(Vec<Row<T>>),
     Whole(T),
-    Editing(T),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,19 +165,7 @@ enum Scope {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
-    Matched(Strength, Scope, Option<Strength>),
-    Editing,
-}
-
-impl Rank {
-    const fn strength(self) -> Strength {
-        match self {
-            Self::Matched(strength, _, _) => strength,
-            Self::Editing => Strength::Name,
-        }
-    }
-}
+struct Rank(Strength, Scope, Option<Strength>);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Hit<T> {
@@ -226,16 +213,14 @@ fn search_section<T>(
         section.keywords,
     );
     let on_section = on_page.after(&terms);
-    let rank = if matches!(section.body, Body::Editing(_)) {
-        Some(Rank::Editing)
-    } else if on_page.words.is_empty() {
-        Some(Rank::Matched(
+    let rank = if on_page.words.is_empty() {
+        Some(Rank(
             on_page.strength,
             Scope::Page,
             terms.strength_for(page.label()),
         ))
     } else if on_section.words.is_empty() {
-        Some(Rank::Matched(on_section.strength, Scope::Section, None))
+        Some(Rank(on_section.strength, Scope::Section, None))
     } else {
         None
     };
@@ -283,7 +268,7 @@ fn search_section<T>(
     });
     section.action = None;
     vec![Ranked {
-        rank: Rank::Matched(best, Scope::Row, None),
+        rank: Rank(best, Scope::Row, None),
         hit: Hit {
             page,
             section,
@@ -312,14 +297,10 @@ pub fn search<T>(query: &str, pages: Vec<Page<T>>) -> Vec<Hit<T>> {
                 .collect()
         })
         .collect();
-    let strongest = found
-        .iter()
-        .flatten()
-        .map(|ranked| ranked.rank.strength())
-        .max();
+    let strongest = found.iter().flatten().map(|ranked| ranked.rank.0).max();
     if strongest.is_some_and(|strength| strength > Strength::Description) {
         for page in &mut found {
-            page.retain(|ranked| ranked.rank.strength() > Strength::Description);
+            page.retain(|ranked| ranked.rank.0 > Strength::Description);
         }
     }
     for page in &mut found {

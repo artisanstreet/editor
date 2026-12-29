@@ -1,6 +1,6 @@
 use super::{
     controller::SettingsController,
-    search::{Detail, Row, Section},
+    search::{self, Detail, Row, Section, Terms},
     ui::{self, Ink},
     view::ViewAction,
 };
@@ -13,8 +13,6 @@ use editor_ui::{
     carved::{
         RADIUS_MD, Type,
         avatar::{Avatar, avatar},
-        button::{CarvedButton, Content, Tone},
-        glyph::Icon,
     },
     kit::{ButtonTone, Space, TextRole},
     text::{
@@ -24,9 +22,6 @@ use editor_ui::{
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
-
-const PROFILE_NAME: Type = Type::sans(17.0, 22.0, 500);
-const PROFILE_HANDLE: Type = Type::sans(14.0, 18.0, 400);
 
 fn text(theme: &ArtisanTheme, value: impl Into<String>, muted: bool) -> Element {
     let ink = if muted { Ink::Muted } else { Ink::Plain };
@@ -283,35 +278,6 @@ pub fn forges(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) 
     rows.build()
 }
 
-fn stacked_pair(theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Element {
-    let rename = Rc::clone(emit);
-    let sign_out = Rc::clone(emit);
-    let top = CarvedButton::new(
-        "account-edit",
-        *theme,
-        Tone::Secondary,
-        Content::Icon(Icon::Gear, "Edit display name".to_owned()),
-    )
-    .size(38.0, 34.0)
-    .on_activate(move |_| {
-        rename(ViewAction::Manage(super::management::Action::Open(
-            super::management::Edit::Name,
-        )));
-    })
-    .build();
-    let bottom = CarvedButton::new(
-        "account-sign-out",
-        *theme,
-        Tone::Danger,
-        Content::Icon(Icon::Logout, "Sign out".to_owned()),
-    )
-    .size(38.0, 38.0)
-    .lift(8.0)
-    .on_activate(move |_| sign_out(ViewAction::AccountSignOut))
-    .build();
-    ui::overlap(38.0, 64.0, vec![(26.0, bottom), (0.0, top)])
-}
-
 fn upgrade(
     controller: &SettingsController,
     core: &Core,
@@ -418,14 +384,14 @@ fn local(core: &Core, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewAction)>) -> Se
             "Local account",
             "cloud",
             "Your workspace stays on this computer. Upgrade to keep your work and connect more computers.",
-            Detail::Shown,
+            Detail::WhenMatched,
             Some(upgrade),
         ),
         Row::described(
             "Marketplace",
             "",
             "Allow online searches and downloads without an Artisan account.",
-            Detail::Shown,
+            Detail::WhenMatched,
             Some(toggle),
         ),
     ];
@@ -464,39 +430,26 @@ pub(crate) fn page(
             ),
         )];
     };
-    if let Some(edit) = super::management::editing(controller, core, theme, emit) {
-        return vec![edit];
-    }
     let username = profile
         .username
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    let handle = username.map(|name| format!("@{}", name.trim_start_matches('@')));
     let display_name = match profile.display_name.trim() {
         "" => username.unwrap_or("Artisan account"),
         name => name,
     };
-    let identity = ui::inline(16.0)
-        .child(avatar(
-            theme,
-            account,
-            display_name,
-            Avatar {
-                edge: 64.0,
-                radius: RADIUS_MD,
-                initial: Type::sans(24.0, 32.0, 500),
-                ring: false,
-            },
-        ))
-        .child(
-            ui::stack_gap(3.0)
-                .child(ui::typed(theme, PROFILE_NAME, Ink::Plain, display_name))
-                .children(handle.map(|handle| ui::typed(theme, PROFILE_HANDLE, Ink::Muted, handle)))
-                .build(),
-        )
-        .build();
-    let hero = ui::hero(identity, stacked_pair(theme, emit));
+    let portrait = avatar(
+        theme,
+        account,
+        display_name,
+        Avatar {
+            edge: 40.0,
+            radius: RADIUS_MD,
+            initial: Type::sans(16.0, 22.0, 500),
+            ring: false,
+        },
+    );
     let policies = ui::actions()
         .child(button(
             theme,
@@ -517,19 +470,18 @@ pub(crate) fn page(
             Rc::clone(emit),
         ))
         .build();
-    let mut sections = vec![Section::rows(
-        "Profile",
-        super::management::profile_rows(controller, core, theme, emit, hero),
-    )];
-    sections.extend(super::management::sections(controller, core, theme, emit));
     let mut privacy = sharing_rows(core, theme, emit);
     privacy.push(Row::setting(
-        "Legal",
-        "terms service privacy policy",
+        "Policies",
+        "legal terms service privacy policy",
         policies,
     ));
-    sections.push(Section::rows("Privacy and policies", privacy));
-    sections
+    let management = super::management::sections(controller, core, theme, emit, portrait);
+    management
+        .yours
+        .into_iter()
+        .chain([Section::rows("Privacy", privacy), management.access])
+        .collect()
 }
 
 fn sharing_rows(
@@ -543,21 +495,23 @@ fn sharing_rows(
         sharing_row(core, theme, emit, CRASHES_KEY, "telemetry error tracking"),
     ];
     if let Some(id) = core.telemetry().install_id() {
-        rows.push(Row::described(
-            "Analytics ID",
-            "telemetry identifier delete data",
-            id.as_str(),
-            Detail::Shown,
-            Some(button(
+        rows.push(Row::Found {
+            terms: Terms::named("Analytics ID", "telemetry identifier delete data"),
+            content: search::Content::Custom(vec![ui::value_row(
                 theme,
-                "account-analytics-id",
-                "Copy",
-                ButtonTone::Quiet,
-                false,
-                ViewAction::CopyText(id.as_str().to_owned()),
-                Rc::clone(emit),
-            )),
-        ));
+                "Analytics ID",
+                ui::Value::text(id.as_str()),
+                Some(button(
+                    theme,
+                    "account-analytics-id",
+                    "Copy",
+                    ButtonTone::Neutral,
+                    false,
+                    ViewAction::CopyText(id.as_str().to_owned()),
+                    Rc::clone(emit),
+                )),
+            )]),
+        });
     }
     rows
 }
@@ -583,7 +537,7 @@ fn sharing_row(
         sharing.label,
         keywords,
         sharing.description,
-        Detail::Shown,
+        Detail::WhenMatched,
         Some(share),
     )
 }

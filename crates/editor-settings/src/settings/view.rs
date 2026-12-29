@@ -1048,7 +1048,7 @@ fn with_footer(body: Element, footer: Option<Element>) -> Element {
 pub(super) fn section_view(theme: &ArtisanTheme, section: Section<Element>) -> Element {
     let body = match section.body {
         Body::Rows(rows) => rows_card(theme, rows),
-        Body::Whole(content) | Body::Editing(content) => content,
+        Body::Whole(content) => content,
     };
     let body = with_footer(body, section.footer);
     match section.title {
@@ -1098,7 +1098,7 @@ fn found_section(
             }
             ui::card(theme, blocks)
         }
-        Body::Whole(content) | Body::Editing(content) => content,
+        Body::Whole(content) => content,
     };
     let open = Rc::clone(emit);
     let heading = ui::found_heading(

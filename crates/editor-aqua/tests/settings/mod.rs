@@ -1,3 +1,4 @@
+mod account;
 mod browser_view;
 mod display;
 mod licences;

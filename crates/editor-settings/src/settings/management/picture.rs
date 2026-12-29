@@ -327,8 +327,8 @@ impl super::super::controller::SettingsController {
             core.account().management().enrollment(),
         ) {
             (Some(picture), _) => Ok(picture.crop()),
-            (None, Some(setup)) => qr(&setup.otpauth_url),
-            (None, None) => return,
+            (None, Some(setup)) if form.edit == Some(super::Edit::Enroll) => qr(&setup.otpauth_url),
+            (None, _) => return,
         };
         match source.and_then(|image| {
             let decoded = aqua::images::DecodedImage::from_rgba(
