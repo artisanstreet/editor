@@ -5,9 +5,17 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Placement {
-    Transcript { width: f32 },
-    Attached { index: usize, edge: f32 },
-    Message { width: f32 },
+    Transcript {
+        width: f32,
+    },
+    Attached {
+        index: usize,
+        position: usize,
+        edge: f32,
+    },
+    Message {
+        width: f32,
+    },
 }
 
 impl Placement {
@@ -33,6 +41,29 @@ pub(super) fn sent_images(item: &artisan_api::Item) -> &[artisan_api::BlobHash] 
         | ItemKind::Notice { .. }
         | ItemKind::Error { .. } => &[],
     }
+}
+
+fn attachment_order(text: &artisan_api::TextContent, count: usize) -> impl Iterator<Item = usize> {
+    let marks = text
+        .inline()
+        .filter(|_| count > 1)
+        .into_iter()
+        .flat_map(move |body| artisan_mentions::image_marks(body, count));
+    let mut seen = vec![false; count];
+    marks
+        .map(|mark| {
+            let artisan_mentions::MentionKind::Image(index) = mark.kind else {
+                unreachable!("invariant: image marks only name images");
+            };
+            index
+        })
+        .chain(0..count)
+        .filter(move |&index| {
+            let shown = seen
+                .get_mut(index)
+                .expect("invariant: image marks refer to attached images");
+            !std::mem::replace(shown, true)
+        })
 }
 
 impl RowFactory {
@@ -94,13 +125,17 @@ impl RowFactory {
                 .max_width(Length::Px(available))
                 .justify(aqua_ui::JustifyContent::END),
         );
-        for (index, hash) in images.iter().enumerate() {
+        for (position, index) in attachment_order(text, images.len()).enumerate() {
+            let hash = images
+                .get(index)
+                .expect("invariant: attachment order contains only message images");
             row = row.child(self.blob_frame(
                 owner,
                 item,
                 hash,
                 Placement::Attached {
                     index,
+                    position,
                     edge: width.min(available),
                 },
             ));
@@ -324,7 +359,11 @@ impl RowFactory {
         }
         let frame = frame.build();
         match placement {
-            Placement::Attached { index, edge } => {
+            Placement::Attached {
+                index,
+                position,
+                edge,
+            } => {
                 let ItemKind::UserMessage { images, .. } = &item.kind else {
                     unreachable!(
                         "invariant: sent attachment {index} of item {} belongs to a user message",
@@ -333,7 +372,7 @@ impl RowFactory {
                 };
                 let count = images.len();
                 frame.style(
-                    Style::new().transform(MediaFrame::sent_attachment_tilt(index, count, edge)),
+                    Style::new().transform(MediaFrame::sent_attachment_tilt(position, count, edge)),
                 )
             }
             Placement::Message { .. } => frame,

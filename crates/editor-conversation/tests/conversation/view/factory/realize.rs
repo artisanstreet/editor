@@ -196,6 +196,37 @@ fn a_long_approval_request_wraps_inside_the_column() {
 }
 
 #[test]
+fn sent_attachments_follow_first_mentions_then_unmentioned_images() {
+    let shown = show(item(
+        "ordered",
+        "bounded-thread",
+        2,
+        ItemKind::UserMessage {
+            text: "Turn [Image 3] into [Image 1] using [Image 3]".into(),
+            images: ["a", "b", "c", "d"]
+                .map(|id| BlobHash(id.repeat(64)))
+                .to_vec(),
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    ));
+    let positions = [2, 0, 1, 3].map(|index| {
+        shown
+            .transcript
+            .selector_bounds(&format!("sent-image-ordered-{index}"))
+            .expect("each attached image is visible")
+            .x
+    });
+    assert!(
+        positions
+            .windows(2)
+            .all(|pair| matches!(pair, [left, right] if left < right)),
+        "{positions:?}"
+    );
+}
+
+#[test]
 fn a_sent_messages_attachment_sits_above_its_tailed_text_bubble() {
     let message = "Can you match the screenshot?";
     let mut shown = show(item(
