@@ -1836,6 +1836,9 @@ impl Tx<'_> {
             if thread.title.is_none() {
                 thread.title = acceptance.title;
             }
+            if acceptance.from_agent.is_none() && acceptance.sender.is_none() {
+                thread.prompted_at = Some(item.created_at);
+            }
             self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;
         }
         Ok((item, created, engine))

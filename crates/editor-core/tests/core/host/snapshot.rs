@@ -94,6 +94,51 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
 }
 
 #[test]
+fn a_thread_list_saved_before_prompt_times_is_read_again_instead_of_resumed() {
+    for (prompted_at, resumes) in [(None, false), (Some(5), true)] {
+        let forge = StubbedHost::start(
+            State {
+                head: 7,
+                projects: vec![project()],
+                threads: vec![Thread {
+                    prompted_at,
+                    ..thread("water", "Photorealistic water")
+                }],
+                ..empty_state()
+            },
+            axum::Router::new(),
+        );
+        let saved = forge.directory.path().join("snapshots/stub-forge.json");
+        wait_until("the thread list reaches disk", SAVED_WITHIN, || {
+            std::fs::read_to_string(&saved).is_ok_and(|text| text.starts_with('"'))
+        });
+        let StubbedHost {
+            core,
+            forge,
+            directory,
+            host,
+        } = forge;
+        drop(core);
+        drop(forge);
+
+        let mut core = reopen_core(directory.path());
+        connect(
+            &mut core,
+            &HostConfig {
+                id: host.clone(),
+                name: "studio-pc".into(),
+                address: "127.0.0.1:1".into(),
+                fingerprint: "0".repeat(64),
+                kind: HostKind::Remote,
+            },
+        );
+        let restarted = core.host(&host).expect("the machine is back in the list");
+        assert_eq!(restarted.threads.len(), 1);
+        assert_eq!(restarted.snapshot_head().is_some(), resumes);
+    }
+}
+
+#[test]
 fn machines_whose_ids_differ_only_in_punctuation_keep_their_own_thread_lists() {
     let directory = tempfile::tempdir().expect("create a test data folder");
     let machines = [

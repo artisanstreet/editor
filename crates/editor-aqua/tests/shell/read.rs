@@ -23,6 +23,7 @@ fn summary(thread: &ThreadId, read_seq: Seq, seq: Seq) -> Thread {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: RUN_SEQ,
         activity_at: 0,
+        prompted_at: Some(0),
         read_seq,
         marked_unread: false,
         settled_seq: 0,

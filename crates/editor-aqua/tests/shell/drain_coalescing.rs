@@ -54,6 +54,7 @@ fn seeded_workspace(
                     config: EngineConfig::new(EngineId::Claude),
                     activity_seq: seq,
                     activity_at: 1_000_000_000 - offset,
+                    prompted_at: Some(1_000_000_000 - offset),
                     read_seq: seq,
                     marked_unread: false,
                     settled_seq: 0,

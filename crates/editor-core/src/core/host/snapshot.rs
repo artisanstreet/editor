@@ -117,8 +117,13 @@ impl HostData {
     }
 
     pub(super) fn restore_snapshot(&mut self, snapshot: ThreadSnapshot) {
+        let ordered = snapshot
+            .threads
+            .iter()
+            .all(|thread| thread.prompted_at.is_some());
         self.checkpoint = match snapshot.cursor {
-            Some(seq) => Checkpoint::Saved(seq),
+            Some(seq) if ordered => Checkpoint::Saved(seq),
+            Some(_) => Checkpoint::Preview,
             None if snapshot.projects.is_empty() && snapshot.threads.is_empty() => {
                 Checkpoint::Empty
             }

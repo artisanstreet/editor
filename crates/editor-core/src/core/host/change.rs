@@ -83,6 +83,7 @@ impl ThreadChange {
             config,
             activity_seq,
             activity_at,
+            prompted_at,
             read_seq,
             marked_unread,
             settled_seq,
@@ -103,6 +104,7 @@ impl ThreadChange {
                 Self::Activity,
                 old.activity_seq != *activity_seq
                     || old.activity_at != *activity_at
+                    || old.prompted_at != *prompted_at
                     || old.created_at != *created_at
                     || old.updated_at != *updated_at,
             ),

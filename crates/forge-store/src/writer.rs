@@ -526,6 +526,7 @@ impl Tx<'_> {
             config: request.config,
             activity_seq: 0,
             activity_at: created_at,
+            prompted_at: Some(created_at),
             read_seq: 0,
             marked_unread: false,
             settled_seq: 0,

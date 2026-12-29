@@ -87,8 +87,8 @@ impl<'a> Cursor<'a> {
 }
 
 fn newest_first(a: &RowData, b: &RowData) -> Ordering {
-    b.activity
-        .cmp(&a.activity)
+    b.prompted_at
+        .cmp(&a.prompted_at)
         .then_with(|| b.id.cmp(&a.id))
         .then_with(|| a.host.cmp(&b.host))
 }

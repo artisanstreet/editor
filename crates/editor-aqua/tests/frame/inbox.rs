@@ -206,6 +206,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 config: EngineConfig::new(EngineId::Claude),
                 activity_seq,
                 activity_at,
+                prompted_at: Some(activity_at),
                 read_seq: activity_seq,
                 marked_unread: false,
                 settled_seq,

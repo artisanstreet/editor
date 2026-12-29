@@ -216,6 +216,7 @@ const MIGRATIONS: &[&[Step]] = &[
         Step::Rust(entries::place),
         sql!("migrations/v45_b.sql"),
     ],
+    &[sql!("migrations/v46.sql")],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -788,6 +789,10 @@ fn migrate_payloads(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 #[path = "../tests/schema/canonical_migration.rs"]
 mod canonical_migration_tests;
+
+#[cfg(test)]
+#[path = "../tests/schema/prompted_time_migration.rs"]
+mod prompted_time_migration_tests;
 
 #[cfg(test)]
 #[path = "../tests/schema/activity_time_migration.rs"]
