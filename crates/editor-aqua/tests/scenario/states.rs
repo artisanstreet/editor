@@ -79,17 +79,15 @@ fn the_loading_screen_closes_a_command_palette_left_open_over_the_workspace() {
     editor.shows("Message");
     editor.press(Key::Char('k'), Modifiers::CONTROL);
     editor.settle("the palette to open", |view| {
-        view.part(Role::Dialog, Some("Search threads and commands"))
-            .is_some()
+        view.part(Role::Dialog, Some("Command Palette")).is_some()
     });
     editor.stop_forge();
     let settled = editor.settle("the loading screen to replace the palette", |view| {
-        view.part(Role::Dialog, Some("Search threads and commands"))
-            .is_none()
+        view.part(Role::Dialog, Some("Command Palette")).is_none()
             && loading_screen_explains_outage(*view)
     });
     assert!(
-        !settled.contains("Search threads and commands"),
+        !settled.contains("Command Palette"),
         "no palette floats over the loading screen:\n{settled}"
     );
 }

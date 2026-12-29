@@ -204,6 +204,20 @@ impl PaletteView {
             true,
             false,
         );
+        let query = Container::row()
+            .spaced(Space::S8)
+            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+            .child(IconSize::Md.glyph(
+                editor_assets::AssetId::TABLER_SEARCH,
+                theme.colors.text_muted.to_reference_paint(),
+            ))
+            .child(
+                Container::column()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                    .child(query)
+                    .build(),
+            )
+            .build();
         let frame = Container::column()
             .spaced(Space::S4)
             .child(Surface::Field.build(theme, vec![query]))
@@ -251,10 +265,28 @@ impl PaletteView {
         if palette.searching() {
             content = content.child(caption(theme, "Searching threads…".to_owned()));
         } else if palette.entries.is_empty() && !palette.query.trim().is_empty() {
-            content = content.child(caption(
-                theme,
-                format!("Nothing matches “{}”.", palette.query.trim()),
-            ));
+            content = content.child(
+                Container::column()
+                    .spaced(Space::S6)
+                    .style(
+                        Style::new()
+                            .align(aqua_ui::AlignItems::CENTER)
+                            .padding(Length::Px(Space::S16.px())),
+                    )
+                    .child(
+                        TextRole::LabelStrong
+                            .text(
+                                theme,
+                                format!("Nothing matches “{}”.", palette.query.trim()),
+                            )
+                            .build(),
+                    )
+                    .child(caption(
+                        theme,
+                        "Try a different thread title or command.".to_owned(),
+                    ))
+                    .build(),
+            );
         }
         let grouped = palette
             .entries
@@ -265,10 +297,17 @@ impl PaletteView {
             let group = section(&entry.screen);
             if grouped && previous != Some(group) {
                 if previous.is_some() {
-                    content = content.child(Container::new().height(Space::S12.px()).build());
+                    content = content.child(Container::new().height(Space::S16.px()).build());
                 }
                 content = content.child(
                     RowItem::new(group, *theme, Row::ListHeading, Surface::Inset, group)
+                        .body(
+                            TextRole::Caption
+                                .text(theme, group)
+                                .text_style(strong(TextRole::Caption, theme))
+                                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                                .build(),
+                        )
                         .build()
                         .role(aqua_core::Role::Heading(2)),
                 );
@@ -277,9 +316,10 @@ impl PaletteView {
             let screen = entry.screen.clone();
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             content = content.child(
-                row(theme, core, index, entry, index == palette.highlighted)
+                row(theme, core, index, entry, palette)
                     .on_activate(move || callback(Action::Select(screen.clone())))
-                    .build(),
+                    .build()
+                    .aria_selected(index == palette.highlighted),
             );
         }
         let callback = guarded(self.session, &self.active, emit);
@@ -357,12 +397,54 @@ fn section(screen: &Screen) -> &'static str {
     }
 }
 
+fn strong(role: TextRole, theme: &ArtisanTheme) -> aqua_text::TextStyle {
+    let mut style = role.style(theme);
+    style.weight = TextRole::Title.spec().weight;
+    style
+}
+
+fn split_match<'a>(label: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    if query.is_empty() {
+        return None;
+    }
+    let needle = query.to_lowercase();
+    label.char_indices().find_map(|(start, _)| {
+        let end = start + query.len();
+        let matched = label.get(start..end)?;
+        matched
+            .chars()
+            .flat_map(char::to_lowercase)
+            .eq(needle.chars())
+            .then(|| (&label[..start], matched, &label[end..]))
+    })
+}
+
+fn project_label(theme: &ArtisanTheme, label: String) -> Element {
+    let mut text = TextRole::Caption.text(theme, label.clone());
+    if let Some(slash) = label.rfind('/') {
+        let (owner, name) = label.split_at(slash + 1);
+        let muted = theme.colors.text_muted.to_reference_text_color();
+        text = text.spans(vec![
+            aqua_text::StyledSpan::new(owner, TextRole::Caption.style(theme)).hsl_color([
+                muted.hue_degrees,
+                muted.saturation,
+                muted.lightness,
+                muted.alpha,
+            ]),
+            aqua_text::StyledSpan::new(name, TextRole::Caption.style(theme)),
+        ]);
+    }
+    text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+        .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
+        .build()
+}
+
 fn row(
     theme: &ArtisanTheme,
     core: &crate::core::Core,
     index: usize,
     entry: &super::Entry,
-    selected: bool,
+    palette: &Palette,
 ) -> RowItem {
     use crate::core::SettingsSection;
     use crate::sidebar::rail::{Glyph, destination};
@@ -389,22 +471,56 @@ fn row(
             _ => AssetId::TABLER_SETTINGS,
         }),
     };
-    let row = RowItem::new(
+    let label = entry.label.as_str();
+    let mut row = RowItem::new(
         result_key(index),
         *theme,
         Row::ListItem(Density::Regular),
         Surface::Inset,
-        match entry.screen {
-            Screen::Settings(SettingsPage::General) => "General".to_owned(),
-            _ => entry.label.clone(),
-        },
+        label,
     )
-    .nested(Surface::Inset.radius_px(), Space::S4.px())
-    .leading(glyph)
-    .selected(selected);
+    .nested(Surface::Inset.radius_px(), Space::S2.px())
+    .leading(glyph);
+    if index == palette.highlighted {
+        row = row.face(
+            Container::new()
+                .style(
+                    Style::new()
+                        .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .radius(Length::Px(crate::ui::kit::Radius::Field.px()))
+                        .background(theme.colors.text.with_alpha(0.085).to_paint()),
+                )
+                .build()
+                .exclude_from_hit_testing(),
+        );
+    }
+    if let Some((before, matched, after)) = split_match(label, palette.query.trim()) {
+        let style = TextRole::Label.style(theme);
+        row = row.body(
+            TextRole::Label
+                .text(theme, label.to_owned())
+                .spans(vec![
+                    aqua_text::StyledSpan::new(before, style.clone()),
+                    aqua_text::StyledSpan::new(matched, strong(TextRole::Label, theme)),
+                    aqua_text::StyledSpan::new(after, style),
+                ])
+                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
+                .build(),
+        );
+    }
     match &entry.detail {
         Detail::Shortcut => {
             row.trailing(crate::ui::kit::shortcut(theme, entry.detail.search_text()))
+        }
+        Detail::Keywords(_)
+            if matches!(
+                (&entry.screen, core.daemon_enabled()),
+                (Screen::Settings(SettingsPage::General), false)
+                    | (Screen::Settings(SettingsPage::Daemon), true)
+            ) =>
+        {
+            row.trailing(crate::ui::kit::shortcut(theme, "Ctrl+,"))
         }
         Detail::SwitchHost | Detail::Keywords(_) => row,
         Detail::Project(project) => {
@@ -424,15 +540,8 @@ fn row(
                             .align(aqua_ui::AlignItems::CENTER)
                             .max_width(Length::Pct(50.0)),
                     )
-                    .child(mark.view(theme.colors.text_muted))
-                    .child(
-                        TextRole::Caption
-                            .text(theme, label)
-                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                            .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
-                            .build(),
-                    )
+                    .child(mark.sized(theme.colors.text_muted, IconSize::Lg))
+                    .child(project_label(theme, label))
                     .build(),
             )
         }

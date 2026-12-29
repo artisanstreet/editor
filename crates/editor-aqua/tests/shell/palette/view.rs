@@ -207,3 +207,27 @@ fn an_unreachable_search_offers_retry_and_an_empty_one_says_nothing_matches() {
         Effect::Close(Some(Screen::Settings(SettingsPage::Hosts)))
     );
 }
+
+#[test]
+fn matching_preserves_original_case_and_unicode_boundaries() {
+    assert_eq!(split_match("🔧 Éditor", "édi"), Some(("🔧 ", "Édi", "tor")));
+    assert_eq!(split_match("Å", "a"), None);
+    assert_eq!(split_match("New thread", ""), None);
+}
+
+#[test]
+fn general_settings_can_be_found_by_its_visible_name_and_category() {
+    for query in ["general", "settings"] {
+        let mut palette = Palette {
+            query: query.into(),
+            ..Palette::default()
+        };
+        palette.refresh(None, false, &[]);
+        assert!(
+            palette
+                .entries
+                .iter()
+                .any(|entry| entry.screen == Screen::Settings(SettingsPage::General))
+        );
+    }
+}

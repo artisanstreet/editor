@@ -302,7 +302,7 @@ impl Palette {
             }
         }
         for (label, page) in [
-            ("Settings", SettingsPage::General),
+            ("General", SettingsPage::General),
             (
                 "Appearance",
                 SettingsPage::Section(SettingsSection::Appearance),

@@ -16,7 +16,7 @@ fn switching_forge_from_the_palette_retargets_the_composer_and_keeps_both_thread
         editor.settle_part(
             "the palette to offer the other Forge",
             Role::Dialog,
-            Some("Search threads and commands"),
+            Some("Command Palette"),
             |view| {
                 view.find(Role::Button, "Switch to Studio").is_some()
                     && view.find(Role::Button, "Studio work").is_some()
@@ -32,8 +32,7 @@ fn switching_forge_from_the_palette_retargets_the_composer_and_keeps_both_thread
             Role::List,
             None,
             |view| {
-                view.find(Role::Dialog, "Search threads and commands")
-                    .is_none()
+                view.find(Role::Dialog, "Command Palette").is_none()
                     && view.find(Role::ComboBox, "Studio").is_some()
                     && view.find_showing(Role::List, "Studio work").is_some()
                     && view.find_showing(Role::List, "Greeting").is_some()

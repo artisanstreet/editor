@@ -157,7 +157,7 @@ type Open = fn() -> Window;
 
 const DIALOGS: [(&str, Open); 4] = [
     ("Couldn't open the file", file_failure),
-    ("Search threads and commands", command_palette),
+    ("Command Palette", command_palette),
     ("Rename Thread", rename_thread),
     ("Add a browser", browser_pairing),
 ];

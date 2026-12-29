@@ -86,14 +86,18 @@ impl Mark {
     }
 
     pub fn view(&self, tint: Oklch) -> Element {
+        self.sized(tint, ICON)
+    }
+
+    pub fn sized(&self, tint: Oklch, size: IconSize) -> Element {
         Container::new()
-            .width(ICON.px())
-            .height(ICON.px())
+            .width(size.px())
+            .height(size.px())
             .style(Style::new().flex_shrink(0.0))
             .child(project_mark(
                 self.icon.clone(),
                 &self.forge,
-                ICON,
+                size,
                 tint.to_reference_paint(),
             ))
             .build()
