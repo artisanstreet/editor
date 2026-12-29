@@ -14,6 +14,10 @@ impl RootViews {
         let events = std::mem::take(&mut *self.dialogs.palette_events.borrow_mut());
         let mut changed = false;
         for event in events {
+            let navigating = matches!(
+                event.action,
+                crate::shell::palette::view::Action::Up | crate::shell::palette::view::Action::Down
+            );
             let outcome = match (self.dialogs.palette.as_ref(), shell.entry.workspace_mut()) {
                 (Some(view), Some(workspace)) => match workspace.palette.as_mut() {
                     Some(palette) => view.dispatch(palette, event),
@@ -21,6 +25,14 @@ impl RootViews {
                 },
                 _ => continue,
             };
+            if navigating
+                && let Some(palette) = shell
+                    .entry
+                    .workspace()
+                    .and_then(|workspace| workspace.palette.as_ref())
+            {
+                palette.reveal_selection(ui);
+            }
             changed |= outcome.changed;
             match outcome.effect {
                 Effect::None => {}

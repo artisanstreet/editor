@@ -91,7 +91,7 @@ fn palette_texts(
     palette: &Palette,
     emit: Rc<dyn Fn(Event)>,
 ) -> (aqua::UiApp, Vec<String>) {
-    let content = view.content(palette, &ArtisanTheme::resolved(), emit);
+    let content = view.content(palette, 800.0, &ArtisanTheme::resolved(), emit);
     let app = test_support::editor::ui::mounted(600.0, 800.0, content);
     let texts = test_support::editor::ui::painted_texts(&app);
     (app, texts)

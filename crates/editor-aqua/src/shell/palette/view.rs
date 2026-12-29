@@ -6,8 +6,9 @@ use std::{
 
 use aqua_core::{InputEvent, Key, Modifiers, NamedKey};
 use aqua_ui::{
-    element::{Container, Element},
+    element::{Container, Element, Scroll},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
+    style::{Length, Style},
 };
 
 use super::{Palette, SearchProblem};
@@ -15,8 +16,8 @@ use crate::{
     core::{Screen, SettingsPage},
     ui::{
         kit::{
-            Button, ButtonSize, ButtonTone, Density, Divider, Row, RowItem, Space, Spaced, Surface,
-            TextRole,
+            Button, ButtonSize, ButtonTone, Density, Divider, IconSize, Row, RowItem, Space,
+            Spaced, Surface, TextRole,
         },
         text::{
             Editor, Mode,
@@ -190,6 +191,7 @@ impl PaletteView {
     pub(crate) fn content(
         &self,
         palette: &Palette,
+        height: f32,
         theme: &ArtisanTheme,
         emit: Rc<dyn Fn(Event)>,
     ) -> Element {
@@ -201,10 +203,11 @@ impl PaletteView {
             true,
             false,
         );
-        let mut content = Container::column()
+        let frame = Container::column()
             .spaced(Space::S4)
             .child(Surface::Field.build(theme, vec![query]))
             .child(Divider::Rule.build(theme, Surface::Inset.padding_px() + Space::S6.px()));
+        let mut content = Container::column().style(Style::new().flex_shrink(0.0));
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             let (text, label, action) = match problem {
@@ -252,7 +255,21 @@ impl PaletteView {
                 format!("Nothing matches “{}”.", palette.query.trim()),
             ));
         }
+        let grouped = palette
+            .entries
+            .windows(2)
+            .any(|pair| section(&pair[0].screen) != section(&pair[1].screen));
+        let mut previous = None;
         for (index, entry) in palette.entries.iter().enumerate() {
+            let group = section(&entry.screen);
+            if grouped && previous != Some(group) {
+                content = content.child(
+                    RowItem::new(group, *theme, Row::ListHeading, Surface::Inset, group)
+                        .build()
+                        .role(aqua_core::Role::Heading(2)),
+                );
+                previous = Some(group);
+            }
             let screen = entry.screen.clone();
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             content = content.child(
@@ -262,7 +279,24 @@ impl PaletteView {
             );
         }
         let callback = guarded(self.session, &self.active, emit);
-        content
+        frame
+            .child(
+                Scroll::new()
+                    .style(
+                        Style::new()
+                            .column()
+                            .margin_insets(aqua_core::Insets {
+                                left: -Space::S8.px(),
+                                right: -Space::S8.px(),
+                                bottom: -Space::S8.px(),
+                                top: 0.0,
+                            })
+                            .max_height(Length::Px((height - 196.0).clamp(80.0, 520.0))),
+                    )
+                    .child(content.build())
+                    .build()
+                    .with_key("command-palette-results"),
+            )
             .build()
             .on_input(InputKind::KeyDown, EventPhase::Capture, move |event| {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
@@ -292,26 +326,82 @@ impl Drop for PaletteView {
     }
 }
 
+impl Palette {
+    pub(crate) fn reveal_selection(&self, ui: &mut aqua::UiApp) {
+        let key =
+            aqua_ui::tree::hash_key(aqua_ui::element::Key::from(result_key(self.highlighted)));
+        if let Some(node) = ui.tree().sole_node_with_key(key) {
+            ui.tree_mut().scroll_into_view(node);
+        }
+    }
+}
+
+fn result_key(index: usize) -> String {
+    format!("palette-result-{index}")
+}
+
+fn section(screen: &Screen) -> &'static str {
+    match screen {
+        Screen::Settings(_) => "Settings",
+        Screen::Thread { .. } => "Recent threads",
+        Screen::Home
+        | Screen::NewThread { .. }
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => "Commands",
+    }
+}
+
 fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool) -> RowItem {
-    let row = if entry.detail.is_empty() {
-        RowItem::new(
-            index,
-            *theme,
-            Row::ListItem(Density::Regular),
-            Surface::Inset,
-            entry.label.clone(),
-        )
-    } else {
-        RowItem::new(
-            index,
-            *theme,
-            Row::ListItem(Density::Tall),
-            Surface::Inset,
-            entry.label.clone(),
-        )
-        .detail(entry.detail.clone())
+    use crate::core::SettingsSection;
+    use crate::sidebar::rail::{Glyph, destination};
+    use editor_assets::AssetId;
+
+    let color = theme.colors.text_muted.to_reference_paint();
+    let rail = |glyph| destination(glyph, color, IconSize::Md.px());
+    let icon = |asset| IconSize::Md.glyph(asset, color);
+    let glyph = match entry.screen {
+        Screen::Home => rail(Glyph::Home),
+        Screen::NewThread { .. } if entry.detail == "Host" => rail(Glyph::Laptop),
+        Screen::NewThread { .. } => rail(Glyph::Pen),
+        Screen::Marketplace => rail(Glyph::Bag),
+        Screen::Computers | Screen::RemoteDesktop { .. } => rail(Glyph::Laptop),
+        Screen::Usage => rail(Glyph::Bars),
+        Screen::Thread { .. } => icon(AssetId::TABLER_MESSAGE_CIRCLE),
+        Screen::Settings(page) => icon(match page {
+            SettingsPage::Section(SettingsSection::Appearance) => AssetId::TABLER_SUN,
+            SettingsPage::Section(SettingsSection::Streaming) => AssetId::TABLER_FILE_TEXT,
+            SettingsPage::Section(SettingsSection::ModelOptions) => AssetId::TABLER_BOT_ID,
+            SettingsPage::Section(SettingsSection::Notifications) => AssetId::TABLER_BELL,
+            SettingsPage::Section(SettingsSection::Performance) => AssetId::TABLER_RUN_SPRINT,
+            SettingsPage::Account => AssetId::TABLER_USER,
+            _ => AssetId::TABLER_SETTINGS,
+        }),
     };
-    row.selected(selected)
+    let row = RowItem::new(
+        result_key(index),
+        *theme,
+        Row::ListItem(Density::Regular),
+        Surface::Inset,
+        match entry.screen {
+            Screen::Settings(SettingsPage::General) => "General".to_owned(),
+            _ => entry.label.clone(),
+        },
+    )
+    .nested(Surface::Inset.radius_px(), Space::S4.px())
+    .leading(glyph)
+    .selected(selected);
+    match entry.screen {
+        Screen::NewThread { .. } | Screen::Home | Screen::Thread { .. } => {
+            row.trailing(caption(theme, entry.detail.clone()))
+        }
+        Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage
+        | Screen::Settings(_) => row,
+    }
 }
 
 fn caption(theme: &ArtisanTheme, text: String) -> Element {

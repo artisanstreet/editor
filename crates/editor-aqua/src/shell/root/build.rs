@@ -186,11 +186,14 @@ impl RootViews {
                 self.palette_emit(),
             ));
         }
-        self.dialogs.palette_content = self
-            .dialogs
-            .palette
-            .as_ref()
-            .map(|view| view.content(palette, &shell.preferences.theme(), self.palette_emit()));
+        self.dialogs.palette_content = self.dialogs.palette.as_ref().map(|view| {
+            view.content(
+                palette,
+                ui.viewport().h,
+                &shell.preferences.theme(),
+                self.palette_emit(),
+            )
+        });
     }
 
     pub(super) fn prepare_settings(&mut self, shell: &mut Shell, viewport: layout::Size) {

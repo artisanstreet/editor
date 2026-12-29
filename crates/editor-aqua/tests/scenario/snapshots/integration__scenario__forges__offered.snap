@@ -6,9 +6,14 @@ Dialog "Search threads and commands"
   Heading "Search threads and commands"
   Button "Close"
   TextInput "Search threads and commands" value="Studio" [focused]
-  Button "Switch to Studio" [selected]
-    Label "Switch to Studio"
-    Label "Host"
-  Button "Studio work"
-    Label "Studio work"
-    Label "Studio"
+  ScrollView
+    Heading "Commands"
+      Label "Commands"
+    Button "Switch to Studio" [selected]
+      Label "Switch to Studio"
+      Label "Host"
+    Heading "Recent threads"
+      Label "Recent threads"
+    Button "Studio work"
+      Label "Studio work"
+      Label "Studio"
