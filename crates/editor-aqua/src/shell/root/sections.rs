@@ -276,7 +276,7 @@ impl RootViews {
         Outcome::Refreshed
     }
 
-    fn refresh_palette(&mut self, shell: &Shell, ui: &mut UiApp) -> Outcome {
+    fn refresh_palette(&mut self, shell: &mut Shell, ui: &mut UiApp) -> Outcome {
         self.prepare_palette(shell, ui);
         if self.dialogs.palette_content.is_some() {
             Outcome::Refreshed

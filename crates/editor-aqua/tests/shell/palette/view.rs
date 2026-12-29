@@ -20,12 +20,12 @@ fn palette_navigation_clamps_and_enter_closes_even_when_empty() {
     palette.entries = vec![
         super::super::Entry {
             label: "Settings".into(),
-            detail: "Settings".into(),
+            detail: Detail::Keywords("Settings"),
             screen: Screen::Settings(SettingsPage::General),
         },
         super::super::Entry {
             label: "About".into(),
-            detail: "Settings".into(),
+            detail: Detail::Keywords("Settings"),
             screen: Screen::Settings(SettingsPage::About),
         },
     ];
@@ -91,7 +91,9 @@ fn palette_texts(
     palette: &Palette,
     emit: Rc<dyn Fn(Event)>,
 ) -> (aqua::UiApp, Vec<String>) {
-    let content = view.content(palette, 800.0, &ArtisanTheme::resolved(), emit);
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let content = view.content(palette, &core, 800.0, &ArtisanTheme::resolved(), emit);
     let app = test_support::editor::ui::mounted(600.0, 800.0, content);
     let texts = test_support::editor::ui::painted_texts(&app);
     (app, texts)

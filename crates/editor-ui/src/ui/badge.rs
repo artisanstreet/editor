@@ -186,6 +186,11 @@ fn skirts(key: Key, base: Base) -> Element {
 }
 
 #[must_use]
+pub fn shortcut(theme: &ArtisanTheme, label: impl Into<String>) -> Element {
+    key_with(theme, word(theme, label.into(), theme.colors.text_muted))
+}
+
+#[must_use]
 pub(crate) fn keycap(
     theme: &ArtisanTheme,
     icon: editor_assets::AssetId,

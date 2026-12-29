@@ -2300,7 +2300,6 @@ impl Workspace {
                 .filter(|(_, host)| host.is_live())
                 .map(|(config, host)| SearchHost {
                     id: config.id.clone(),
-                    name: config.name.clone(),
                     client: host.client.clone(),
                     instance: host.instance(),
                 })

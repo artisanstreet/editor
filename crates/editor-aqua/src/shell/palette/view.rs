@@ -11,7 +11,7 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-use super::{Palette, SearchProblem};
+use super::{Detail, Palette, SearchProblem};
 use crate::{
     core::{Screen, SettingsPage},
     ui::{
@@ -191,6 +191,7 @@ impl PaletteView {
     pub(crate) fn content(
         &self,
         palette: &Palette,
+        core: &crate::core::Core,
         height: f32,
         theme: &ArtisanTheme,
         emit: Rc<dyn Fn(Event)>,
@@ -263,6 +264,9 @@ impl PaletteView {
         for (index, entry) in palette.entries.iter().enumerate() {
             let group = section(&entry.screen);
             if grouped && previous != Some(group) {
+                if previous.is_some() {
+                    content = content.child(Container::new().height(Space::S12.px()).build());
+                }
                 content = content.child(
                     RowItem::new(group, *theme, Row::ListHeading, Surface::Inset, group)
                         .build()
@@ -273,7 +277,7 @@ impl PaletteView {
             let screen = entry.screen.clone();
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             content = content.child(
-                row(theme, index, entry, index == palette.highlighted)
+                row(theme, core, index, entry, index == palette.highlighted)
                     .on_activate(move || callback(Action::Select(screen.clone())))
                     .build(),
             );
@@ -291,7 +295,7 @@ impl PaletteView {
                                 bottom: -Space::S8.px(),
                                 top: 0.0,
                             })
-                            .max_height(Length::Px((height - 196.0).clamp(80.0, 520.0))),
+                            .max_height(Length::Px((height - 196.0).clamp(80.0, 552.0))),
                     )
                     .child(content.build())
                     .build()
@@ -353,7 +357,13 @@ fn section(screen: &Screen) -> &'static str {
     }
 }
 
-fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool) -> RowItem {
+fn row(
+    theme: &ArtisanTheme,
+    core: &crate::core::Core,
+    index: usize,
+    entry: &super::Entry,
+    selected: bool,
+) -> RowItem {
     use crate::core::SettingsSection;
     use crate::sidebar::rail::{Glyph, destination};
     use editor_assets::AssetId;
@@ -363,7 +373,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
     let icon = |asset| IconSize::Md.glyph(asset, color);
     let glyph = match entry.screen {
         Screen::Home => rail(Glyph::Home),
-        Screen::NewThread { .. } if entry.detail == "Host" => rail(Glyph::Laptop),
+        Screen::NewThread { .. } if entry.detail == Detail::SwitchHost => rail(Glyph::Laptop),
         Screen::NewThread { .. } => rail(Glyph::Pen),
         Screen::Marketplace => rail(Glyph::Bag),
         Screen::Computers | Screen::RemoteDesktop { .. } => rail(Glyph::Laptop),
@@ -392,15 +402,40 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
     .nested(Surface::Inset.radius_px(), Space::S4.px())
     .leading(glyph)
     .selected(selected);
-    match entry.screen {
-        Screen::NewThread { .. } | Screen::Home | Screen::Thread { .. } => {
-            row.trailing(caption(theme, entry.detail.clone()))
+    match &entry.detail {
+        Detail::Shortcut => {
+            row.trailing(crate::ui::kit::shortcut(theme, entry.detail.search_text()))
         }
-        Screen::Marketplace
-        | Screen::Computers
-        | Screen::RemoteDesktop { .. }
-        | Screen::Usage
-        | Screen::Settings(_) => row,
+        Detail::SwitchHost | Detail::Keywords(_) => row,
+        Detail::Project(project) => {
+            let Screen::Thread { host, .. } = &entry.screen else {
+                unreachable!("invariant: project {project} belongs to a thread result");
+            };
+            let owner = core.host(host).unwrap_or_else(|| {
+                panic!("invariant: palette project {project} belongs to active host {host}")
+            });
+            let label = crate::shell::daemon::label(owner, project);
+            let mark = crate::ui::project_mark::Mark::of(owner, project, theme.colors.mode);
+            row.trailing(
+                Container::row()
+                    .spaced(Space::S6)
+                    .style(
+                        Style::new()
+                            .align(aqua_ui::AlignItems::CENTER)
+                            .max_width(Length::Pct(50.0)),
+                    )
+                    .child(mark.view(theme.colors.text_muted))
+                    .child(
+                        TextRole::Caption
+                            .text(theme, label)
+                            .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                            .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                            .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
+                            .build(),
+                    )
+                    .build(),
+            )
+        }
     }
 }
 
