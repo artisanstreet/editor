@@ -5,13 +5,18 @@ use aqua_ui::{
     style::{Length, Style},
 };
 use editor_ui::{
-    kit::{Space, Spaced, TextRole},
-    theme::ArtisanTheme,
+    chrome::card::{POLAR_BLUE, POLAR_HAZE, POLAR_NAVY, POLAR_SKY},
+    kit::{Space, Spaced, control::link::gradient_label},
+    theme::{ArtisanTheme, Oklch},
 };
 
 pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
-    let line = theme.colors.line;
-    let rule = |fade_to| {
+    let (ink, outer) = if theme.colors.mode.is_dark() {
+        (POLAR_SKY.animate_to(POLAR_HAZE, 0.28), POLAR_NAVY)
+    } else {
+        (POLAR_BLUE, POLAR_SKY)
+    };
+    let rule = |start: Oklch, end: Oklch| {
         Container::new()
             .height(1.0)
             .style(
@@ -21,11 +26,11 @@ pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
                     stops: [
                         BackgroundStop {
                             percentage: 0.0,
-                            color: line.to_reference_paint(),
+                            color: start.to_reference_paint(),
                         },
                         BackgroundStop {
                             percentage: 1.0,
-                            color: line.fade(fade_to).to_reference_paint(),
+                            color: end.to_reference_paint(),
                         },
                     ],
                 }),
@@ -35,15 +40,10 @@ pub(crate) fn divider(theme: &ArtisanTheme) -> Element {
         .width(Length::Pct(100.0))
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
-        .child(rule(1.0).width(Space::S32.px()).build())
+        .child(rule(outer, ink).width(Space::S32.px()).build())
+        .child(gradient_label(theme, "Unread"))
         .child(
-            TextRole::Label
-                .text(theme, "Unread")
-                .style(Style::new().text_wrap(false))
-                .build(),
-        )
-        .child(
-            rule(0.0)
+            rule(ink, outer.fade(0.0))
                 .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                 .build(),
         )
