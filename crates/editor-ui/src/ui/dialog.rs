@@ -208,6 +208,7 @@ impl Dialog {
             ),
             Frame::Stacked => {
                 surface::framed(&theme, heading, vec![body.padded(Space::S6).build()])
+                    .style(Style::new().flex_shrink(0.0))
             }
         };
         Scroll::new()

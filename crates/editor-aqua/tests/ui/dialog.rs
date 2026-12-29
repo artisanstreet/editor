@@ -278,3 +278,31 @@ fn an_open_dialog_reads_as_one_dialog_named_by_its_title() {
     assert_eq!(dialogs, vec!["Settings".to_owned()]);
     host.dispose(&mut app);
 }
+
+#[test]
+fn a_short_window_can_scroll_to_the_last_item_in_a_stacked_dialog() {
+    use aqua_core::{Point, Size};
+    use test_support::editor::ui::{mounted, node_with_key};
+
+    let viewport = Size { w: 390.0, h: 360.0 };
+    let results = Container::column()
+        .children((0..12).map(|index| {
+            Text::new(format!("Thread {index}"))
+                .height(48.0)
+                .build()
+                .with_key(format!("result-{index}"))
+        }))
+        .build();
+    let panel = Dialog::new("search", ArtisanTheme::resolved(), "Search", results)
+        .stacked()
+        .build_panel(viewport);
+    let mut app = mounted(viewport.w, viewport.h, panel);
+    let scroll = node_with_key(&app, "search");
+    let last = node_with_key(&app, "result-11");
+    let bounds = app.tree().visual_rect(scroll).unwrap();
+    assert!(app.tree().visual_rect(last).unwrap().y >= bounds.y + bounds.h);
+    assert!(app.tree_mut().scroll_to(scroll, Point::new(0.0, f32::MAX)));
+    app.build_frame().unwrap();
+    let row = app.tree().visual_rect(last).unwrap();
+    assert!(row.y >= bounds.y && row.y + row.h <= bounds.y + bounds.h);
+}
