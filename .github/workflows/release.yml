@@ -504,6 +504,7 @@ jobs:
         env:
           CARGO_PROFILE_WEB_OPT_LEVEL: z
           CARGO_PROFILE_WEB_LTO: fat
+          CARGO_PROFILE_WEB_CODEGEN_UNITS: 1
           CARGO_PROFILE_WEB_STRIP: true
         run: |
           cargo rustc --locked -p editor-aqua --lib --target wasm32-unknown-unknown --crate-type cdylib --profile web
