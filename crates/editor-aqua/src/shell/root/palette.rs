@@ -71,6 +71,7 @@ impl RootViews {
             "Search threads and commands",
             content,
         )
+        .stacked()
         .on_dismiss(move |_| {
             if let Some(session) = session {
                 emit(crate::shell::palette::view::Event {

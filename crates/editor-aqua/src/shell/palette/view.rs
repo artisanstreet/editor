@@ -15,7 +15,8 @@ use crate::{
     core::{Screen, SettingsPage},
     ui::{
         kit::{
-            Button, ButtonSize, ButtonTone, Density, Row, RowItem, Space, Spaced, Surface, TextRole,
+            Button, ButtonSize, ButtonTone, Density, Divider, Row, RowItem, Space, Spaced, Surface,
+            TextRole,
         },
         text::{
             Editor, Mode,
@@ -197,10 +198,13 @@ impl PaletteView {
             Mode::SingleLine,
             theme,
             "Search threads and commands",
-            false,
+            true,
             false,
         );
-        let mut content = Container::column().spaced(Space::S4).child(query);
+        let mut content = Container::column()
+            .spaced(Space::S4)
+            .child(Surface::Field.build(theme, vec![query]))
+            .child(Divider::Rule.build(theme, Surface::Inset.padding_px() + Space::S6.px()));
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             let (text, label, action) = match problem {
@@ -294,7 +298,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
             index,
             *theme,
             Row::ListItem(Density::Regular),
-            Surface::Dialog,
+            Surface::Inset,
             entry.label.clone(),
         )
     } else {
@@ -302,7 +306,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
             index,
             *theme,
             Row::ListItem(Density::Tall),
-            Surface::Dialog,
+            Surface::Inset,
             entry.label.clone(),
         )
         .detail(entry.detail.clone())
