@@ -1,6 +1,5 @@
 use super::RootViews;
 use crate::shell::host::Shell;
-use crate::shell::refresh::Cause;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
 use std::rc::Rc;
@@ -61,10 +60,6 @@ impl RootViews {
                             "saving the theme"
                         ),
                     }
-                }
-                Effect::OpenPalette => {
-                    shell.open_palette(ctx, window);
-                    self.noted.note(Cause::PaletteInput, true);
                 }
                 Effect::OpenSettings => shell.core.navigate(crate::core::Screen::Settings(
                     crate::core::SettingsPage::General,

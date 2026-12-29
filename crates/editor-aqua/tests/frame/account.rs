@@ -194,13 +194,9 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
             (record.semantics.role == Role::MenuItem).then(|| record.semantics.label.clone())
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        entries,
-        ["Sander", "Command palette", "Theme", "Settings", "Sign out"]
-    );
+    assert_eq!(entries, ["Sander", "Theme", "Settings", "Sign out"]);
     for (key, effect) in [
         ("artisan-account-identity", Effect::OpenAccount),
-        ("artisan-account-Commands", Effect::OpenPalette),
         ("artisan-account-Theme", Effect::FlipTheme),
         ("artisan-account-Settings", Effect::OpenSettings),
         ("artisan-account-SignOut", Effect::SignOut),
@@ -389,11 +385,6 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
         &mut app,
         &key_down(Key::Named(NamedKey::Down))
     ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Command palette"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
     assert_eq!(focused_label(&app).as_deref(), Some("Theme"));
     assert!(menu_keys::cycle(
         &mut app,
@@ -420,14 +411,6 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
     assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Identity)]);
 
     events.borrow_mut().clear();
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
-    assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Commands)]);
-    events.borrow_mut().clear();
-    assert_eq!(focused_label(&app).as_deref(), Some("Command palette"));
     assert!(menu_keys::cycle(
         &mut app,
         &key_down(Key::Named(NamedKey::Down))
