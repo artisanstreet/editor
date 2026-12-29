@@ -48,6 +48,7 @@ fn loading_screen_explains_outage(view: View<'_>) -> bool {
         && [
             "We'll reconnect as soon as it's back online.",
             "We're doing everything we can to get it back online.",
+            "Forge is restarting Artisan Editor",
         ]
         .into_iter()
         .any(|message| view.find_showing(Role::Label, message).is_some())
