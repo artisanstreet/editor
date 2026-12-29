@@ -318,8 +318,7 @@ impl PaletteView {
             content = content.child(
                 row(theme, core, index, entry, palette)
                     .on_activate(move || callback(Action::Select(screen.clone())))
-                    .build()
-                    .aria_selected(index == palette.highlighted),
+                    .build(),
             );
         }
         let callback = guarded(self.session, &self.active, emit);
@@ -479,21 +478,9 @@ fn row(
         Surface::Inset,
         label,
     )
-    .nested(Surface::Inset.radius_px(), Space::S2.px())
-    .leading(glyph);
-    if index == palette.highlighted {
-        row = row.face(
-            Container::new()
-                .style(
-                    Style::new()
-                        .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .radius(Length::Px(crate::ui::kit::Radius::Field.px()))
-                        .background(theme.colors.text.with_alpha(0.085).to_paint()),
-                )
-                .build()
-                .exclude_from_hit_testing(),
-        );
-    }
+    .nested(Surface::Inset.radius_px(), Space::S4.px())
+    .leading(glyph)
+    .selected(index == palette.highlighted);
     if let Some((before, matched, after)) = split_match(label, palette.query.trim()) {
         let style = TextRole::Label.style(theme);
         row = row.body(
