@@ -170,7 +170,7 @@ fn back_returns_to_the_previous_question_with_its_choice_restored() {
         (panel.step, panel.ticked.as_slice()),
         (0, ["a-1".to_owned()].as_slice())
     );
-    let first_shown = Mounted::new(|dispatch| {
+    let mut first_shown = Mounted::new(|dispatch| {
         questionnaire(
             &ArtisanTheme::resolved(),
             &panel,
@@ -184,7 +184,7 @@ fn back_returns_to_the_previous_question_with_its_choice_restored() {
     });
     let said = first_shown.said();
     assert!(said.iter().any(|text| text == "Question a?"));
-    assert!(!said.iter().any(|text| text == "Back"));
+    assert!(!first_shown.app.focus_key("composer-question-back"));
 }
 
 #[test]
