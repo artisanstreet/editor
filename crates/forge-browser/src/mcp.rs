@@ -323,6 +323,7 @@ impl BrowserMcp {
 
 impl ToolSet for BrowserMcp {
     type Error = BrowserError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         forge_engines::BROWSER_MCP

@@ -16,7 +16,10 @@ mod validation;
 
 pub use awareness::AwarenessError;
 pub use forge::ForgeError;
-pub use server::{Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet};
+pub use memory::recall;
+pub use server::{
+    Admitted, Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet,
+};
 pub use tools::{CallToolError, read_for_peer};
 pub use transcript::{RenderError, ResolveError};
 
@@ -153,6 +156,7 @@ impl ArtisanMcp {
 
 impl ToolSet for ArtisanMcp {
     type Error = ArtisanError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         "artisan"

@@ -361,6 +361,7 @@ impl ComputerMcp {
 
 impl ToolSet for ComputerMcp {
     type Error = ComputerError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         forge_engines::COMPUTER_MCP
