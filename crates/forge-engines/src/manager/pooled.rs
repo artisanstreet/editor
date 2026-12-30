@@ -351,16 +351,17 @@ impl Engines {
     }
 
     pub(super) async fn refresh_due_pooled_usage(&self, host: Host, now: tokio::time::Instant) {
-        for engine in EngineId::ALL {
-            if self.binary(engine).is_none() {
-                continue;
-            }
-            for pooled in self.pooled_usage_readers(engine, host) {
-                if pooled.usage.due_at(engine) <= now {
-                    self.refresh_pooled_usage(engine, &pooled, false).await;
-                }
-            }
-        }
+        let due = EngineId::ALL
+            .into_iter()
+            .filter(|engine| self.binary(*engine).is_some())
+            .flat_map(|engine| {
+                self.pooled_usage_readers(engine, host)
+                    .filter(move |pooled| pooled.usage.due_at(engine) <= now)
+                    .map(move |pooled| async move {
+                        self.refresh_pooled_usage(engine, &pooled, false).await;
+                    })
+            });
+        futures::future::join_all(due).await;
     }
 
     fn follow_pooled(&self, engine: EngineId, pooled: &Arc<Pooled>) {

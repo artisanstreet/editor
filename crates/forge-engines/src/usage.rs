@@ -6,7 +6,7 @@ mod history;
 use crate::account::engine_command;
 use artisan_api::{
     EngineId, Plan, PlanReading, SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits,
-    UsageSpend, UsageWindow,
+    UsageReset, UsageSpend, UsageWindow,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -18,8 +18,9 @@ use std::sync::{
 use std::time::Duration;
 use tokio::time::Instant;
 
-const CLAUDE_TIMEOUT: Duration = Duration::from_secs(45);
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(90);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const RESET_SLACK: Duration = Duration::from_secs(5);
 const CODEX_TIMEOUT: Duration = Duration::from_secs(15);
 const OPENCODE_TIMEOUT: Duration = Duration::from_secs(30);
 const OPENCODE_GO_USAGE: &str = "https://opencode.ai/zen/go/v1/usage";
@@ -94,7 +95,50 @@ struct Slot {
 #[derive(Debug, Default)]
 struct Last {
     good: Option<Reading>,
-    attempt: Option<(Instant, bool)>,
+    attempt: Option<Attempt>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Attempt {
+    ended: Instant,
+    ended_at: Timestamp,
+    failed: bool,
+}
+
+impl Attempt {
+    fn ending_now(failed: bool) -> Self {
+        Self {
+            ended: Instant::now(),
+            ended_at: artisan_api::now(),
+            failed,
+        }
+    }
+}
+
+impl Last {
+    fn due_at(&self, ttl: Duration) -> Instant {
+        let Some(attempt) = self.attempt else {
+            return Instant::now();
+        };
+        let resets = self
+            .good
+            .iter()
+            .flat_map(|reading| &reading.limits.windows)
+            .filter_map(|window| window.resets_at);
+        let regular = if attempt.failed { RETRY_AFTER } else { ttl };
+        attempt.ended
+            + wait_for_reset(resets, attempt.ended_at).map_or(regular, |wait| wait.min(regular))
+    }
+}
+
+fn wait_for_reset(resets: impl Iterator<Item = Timestamp>, read_at: Timestamp) -> Option<Duration> {
+    resets
+        .filter_map(|resets_at| match UsageReset::at(resets_at, read_at) {
+            UsageReset::Ahead { left } => Some(left + RESET_SLACK),
+            UsageReset::AboutNow => Some(RETRY_AFTER),
+            UsageReset::Passed => None,
+        })
+        .min()
 }
 
 impl Slot {
@@ -143,9 +187,7 @@ impl UsageCache {
         let _reading = slot.reading.lock().await;
         let generation = slot.generation.load(Ordering::Acquire);
         let due = (force && slot.reads.load(Ordering::Acquire) == observed_reads)
-            || slot.last().attempt.is_none_or(|(at, failed)| {
-                at.elapsed() >= if failed { RETRY_AFTER } else { self.ttl }
-            });
+            || slot.last().due_at(self.ttl) <= Instant::now();
         if due {
             let usage = read_usage(engine, binary, home).await;
             let mut last = slot.last();
@@ -153,7 +195,7 @@ impl UsageCache {
                 return last.good.as_ref().map(|reading| reading.limits.clone());
             }
             slot.reads.fetch_add(1, Ordering::Release);
-            last.attempt = Some((Instant::now(), usage.is_none()));
+            last.attempt = Some(Attempt::ending_now(usage.is_none()));
             if let Some(mut reading) = usage {
                 if let Some(previous) = &last.good {
                     carry_forecasts(&previous.limits, &mut reading.limits);
@@ -173,10 +215,7 @@ impl UsageCache {
             .get(&engine)
             .expect("invariant: the usage cache has a slot for every engine")
             .last()
-            .attempt
-            .map_or_else(Instant::now, |(at, failed)| {
-                at + if failed { RETRY_AFTER } else { self.ttl }
-            })
+            .due_at(self.ttl)
     }
 
     pub(crate) fn unreadable(&self, engine: EngineId) {
@@ -184,7 +223,7 @@ impl UsageCache {
             .get(&engine)
             .expect("invariant: the usage cache has a slot for every engine")
             .last()
-            .attempt = Some((Instant::now(), true));
+            .attempt = Some(Attempt::ending_now(true));
     }
 
     pub(crate) fn set_forecasts(

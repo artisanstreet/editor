@@ -91,12 +91,14 @@ impl Engines {
                 },
             }
             let now = tokio::time::Instant::now();
-            for engine in self.usage_readers(host) {
-                if self.inner.usage.due_at(engine) <= now {
-                    self.refresh_usage(engine, false).await;
-                }
-            }
-            self.refresh_due_pooled_usage(host, now).await;
+            let due = self
+                .usage_readers(host)
+                .filter(|engine| self.inner.usage.due_at(*engine) <= now)
+                .map(|engine| self.refresh_usage(engine, false));
+            futures::join!(
+                futures::future::join_all(due),
+                self.refresh_due_pooled_usage(host, now),
+            );
         }
     }
 
