@@ -1798,6 +1798,29 @@ async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_engines_that_do_not_label_their_final_reply_are_told_to_mark_it() {
+    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    hub.extensions()
+        .save_global_prompt(artisan_api::SavePrompt {
+            base_version: 0,
+            text: "Be brief.".to_owned(),
+        })
+        .await
+        .unwrap();
+    for (engine, told) in [
+        (EngineId::Claude, true),
+        (EngineId::OpenCode, true),
+        (EngineId::Antigravity, true),
+        (EngineId::Codex, false),
+    ] {
+        let prompt = hub.customisation(engine).await.unwrap().prompt.unwrap();
+        assert!(prompt.ends_with("\n\nBe brief."), "{engine}: {prompt:?}");
+        assert_eq!(prompt.contains("[[artisan:final]]"), told, "{engine}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn work_whose_parent_never_arrives_stays_in_the_transcript() {
     let fixture = fixture(Arc::new(|_turn, io| {
         Box::pin(async move {

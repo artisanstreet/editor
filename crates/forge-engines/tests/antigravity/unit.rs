@@ -1038,6 +1038,23 @@ fn an_open_reply_that_never_closes_gives_up_after_two_minutes_of_silence() {
 }
 
 #[test]
+fn the_marked_reply_replaces_the_waiting_note_and_outlives_a_closing_remark() {
+    let mut turn = backgrounded_command();
+    turn.update(40, say("[[artisan:fi"));
+    turn.update(40, say("nal]]\nThe build passed."));
+    turn.update(41, read("late", "completed"));
+    turn.update(42, say("All done."));
+    turn.update(43, step_ended());
+    let shown: Vec<String> = turn
+        .messages()
+        .into_iter()
+        .filter(|(_, phase)| *phase == artisan_api::Phase::Final)
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(shown, ["The build passed."]);
+}
+
+#[test]
 fn a_daemon_left_running_does_not_hold_the_turn() {
     let mut turn = Turn::prompt();
     turn.update(1, command("serve", "in_progress", true));

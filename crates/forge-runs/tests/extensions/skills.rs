@@ -30,7 +30,7 @@ async fn a_launch_uses_the_saved_prompt_and_excludes_disabled_servers_and_skills
         .unwrap();
 
     let before = store.read_count();
-    let chosen = hub.customisation().await.unwrap();
+    let chosen = hub.customisation(EngineId::Claude).await.unwrap();
     assert_eq!(chosen.prompt.as_deref(), Some("Use the local docs."));
     assert_eq!(chosen.mcp_servers.len(), 1);
     assert_eq!(chosen.mcp_servers[0].name, "docs");

@@ -141,6 +141,8 @@ pub(super) fn exceeds_context(error: &Value) -> bool {
 #[derive(Default)]
 pub(super) struct Decoder {
     reasoning_summary: crate::reasoning::Summary,
+    final_reply: crate::final_reply::FinalReply,
+    prompts: HashSet<String>,
     root: Option<String>,
     sessions: HashMap<String, Option<String>>,
     unbound: HashMap<String, Value>,
@@ -263,6 +265,10 @@ impl Decoder {
         self.root.is_some()
     }
 
+    pub(super) fn start_next_run(&mut self) {
+        self.final_reply.keep_shown();
+    }
+
     pub(super) fn follow_root(&mut self, session: String) {
         self.sessions.insert(session.clone(), None);
         self.root = Some(session);
@@ -270,6 +276,11 @@ impl Decoder {
 
     pub(super) fn prompt_sent(&mut self, message: &str, steer: Option<ItemId>) -> Vec<EngineEvent> {
         self.admitted.insert(message.to_owned());
+        if self.delivered.contains(message) {
+            self.final_reply.keep_shown();
+        } else {
+            self.prompts.insert(message.to_owned());
+        }
         match steer {
             Some(id) if self.delivered.contains(message) => vec![EngineEvent::InputAccepted { id }],
             Some(id) => {
@@ -474,7 +485,7 @@ impl Decoder {
                 });
             }
         }
-        out
+        self.final_reply.normalize(out)
     }
 
     pub(super) fn feed(&mut self, data: &str) -> Result<Vec<EngineEvent>, DecodeError> {
@@ -496,6 +507,7 @@ impl Decoder {
         }
         let events = self.feed_raw(&event);
         let events = self.reasoning_summary.normalize(events, false);
+        let events = self.final_reply.normalize(events);
         let mut events = crate::retained::settle(self, events);
         self.retire_settled();
         let waiting = !self.turn_open
@@ -589,6 +601,9 @@ impl Decoder {
             "session.inbox.delivered" if root => {
                 if let Some(message) = data["inboxID"].as_str() {
                     self.delivered.insert(message.to_owned());
+                    if self.prompts.remove(message) {
+                        self.final_reply.keep_shown();
+                    }
                     if let Some(id) = self.steers.remove(message) {
                         out.push(EngineEvent::InputAccepted { id });
                     }
@@ -600,6 +615,7 @@ impl Decoder {
             }
             "session.execution.succeeded" | "session.execution.interrupted" if root => {
                 self.turn_open = false;
+                self.final_reply.turn_ended();
             }
             "session.execution.failed" => {
                 let message = error_message(&data["error"]);
@@ -608,6 +624,7 @@ impl Decoder {
                 }
                 if root {
                     self.turn_open = false;
+                    self.final_reply.turn_ended();
                     self.error = Some(TurnFailure::of(&data["error"]));
                 }
             }
@@ -1094,7 +1111,7 @@ impl Decoder {
                     out.push(self.tool_event(call));
                     return;
                 }
-                *result = text.map(Into::into);
+                *result = text.map(|text| crate::final_reply::without_marker(&text).into());
             }
             ItemKind::Tool {
                 tool: kind,
@@ -1260,7 +1277,7 @@ impl Decoder {
             && let Some(text) = payload["text"].as_str()
             && !text.is_empty()
         {
-            *result = Some(text.into());
+            *result = Some(crate::final_reply::without_marker(text).into());
         }
         out.push(self.tool_event(&call));
     }

@@ -1,6 +1,6 @@
 use super::decoder::Decoder;
 use crate::EngineEvent;
-use artisan_api::{ItemKind, Status};
+use artisan_api::{ItemKind, Phase, Status};
 use serde_json::{Value, json};
 
 const ROOT: &str = "ses_root";
@@ -156,4 +156,108 @@ fn manual_compaction_keeps_the_run_busy_and_reuses_one_item_key() {
         Some(Status::Done)
     );
     assert!(decoder.idle());
+}
+
+fn step(decoder: &mut Decoder, id: u32, text: &str, finish: &str) -> Vec<EngineEvent> {
+    let message =
+        json!({ "sessionID": ROOT, "assistantMessageID": format!("msg_{id}"), "ordinal": 0 });
+    let mut ended = message.clone();
+    ended["text"] = json!(text);
+    let mut events = feed(
+        decoder,
+        id * 10,
+        "session.step.started",
+        &json!({ "sessionID": ROOT }),
+    );
+    events.extend(feed(decoder, id * 10 + 1, "session.text.started", &message));
+    events.extend(feed(decoder, id * 10 + 2, "session.text.ended", &ended));
+    if finish == "tool-calls" {
+        let call = format!("call_{id}");
+        feed(
+            decoder,
+            id * 10 + 3,
+            "session.tool.input.started",
+            &json!({ "sessionID": ROOT, "id": call, "name": "shell" }),
+        );
+        events.extend(feed(
+            decoder,
+            id * 10 + 5,
+            "session.tool.called",
+            &json!({ "sessionID": ROOT, "id": call, "input": { "command": "git push" } }),
+        ));
+    }
+    events.extend(feed(
+        decoder,
+        id * 10 + 4,
+        "session.step.ended",
+        &json!({ "sessionID": ROOT, "finish": finish }),
+    ));
+    events
+}
+
+fn replies_shown(events: &[EngineEvent]) -> Vec<String> {
+    let mut said: Vec<(String, String, Phase)> = Vec::new();
+    for event in events {
+        if let EngineEvent::Item {
+            key,
+            kind: ItemKind::AssistantMessage { text, phase },
+            ..
+        } = event
+        {
+            let entry = (
+                key.clone(),
+                text.inline().unwrap_or_default().to_owned(),
+                *phase,
+            );
+            match said.iter_mut().find(|(known, ..)| known == key) {
+                Some(known) => *known = entry,
+                None => said.push(entry),
+            }
+        }
+    }
+    said.into_iter()
+        .filter(|(_, _, phase)| *phase == Phase::Final)
+        .map(|(_, text, _)| text)
+        .collect()
+}
+
+#[test]
+fn the_marked_reply_stays_when_work_and_a_closing_remark_follow_it() {
+    let mut decoder = Decoder::new(Some(ROOT.to_owned()));
+    let mut events = step(
+        &mut decoder,
+        1,
+        "[[artisan:final]]\nThe fix is in PR 15.",
+        "tool-calls",
+    );
+    events.extend(step(&mut decoder, 2, "Done, pushed.", "stop"));
+    assert_eq!(replies_shown(&events), ["The fix is in PR 15."]);
+}
+
+#[test]
+fn a_reply_the_user_answered_stays() {
+    let mut decoder = Decoder::new(Some(ROOT.to_owned()));
+    let mut events = step(
+        &mut decoder,
+        1,
+        "[[artisan:final]]\nWhich colour do you want?",
+        "stop",
+    );
+    decoder.prompt_sent("msg_user", None);
+    events.extend(feed(
+        &mut decoder,
+        20,
+        "session.inbox.delivered",
+        &json!({ "sessionID": ROOT, "inboxID": "msg_user" }),
+    ));
+    events.extend(step(
+        &mut decoder,
+        3,
+        "[[artisan:final]]\nPainted it blue.",
+        "stop",
+    ));
+    assert_eq!(
+        replies_shown(&events),
+        ["Which colour do you want?", "Painted it blue."]
+    );
 }

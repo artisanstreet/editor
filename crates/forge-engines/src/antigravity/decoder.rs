@@ -60,6 +60,7 @@ pub(super) struct Decoder {
     compactions: u64,
     text: Option<Text>,
     reply: artisan_api::antigravity::Reply,
+    final_reply: crate::final_reply::FinalReply,
     thinking: bool,
     plan: Option<String>,
     compacting: Option<Compacting>,
@@ -134,7 +135,10 @@ impl Subagent {
     fn event(&self) -> EngineEvent {
         let (status, result) = match &self.track {
             Track::Spawning { .. } | Track::Working { .. } => (Status::Running, None),
-            Track::Reported { report, .. } => (Status::Done, Some(report.clone())),
+            Track::Reported { report, .. } => (
+                Status::Done,
+                Some(crate::final_reply::without_marker(report)),
+            ),
             Track::Refused { reason } => (Status::Failed, reason.clone()),
             Track::Lost => (
                 Status::Failed,
@@ -603,8 +607,12 @@ impl Decoder {
                 }
                 (false, Hold::Free) => (Status::Done, Phase::Final),
             };
-            out.insert(0, text_item(text, status, phase));
+            let mut said = Vec::new();
+            self.final_reply
+                .push(text_item(text, status, phase), &mut said);
+            out.splice(0..0, said);
         }
+        self.final_reply.turn_ended();
         self.thinking = false;
         if let Some(key) = self.plan.take() {
             out.push(EngineEvent::Status {
@@ -620,6 +628,7 @@ impl Decoder {
 
     pub(super) fn prompted(&mut self, compacting: bool, now: Instant) -> Vec<EngineEvent> {
         let mut out = Vec::new();
+        self.final_reply.keep_shown();
         self.see(Seen::PromptSent, now, &mut out);
         if compacting && self.compacting.is_none() {
             self.compactions += 1;
@@ -795,6 +804,7 @@ impl Decoder {
     }
 
     fn spawn(&mut self, call: &Call, now: Instant, out: &mut Vec<EngineEvent>) {
+        self.final_reply.work_began(None);
         let known = self
             .subagents
             .iter()
@@ -925,7 +935,10 @@ impl Decoder {
             .collect();
         let mut out = Vec::new();
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Cancelled, Phase::Commentary));
+            self.final_reply.push(
+                text_item(text, Status::Cancelled, Phase::Commentary),
+                &mut out,
+            );
         }
         out.extend(self.settle_open(Status::Cancelled));
         self.stopped(&mut out);
@@ -935,7 +948,8 @@ impl Decoder {
     pub(super) fn finish(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Done, Phase::Final));
+            self.final_reply
+                .push(text_item(text, Status::Done, Phase::Final), &mut out);
         }
         out.extend(self.settle_open(Status::Cancelled));
         self.stopped(&mut out);
@@ -985,25 +999,31 @@ impl Decoder {
         self.thinking = false;
         let text = self.text.get_or_insert_with(|| {
             let text = Text::new(&mut self.texts);
-            out.push(EngineEvent::Item {
-                key: text.key.clone(),
-                parent: None,
-                status: Status::Running,
-                kind: ItemKind::AssistantMessage {
-                    text: String::new().into(),
-                    phase: Phase::Commentary,
+            self.final_reply.push(
+                EngineEvent::Item {
+                    key: text.key.clone(),
+                    parent: None,
+                    status: Status::Running,
+                    kind: ItemKind::AssistantMessage {
+                        text: String::new().into(),
+                        phase: Phase::Commentary,
+                    },
                 },
-            });
+                out,
+            );
             text
         });
         text.body.push_str(&chunk);
-        out.push(EngineEvent::Live {
-            target: LiveKind::Text {
-                key: text.key.clone(),
+        self.final_reply.push(
+            EngineEvent::Live {
+                target: LiveKind::Text {
+                    key: text.key.clone(),
+                },
+                text: chunk,
+                append: true,
             },
-            text: chunk,
-            append: true,
-        });
+            out,
+        );
     }
 
     fn think(&mut self, chunk: &str, out: &mut Vec<EngineEvent>) {
@@ -1035,11 +1055,13 @@ impl Decoder {
 
     fn close_text(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Done, Phase::Commentary));
+            self.final_reply
+                .push(text_item(text, Status::Done, Phase::Commentary), out);
         }
     }
 
     fn tool(&mut self, call: &Call, out: &mut Vec<EngineEvent>) {
+        self.final_reply.work_began(None);
         let key = call.tool_call_id.clone();
         let status = call.status.map(tool_status);
         let entry = self.tools.entry(key.clone()).or_insert_with(|| Tool {

@@ -11,6 +11,7 @@ mod expansion;
 #[cfg(test)]
 #[path = "../tests/fakes/support.rs"]
 mod fake_engine;
+mod final_reply;
 mod harness;
 mod home;
 mod install;
@@ -54,6 +55,7 @@ pub use customise::{
     RecoverSkillError, UndoSkillError,
 };
 pub use engines::{UserDirectories, host_entry, user_directories};
+pub use final_reply::FINAL_REPLY_INSTRUCTIONS;
 pub use harness::{
     Capabilities, ClearGoalError, EngineEvent, Failure, GoalClear, Harness, Input, Launch,
     LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
