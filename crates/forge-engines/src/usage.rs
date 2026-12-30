@@ -476,7 +476,11 @@ fn claude_reset(line: &str, now: Timestamp) -> Option<Timestamp> {
     ) {
         return None;
     }
-    let (date, time) = when.trim().split_once(',')?;
+    let (date, time) = when.trim().rsplit_once(',')?;
+    let (date, stated_year) = match date.split_once(',') {
+        Some((date, year)) => (date, Some(year.trim().parse::<i32>().ok()?)),
+        None => (date, None),
+    };
     let mut date = date.split_whitespace();
     let month_name = date.next()?.get(..3)?.to_lowercase();
     let month = [
@@ -500,8 +504,11 @@ fn claude_reset(line: &str, now: Timestamp) -> Option<Timestamp> {
     }
     let hour = hour % 12 + if pm { 12 } else { 0 };
     let now_date = chrono::DateTime::<Utc>::from_timestamp_millis(now)?;
-    [now_date.year() - 1, now_date.year(), now_date.year() + 1]
-        .into_iter()
+    let years = stated_year.map_or_else(
+        || now_date.year() - 1..=now_date.year() + 1,
+        |year| year..=year,
+    );
+    years
         .filter_map(|year| {
             NaiveDate::from_ymd_opt(year, month, day)?
                 .and_hms_opt(hour, minute, 0)

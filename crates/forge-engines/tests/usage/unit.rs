@@ -103,6 +103,26 @@ fn claude_usage_text_becomes_windows() {
 }
 
 #[test]
+fn claude_resets_keep_their_date_across_new_year() {
+    let at = |year, month, day, hour| {
+        chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_hms_opt(hour, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    };
+    let now = at(2026, 12, 29, 22);
+    for (line, expected) in [
+        ("resets Jan 5, 2027, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Jan 5, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Dec 31, 10pm (UTC)", at(2026, 12, 31, 22)),
+    ] {
+        assert_eq!(claude_reset(line, now), Some(expected), "{line}");
+    }
+}
+
+#[test]
 fn codex_rate_limits_become_windows() {
     let recorded = json!({
         "rateLimits": { "limitId": "codex", "limitName": null, "primary": { "usedPercent": 2, "windowDurationMins": 10080, "resetsAt": 1_792_296_124 }, "secondary": null },
