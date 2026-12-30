@@ -123,11 +123,10 @@ impl HostData {
             .all(|thread| thread.prompted_at.is_some());
         self.checkpoint = match snapshot.cursor {
             Some(seq) if ordered => Checkpoint::Saved(seq),
-            Some(_) => Checkpoint::Preview,
             None if snapshot.projects.is_empty() && snapshot.threads.is_empty() => {
                 Checkpoint::Empty
             }
-            None => Checkpoint::Preview,
+            Some(_) | None => Checkpoint::Preview,
         };
         self.projects = snapshot
             .projects

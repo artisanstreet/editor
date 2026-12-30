@@ -160,7 +160,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
         );
     }
     for (title, project, activity_seq, settled_seq, activity_at, archived) in [
-        ("New work", "recent", 50, 0, 999_999_000, false),
+        ("New work", "recent", 50, 0, 999_999_500, false),
         ("Old unfinished work", "recent", 12, 11, 700_000_000, false),
         (
             "Older quiet project work",
