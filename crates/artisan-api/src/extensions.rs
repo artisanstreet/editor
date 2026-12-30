@@ -232,6 +232,7 @@ pub enum EngineCommand {
     CancelLogin {},
     Logout {},
     Refresh {},
+    RefreshUsage {},
     Versions {},
     AddAccount {},
     AccountLoginCode {
@@ -262,6 +263,7 @@ impl EngineCommand {
             Self::CancelLogin {} => "cancel-login",
             Self::Logout {} => "logout",
             Self::Refresh {} => "refresh",
+            Self::RefreshUsage {} => "refresh-usage",
             Self::Versions {} => "versions",
             Self::AddAccount {} => "add-account",
             Self::AccountLoginCode { .. } => "account-login-code",

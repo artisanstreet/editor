@@ -1277,6 +1277,7 @@ impl SettingsController {
             | EngineCommand::LoginCode { .. }
             | EngineCommand::Logout {}
             | EngineCommand::Refresh {}
+            | EngineCommand::RefreshUsage {}
             | EngineCommand::Versions {}
             | EngineCommand::AddAccount {}
             | EngineCommand::AccountLoginCode { .. }
@@ -1517,6 +1518,7 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         EngineCommand::RemoveAccount { .. } => "remove an account from",
         EngineCommand::SetPooling { .. } => "change the account pool of",
         EngineCommand::Refresh {} => "refresh",
+        EngineCommand::RefreshUsage {} => "check the usage of",
     }
 }
 

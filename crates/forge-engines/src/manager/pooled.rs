@@ -329,7 +329,7 @@ impl Engines {
         }
     }
 
-    fn pooled_usage_readers(
+    pub(super) fn pooled_usage_readers(
         &self,
         engine: EngineId,
         host: Host,

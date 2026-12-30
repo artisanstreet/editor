@@ -1708,6 +1708,91 @@ async fn startup_refresh_starts_codex_while_claude_probe_is_still_waiting() {
     drop(server);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_usage_refresh_finishes_after_the_editor_stops_waiting() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("forge");
+    let root = data.join("engines/claude");
+    let binary = root
+        .join("versions/1.0.0")
+        .join(forge_engines::host_entry(EngineId::Claude).unwrap());
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+case "$*" in
+ "auth status") printf '{"loggedIn":true,"email":"a@example.test","subscriptionType":"pro"}\n' ;;
+ "-p /usage"*)
+  used=94
+  if [ -e "$0.slow" ]; then
+   : > "$0.started"
+   while [ ! -e "$0.release" ]; do sleep 0.02; done
+   used=2
+  fi
+  printf '{"result":"Current week (all models): %s%% used"}\n' "$used" ;;
+ *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(root.join("current"), "1.0.0").unwrap();
+    let marker = |suffix: &str| binary.with_extension(suffix);
+    let server = start(ServeConfig {
+        data_dir: data,
+        listen: "127.0.0.1:0".parse().unwrap(),
+    })
+    .await
+    .unwrap();
+    let address = server.local_addr().unwrap();
+    let store = server.store().clone();
+    let engines = server.hub.engines().clone();
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
+    let used = || {
+        engines
+            .status(EngineId::Claude)
+            .usage
+            .map(|usage| usage.windows[0].used_percent)
+    };
+    test_support::wait::eventually(
+        "the first usage reading",
+        test_support::wait::LIVENESS,
+        || std::future::ready(used() == Some(94.0)),
+    )
+    .await;
+    let editor = paired(&store, address, "usage-test").await;
+    std::fs::write(marker("slow"), "").unwrap();
+
+    let url = editor.url("/engines/claude/commands");
+    let request = editor
+        .http
+        .post(url)
+        .json(&artisan_api::EngineCommand::Refresh {});
+    let waiting = tokio::spawn(request.send());
+    test_support::wait::eventually(
+        "the slow usage reading to start",
+        test_support::wait::LIVENESS,
+        || std::future::ready(marker("started").exists()),
+    )
+    .await;
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    drop(editor);
+    std::fs::write(marker("release"), "").unwrap();
+
+    test_support::wait::eventually(
+        "the abandoned refresh to publish its reading",
+        test_support::wait::LIVENESS,
+        || std::future::ready(used() == Some(2.0)),
+    )
+    .await;
+    stop.cancel();
+    serving.await.unwrap();
+}
+
 async fn stored<T, F: Future<Output = Option<T>>>(
     what: &str,
     store: &Store,
