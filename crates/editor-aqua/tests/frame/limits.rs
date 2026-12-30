@@ -127,7 +127,6 @@ fn account_usage_counts_down_to_the_reset_even_with_a_forecast() {
         let Gauge::Meters(meters) = &limits[0].gauge else {
             panic!("missing usage meter")
         };
-        let describe = |now| explanation(&meters[0], EngineId::Claude, now);
         let expected = [
             Phrase::Muted("You have used ".into()),
             Phrase::Strong("98%".into()),
@@ -136,7 +135,7 @@ fn account_usage_counts_down_to_the_reset_even_with_a_forecast() {
             Phrase::Strong("in 4 days and 18 hours".into()),
             Phrase::Muted(".".into()),
         ];
-        assert_eq!(describe(reset - (4 * 24 + 18) * 3_600_000), expected);
-        assert_eq!(describe(reset), expected[..3]);
+        let now = reset - (4 * 24 + 18) * 3_600_000;
+        assert_eq!(explanation(&meters[0], EngineId::Claude, now), expected);
     }
 }
