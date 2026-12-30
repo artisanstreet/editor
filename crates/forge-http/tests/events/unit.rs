@@ -216,6 +216,7 @@ fn settled_test_app(dir: &std::path::Path) -> (App, forge_store::Store) {
             crate::desktop::place::WindowsComputer::named("Office"),
         ))),
         computers: crate::desktop::computer::tests::office(),
+        machines: forge_mcp::machines::Machines::Unenrolled,
     };
     (app, store)
 }

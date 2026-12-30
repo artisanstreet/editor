@@ -273,7 +273,10 @@ impl StubRelay {
             _data: data,
         };
         let hello = relay.text().await;
-        assert_eq!(hello, serde_json::json!({"v": 1, "ticket": "rtk_forge"}));
+        assert_eq!(
+            hello,
+            serde_json::json!({"v": 1, "ticket": "rtk_forge", "mcp": true})
+        );
         relay
             .control(serde_json::json!({"v": 1, "t": "challenge", "nonce": "bm9uY2U", "timeout_ms": 10_000}))
             .await;
@@ -489,8 +492,10 @@ async fn zstd_opt_in_compresses_unary_and_streaming_relay_frames() {
     assert!(saw_hello, "streaming zstd relay delivered hello");
 }
 
-const DESKTOP: &str = "mch_22222222222222222222222222";
-const DESKTOP_SECRET: [u8; 32] = [0x55; 32];
+pub(crate) const DESKTOP: &str = "mch_22222222222222222222222222";
+pub(crate) const DESKTOP_SECRET: [u8; 32] = [0x55; 32];
+
+pub(crate) const CONNECTED: &str = "app_44444444444444444444444444";
 
 async fn account_core() -> test_support::http::StubServer {
     let machines = serde_json::json!({"machines": [
@@ -516,6 +521,19 @@ async fn account_core() -> test_support::http::StubServer {
                 axum::routing::get(move || {
                     let machines = machines.clone();
                     async move { axum::Json(machines) }
+                }),
+            )
+            .route(
+                "/v1/connections/confirm",
+                axum::routing::post(|axum::Json(asked): axum::Json<serde_json::Value>| async move {
+                    if asked["connection"] == CONNECTED {
+                        Ok(axum::Json(serde_json::json!({"id": CONNECTED, "account_id": ACCOUNT, "name": "ChatGPT"})))
+                    } else {
+                        Err((
+                            axum::http::StatusCode::NOT_FOUND,
+                            axum::Json(serde_json::json!({"error": {"code": "not_found", "message": "not connected"}})),
+                        ))
+                    }
                 }),
             ),
     )
@@ -649,17 +667,24 @@ async fn bridge(listener: tokio::net::TcpListener) {
     }
 }
 
-struct TwoMachines {
-    desktop: crate::routes::App,
-    mini: crate::routes::App,
-    mini_project: artisan_api::ProjectId,
-    caller: artisan_api::ThreadId,
+pub(crate) struct TwoMachines {
+    pub(crate) desktop: crate::routes::App,
+    pub(crate) mini: crate::routes::App,
+    pub(crate) mini_project: artisan_api::ProjectId,
+    pub(crate) caller: artisan_api::ThreadId,
     mcp: forge_mcp::ArtisanMcp,
-    reach: forge_mcp::machines::Machines,
-    _core: test_support::http::StubServer,
+    pub(crate) reach: forge_mcp::machines::Machines,
+    pub(crate) core: test_support::http::StubServer,
     relay: tokio::task::JoinHandle<()>,
     serving: tokio::task::JoinHandle<Result<(), ServeChannelError>>,
     _data: [tempfile::TempDir; 2],
+}
+
+impl TwoMachines {
+    pub(crate) fn unplug_the_mini(&self) {
+        self.relay.abort();
+        self.serving.abort();
+    }
 }
 
 impl Drop for TwoMachines {
@@ -671,7 +696,7 @@ impl Drop for TwoMachines {
     }
 }
 
-async fn two_machines(
+pub(crate) async fn two_machines(
     mini: (tempfile::TempDir, crate::routes::App),
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
@@ -754,7 +779,7 @@ async fn linked_machines(
         caller,
         mcp,
         reach: machines,
-        _core: core,
+        core,
         relay,
         serving,
         _data: [desktop_dir, mini_dir],
@@ -1132,7 +1157,7 @@ fn replaying_mini(
     (app_in(dir.to_owned()), engine)
 }
 
-async fn quiet_side_queries(app: &crate::routes::App) {
+pub(crate) async fn quiet_side_queries(app: &crate::routes::App) {
     for key in [
         forge_runs::SUGGESTIONS_KEY,
         forge_runs::YOU_SHOULD_KNOW_KEY,
@@ -2069,4 +2094,31 @@ async fn daemon_finds_connected_projects_and_respects_the_receiving_computers_po
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn an_app_core_does_not_confirm_is_answered_without_reaching_the_tools() {
+    let mut relay = StubRelay::admitted(PeerCheck::Answers).await;
+    relay
+        .control(serde_json::json!({
+            "v": 1,
+            "t": "mcp",
+            "id": "call-1",
+            "connection": "app_unknown",
+            "message": {"jsonrpc": "2.0", "id": 7, "method": "tools/list"},
+        }))
+        .await;
+
+    let answer = relay.text().await;
+
+    assert_eq!(
+        (&answer["t"], &answer["id"], &answer["reply"]["id"]),
+        (
+            &serde_json::json!("mcp_reply"),
+            &serde_json::json!("call-1"),
+            &serde_json::json!(7)
+        )
+    );
+    assert_eq!(answer["reply"]["error"]["code"], -32001, "{answer}");
+    assert!(answer["reply"].get("result").is_none(), "{answer}");
 }

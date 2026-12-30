@@ -40,6 +40,7 @@ pub(crate) struct App {
     pub settled: Arc<events::SettledThreads>,
     pub desktop: Arc<crate::desktop::place::Desktop>,
     pub computers: forge_computer::Computers,
+    pub machines: forge_mcp::machines::Machines,
 }
 
 #[derive(Clone)]
