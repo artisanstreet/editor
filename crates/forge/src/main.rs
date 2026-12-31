@@ -69,6 +69,7 @@ struct Cli {
 }
 
 fn main() -> std::process::ExitCode {
+    artisan_api::tls::use_hybrid_key_exchange_by_default();
     let mut cli = Cli::parse();
     if cli.schema_version {
         use std::io::Write as _;

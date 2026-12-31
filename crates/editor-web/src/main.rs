@@ -30,6 +30,7 @@ enum RunError {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), RunError> {
+    artisan_api::tls::use_hybrid_key_exchange_by_default();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [assets, port] = args.as_slice() else {
         return Err(RunError::Usage);

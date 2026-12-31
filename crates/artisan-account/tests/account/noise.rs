@@ -36,8 +36,12 @@ fn shake(init: &mut NoiseChannel, resp: &mut NoiseChannel) -> Result<(), NoiseEr
 }
 
 fn shaken() -> (NoiseChannel, NoiseChannel) {
-    let mut init = NoiseChannel::initiator(&INIT_STATIC, None, ctx()).unwrap();
-    let mut resp = NoiseChannel::responder(&RESP_STATIC, None, ctx()).unwrap();
+    shaken_over(KeyExchange::Hybrid)
+}
+
+fn shaken_over(exchange: KeyExchange) -> (NoiseChannel, NoiseChannel) {
+    let mut init = NoiseChannel::initiator(exchange, &INIT_STATIC, None, ctx()).unwrap();
+    let mut resp = NoiseChannel::responder(&RESP_STATIC, None, ctx());
     shake(&mut init, &mut resp).unwrap();
     assert_eq!(
         (init.phase(), resp.phase()),
@@ -48,7 +52,10 @@ fn shaken() -> (NoiseChannel, NoiseChannel) {
 }
 
 fn open_pair() -> (NoiseChannel, NoiseChannel) {
-    let (mut init, mut resp) = shaken();
+    confirmed(shaken())
+}
+
+fn confirmed((mut init, mut resp): (NoiseChannel, NoiseChannel)) -> (NoiseChannel, NoiseChannel) {
     let c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
     assert_eq!(
@@ -69,6 +76,59 @@ fn open_pair() -> (NoiseChannel, NoiseChannel) {
 }
 
 #[test]
+fn a_classical_editor_still_opens_a_channel_to_this_forge() {
+    let (mut init, mut resp) = confirmed(shaken_over(KeyExchange::Classical));
+    let sealed = init.seal(b"from 0.0.6").unwrap();
+    assert_eq!(resp.receive_data(&sealed).unwrap(), b"from 0.0.6");
+}
+
+#[test]
+fn a_forge_without_the_hybrid_handshake_is_recognised_as_classical() {
+    let mut editor =
+        NoiseChannel::initiator(KeyExchange::Hybrid, &INIT_STATIC, None, ctx()).unwrap();
+    let prologue = prologue_bytes(&ctx());
+    let mut released_forge = snow::Builder::new(CLASSICAL_PROTOCOL.parse().unwrap())
+        .prologue(&prologue)
+        .unwrap()
+        .local_private_key(&RESP_STATIC)
+        .unwrap()
+        .build_responder()
+        .unwrap();
+    let mut first = Vec::new();
+    editor.next_handshake_message(&mut first).unwrap();
+    let mut buffer = vec![0; MAX_MESSAGE];
+    released_forge.read_message(&first, &mut buffer).unwrap();
+    let length = released_forge.write_message(&[], &mut buffer).unwrap();
+    let refused = editor
+        .receive_handshake_message(&buffer[..length])
+        .unwrap_err();
+    assert!(refused.peer_is_classical(), "{refused:?}");
+    assert_eq!(editor.phase(), Phase::Closed);
+}
+
+#[test]
+fn a_handshake_whose_encapsulated_secret_was_swapped_never_opens() {
+    let mut init = NoiseChannel::initiator(KeyExchange::Hybrid, &INIT_STATIC, None, ctx()).unwrap();
+    let mut resp = NoiseChannel::responder(&RESP_STATIC, None, ctx());
+    let mut first = Vec::new();
+    init.next_handshake_message(&mut first).unwrap();
+    resp.receive_handshake_message(&first).unwrap();
+    let State::Handshake(answering) = &mut resp.state else {
+        panic!("the responder is mid-handshake");
+    };
+    answering.mix(&[0x77; 32]).unwrap();
+    let mut second = Vec::new();
+    resp.next_handshake_message(&mut second).unwrap();
+    init.receive_handshake_message(&second).unwrap();
+    let mut third = Vec::new();
+    init.next_handshake_message(&mut third).unwrap();
+    assert!(
+        resp.receive_handshake_message(&third).is_err(),
+        "the session opened without agreeing on the ML-KEM secret"
+    );
+}
+
+#[test]
 fn data_before_confirmation_is_rejected() {
     let (mut init, mut resp) = shaken();
     assert!(init.seal(b"x").is_err(), "initiator sealed before confirm");
@@ -77,8 +137,10 @@ fn data_before_confirmation_is_rejected() {
 
 #[test]
 fn a_pinned_peer_static_mismatch_aborts_the_handshake() {
-    let mut init = NoiseChannel::initiator(&INIT_STATIC, Some([0x99; 32]), ctx()).unwrap();
-    let mut resp = NoiseChannel::responder(&RESP_STATIC, None, ctx()).unwrap();
+    let mut init =
+        NoiseChannel::initiator(KeyExchange::Hybrid, &INIT_STATIC, Some([0x99; 32]), ctx())
+            .unwrap();
+    let mut resp = NoiseChannel::responder(&RESP_STATIC, None, ctx());
     assert!(shake(&mut init, &mut resp).is_err(), "wrong peer accepted");
     assert_eq!(init.phase(), Phase::Closed, "session left open");
 }
@@ -172,7 +234,7 @@ fn relay_vectors_reproduce_byte_exact() {
     let fixture: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let field = |name: &str| fixture[name].as_str().unwrap().to_owned();
-    assert_eq!(fixture["protocol"], NOISE_PROTOCOL, "protocol");
+    assert_eq!(fixture["protocol"], CLASSICAL_PROTOCOL, "protocol");
     let ctx = ChannelCtx {
         account: fixture["ctx"]["account"].as_str().unwrap().into(),
         machine: fixture["ctx"]["machine"].as_str().unwrap().into(),
@@ -196,16 +258,15 @@ fn relay_vectors_reproduce_byte_exact() {
         "responder static"
     );
 
-    let mut init = NoiseChannel::build(
-        true,
+    let mut init = NoiseChannel::dial(
+        KeyExchange::Classical,
         &INIT_STATIC,
         Some(resp_pub),
         ctx.clone(),
-        Some(&[0x33; 32]),
+        Some([0x33; 32]),
     )
     .unwrap();
-    let mut resp =
-        NoiseChannel::build(false, &RESP_STATIC, Some(init_pub), ctx, Some(&[0x44; 32])).unwrap();
+    let mut resp = NoiseChannel::listen(&RESP_STATIC, Some(init_pub), ctx, Some([0x44; 32]));
     let mut m1 = Vec::new();
     init.next_handshake_message(&mut m1).unwrap();
     assert_eq!(hex::encode(&m1), field("m1"), "m1");

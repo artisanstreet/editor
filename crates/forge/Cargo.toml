@@ -16,6 +16,7 @@ test = false
 dhat-heap = ["dep:dhat"]
 
 [dependencies]
+artisan-api = { workspace = true, features = ["tls"] }
 dhat = { workspace = true, optional = true }
 artisan-paths.workspace = true
 artisan-updates.workspace = true
@@ -40,7 +41,6 @@ build-info.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
-artisan-api = { workspace = true, features = ["tls"] }
 reqwest = { workspace = true, features = ["json"] }
 test-support = { workspace = true, features = ["tokio"] }
 

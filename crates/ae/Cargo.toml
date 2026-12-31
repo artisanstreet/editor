@@ -14,7 +14,7 @@ test = true
 
 [dependencies]
 artisan-account.workspace = true
-artisan-api.workspace = true
+artisan-api = { workspace = true, features = ["tls"] }
 artisan-paths.workspace = true
 artisan-updates.workspace = true
 artisan-payload.workspace = true

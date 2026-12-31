@@ -362,7 +362,13 @@ impl StubRelay {
     async fn handshake(&mut self, channel: u16, client: &[u8; 32]) -> NoiseChannel {
         self.frame(FrameKind::Open, channel, self.open_payload.clone())
             .await;
-        let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
+        let mut editor = NoiseChannel::initiator(
+            artisan_account::KeyExchange::Hybrid,
+            &[0x11_u8; 32],
+            None,
+            ctx(channel),
+        )
+        .unwrap();
         let mut first = Vec::new();
         editor.next_handshake_message(&mut first).unwrap();
         self.frame(FrameKind::Noise, channel, first).await;
@@ -419,7 +425,13 @@ async fn a_slow_core_check_does_not_stall_other_channels() {
     let mut relay = StubRelay::admitted(PeerCheck::Hangs).await;
     let _waiting = relay.handshake(3, &ADMITTED_CLIENT).await;
     relay.frame(FrameKind::Open, 4, Vec::new()).await;
-    let mut other = NoiseChannel::initiator(&[0x12_u8; 32], None, ctx(4)).unwrap();
+    let mut other = NoiseChannel::initiator(
+        artisan_account::KeyExchange::Hybrid,
+        &[0x12_u8; 32],
+        None,
+        ctx(4),
+    )
+    .unwrap();
     let mut first = Vec::new();
     other.next_handshake_message(&mut first).unwrap();
     relay.frame(FrameKind::Noise, 4, first).await;
@@ -1837,7 +1849,13 @@ async fn authenticate_direct_socket(
     };
 
     send_frame(sink, FrameKind::Open, direct_open()).await;
-    let mut editor = NoiseChannel::initiator(&[0x11_u8; 32], None, ctx(channel)).unwrap();
+    let mut editor = NoiseChannel::initiator(
+        artisan_account::KeyExchange::Hybrid,
+        &[0x11_u8; 32],
+        None,
+        ctx(channel),
+    )
+    .unwrap();
     let mut first = Vec::new();
     editor.next_handshake_message(&mut first).unwrap();
     send_frame(sink, FrameKind::Noise, first).await;

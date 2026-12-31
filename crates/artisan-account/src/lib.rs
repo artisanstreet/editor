@@ -36,7 +36,9 @@ pub use network::{
     AccountProfile, CoreMachineClient, CoreSessionClient, MachineCredential, ReachableMachine,
     SessionToken,
 };
-pub use noise::{ChannelCtx, InitiatorConfirm, NoiseChannel, NoiseError, NoiseFailure, Phase};
+pub use noise::{
+    ChannelCtx, InitiatorConfirm, KeyExchange, NoiseChannel, NoiseError, NoiseFailure, Phase,
+};
 pub use pop::sign_relay_admission;
 pub use remote::{AUTH_ORIGIN, RemoteSignIn};
 pub use session_credential::SessionCredential;

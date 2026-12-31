@@ -234,6 +234,7 @@ fn main() -> std::process::ExitCode {
     if let Some(exit) = desktop::task::requested() {
         return exit;
     }
+    artisan_api::tls::use_hybrid_key_exchange_by_default();
     let cli = match report::parse() {
         Ok(cli) => cli,
         Err(exit) => return exit,

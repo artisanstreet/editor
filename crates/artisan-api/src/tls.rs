@@ -87,11 +87,21 @@ pub fn certificate_id(certificate: &CertificateDer<'_>) -> String {
 
 #[must_use]
 pub fn provider() -> Arc<CryptoProvider> {
+    Arc::new(hybrid_provider())
+}
+
+pub fn use_hybrid_key_exchange_by_default() {
+    hybrid_provider().install_default().expect(
+        "invariant: each program chooses its TLS provider once, before its first connection",
+    );
+}
+
+fn hybrid_provider() -> CryptoProvider {
     let mut provider = rustls::crypto::ring::default_provider();
     provider
         .kx_groups
         .insert(0, rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768);
-    Arc::new(provider)
+    provider
 }
 
 #[must_use]
