@@ -418,6 +418,21 @@ fn paint<V: Video>(
     }
 }
 
+async fn next_frame(arrivals: Option<watch::Receiver<u64>>, until: Instant) {
+    let Some(mut arrivals) = arrivals else {
+        tokio::time::sleep(FRAME).await;
+        return;
+    };
+    match tokio::time::timeout_at(until, arrivals.changed()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(closed)) => {
+            tracing::debug!(error = %closed, "the captured display closed");
+            tokio::time::sleep(FRAME).await;
+        }
+        Err(elapsed) => tracing::trace!(%elapsed, "the display stayed still"),
+    }
+}
+
 impl<D: Desktop> Studio<D> {
     async fn picture(
         &self,
@@ -463,7 +478,11 @@ impl<D: Desktop> Studio<D> {
             }
             tokio::time::sleep_until(canvas.link_free).await;
             let begun = Instant::now();
-            let image = match self.capture.lock().await.grab(display).await {
+            let (arrivals, grabbed) = {
+                let mut capture = self.capture.lock().await;
+                (capture.arrivals(display), capture.grab(display).await)
+            };
+            let image = match grabbed {
                 Ok(image) => image,
                 Err(failure) => break Err(failure),
             };
@@ -478,7 +497,7 @@ impl<D: Desktop> Studio<D> {
             match painted {
                 Err(failure) => break Err(failure),
                 Ok(Painted::Nothing) if Instant::now() < until => {
-                    tokio::time::sleep(FRAME).await;
+                    next_frame(arrivals, until).await;
                 }
                 Ok(Painted::Nothing) => break Ok(None),
                 Ok(painted) => {

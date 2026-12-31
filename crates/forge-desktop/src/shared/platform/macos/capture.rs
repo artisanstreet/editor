@@ -40,7 +40,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, oneshot},
+    sync::{oneshot, watch},
     time::{Instant, timeout},
 };
 
@@ -100,7 +100,7 @@ struct Waiting {
 #[derive(Default)]
 struct Latest {
     waiting: Mutex<Waiting>,
-    arrived: Notify,
+    arrived: watch::Sender<u64>,
 }
 
 impl Latest {
@@ -108,9 +108,14 @@ impl Latest {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn announce(&self) {
+        self.arrived
+            .send_modify(|arrived| *arrived = arrived.wrapping_add(1));
+    }
+
     fn end(&self, code: isize) {
         self.waiting().ended = Some(code);
-        self.arrived.notify_one();
+        self.announce();
     }
 }
 
@@ -210,7 +215,7 @@ impl Frames {
             }
             waiting.picture = Some(SendRetained(picture));
             drop(waiting);
-            latest.arrived.notify_one();
+            latest.announce();
         }
     }
 }
@@ -361,9 +366,11 @@ async fn open(screen: &Screen) -> Result<Feed, StreamError> {
             display,
             code,
         })?;
-    timeout(FIRST_FRAME, feed.latest.arrived.notified())
+    let mut arrived = feed.latest.arrived.subscribe();
+    timeout(FIRST_FRAME, arrived.wait_for(|arrived| *arrived > 0))
         .await
-        .map_err(|source| StreamError::Silent { display, source })?;
+        .map_err(|source| StreamError::Silent { display, source })?
+        .expect("invariant: the feed keeps its own arrivals open");
     Ok(feed)
 }
 
@@ -501,6 +508,12 @@ impl MacCapture {
 }
 
 impl Capture for MacCapture {
+    fn arrivals(&self, display: DisplayId) -> Option<watch::Receiver<u64>> {
+        lock(&self.feeds)
+            .get(&display)
+            .map(|feed| feed.latest.arrived.subscribe())
+    }
+
     async fn grab(&mut self, display: DisplayId) -> Result<Image, CaptureFailure> {
         let screen = self
             .shared
