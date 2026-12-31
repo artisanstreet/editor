@@ -9,6 +9,7 @@ use crate::shell::application::BuildError;
 use crate::shell::host::Shell;
 use crate::shell::lost::{self, Standing};
 use crate::shell::refresh::{Outcome, Section};
+use crate::shell::thread_navigation::Refresh;
 use crate::shell::view;
 use crate::shell::wheel::keyed_node;
 use aqua::UiApp;
@@ -60,6 +61,7 @@ impl RootViews {
             | Section::Title
             | Section::Transcript
             | Section::Composer
+            | Section::Navigator
             | Section::SidePanel
             | Section::Sidebar
             | Section::Palette
@@ -74,6 +76,7 @@ impl RootViews {
             Section::SidebarFrame => self.refresh_sidebar_frame(shell, ui, window),
             Section::Transcript => self.refresh_transcript(shell, ui, window),
             Section::Composer => self.refresh_composer(shell, ui, window),
+            Section::Navigator => self.refresh_navigator(shell, ui),
             Section::SidePanel => self.refresh_side_panel(shell, ui, window),
             Section::Sidebar => self.refresh_sidebar(shell, ui, window),
             Section::Palette => self.refresh_palette(shell, ui),
@@ -256,6 +259,28 @@ impl RootViews {
         match card {
             Ok(card) => replace(ui, view::COMPOSER_CARD, card, Section::Page),
             Err(error) => unbuilt(&error, Section::Page),
+        }
+    }
+
+    fn refresh_navigator(&mut self, shell: &Shell, ui: &mut UiApp) -> Outcome {
+        let (Some(workspace), Some(viewport)) =
+            (shell.entry.workspace(), self.scroll.transcript_viewport)
+        else {
+            return Outcome::NotMounted;
+        };
+        match self.navigation_views.navigation.refresh(
+            ui,
+            &workspace.conversation,
+            &shell.core,
+            viewport,
+            shell.core.clock().now(),
+        ) {
+            Ok(Refresh::InPlace) => Outcome::Refreshed,
+            Ok(Refresh::Rebuild) => Outcome::Structural(Section::Page),
+            Err(error) => {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not refresh turn navigator");
+                Outcome::Structural(Section::Page)
+            }
         }
     }
 

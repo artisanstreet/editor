@@ -331,7 +331,7 @@ pub struct Frame {
 #[derive(Clone)]
 struct BuildContext {
     theme: ArtisanTheme,
-    dispatch: Dispatch,
+    services: navigator::Services,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -414,7 +414,9 @@ impl ThreadNavigation {
             Steer::Moved => true,
             Steer::Jump(position) => {
                 if let Some(context) = &self.context {
-                    (context.dispatch)(crate::conversation::adapter::Action::Jump(position));
+                    (context.services.dispatch)(crate::conversation::adapter::Action::Jump(
+                        position,
+                    ));
                 }
                 true
             }
@@ -453,13 +455,13 @@ impl ThreadNavigation {
         viewport: CollectionViewport,
         theme: &ArtisanTheme,
         now: Instant,
-        dispatch: Dispatch,
+        services: navigator::Services,
     ) -> Option<Element> {
         self.context = Some(BuildContext {
             theme: *theme,
-            dispatch: std::rc::Rc::clone(&dispatch),
+            services: services.clone(),
         });
-        self.build_with(conversation, core, viewport, now, theme, dispatch)
+        self.build_with(conversation, core, viewport, now, theme, services)
     }
 
     pub(crate) fn refresh(
@@ -480,7 +482,7 @@ impl ThreadNavigation {
             viewport,
             now,
             &context.theme,
-            context.dispatch,
+            context.services,
         );
         match (element, mounted) {
             (None, false) => Ok(Refresh::InPlace),
@@ -505,7 +507,7 @@ impl ThreadNavigation {
         viewport: CollectionViewport,
         now: Instant,
         theme: &ArtisanTheme,
-        dispatch: Dispatch,
+        services: navigator::Services,
     ) -> Option<Element> {
         let scope = conversation
             .selection_scope()
@@ -540,7 +542,7 @@ impl ThreadNavigation {
             theme,
             state.width,
             progress,
-            dispatch,
+            services,
         );
         Some(state.place(panel))
     }

@@ -533,6 +533,8 @@ pub struct OutlineEntry {
     pub id: ItemId,
     pub position: Seq,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<BlobHash>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1931,21 +1931,34 @@ fn current_plan(
     })
 }
 
-fn outline(conn: &Connection, thread: &ThreadId) -> Result<Vec<artisan_api::OutlineEntry>> {
+fn outline(
+    conn: &Connection,
+    thread: &ThreadId,
+) -> Result<Vec<artisan_api::OutlineEntry>, ContentError> {
+    let step = "inspector/outline.sql";
     let mut statement = conn
         .prepare_cached(include_str!("sql/inspector/outline.sql"))
-        .at("inspector/outline.sql")?;
-    let entries: Vec<artisan_api::OutlineEntry> = statement
+        .at(step)?;
+    let rows = statement
         .query_map([thread.as_str()], |row| {
-            Ok(artisan_api::OutlineEntry {
-                id: ItemId(row.get(0)?),
-                position: row.get(1)?,
-                label: row.get(2)?,
-            })
+            Ok((
+                ItemId(row.get(0)?),
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, JsonBody<_>>(3)?,
+            ))
         })
-        .at("inspector/outline.sql")?
-        .collect::<rusqlite::Result<_>>()
-        .at("inspector/outline.sql")?;
+        .at(step)?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (id, position, label, images) = row.at(step)?;
+        entries.push(artisan_api::OutlineEntry {
+            id,
+            position,
+            label,
+            images: images.decode()?,
+        });
+    }
     Ok(entries)
 }
 

@@ -9,6 +9,7 @@ pub enum Section {
     Title,
     Transcript,
     Composer,
+    Navigator,
     SidePanel,
     Sidebar,
     Settings,
@@ -19,7 +20,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Workspace,
         Self::Page,
         Self::SidebarFrame,
@@ -27,6 +28,7 @@ impl Section {
         Self::Title,
         Self::Transcript,
         Self::Composer,
+        Self::Navigator,
         Self::SidePanel,
         Self::Sidebar,
         Self::Settings,
@@ -47,6 +49,7 @@ impl Section {
                 Self::Page.bit()
                     | Self::Transcript.bit()
                     | Self::Composer.bit()
+                    | Self::Navigator.bit()
                     | Self::SidePanel.bit()
             }
             Self::SidebarFrame => Self::SidebarFrame.bit() | Self::Sidebar.bit(),
@@ -54,6 +57,7 @@ impl Section {
             Self::Title
             | Self::Transcript
             | Self::Composer
+            | Self::Navigator
             | Self::SidePanel
             | Self::Sidebar
             | Self::Settings
@@ -159,6 +163,12 @@ const PROJECT_MARKS: &[Section] = &[
     Section::Header,
     Section::Page,
     Section::Settings,
+];
+const IMAGES: &[Section] = &[
+    Section::Transcript,
+    Section::Composer,
+    Section::Navigator,
+    Section::Preview,
 ];
 const NONE: &[Section] = &[];
 
@@ -487,7 +497,7 @@ impl Cause {
             Self::MediaAssets | Self::ConversationImages => {
                 &[Section::Transcript, Section::Preview]
             }
-            Self::HostImages => &[Section::Transcript, Section::Composer, Section::Preview],
+            Self::HostImages => IMAGES,
             Self::ConversationInvalidated
             | Self::Navigation
             | Self::RevealActed

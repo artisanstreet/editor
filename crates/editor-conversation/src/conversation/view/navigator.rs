@@ -5,9 +5,14 @@ use aqua_ui::AlignItems;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{OutlineEntry, Seq};
+use artisan_api::{BlobHash, Edge, OutlineEntry, Seq};
+use artisan_mentions::MentionKind;
+use editor_core::host::{BlobImage, BlobImages, BlobView};
 use editor_ui::kit::surface::drawer;
 use editor_ui::kit::{Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
+use editor_ui::media_frame::visibility_probe;
+use editor_ui::text::slice::slice;
+use editor_ui::text::tokens::{PictureSlot, pictured};
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -15,6 +20,7 @@ const PANEL: Surface = Surface::Menu;
 const PANEL_ROW: Row = Row::MenuItem;
 pub const PANEL_WIDTH: f32 = 320.0;
 const DIGIT_WIDTH: f32 = 7.5;
+const GLYPH_IN_EVERY_FONT: char = 'M';
 
 fn number_width(count: usize) -> f32 {
     let digits = count.max(1).ilog10() + 1;
@@ -23,7 +29,114 @@ fn number_width(count: usize) -> f32 {
     (digits + 1.0) * DIGIT_WIDTH
 }
 
-fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width: f32) -> Element {
+#[derive(Clone)]
+pub struct Pictures {
+    pub images: BlobImages,
+    pub scale: f32,
+    pub load: Rc<dyn Fn(BlobHash, Edge)>,
+}
+
+impl std::fmt::Debug for Pictures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pictures").finish_non_exhaustive()
+    }
+}
+
+impl Pictures {
+    fn observe(&self, theme: &ArtisanTheme, marker: &OutlineEntry) -> Vec<Observed> {
+        let edge = Edge::covering(TextRole::Label.line_px(theme), self.scale);
+        marker
+            .images
+            .iter()
+            .map(|hash| Observed {
+                hash: hash.clone(),
+                edge,
+                view: self.images.observe(hash, edge),
+            })
+            .collect()
+    }
+}
+
+struct Observed {
+    hash: BlobHash,
+    edge: Edge,
+    view: BlobView,
+}
+
+impl Observed {
+    fn ready(&self) -> Option<aqua_core::ImageRef> {
+        match self.view.current() {
+            Some(BlobImage::Ready(image)) => Some((*image).clone().into()),
+            Some(BlobImage::Loading | BlobImage::Failed(_)) | None => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Services {
+    pub dispatch: Dispatch,
+    pub pictures: Pictures,
+}
+
+impl std::fmt::Debug for Services {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Services").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slot {
+    at: usize,
+    image: usize,
+}
+
+fn slotted(label: &str, images: usize) -> (String, Vec<Slot>) {
+    let marks = artisan_mentions::image_marks(label, images);
+    let mut text = String::with_capacity(label.len());
+    let mut slots = Vec::new();
+    let mut slot = |text: &mut String, image| {
+        slots.push(Slot {
+            at: text.len(),
+            image,
+        });
+        text.push(GLYPH_IN_EVERY_FONT);
+    };
+    if marks.is_empty() {
+        for image in 0..images {
+            slot(&mut text, image);
+            text.push(' ');
+        }
+    }
+    let mut copied = 0;
+    for mark in marks {
+        let MentionKind::Image(image) = mark.kind else {
+            unreachable!("invariant: image marks only name images");
+        };
+        text.push_str(slice(label, copied..mark.range.start));
+        slot(&mut text, image);
+        copied = mark.range.end;
+    }
+    text.push_str(slice(label, copied..));
+    (text, slots)
+}
+
+fn entry(
+    theme: &ArtisanTheme,
+    number: usize,
+    marker: &OutlineEntry,
+    current: bool,
+    width: f32,
+    pictures: &Pictures,
+) -> Element {
+    let observed = pictures.observe(theme, marker);
+    let (text, slots) = slotted(&marker.label, observed.len());
+    let slots = slots
+        .into_iter()
+        .map(|slot| PictureSlot {
+            range: slot.at..slot.at + GLYPH_IN_EVERY_FONT.len_utf8(),
+            image: observed[slot.image].ready(),
+        })
+        .collect();
     let role = if current {
         TextRole::LabelStrong
     } else {
@@ -40,9 +153,7 @@ fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width:
                 .build(),
         )
         .build();
-    let label = role
-        .text(theme, label.to_owned())
-        .hsl_color(theme.colors.text.to_reference_text_color())
+    let label = pictured(role, theme, &text, slots)
         .overflow(OverflowMode::EndEllipsis)
         .wrap(false)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
@@ -56,6 +167,18 @@ fn entry(theme: &ArtisanTheme, number: usize, label: &str, current: bool, width:
         )
         .child(number)
         .child(label)
+        .children((!observed.is_empty()).then(|| {
+            let load = Rc::clone(&pictures.load);
+            visibility_probe(move |shown| {
+                if shown {
+                    for image in &observed {
+                        if image.view.current().is_none() {
+                            load(image.hash.clone(), image.edge);
+                        }
+                    }
+                }
+            })
+        }))
         .build()
 }
 
@@ -66,7 +189,7 @@ pub fn panel(
     theme: &ArtisanTheme,
     panel_width: f32,
     progress: f32,
-    dispatch: Dispatch,
+    services: Services,
 ) -> Element {
     let theme = *theme;
     let pitch = PANEL_ROW.height(&theme);
@@ -77,7 +200,7 @@ pub fn panel(
         .row(move |(index, marker): &(usize, OutlineEntry)| {
             let current = active == Some(marker.position);
             let position = marker.position;
-            let callback = Rc::clone(&dispatch);
+            let callback = Rc::clone(&services.dispatch);
             RowItem::new(
                 format!("navigator-row-hit-{}", marker.id),
                 theme,
@@ -85,7 +208,14 @@ pub fn panel(
                 PANEL,
                 marker.label.clone(),
             )
-            .body(entry(&theme, index + 1, &marker.label, current, width))
+            .body(entry(
+                &theme,
+                index + 1,
+                marker,
+                current,
+                width,
+                &services.pictures,
+            ))
             .selected(cursor == Some(*index))
             .on_activate(move || callback(Action::Jump(position)))
             .build()
@@ -147,3 +277,7 @@ pub fn panel_scroll_offset(
     let midway = (viewport_height / pitch / 2.0).floor();
     ((active as f32 - midway) * pitch).clamp(0.0, (full - viewport_height).max(0.0))
 }
+
+#[cfg(test)]
+#[path = "../../../tests/conversation/view/navigator.rs"]
+mod tests;

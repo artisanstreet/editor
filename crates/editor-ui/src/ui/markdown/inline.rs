@@ -94,7 +94,6 @@ impl FlatInline {
     }
 }
 
-const IMAGE_SLOT: char = '\u{fffc}';
 pub(crate) const SWATCH_SLOT: &str = "\u{2060}\u{2003}\u{2060}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,7 +287,7 @@ fn push_mention(
 ) {
     let start = flat.source.len();
     if let artisan_mentions::MentionKind::Image(index) = kind {
-        flat.source.push(IMAGE_SLOT);
+        flat.source.push(crate::ui::text::tokens::IMAGE_SLOT);
         let end = flat.source.len();
         flat.image_slots.push((start..end, index));
         flat.mention_slots.push(MentionSlot {

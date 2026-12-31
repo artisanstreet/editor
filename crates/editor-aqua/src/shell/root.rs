@@ -63,6 +63,11 @@ enum ConversationAction {
         u64,
         crate::conversation::view::factory::BlobAction,
     ),
+    OutlineImage(
+        crate::conversation::presentation::PresentationScope,
+        artisan_api::BlobHash,
+        artisan_api::Edge,
+    ),
     Media(
         crate::conversation::presentation::PresentationScope,
         crate::conversation::presentation::BodyKey,

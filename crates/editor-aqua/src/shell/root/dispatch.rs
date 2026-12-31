@@ -130,6 +130,7 @@ impl RootViews {
                 | ConversationAction::Color(scope, _)
                 | ConversationAction::Copy(scope, _)
                 | ConversationAction::Media(scope, _, _, _)
+                | ConversationAction::OutlineImage(scope, ..)
                 | ConversationAction::Blob(scope, _, _, _)
                 | ConversationAction::RetryControls(scope)
                 | ConversationAction::RetryThread(scope)
@@ -218,7 +219,8 @@ impl RootViews {
                 | ConversationAction::RetryControls(_)
                 | ConversationAction::RetryThread(_)
                 | ConversationAction::RetryLoad(_)
-                | ConversationAction::Blob(..)) => action,
+                | ConversationAction::Blob(..)
+                | ConversationAction::OutlineImage(..)) => action,
             };
             match action {
                 ConversationAction::Media(_, _, _, _) | ConversationAction::Source(_) => {}
@@ -236,6 +238,12 @@ impl RootViews {
                         },
                         acted,
                     );
+                }
+                ConversationAction::OutlineImage(scope, hash, edge) => {
+                    if let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance)
+                    {
+                        host.load_image(hash, edge, false);
+                    }
                 }
                 ConversationAction::RetryControls(scope) => {
                     if let Some(host) = shell.core.host_mut_if_instance(&scope.host, scope.instance)

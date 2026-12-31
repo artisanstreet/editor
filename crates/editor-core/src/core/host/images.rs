@@ -77,7 +77,7 @@ struct ImageValues {
     original: Option<(BlobHash, BlobImage)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BlobImages {
     values: Weak<RefCell<ImageValues>>,
 }

@@ -1,8 +1,9 @@
 use aqua_core::Point;
 use aqua_ui::element::Container;
-use artisan_api::{ItemId, OutlineEntry, Seq};
+use artisan_api::{BlobHash, ItemId, OutlineEntry, Seq};
 use editor_aqua::conversation::view::{Dispatch, navigator};
 use editor_aqua::ui::theme::ArtisanTheme;
+use editor_core::host::BlobImages;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -12,14 +13,22 @@ fn outline(count: usize) -> Vec<OutlineEntry> {
             id: ItemId::from(format!("item-{index}")),
             position: index as Seq * 10,
             label: format!("turn {index}"),
+            images: Vec::new(),
         })
         .collect()
 }
 
 fn mounted_panel(count: usize, jumps: Rc<RefCell<Vec<Seq>>>) -> aqua::UiApp {
+    mounted(&outline(count), jumps, Rc::default())
+}
+
+fn mounted(
+    markers: &[OutlineEntry],
+    jumps: Rc<RefCell<Vec<Seq>>>,
+    wanted: Rc<RefCell<Vec<BlobHash>>>,
+) -> aqua::UiApp {
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::conversation::adapter::Action;
-    let markers = outline(count);
     let sink = jumps;
     let dispatch: Dispatch = Rc::new(move |action| {
         if let Action::Jump(position) = action {
@@ -27,13 +36,20 @@ fn mounted_panel(count: usize, jumps: Rc<RefCell<Vec<Seq>>>) -> aqua::UiApp {
         }
     });
     let menu = navigator::panel(
-        &markers,
+        markers,
         None,
         None,
         &ArtisanTheme::resolved(),
         navigator::PANEL_WIDTH,
         1.0,
-        dispatch,
+        navigator::Services {
+            dispatch,
+            pictures: navigator::Pictures {
+                images: BlobImages::default(),
+                scale: 1.0,
+                load: Rc::new(move |hash, _| wanted.borrow_mut().push(hash)),
+            },
+        },
     );
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
@@ -178,4 +194,17 @@ fn clicking_a_row_of_the_scrolled_panel_jumps_to_its_turn() {
     let at = row_center(&app, "item-12");
     press_and_release(&mut app, at);
     assert_eq!(&*jumps.borrow(), &[120]);
+}
+
+#[test]
+fn only_the_images_of_prompts_on_screen_are_fetched() {
+    let mut markers = outline(400);
+    for marker in &mut markers {
+        marker.images = vec![BlobHash(marker.id.to_string())];
+    }
+    let wanted = Rc::new(RefCell::new(Vec::new()));
+    let _app = mounted(&markers, Rc::default(), Rc::clone(&wanted));
+    let wanted = wanted.borrow();
+    assert!(wanted.contains(&BlobHash("item-0".into())));
+    assert!(!wanted.contains(&BlobHash("item-399".into())));
 }

@@ -327,3 +327,30 @@ async fn the_outline_sends_every_prompt_of_a_long_thread() {
     assert!(outline.iter().map(|entry| &entry.label).eq(labels.iter()));
     assert!(outline.is_sorted_by(|left, right| left.position < right.position));
 }
+
+#[tokio::test]
+async fn the_outline_names_the_images_of_each_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let mut pictured = prompt(&thread, "pictured", None, false);
+    let ItemKind::UserMessage { images, .. } = &mut pictured.kind else {
+        unreachable!("a prompt is a user message");
+    };
+    let mut sent = Vec::new();
+    for shade in [1, 2] {
+        let image = webp::Encoder::from_rgb(&[shade; 3], 1, 1)
+            .encode(80.0)
+            .to_vec();
+        sent.push(store.put_blob(image).await.unwrap().hash);
+    }
+    images.clone_from(&sent);
+    store.upsert_item(pictured).await.unwrap();
+    store
+        .upsert_item(prompt(&thread, "plain", None, false))
+        .await
+        .unwrap();
+    let outline = store.inspector(&thread).await.unwrap().outline;
+    let images: Vec<_> = outline.into_iter().map(|entry| entry.images).collect();
+    assert_eq!(images, [sent, Vec::new()]);
+}

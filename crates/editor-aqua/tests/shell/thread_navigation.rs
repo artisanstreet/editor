@@ -12,6 +12,7 @@ fn active_turn_tracks_latest_outline_marker_at_or_before_reader() {
             id: ItemId::from(format!("item-{index}")),
             position,
             label: format!("turn {index}"),
+            images: Vec::new(),
         })
         .collect();
     assert_eq!(active_index(&markers, None), 0);
@@ -293,6 +294,7 @@ fn opening_the_turn_list_never_slices_through_a_row() {
             id: ItemId::from(format!("entry-{position}")),
             position,
             label: format!("question {position}"),
+            images: Vec::new(),
         })
         .collect();
     let mut navigation = opened((0..32).collect(), 0);
@@ -305,7 +307,14 @@ fn opening_the_turn_list_never_slices_through_a_row() {
         &ArtisanTheme::resolved(),
         navigator::PANEL_WIDTH,
         1.0,
-        std::rc::Rc::new(|_| {}),
+        navigator::Services {
+            dispatch: std::rc::Rc::new(|_| {}),
+            pictures: navigator::Pictures {
+                images: crate::core::host::BlobImages::default(),
+                scale: 1.0,
+                load: std::rc::Rc::new(|_, _| {}),
+            },
+        },
     );
     assert!(
         app.refresh_subtree(OVERLAY_KEY, navigation.interaction.place(panel))
