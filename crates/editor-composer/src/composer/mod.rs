@@ -22,6 +22,7 @@ mod queue;
 pub mod quote;
 pub mod shelf;
 pub mod sliding_tab;
+mod steer_hint;
 pub mod swap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript;

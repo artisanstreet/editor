@@ -862,6 +862,7 @@ pub struct ComposerOwner {
     queue_landed: std::cell::Cell<bool>,
     note_ticker: std::cell::RefCell<editor_ui::marquee::Marquee>,
     primary_swap: std::cell::Cell<super::swap::PrimarySwap>,
+    steer_hint: std::cell::Cell<super::steer_hint::SteerHint>,
     feedback_thread: std::cell::RefCell<Option<artisan_api::ThreadId>>,
     model_menu_serial: std::cell::Cell<u64>,
     prompt_edges: editor_ui::scroll_edge::ScrollEdges,
@@ -1175,6 +1176,7 @@ impl ComposerOwner {
                 "",
             )),
             primary_swap: std::cell::Cell::new(super::swap::PrimarySwap::default()),
+            steer_hint: std::cell::Cell::default(),
             feedback_thread: std::cell::RefCell::new(None),
             model_menu_serial: std::cell::Cell::new(0),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
@@ -1215,6 +1217,7 @@ impl ComposerOwner {
                 self.primary_swap.set(super::swap::PrimarySwap::default());
                 self.feedback_thread.borrow_mut().take();
             }
+            self.steer_hint.take();
             self.tooltip.borrow_mut().clear();
             self.model_hover.borrow_mut().close();
             *self.tab_geometry.borrow_mut() = editor_ui::tab_card::GeometryCache::default();

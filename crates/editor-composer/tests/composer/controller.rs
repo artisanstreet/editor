@@ -1032,6 +1032,61 @@ fn a_steer_typed_while_claude_waits_on_a_command_interrupts_the_command() {
 }
 
 #[test]
+fn the_placeholder_holds_still_while_claude_runs_a_burst_of_short_commands() {
+    use crate::composer::view::ComposerOwner;
+    use artisan_api::{EngineId, Event, Status};
+    use editor_ui::theme::ArtisanTheme;
+    use std::time::Duration;
+    let mut setup = thread_composer();
+    let owner = ComposerOwner::new(
+        &setup.forge.core,
+        &mut setup.sessions,
+        chat_target(&setup.forge),
+        std::rc::Rc::new(|_| {}),
+    );
+    let theme = ArtisanTheme::resolved();
+    let mut now = web_time::Instant::now();
+    let run = Event::Run {
+        run: chat_run(4, EngineId::Claude),
+    };
+    publish(&mut setup, vec![run]);
+    let steering = owner.placeholder(&theme, setup.forge.host(), None, now);
+    assert!(steering.starts_with("Steer the run"));
+
+    let command = |seq, status| Event::Item {
+        item: chat_shell("tests", seq, status, false),
+    };
+    for seq in (5..15).step_by(2) {
+        for (seq, status) in [(seq, Status::Running), (seq + 1, Status::Done)] {
+            publish(&mut setup, vec![command(seq, status)]);
+            now += Duration::from_millis(200);
+            assert!(!owner.settle_placeholder(now));
+            assert_eq!(
+                owner.placeholder(&theme, setup.forge.host(), None, now),
+                steering
+            );
+        }
+    }
+
+    publish(&mut setup, vec![command(15, Status::Running)]);
+    assert_eq!(
+        owner.placeholder(&theme, setup.forge.host(), None, now),
+        steering
+    );
+    let due = owner
+        .placeholder_deadline()
+        .expect("the composer wakes when the placeholder is due to change");
+    assert!(
+        owner.settle_placeholder(due),
+        "the card is drawn again once the command has kept running"
+    );
+    assert_eq!(
+        owner.placeholder(&theme, setup.forge.host(), None, due),
+        "Interrupt and steer"
+    );
+}
+
+#[test]
 fn a_command_seen_only_as_a_summary_still_makes_the_steer_interrupt() {
     use crate::composer::view::Primary;
     use artisan_api::{EngineId, Event, ItemId, Status};
