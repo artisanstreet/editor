@@ -16,7 +16,7 @@ pub(crate) struct Report {
     #[serde(default)]
     forge: Option<ForgeReport>,
     #[serde(default)]
-    desktop: Option<crate::desktop::Report>,
+    desktop: Option<artisan_api::desktop::computer::Report>,
     #[serde(default)]
     problems: Vec<String>,
 }
@@ -339,7 +339,7 @@ fn local() -> Report {
     }
 }
 
-fn desktop(problems: &mut Vec<String>) -> Option<crate::desktop::Report> {
+fn desktop(problems: &mut Vec<String>) -> Option<artisan_api::desktop::computer::Report> {
     match crate::desktop::current() {
         Ok(desktop) => Some(desktop),
         Err(error) => {
@@ -561,7 +561,7 @@ fn print(report: &Report, distro: Option<&str>) {
         crate::ui::print(format_args!("           engines: {}", engines.join(", ")));
     }
     if let Some(desktop) = &report.desktop {
-        for (index, line) in desktop.lines().iter().enumerate() {
+        for (index, line) in crate::desktop::lines(desktop).iter().enumerate() {
             let label = if index == 0 { "Desktop" } else { "" };
             crate::ui::print(format_args!("  {label:<8} {line}"));
         }

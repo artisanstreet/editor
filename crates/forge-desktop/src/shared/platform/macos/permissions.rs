@@ -89,13 +89,13 @@ impl ControlName {
     pub(super) const fn steps(self) -> &'static str {
         match self {
             Self::Accessibility => {
-                "Open Accessibility and turn on Artisan Remote Desktop. If it is not listed, add it with the + button."
+                "Open Accessibility and turn on Remote Desktops for Artisan Editor. If it is not listed, add it with the + button."
             }
             Self::DeviceControl => {
-                "Open Device Control and Data Access and turn on Artisan Remote Desktop. If it is not listed, add it with the + button."
+                "Open Device Control and Data Access and turn on Remote Desktops for Artisan Editor. If it is not listed, add it with the + button."
             }
             Self::OverrideProtections => {
-                "Open System & App Protection Override, choose Override System Protections, and add Artisan Remote Desktop with the + button."
+                "Open System & App Protection Override, choose Override System Protections, and add Remote Desktops for Artisan Editor with the + button."
             }
         }
     }

@@ -1,7 +1,7 @@
 use super::{
     Shared,
     permissions::{self, Grant},
-    screens::Screen,
+    screens::{Screen, Screens},
     surface::{Area, Pixels, Stale, Surfaces},
 };
 use crate::{
@@ -49,7 +49,7 @@ const UNUSED: Duration = Duration::from_secs(5);
 const FRAMES_PER_SECOND: i32 = 120;
 
 #[derive(Debug, thiserror::Error)]
-enum StreamError {
+pub(super) enum StreamError {
     #[error("list what macOS can capture (code {code})")]
     List { code: isize },
     #[error("{step} for display {display} (code {code})")]
@@ -372,6 +372,14 @@ async fn open(screen: &Screen) -> Result<Feed, StreamError> {
         .map_err(|source| StreamError::Silent { display, source })?
         .expect("invariant: the feed keeps its own arrivals open");
     Ok(feed)
+}
+
+pub(super) async fn rehearse() -> Result<(), StreamError> {
+    let screens = Screens::default().refresh();
+    match screens.iter().find(|screen| screen.primary) {
+        Some(screen) => open(screen).await.map(drop),
+        None => Ok(()),
+    }
 }
 
 impl Feed {
