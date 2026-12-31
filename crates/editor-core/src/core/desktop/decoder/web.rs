@@ -1,4 +1,7 @@
-use super::annex_b::{AccessUnit, Parameters};
+use super::{
+    annex_b::{AccessUnit, Parameters},
+    ordering::shown_at_once,
+};
 use artisan_api::desktop::shared::Extent;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -232,7 +235,10 @@ impl Decoder {
                 "timestamp",
                 JsValue::from_f64(self.frames * FRAME_MICROSECONDS),
             ),
-            ("data", Uint8Array::from(access_unit).into()),
+            (
+                "data",
+                Uint8Array::from(&*shown_at_once(access_unit)).into(),
+            ),
         ]))
         .map_err(at("send video to the decoder"))?;
         self.frames += 1.0;

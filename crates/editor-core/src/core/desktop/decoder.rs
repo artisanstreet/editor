@@ -1,9 +1,11 @@
-#[cfg(any(target_vendor = "apple", target_arch = "wasm32", test))]
+#[cfg(any(windows, target_vendor = "apple", target_arch = "wasm32", test))]
 mod annex_b;
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, target_arch = "wasm32", test))]
+mod ordering;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(windows)]

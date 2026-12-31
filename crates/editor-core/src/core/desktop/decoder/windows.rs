@@ -4,6 +4,7 @@
 )]
 
 use super::{
+    ordering::shown_at_once,
     worker::{Machine, Worker},
     yuv::{Planes, to_rgba},
 };
@@ -266,7 +267,7 @@ impl DecodeSession {
 impl Machine for DecodeSession {
     fn decode(&mut self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
         let failed = at("send video to the decoder");
-        let sample = self.sample(access_unit).map_err(&failed)?;
+        let sample = self.sample(&shown_at_once(access_unit)).map_err(&failed)?;
         unsafe { self.transform.ProcessInput(0, &sample, 0) }.map_err(&failed)?;
         let mut latest = None;
         while let Some(sample) = self.receive()? {
