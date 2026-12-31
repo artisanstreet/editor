@@ -1201,6 +1201,7 @@ fn card_typing(
                 Vec::new(),
             ),
             dictation: None,
+            queue: None,
             questionnaires: None,
             attachments,
             mention_overlay: None,

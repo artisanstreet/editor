@@ -34,6 +34,7 @@ pub struct Refused(pub String);
 const fn send_rejected(rejected: &SendRejected) -> ErrorClass {
     match rejected {
         SendRejected::ThreadNotFound(_) => ErrorClass::NotFound,
+        SendRejected::NotQueued(_) => ErrorClass::Conflict,
         SendRejected::IdConflict(_)
         | SendRejected::TextTooLarge { .. }
         | SendRejected::TooManyImages { .. }

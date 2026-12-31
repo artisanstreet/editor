@@ -26,6 +26,7 @@ pub use motion::ModelUpdate;
 mod popups;
 mod project;
 mod questionnaire;
+mod queue;
 mod surface;
 mod switch_dialog;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,6 +40,7 @@ use self::model_menu::{
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
 pub use self::questionnaire::questionnaire;
+pub use self::queue::{EDITOR as QUEUED_EDITOR, by_touch};
 
 const MODEL_TRIGGER_WIDTH: f32 = 360.0;
 const MENTION_DETAIL_WIDTH: f32 = 180.0;
@@ -84,6 +86,14 @@ pub enum ComposerAction {
     },
     Send,
     Stash,
+    Queue,
+    RemoveQueued(artisan_api::ItemId),
+    EditQueued(artisan_api::ItemId),
+    SaveQueued(artisan_api::ItemId, super::queue::Focus),
+    DiscardQueued(artisan_api::ItemId),
+    QueueLifted,
+    PlaceQueued(super::queue::Placement),
+    NudgeQueued(artisan_api::ItemId, super::queue::Direction),
     Stop,
     Continue,
     ToggleModel,
@@ -188,7 +198,7 @@ pub(crate) fn primary(
     now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
-    tools: Vec<Element>,
+    beside: Vec<Element>,
 ) -> Element {
     let (label, id, action) = match face {
         Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
@@ -218,7 +228,15 @@ pub(crate) fn primary(
     let button = match action {
         Some(action) => key
             .disabled(disabled)
-            .on_activate(move |_| dispatch(action.clone()))
+            .on_activate(move |event| {
+                dispatch(
+                    if action == ComposerAction::Send && queue::shifted(&event) {
+                        ComposerAction::Queue
+                    } else {
+                        action.clone()
+                    },
+                );
+            })
             .build_with_glyph(content),
         None => key
             .build_with_glyph(content)
@@ -229,7 +247,7 @@ pub(crate) fn primary(
         theme,
         button.debug_selector(id),
         swap.solar_level(now),
-        tools,
+        beside,
     )
 }
 
@@ -500,6 +518,7 @@ pub(crate) struct CardParts {
     attach: Option<Element>,
     primary: Element,
     dictation: Option<Element>,
+    queue: Option<Element>,
     questionnaires: Option<Element>,
     attachments: Option<Element>,
     mention_overlay: Option<Element>,
@@ -605,6 +624,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
         .with_key("composer-entry");
     let card = Container::column()
         .width(Length::Pct(100.0))
+        .children(parts.queue)
         .children(extras)
         .child(entry)
         .children(parts.mention_overlay)
@@ -839,6 +859,7 @@ pub struct ComposerOwner {
     host_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     tab_geometry: Rc<std::cell::RefCell<editor_ui::tab_card::GeometryCache>>,
     strip_moving: std::cell::Cell<bool>,
+    queue_landed: std::cell::Cell<bool>,
     note_ticker: std::cell::RefCell<editor_ui::marquee::Marquee>,
     primary_swap: std::cell::Cell<super::swap::PrimarySwap>,
     feedback_thread: std::cell::RefCell<Option<artisan_api::ThreadId>>,
@@ -884,6 +905,7 @@ pub enum ComposerEffect {
     EditorChanged,
     Stash,
     FocusEditor,
+    FocusQueued,
     NewProject,
     OpenImage(u64),
     OpenQuestionSource(artisan_api::ContentRef),
@@ -962,6 +984,7 @@ struct ComposerRest {
     file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
+    queue: super::queue::QueueVisible,
     session: Option<(Option<editor_core::Problem>, bool)>,
     cancelling: bool,
     continuing: bool,
@@ -1088,6 +1111,7 @@ impl ComposerRest {
             file_shake: composer.file_shake,
             notice: composer.notice.clone(),
             refused: composer.refused,
+            queue: composer.queue.visible(),
             session: composer
                 .session
                 .as_ref()
@@ -1145,6 +1169,7 @@ impl ComposerOwner {
                 editor_ui::tab_card::GeometryCache::default(),
             )),
             strip_moving: std::cell::Cell::new(false),
+            queue_landed: std::cell::Cell::new(false),
             note_ticker: std::cell::RefCell::new(editor_ui::marquee::Marquee::new(
                 "composer-note-ticker",
                 "",
@@ -1176,6 +1201,7 @@ impl ComposerOwner {
                     != controller.host_instance()
         };
         if changed {
+            self.controller.borrow_mut().save_open_queued(core);
             #[cfg(not(target_arch = "wasm32"))]
             self.voice.replace(voice::Dictation::for_core(core));
             let follows_send = matches!(

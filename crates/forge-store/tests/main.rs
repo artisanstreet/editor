@@ -11,6 +11,7 @@ mod memories;
 mod model;
 mod pairing;
 mod pending;
+mod queued;
 mod read;
 #[path = "recall.rs"]
 mod recall;

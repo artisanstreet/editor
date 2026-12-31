@@ -2,7 +2,7 @@ use std::rc::Rc;
 use test_support::editor::ui::{editable_leaf, scroll_node};
 
 use editor_aqua::ui::text::{
-    CommandOutcome, EditOutcome, Editor, ListKey, Mode, PasteOutcome, TokenRange,
+    CommandOutcome, EditOutcome, Editor, Enter, ListKey, Mode, PasteOutcome, ShiftEnter, TokenRange,
 };
 
 #[test]
@@ -32,7 +32,7 @@ fn composition_uses_utf16_and_blocks_undo_until_unmarked() {
     assert_eq!(editor.text(), "a候補b");
     assert_eq!(editor.marked_utf16(), Some(1..3));
     assert_eq!(editor.selected_utf16(), Some(1..3));
-    assert_eq!(editor.enter(false), CommandOutcome::Ignored);
+    assert_eq!(editor.enter(Enter::Plain), CommandOutcome::Ignored);
     assert!(!editor.undo());
     editor.unmark_text();
     assert!(editor.undo());
@@ -70,7 +70,10 @@ fn prompt_prioritizes_file_paste_and_list_keys() {
     assert!(matches!(editor.paste(&item), PasteOutcome::Files { .. }));
     assert_eq!(editor.text(), "");
     editor.set_list_open(true);
-    assert_eq!(editor.enter(false), CommandOutcome::List(ListKey::Accept));
+    assert_eq!(
+        editor.enter(Enter::Plain),
+        CommandOutcome::List(ListKey::Accept)
+    );
     assert_eq!(editor.tab(), CommandOutcome::List(ListKey::Accept));
     editor.set_list_open(false);
     assert_eq!(editor.tab(), CommandOutcome::Propagate);
@@ -253,6 +256,15 @@ fn committed_composition_undoes_to_the_text_before_it() {
     assert!(editor.undo());
     assert_eq!(editor.text(), "ab");
     assert!(!editor.undo());
+}
+
+#[test]
+fn shift_enter_during_composition_keeps_the_preedit() {
+    let mut editor = Editor::new("", Mode::Prompt);
+    editor.replace_input(None, "候", Some(1..1));
+    assert_eq!(editor.enter(Enter::Shift), CommandOutcome::Ignored);
+    assert_eq!(editor.text(), "候");
+    assert_eq!(editor.marked_range(), Some(0..3));
 }
 
 #[test]
@@ -1332,7 +1344,7 @@ fn source_pairs_braces_and_indents_between_them() {
     assert_eq!(editor.text(), "    {}");
     assert_eq!(editor.selection(), 5..5);
     assert_eq!(
-        editor.enter(false),
+        editor.enter(Enter::Plain),
         CommandOutcome::Edit(EditOutcome::Changed)
     );
     assert_eq!(editor.text(), "    {\n        \n    }");
@@ -1344,4 +1356,17 @@ fn source_pairs_braces_and_indents_between_them() {
         EditOutcome::Unchanged
     );
     assert_eq!(editor.selection(), 6..6);
+}
+
+#[test]
+fn shift_enter_submits_only_when_the_field_offers_it_and_alt_enter_always_breaks_the_line() {
+    let mut editor = Editor::new("one", Mode::Prompt);
+    editor.enter(Enter::Shift);
+    assert_eq!(editor.text(), "one\n");
+    editor.set_shift_enter(ShiftEnter::Submit);
+    assert_eq!(editor.enter(Enter::Shift), CommandOutcome::ShiftSubmitted);
+    assert_eq!(editor.text(), "one\n");
+    editor.enter(Enter::Alt);
+    assert_eq!(editor.text(), "one\n\n");
+    assert_eq!(editor.enter(Enter::Plain), CommandOutcome::Submitted);
 }

@@ -554,6 +554,7 @@ pub fn search_editor(
                 emit(ViewAction::SearchChanged);
             }
             EditorEvent::Submitted
+            | EditorEvent::ShiftSubmitted
             | EditorEvent::SelectionChanged { .. }
             | EditorEvent::List(_)
             | EditorEvent::PastedFiles { .. } => {}
@@ -1881,6 +1882,7 @@ fn prompt_card(
             EditorEvent::PresentationChanged => notify(ViewAction::PromptPresentationChanged),
             EditorEvent::SelectionChanged { .. }
             | EditorEvent::Submitted
+            | EditorEvent::ShiftSubmitted
             | EditorEvent::List(_)
             | EditorEvent::PastedFiles { .. } => {}
         },

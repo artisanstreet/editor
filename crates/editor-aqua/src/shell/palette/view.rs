@@ -97,7 +97,7 @@ impl PaletteView {
                     Action::QueryChanged(query.borrow().text().to_owned())
                 }
                 EditorEvent::PresentationChanged => Action::PresentationChanged,
-                EditorEvent::Submitted => Action::Submit,
+                EditorEvent::Submitted | EditorEvent::ShiftSubmitted => Action::Submit,
                 EditorEvent::SelectionChanged { .. }
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => return,

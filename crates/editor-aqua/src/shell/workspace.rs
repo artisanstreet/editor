@@ -269,6 +269,7 @@ pub struct Workspace {
     composer_images: Vec<u64>,
     composer_editor_dirty: bool,
     composer_focus_pending: bool,
+    queued_focus_pending: bool,
     composer_was_focused: bool,
     composer_focus: PromptFocus,
     retiring_tooltips: Vec<crate::ui::hover_tooltip::TooltipHost>,
@@ -377,6 +378,7 @@ impl Workspace {
             composer_images: Vec::new(),
             composer_editor_dirty: false,
             composer_focus_pending: false,
+            queued_focus_pending: false,
             composer_was_focused: false,
             composer_focus: PromptFocus::Elsewhere,
             retiring_tooltips: Vec::new(),
@@ -745,6 +747,7 @@ impl Workspace {
                     ThreadChange::Config
                     | ThreadChange::Reading
                     | ThreadChange::Parked
+                    | ThreadChange::Queued
                     | ThreadChange::Usage
                     | ThreadChange::Tools
                     | ThreadChange::Suggestion
@@ -917,6 +920,7 @@ impl Workspace {
                             ThreadChange::Activity
                             | ThreadChange::Reading
                             | ThreadChange::Parked
+                            | ThreadChange::Queued
                             | ThreadChange::BackgroundWork
                             | ThreadChange::Run
                             | ThreadChange::Usage
@@ -1454,6 +1458,7 @@ impl Workspace {
                 ComposerEffect::Stash => changed |= self.stash_draft(core),
                 ComposerEffect::EditorChanged => self.composer_editor_dirty = true,
                 ComposerEffect::FocusEditor => self.composer_focus_pending = true,
+                ComposerEffect::FocusQueued => self.queued_focus_pending = true,
                 ComposerEffect::NewProject => self.sidebar.add_project(core),
                 ComposerEffect::RetryQuestionPage => {
                     self.conversation.question_pages.retry_question(core);
@@ -2271,6 +2276,9 @@ impl Workspace {
         {
             self.composer_focus_pending = false;
             self.composer_focus = self.composer_focus.observe(ui);
+        }
+        if self.queued_focus_pending && ui.focus_key(crate::composer::view::QUEUED_EDITOR) {
+            self.queued_focus_pending = false;
         }
         if settings_visible {
             self.settings.sync_editors(ui);

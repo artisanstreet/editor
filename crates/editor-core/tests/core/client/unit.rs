@@ -117,6 +117,7 @@ fn a_positional_array_is_rejected_even_when_it_decodes_as_a_state() {
         state.desktop_place,
         state.platform,
         state.protocol,
+        state.queues_messages,
         state.projects,
         state.threads,
         state.threads_next,
@@ -153,6 +154,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
     let seeded = State {
         head: 77,
         forge_version: "prefetch".into(),
+        queues_messages: true,
         engines_revision: Some(1),
         browsers: None,
         browsers_revision: Some(0),

@@ -141,6 +141,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/inspector", get(inspector))
         .route("/threads/{id}/resource", get(resource))
         .route("/threads/{id}/messages", post(send_message))
+        .merge(queue_routes())
         .route("/threads/{id}/peer-messages", post(send_from_peer))
         .route("/threads/{id}/read", post(read_for_peer))
         .route("/threads/{id}/read-item", post(read_item_for_peer))
@@ -220,6 +221,17 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn queue_routes() -> Router<App> {
+    Router::new()
+        .route("/threads/{id}/queue", post(queue_message))
+        .route(
+            "/threads/{id}/queue/{item}",
+            get(queued_message)
+                .patch(change_queued)
+                .delete(remove_queued),
+        )
 }
 
 fn desktop_routes() -> Router<App> {
@@ -314,6 +326,8 @@ pub(crate) enum Missing {
     Project(ProjectId),
     #[error("item {0} not found")]
     Item(ItemId),
+    #[error("message {0} is not queued")]
+    Queued(ItemId),
     #[error("agent {0} not found")]
     Agent(ItemId),
     #[error("agent {agent} in thread {thread} not found")]
@@ -337,6 +351,9 @@ impl Missing {
                 project: project.clone(),
             }),
             Self::Item(item) => Failure::Thread(ThreadFailure::ItemNotFound { item: item.clone() }),
+            Self::Queued(item) => {
+                Failure::Run(artisan_api::RunFailure::NotQueued { item: item.clone() })
+            }
             Self::Agent(agent) => Failure::Agent(AgentFailure::NotFound {
                 agent: agent.clone(),
             }),
@@ -764,6 +781,9 @@ route_errors! {
     McpStore(forge_runs::McpStoreError) => forge_runs::McpStoreError::wire,
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
+    ReadQueued(forge_store::ReadQueuedError) => internal,
+    ChangeQueued(forge_store::ChangeQueuedError) => |error| wire::input(&error.cause),
+    RemoveQueued(forge_store::RemoveQueuedError) => |error| wire::input(&error.cause),
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
     ReadForPeer(forge_mcp::CallToolError) => internal,
@@ -1006,6 +1026,7 @@ async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
                 platform: artisan_api::platform::Platform::current(),
                 head: snapshot.head,
                 protocol: artisan_api::PROTOCOL_VERSION,
+                queues_messages: true,
                 forge_version: app.forge_version.clone(),
                 desktop: artisan_api::desktop::Support::Unreported,
                 desktop_place: artisan_api::desktop::shared::Place::Unreported,
@@ -1066,6 +1087,7 @@ async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
                 .advertised(wire.desktop_approval),
             desktop_place: app.desktop.place().await,
             protocol: artisan_api::PROTOCOL_VERSION,
+            queues_messages: true,
             projects: snapshot.projects,
             threads: snapshot.threads,
             threads_next: snapshot.threads_next,
@@ -1708,6 +1730,41 @@ async fn send_message(
     Json(message): Json<SendMessage>,
 ) -> Result<Json<Item>> {
     Ok(Json(app.hub.send_message(&ThreadId(id), message).await?))
+}
+
+async fn queue_message(
+    AppState(app): AppState<App>,
+    Path(id): Path<ThreadId>,
+    Json(message): Json<SendMessage>,
+) -> Result<Json<artisan_api::Queued>> {
+    Ok(Json(app.hub.queue_message(&id, message).await?))
+}
+
+async fn queued_message(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<Json<SendMessage>> {
+    match app.hub.store().queued_message(&thread, &item).await? {
+        Some(message) => Ok(Json(message)),
+        None => Err(Missing::Queued(item).into()),
+    }
+}
+
+async fn remove_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<StatusCode> {
+    app.hub.store().remove_queued(thread, item).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+    Json(change): Json<artisan_api::QueuedChange>,
+) -> Result<StatusCode> {
+    app.hub.store().change_queued(thread, item, change).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn send_from_peer(

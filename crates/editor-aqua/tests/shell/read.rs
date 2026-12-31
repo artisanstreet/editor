@@ -35,6 +35,7 @@ fn summary(thread: &ThreadId, read_seq: Seq, seq: Seq) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 

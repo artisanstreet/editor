@@ -225,6 +225,7 @@ fn provisional_thread(id: ThreadId, create: NewThread, activity_seq: Seq) -> Thr
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 

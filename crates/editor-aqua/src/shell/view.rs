@@ -134,7 +134,7 @@ pub(crate) fn composer_card(
             .conversation
             .question_pages
             .current_question(&composer.questionnaire);
-        composer.placeholder(host, question)
+        composer.placeholder(host, question, crate::composer::view::by_touch(theme))
     };
     let card = if let Some(history) = workspace.history_footer(core, host, theme) {
         history

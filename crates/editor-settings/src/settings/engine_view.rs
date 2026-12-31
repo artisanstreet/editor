@@ -595,7 +595,7 @@ fn api_key_form(
     let field = controller.engines.api_key()?;
     let send = Rc::clone(emit);
     let editor = EditorController::from_shared(Rc::clone(field), move |event| match event {
-        EditorEvent::Submitted => send(ViewAction::SaveApiKey),
+        EditorEvent::Submitted | EditorEvent::ShiftSubmitted => send(ViewAction::SaveApiKey),
         EditorEvent::Changed | EditorEvent::PresentationChanged => {
             send(ViewAction::EnginePresentationChanged);
         }

@@ -549,6 +549,20 @@ impl<V: SectionViews> ShellApplication<V> {
         }
     }
 
+    fn queue_grip_at(&self, at: aqua_core::Point) -> bool {
+        self.shell
+            .entry
+            .workspace()
+            .and_then(|workspace| workspace.composer.as_ref())
+            .is_some_and(|owner| {
+                let host = owner.controller.borrow().target.host().clone();
+                self.shell
+                    .core
+                    .host(&host)
+                    .is_some_and(|host| owner.queue_grip_at(self.ui.ui(), host, at))
+            })
+    }
+
     fn sync_composer_motion(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
         let Some(workspace) = self.shell.entry.workspace_mut() else {
             return;
@@ -737,6 +751,7 @@ impl<V: SectionViews> ShellApplication<V> {
             }
             owner.advance_note_ticker(self.ui.ui_mut(), ctx.now().as_secs_f64());
             owner.advance_primary(self.ui.ui_mut(), self.shell.core.clock().now());
+            owner.advance_queue(self.ui.ui_mut(), self.shell.core.clock().now());
             if owner.needs_animation(self.ui.ui()) {
                 ctx.request_frame(id, FrameReason::ANIMATION);
             }
@@ -1899,6 +1914,8 @@ impl<V: SectionViews> Application for ShellApplication<V> {
     fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
         if self.views.takes_touches(self.ui.ui(), at) {
             aqua_core::TouchTarget::Contacts
+        } else if self.queue_grip_at(at) {
+            aqua_core::TouchTarget::Drag
         } else {
             self.ui.touch_target(id, at)
         }

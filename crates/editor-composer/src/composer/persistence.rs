@@ -4,7 +4,7 @@ use super::draft_body::DraftBody;
 use super::draft_import::{Arrival, Imports};
 use super::draft_session::{
     AdoptImageError, AdoptionKey, ArrivedImage, DraftHome, DraftSession, KeptDraft, LostKey,
-    PostMessageError, Resumption, SAVE_DELAY, Shelving, Submission,
+    PostMessageError, Resumption, SAVE_DELAY, Shelving, Submission, Timing,
 };
 use super::shelf::{DraftId, DraftKeeper, OpenShelfError, Shelf};
 use artisan_api::{BlobHash, Failure, ItemId, ProjectId, RunFailure, ThreadId, Timestamp};
@@ -864,7 +864,17 @@ async fn post(
     }
     let mut supplied: HashSet<BlobHash> = HashSet::new();
     loop {
-        let Err(source) = client.send_message(&request.thread, &request.message).await else {
+        let sent = match request.timing {
+            Timing::Now => client
+                .send_message(&request.thread, &request.message)
+                .await
+                .map(drop),
+            Timing::AfterTurn => client
+                .queue_message(&request.thread, &request.message)
+                .await
+                .map(drop),
+        };
+        let Err(source) = sent else {
             return Ok(());
         };
         if let Some(Failure::Run(RunFailure::ImageMissing { blob })) = source.refused()

@@ -15,6 +15,7 @@ const SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
 fn state() -> State {
     State {
+        queues_messages: true,
         database_rollback: Some(DatabaseRollback {
             found: 32,
             restored: 31,

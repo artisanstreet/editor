@@ -70,6 +70,8 @@ pub enum RunFailure {
     AlreadyWorking { thread: ThreadId },
     #[error("Thread {thread} has no stopped turn to continue.")]
     NothingToContinue { thread: ThreadId },
+    #[error("Message {item} is no longer queued.")]
+    NotQueued { item: ItemId },
     #[error("Thread {thread} has no goal.")]
     NoGoal { thread: ThreadId },
     #[error("The run of thread {thread} is ending; try again in a moment.")]
@@ -445,6 +447,7 @@ impl RunFailure {
         match self {
             Self::AlreadyWorking { .. }
             | Self::NothingToContinue { .. }
+            | Self::NotQueued { .. }
             | Self::NoGoal { .. }
             | Self::Ending { .. }
             | Self::NoSession { .. }

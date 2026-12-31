@@ -129,6 +129,7 @@ async fn control(
         command @ (Command::Activate
         | Command::Drain
         | Command::Accept { .. }
+        | Command::Queue { .. }
         | Command::Answer { .. }
         | Command::Cancel { .. }
         | Command::Continue { .. }

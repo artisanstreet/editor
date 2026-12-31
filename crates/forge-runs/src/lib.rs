@@ -566,11 +566,11 @@ impl Hub {
             .unwrap_or(thread.config.engine)
     }
 
-    pub async fn send_message(
+    async fn check_command(
         &self,
         thread_id: &ThreadId,
-        message: SendMessage,
-    ) -> Result<Item, SendError> {
+        message: &SendMessage,
+    ) -> Result<(), SendError> {
         if message.text.trim_start().starts_with('/') {
             let thread =
                 self.store()
@@ -579,7 +579,7 @@ impl Hub {
                     .ok_or_else(|| SendError::ThreadNotFound {
                         thread: thread_id.clone(),
                     })?;
-            let engine = self.message_engine(&thread, &message);
+            let engine = self.message_engine(&thread, message);
             forge_engines::normalize_command(engine, &message.text).map_err(|source| {
                 SendError::Command {
                     thread: thread_id.clone(),
@@ -588,6 +588,113 @@ impl Hub {
                 }
             })?;
         }
+        Ok(())
+    }
+
+    pub async fn queue_message(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        self.check_command(thread_id, &message).await?;
+        let route = self.route(thread_id).map_err(|source| SendError::Route {
+            thread: thread_id.clone(),
+            source,
+        })?;
+        if let Some(member) = route {
+            let item = message.id.clone();
+            return runtime::request_as(
+                &member,
+                &runtime::Command::Queue {
+                    thread: thread_id.clone(),
+                    message: Box::new(message),
+                },
+            )
+            .await
+            .map_err(|source| SendError::Peer {
+                thread: thread_id.clone(),
+                item,
+                source: Box::new(source),
+            });
+        }
+        self.queue_here(thread_id, message).await
+    }
+
+    async fn queue_here(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        let (hub, thread) = (self.clone(), thread_id.clone());
+        self.finish_accepting(thread_id, message.id.clone(), async move {
+            hub.queue_and_dispatch(&thread, message).await
+        })
+        .await
+    }
+
+    async fn queue_and_dispatch(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        let thread = self.sendable_thread(thread_id).await?;
+        self.check_message_settings(&thread, &message, &mut forge_store::Acceptance::default())
+            .await?;
+        match self
+            .store()
+            .queue_message(thread_id.clone(), message)
+            .await?
+        {
+            forge_store::Queueing::Waiting(message) => Ok(artisan_api::Queued::Waiting { message }),
+            forge_store::Queueing::Sent {
+                item,
+                created,
+                engine,
+            } => {
+                if created {
+                    self.dispatch_saved(&thread, &item, engine, artisan_api::Steer::Queue)
+                        .await;
+                }
+                Ok(artisan_api::Queued::Sent { item })
+            }
+        }
+    }
+
+    async fn sendable_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<artisan_api::Thread, SendError> {
+        self.store()
+            .thread(thread_id)
+            .await?
+            .ok_or_else(|| SendError::ThreadNotFound {
+                thread: thread_id.clone(),
+            })
+    }
+
+    async fn finish_accepting<T: Send + 'static>(
+        &self,
+        thread_id: &ThreadId,
+        item: ItemId,
+        accepting: impl Future<Output = Result<T, SendError>> + Send + 'static,
+    ) -> Result<T, SendError> {
+        match self.inner.tasks.spawn(accepting).await {
+            Ok(accepted) => accepted,
+            Err(failure) if failure.is_panic() => std::panic::resume_unwind(failure.into_panic()),
+            Err(source) => Err(SendError::Abandoned {
+                thread: thread_id.clone(),
+                item,
+                source,
+            }),
+        }
+    }
+
+    pub async fn send_message(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<Item, SendError> {
+        self.check_command(thread_id, &message).await?;
         let acceptance = forge_store::Acceptance {
             title: message
                 .text
@@ -638,22 +745,11 @@ impl Hub {
         message: SendMessage,
         acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
-        let hub = self.clone();
-        let thread = thread_id.clone();
-        let item = message.id.clone();
-        let accepting = self
-            .inner
-            .tasks
-            .spawn(async move { hub.accept_and_dispatch(&thread, message, acceptance).await });
-        match accepting.await {
-            Ok(accepted) => accepted,
-            Err(failure) if failure.is_panic() => std::panic::resume_unwind(failure.into_panic()),
-            Err(source) => Err(SendError::Abandoned {
-                thread: thread_id.clone(),
-                item,
-                source,
-            }),
-        }
+        let (hub, thread) = (self.clone(), thread_id.clone());
+        self.finish_accepting(thread_id, message.id.clone(), async move {
+            hub.accept_and_dispatch(&thread, message, acceptance).await
+        })
+        .await
     }
 
     async fn check_message_settings(
@@ -720,13 +816,7 @@ impl Hub {
         mut message: SendMessage,
         mut acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
-        let thread =
-            self.store()
-                .thread(thread_id)
-                .await?
-                .ok_or_else(|| SendError::ThreadNotFound {
-                    thread: thread_id.clone(),
-                })?;
+        let thread = self.sendable_thread(thread_id).await?;
         if thread.is_daemon() {
             message.config = None;
             message.steer = artisan_api::Steer::Queue;
@@ -742,21 +832,33 @@ impl Hub {
             .store
             .send_message(thread_id.clone(), message, acceptance)
             .await?;
-        if created
-            && let Err(error) = self
-                .dispatch_accepted(
-                    thread_id,
-                    &item,
-                    saved_engine,
-                    steer,
-                    thread.parent_thread_id.as_ref(),
-                )
-                .await
-        {
-            tracing::warn!(thread = %thread_id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
-            self.resume_pending();
+        if created {
+            self.dispatch_saved(&thread, &item, saved_engine, steer)
+                .await;
         }
         Ok(item)
+    }
+
+    async fn dispatch_saved(
+        &self,
+        thread: &artisan_api::Thread,
+        item: &Item,
+        saved_engine: EngineId,
+        steer: artisan_api::Steer,
+    ) {
+        if let Err(error) = self
+            .dispatch_accepted(
+                &thread.id,
+                item,
+                saved_engine,
+                steer,
+                thread.parent_thread_id.as_ref(),
+            )
+            .await
+        {
+            tracing::warn!(thread = %thread.id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
+            self.resume_pending();
+        }
     }
 
     async fn dispatch_accepted(

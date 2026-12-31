@@ -193,6 +193,7 @@ fn answer_refused(item: Option<&ItemId>, refused: &AnswerRefused) -> Failure {
 fn send_rejected(rejected: &SendRejected) -> Failure {
     match rejected {
         SendRejected::ThreadNotFound(thread) => thread_missing(thread),
+        SendRejected::NotQueued(item) => Failure::Run(RunFailure::NotQueued { item: item.clone() }),
         SendRejected::IdConflict(item) => {
             Failure::Run(RunFailure::MessageIdTaken { item: item.clone() })
         }
@@ -225,7 +226,7 @@ fn send_rejected(rejected: &SendRejected) -> Failure {
 }
 
 #[must_use]
-fn input(failure: &InputFailure) -> Failure {
+pub fn input(failure: &InputFailure) -> Failure {
     match failure {
         InputFailure::Rejected(rejected) => send_rejected(rejected),
         InputFailure::Write(write) => self::write(write),
@@ -496,6 +497,7 @@ impl SendError {
                 engine: *engine,
             }),
             Self::Store(store) => input(&store.cause),
+            Self::Queue(queue) => input(&queue.cause),
             Self::Peer { source, .. } => source.wire(),
             Self::ReadThread(_)
             | Self::Route { .. }

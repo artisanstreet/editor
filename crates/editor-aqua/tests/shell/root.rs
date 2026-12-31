@@ -1335,6 +1335,7 @@ fn the_context_meter_starts_empty_then_respects_the_configured_compaction_window
                 spawned_by: None,
                 parked_until: None,
                 background_work: false,
+                queued: Vec::new(),
             },
         );
         host.runs.insert(
@@ -1813,6 +1814,7 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
             spawned_by: None,
             parked_until: None,
             background_work: false,
+            queued: Vec::new(),
         },
     );
     host.runs.insert(

@@ -432,6 +432,7 @@ pub struct HostData {
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
     pub desktop_place: artisan_api::desktop::shared::Place,
+    queues_messages: bool,
     checkpoint: snapshot::Checkpoint,
     activity: Option<artisan_api::Activity>,
     pub platform: artisan_api::platform::Platform,
@@ -539,7 +540,6 @@ impl HostData {
             connection::Cursor::restored(snapshot.cursor(), services.background.clone()),
         );
         let pending_events = HostEffects::new(id.clone(), effects);
-        let settings = HostSettings::new(id.clone());
         let mut host = Self {
             instance: pending_events.instance,
             source_authority: RefCell::new(Rc::new(())),
@@ -552,6 +552,7 @@ impl HostData {
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
             desktop_place: artisan_api::desktop::shared::Place::Unreported,
+            queues_messages: false,
             checkpoint: snapshot::Checkpoint::Empty,
             activity: None,
             platform: artisan_api::platform::Platform::Unreported,
@@ -561,7 +562,7 @@ impl HostData {
             threads: HashMap::new(),
             runs: HashMap::new(),
             stopping: HashMap::new(),
-            settings,
+            settings: HostSettings::new(config.id.clone()),
             engines: BTreeMap::new(),
             engine_models_load: None,
             engine_commands_reads: HashMap::new(),
@@ -709,6 +710,14 @@ impl HostData {
                 .get(thread)
                 .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
             && self.tools_hold_the_turn(thread)
+    }
+    pub fn can_queue(&self, thread: &ThreadId) -> bool {
+        self.queues_messages && !thread.is_daemon() && self.has_live_run(thread)
+    }
+    pub fn queued(&self, thread: &ThreadId) -> &[artisan_api::QueuedMessage] {
+        self.threads
+            .get(thread)
+            .map_or(&[], |thread| thread.queued.as_slice())
     }
     fn tools_hold_the_turn(&self, thread: &ThreadId) -> bool {
         self.turn_holders
@@ -1246,6 +1255,7 @@ impl HostData {
         self.forge_version = Some(state.forge_version);
         self.desktop = state.desktop;
         self.desktop_place = state.desktop_place;
+        self.queues_messages = state.queues_messages;
         self.platform = state.platform;
         self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
         self.settings.replace(state.settings, state.head);

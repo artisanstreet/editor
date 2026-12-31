@@ -92,9 +92,9 @@ pub use request::{
     EditTotals, ErrorCode, InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal,
     InspectorWorkflow, ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse,
     PeerAgent, PeerItemPage, PeerItemRequest, PeerMessage, PeerRead, PeerWatch, PendingItem,
-    ProjectRepository, SendMessage, SettleThread, Skill, State, Steer, ThreadCursor, ThreadEdits,
-    ThreadGoal, ThreadGoalState, ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery,
-    UpdateThread, UploadedFile, WorkSpan, WriteDraft,
+    ProjectRepository, Queued, QueuedChange, QueuedMessage, SendMessage, SettleThread, Skill,
+    State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
+    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile, WorkSpan, WriteDraft,
 };
 pub use request::{PeerProject, PeerProjects};
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};

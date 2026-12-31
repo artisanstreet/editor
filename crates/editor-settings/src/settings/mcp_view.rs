@@ -178,6 +178,7 @@ pub(crate) fn form(
                 EditorEvent::PresentationChanged => send(ViewAction::McpPresentationChanged),
                 EditorEvent::SelectionChanged { .. }
                 | EditorEvent::Submitted
+                | EditorEvent::ShiftSubmitted
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => {}
             },

@@ -219,6 +219,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 spawned_by: None,
                 parked_until: None,
                 background_work: false,
+                queued: Vec::new(),
             },
         );
     }

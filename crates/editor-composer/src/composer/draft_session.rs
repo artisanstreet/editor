@@ -30,6 +30,16 @@ pub struct Submission {
     pub message: SendMessage,
     pub create: Option<CreateThread>,
     pub thread: ThreadId,
+    #[serde(default)]
+    pub timing: Timing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Timing {
+    #[default]
+    Now,
+    AfterTurn,
 }
 
 impl Submission {
@@ -44,8 +54,9 @@ impl Submission {
         self
     }
 
-    fn steered(mut self, steer: artisan_api::Steer) -> Self {
+    fn steered(mut self, steer: artisan_api::Steer, timing: Timing) -> Self {
         self.message.steer = steer;
+        self.timing = timing;
         self
     }
 
@@ -687,7 +698,9 @@ impl DraftSession {
             Send::Outgoing(failed)
                 if failed.host == host && failed.request.resends(&submission) =>
             {
-                failed.request.steered(submission.message.steer)
+                failed
+                    .request
+                    .steered(submission.message.steer, submission.timing)
             }
             Send::Outgoing(failed) if failed.host == host => submission.retrying(&failed.request),
             Send::Outgoing(_) | Send::Idle | Send::Accepted(_) => submission,

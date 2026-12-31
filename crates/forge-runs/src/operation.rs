@@ -49,6 +49,8 @@ pub enum SendError {
     },
     #[error(transparent)]
     Store(#[from] forge_store::SendMessageError),
+    #[error(transparent)]
+    Queue(#[from] forge_store::QueueMessageError),
     #[error("hand message {item} for thread {thread} to the generation running it")]
     Peer {
         thread: ThreadId,
@@ -78,6 +80,7 @@ impl SendError {
             Self::ThreadNotFound { .. } => ErrorClass::NotFound,
             Self::Command { .. } | Self::EngineDisabled { .. } => ErrorClass::BadRequest,
             Self::Store(store) => error::input(&store.cause),
+            Self::Queue(queue) => error::input(&queue.cause),
             Self::Peer { source, .. } => source.class(),
             Self::ReadThread(_)
             | Self::Route { .. }

@@ -1,7 +1,7 @@
 use editor_aqua::core::{HostChange, SummaryChange, ThreadChange};
 use editor_aqua::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
 
-const THREAD_CHANGES: [ThreadChange; 17] = [
+const THREAD_CHANGES: [ThreadChange; 18] = [
     ThreadChange::Presence,
     ThreadChange::Title,
     ThreadChange::Project,
@@ -11,6 +11,7 @@ const THREAD_CHANGES: [ThreadChange; 17] = [
     ThreadChange::Reading,
     ThreadChange::Parked,
     ThreadChange::BackgroundWork,
+    ThreadChange::Queued,
     ThreadChange::Lineage,
     ThreadChange::Run,
     ThreadChange::Usage,

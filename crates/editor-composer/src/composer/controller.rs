@@ -1,7 +1,7 @@
 use super::{
     attachment::{Attachments, PendingUpload, Source},
     draft_body::{DraftBody, DraftPath, SavedFile},
-    draft_session::{DraftHome, DraftSession, LostKey, Submission},
+    draft_session::{DraftHome, DraftSession, LostKey, Submission, Timing},
     file_upload::FileUploads,
     image_marks,
     mentions::Mentions,
@@ -9,10 +9,11 @@ use super::{
     persistence::{DraftLease, DraftSessions, SessionEvent},
     picker::{self, Menu, PickerState},
     questionnaire::QuestionnairePanel,
+    queue::{Direction, Editing, OpenMessage, Placement, Queue, Rewording},
 };
 use artisan_api::{
-    BlobHash, CreateThread, EngineConfig, Item, ItemId, ItemKind, ProjectId, RunId, SendMessage,
-    SignInState, Status, Steer, TextContent, ThreadId,
+    BlobHash, CreateThread, EngineConfig, Item, ItemId, ItemKind, ProjectId, QueuedChange,
+    QueuedMessage, RunId, SendMessage, SignInState, Status, Steer, TextContent, ThreadId,
 };
 use editor_core::{
     Core, HostData, HostId, HostInstance, LocalSend, NewThread, delivery::Delivery,
@@ -49,6 +50,18 @@ enum TurnUpdate {
         item: ItemId,
         text: Result<String, editor_core::client::CopyContentError>,
     },
+    Queued {
+        instance: HostInstance,
+        generation: u64,
+        item: ItemId,
+        message: Result<Box<SendMessage>, editor_core::client::CallError>,
+    },
+    Reworded {
+        instance: HostInstance,
+        generation: u64,
+        rewording: Rewording,
+        error: Option<editor_core::client::CallError>,
+    },
 }
 
 #[derive(Debug)]
@@ -58,6 +71,8 @@ enum TurnCall {
     ClearGoal,
     Unpark(RunId, artisan_api::Timestamp),
     Compact,
+    RemoveQueued(ItemId),
+    PlaceQueued(Placement),
 }
 
 impl TurnCall {
@@ -68,6 +83,8 @@ impl TurnCall {
             Self::ClearGoal => TurnAction::ClearGoal,
             Self::Unpark(..) => TurnAction::Unpark,
             Self::Compact => TurnAction::Compact,
+            Self::RemoveQueued(_) => TurnAction::RemoveQueued,
+            Self::PlaceQueued(_) => TurnAction::PlaceQueued,
         }
     }
 }
@@ -79,6 +96,9 @@ enum TurnAction {
     ClearGoal,
     Unpark,
     Compact,
+    RemoveQueued,
+    PlaceQueued,
+    RewordQueued,
 }
 struct TurnCompletion {
     instance: HostInstance,
@@ -144,7 +164,7 @@ fn open_draft(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendState {
     Idle,
-    AwaitingAttachments,
+    AwaitingAttachments(Timing),
 }
 
 pub struct Composer {
@@ -166,6 +186,8 @@ pub struct Composer {
     pub notice: Option<editor_core::Problem>,
     pub(crate) switch_prompt: Option<SwitchPrompt>,
     pub refused: Option<SendRefusal>,
+    pub(crate) queue: Queue,
+    queued_opened: bool,
     send_state: SendState,
     pub session: Option<DraftLease>,
     host_instance: Option<HostInstance>,
@@ -232,6 +254,8 @@ impl Composer {
             notice: None,
             switch_prompt: None,
             refused: None,
+            queue: Queue::default(),
+            queued_opened: false,
             send_state: SendState::Idle,
             session,
             host_instance,
@@ -347,6 +371,8 @@ impl Composer {
         self.notice = None;
         self.switch_prompt = None;
         self.refused = None;
+        self.queue = Queue::default();
+        self.queued_opened = false;
         self.send_state = SendState::Idle;
         self.config = None;
         self.project = None;
@@ -485,7 +511,11 @@ impl Composer {
                     self.reclaim = ReclaimCancelled::Idle;
                 }
             }
-            TurnCall::ClearGoal | TurnCall::Unpark(..) | TurnCall::Compact => {}
+            TurnCall::ClearGoal
+            | TurnCall::Unpark(..)
+            | TurnCall::Compact
+            | TurnCall::RemoveQueued(_)
+            | TurnCall::PlaceQueued(_) => {}
         }
         let thread = thread.clone();
         let client = host.client.clone();
@@ -500,6 +530,12 @@ impl Composer {
                 TurnCall::Unpark(run, due) => client.cancel_restart(&thread, &run, due).await,
                 TurnCall::Continue => client.continue_turn(&thread).await,
                 TurnCall::ClearGoal => client.clear_goal(&thread).await,
+                TurnCall::RemoveQueued(item) => client.remove_queued(&thread, &item).await,
+                TurnCall::PlaceQueued(Placement { item, before }) => {
+                    client
+                        .change_queued(&thread, &item, &QueuedChange::Place { before })
+                        .await
+                }
                 TurnCall::Compact => client
                     .send_message(
                         &thread,
@@ -534,15 +570,37 @@ impl Composer {
         for update in self.turn_completions.drain() {
             let completion = match update {
                 TurnUpdate::Action(completion) => completion,
+                TurnUpdate::Queued {
+                    instance,
+                    generation,
+                    item,
+                    message,
+                } => {
+                    if self.addressed_by(core, instance, generation) {
+                        self.open_queued(&item, message);
+                    }
+                    continue;
+                }
+                TurnUpdate::Reworded {
+                    instance,
+                    generation,
+                    rewording,
+                    error,
+                } => {
+                    if self.addressed_by(core, instance, generation)
+                        && let Some(error) = error
+                    {
+                        self.recover_rewording(rewording, &error);
+                    }
+                    continue;
+                }
                 TurnUpdate::Draft {
                     instance,
                     generation,
                     item,
                     text,
                 } => {
-                    if self.target_generation == generation
-                        && core.host(self.target.host()).map(HostData::instance) == Some(instance)
-                    {
+                    if self.addressed_by(core, instance, generation) {
                         self.finish_cancelled_draft(&item, text);
                     }
                     continue;
@@ -567,7 +625,16 @@ impl Composer {
                     }
                 }
                 TurnAction::Continue => self.continuing = false,
-                TurnAction::ClearGoal | TurnAction::Unpark | TurnAction::Compact => {}
+                TurnAction::ClearGoal
+                | TurnAction::Unpark
+                | TurnAction::Compact
+                | TurnAction::RemoveQueued
+                | TurnAction::RewordQueued => {}
+                TurnAction::PlaceQueued => {
+                    if completion.error.is_some() {
+                        self.queue.forget_order();
+                    }
+                }
             }
             if let Some(error) = &completion.error
                 && let Some(problem) = turn_problem(completion.action, error)
@@ -1176,6 +1243,196 @@ impl Composer {
         self.restore_cancelled_drafts()
     }
 
+    pub(crate) fn remove_queued(&mut self, host: &HostData, item: ItemId) {
+        self.queue.remove(&item);
+        self.turn_action(host, TurnCall::RemoveQueued(item));
+    }
+
+    fn queued_on<'host>(&self, host: &'host HostData) -> &'host [QueuedMessage] {
+        match &self.target {
+            ComposerTarget::Thread { thread, .. } => host.queued(thread),
+            ComposerTarget::NewThread { .. } => &[],
+        }
+    }
+
+    pub(crate) fn shown_queue(&self, host: &HostData) -> Vec<QueuedMessage> {
+        self.queue.shown(self.queued_on(host))
+    }
+
+    pub(crate) fn place_queued(&mut self, host: &HostData, placement: Placement) {
+        self.queue.place(self.queued_on(host), &placement);
+        self.turn_action(host, TurnCall::PlaceQueued(placement));
+    }
+
+    pub(crate) fn nudge_queued(&mut self, host: &HostData, item: &ItemId, direction: Direction) {
+        if let Some(placement) = self.queue.nudged(self.queued_on(host), item, direction) {
+            self.place_queued(host, placement);
+        }
+    }
+
+    pub(crate) fn edit_queued(&mut self, host: &HostData, item: ItemId) {
+        let ComposerTarget::Thread { thread, .. } = &self.target else {
+            return;
+        };
+        let thread = thread.clone();
+        self.save_any_queued(host);
+        self.queue.editing = Editing::Opening(item.clone());
+        let client = host.client.clone();
+        let instance = host.instance();
+        let generation = self.target_generation;
+        let delivery = self.turn_completions.sender();
+        runtime().spawn(async move {
+            let message = client.queued_message(&thread, &item).await.map(Box::new);
+            delivery
+                .offer(TurnUpdate::Queued {
+                    instance,
+                    generation,
+                    item,
+                    message,
+                })
+                .await;
+        });
+    }
+
+    fn open_queued(
+        &mut self,
+        item: &ItemId,
+        message: Result<Box<SendMessage>, editor_core::client::CallError>,
+    ) {
+        if !matches!(&self.queue.editing, Editing::Opening(opening) if opening == item) {
+            return;
+        }
+        self.queue.editing = match message {
+            Ok(message) => {
+                self.queued_opened = true;
+                let text = message.text.clone();
+                Editing::Open(OpenMessage::new(message, &text))
+            }
+            Err(error) => {
+                tracing::warn!(%item, error = %diagnostics::chain(&error), "read a queued message to edit it");
+                self.notice = turn_problem(TurnAction::RewordQueued, &error);
+                Editing::Closed
+            }
+        };
+    }
+
+    pub(crate) fn take_opened_queued(&mut self) -> bool {
+        std::mem::take(&mut self.queued_opened)
+    }
+
+    pub(crate) fn discard_queued(&mut self, item: &ItemId) {
+        if self.queue.edits(item) {
+            self.queue.editing = Editing::Closed;
+        }
+    }
+
+    pub(crate) fn save_queued(&mut self, host: &HostData, item: &ItemId) -> bool {
+        let editing = self.queue.edits(item);
+        if editing {
+            self.save_any_queued(host);
+        }
+        editing
+    }
+
+    pub(crate) fn save_open_queued(&mut self, core: &Core) {
+        if let Some(host) = core
+            .host(self.target.host())
+            .filter(|host| self.matches_host(host))
+        {
+            self.save_any_queued(host);
+        }
+    }
+
+    fn save_any_queued(&mut self, host: &HostData) {
+        let (Editing::Open(open), ComposerTarget::Thread { thread, .. }) = (
+            std::mem::replace(&mut self.queue.editing, Editing::Closed),
+            &self.target,
+        ) else {
+            return;
+        };
+        let Some(rewording) = open.rewording() else {
+            return;
+        };
+        self.queue.reword(host.queued(thread), &rewording);
+        let thread = thread.clone();
+        let client = host.client.clone();
+        let instance = host.instance();
+        let generation = self.target_generation;
+        let delivery = self.turn_completions.sender();
+        runtime().spawn(async move {
+            let change = QueuedChange::Text {
+                text: rewording.text.clone(),
+            };
+            let error = client
+                .change_queued(&thread, &rewording.original.id, &change)
+                .await
+                .err();
+            if let Some(error) = &error {
+                tracing::warn!(%thread, item = %rewording.original.id, error = %diagnostics::chain(error), "edit a queued message");
+            }
+            delivery
+                .offer(TurnUpdate::Reworded {
+                    instance,
+                    generation,
+                    rewording,
+                    error,
+                })
+                .await;
+        });
+    }
+
+    fn recover_rewording(&mut self, rewording: Rewording, error: &editor_core::client::CallError) {
+        use artisan_api::{Failure, RunFailure};
+        if self.queue.removed(&rewording.original.id) {
+            return;
+        }
+        self.queue.forget_wording(&rewording.original.id);
+        if matches!(
+            error.refused(),
+            Some(Failure::Run(RunFailure::NotQueued { .. }))
+        ) {
+            self.keep_unsent_rewording(rewording);
+            return;
+        }
+        self.notice = turn_problem(TurnAction::RewordQueued, error);
+        if matches!(self.queue.editing, Editing::Closed) {
+            self.queued_opened = true;
+            self.queue.editing =
+                Editing::Open(OpenMessage::new(rewording.original, &rewording.text));
+        } else {
+            self.draft_rewording(rewording.text);
+        }
+    }
+
+    fn keep_unsent_rewording(&mut self, rewording: Rewording) {
+        self.notice = Some(editor_core::Problem::new(
+            "The message left the queue before your edit was saved. Your edit is in the message box.",
+        ));
+        self.draft_rewording(rewording.text);
+    }
+
+    fn draft_rewording(&mut self, text: String) {
+        self.merge_cancelled_draft(DraftBody {
+            text,
+            ..DraftBody::default()
+        });
+        self.restore_revision = None;
+        self.save_edit();
+    }
+
+    fn follow_queue(&mut self, core: &Core) {
+        let Some(host) = core
+            .host(self.target.host())
+            .filter(|host| self.matches_host(host))
+        else {
+            return;
+        };
+        let queued = self.queued_on(host);
+        if let Some(rewording) = self.queue.follow(queued) {
+            self.keep_unsent_rewording(rewording);
+        }
+    }
+
     fn finish_cancelled_draft(
         &mut self,
         item: &ItemId,
@@ -1350,6 +1607,7 @@ impl Composer {
         if let Some(host) = core.host(self.target.host()) {
             self.picker.refresh_settings(core, host);
         }
+        self.follow_queue(core);
         let Some(session) = &mut self.session else {
             return Vec::new();
         };
@@ -1598,6 +1856,7 @@ impl Composer {
         &self,
         host: &HostData,
         question: Option<&artisan_api::Question>,
+        by_touch: bool,
     ) -> &'static str {
         match (&self.target, self.questionnaire.writing_answer(), question) {
             (_, true, None) => "Loading question…",
@@ -1609,6 +1868,11 @@ impl Composer {
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
             (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
                 "Interrupt and steer"
+            }
+            (ComposerTarget::Thread { thread, .. }, false, _)
+                if host.can_queue(thread) && !by_touch =>
+            {
+                "Steer the run, or Shift+Enter to queue"
             }
             (ComposerTarget::Thread { thread, .. }, false, _) if host.has_live_run(thread) => {
                 "Steer the run"
@@ -1688,6 +1952,14 @@ impl Composer {
         }
     }
 
+    pub(crate) fn can_queue(&self, host: &HostData) -> bool {
+        matches!(
+            &self.target,
+            ComposerTarget::Thread { thread, .. }
+                if !self.questionnaire.writing_answer() && host.can_queue(thread)
+        )
+    }
+
     fn steer(&self, host: &HostData) -> Steer {
         match &self.target {
             ComposerTarget::Thread { thread, .. }
@@ -1711,10 +1983,10 @@ impl Composer {
         }
     }
 
-    pub(crate) fn refuse(&mut self, refusal: SendRefusal) {
+    pub(crate) fn refuse(&mut self, refusal: SendRefusal, timing: Timing) {
         self.send_state = match refusal {
             SendRefusal::ImageUploading | SendRefusal::FileUploading => {
-                SendState::AwaitingAttachments
+                SendState::AwaitingAttachments(timing)
             }
             SendRefusal::Empty
             | SendRefusal::NoDraft
@@ -1799,30 +2071,57 @@ impl Composer {
         Ok((images, config))
     }
 
-    pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
-        let Some(session) = &self.session else {
-            return false;
+    pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> Option<Timing> {
+        let SendState::AwaitingAttachments(timing) = self.send_state else {
+            return None;
         };
+        let session = self.session.as_ref()?;
         let blocking = self.uploads.blocking(session.id());
-        if self.send_state != SendState::AwaitingAttachments
-            || session.awaiting_inline_image()
+        if session.awaiting_inline_image()
             || blocking == Some(SendRefusal::FileUploading)
             || self
                 .attachments
                 .as_ref()
                 .is_some_and(Attachments::uploading)
         {
-            return false;
+            return None;
         }
         self.send_state = SendState::Idle;
-        blocking.is_none()
-            && self
-                .attachments
-                .as_ref()
-                .is_none_or(|attachments| attachments.ready_hashes().is_some())
+        if blocking.is_some() {
+            return None;
+        }
+        self.attachments
+            .as_ref()
+            .is_none_or(|attachments| attachments.ready_hashes().is_some())
+            .then_some(timing)
     }
 
     pub fn send(&mut self, host: &HostData) -> Result<LocalSend, SendRefusal> {
+        let receipt = host.send_receipt();
+        let attempt = receipt.attempt();
+        let accepted = self.submit(host, Timing::Now, Some(receipt))?;
+        Ok(local_send(&accepted, attempt))
+    }
+
+    pub fn send_after_turn(&mut self, host: &HostData) -> Result<(), SendRefusal> {
+        self.submit(host, Timing::AfterTurn, None).map(drop)
+    }
+
+    pub(crate) fn failed_timing(&self) -> Option<Timing> {
+        self.session.as_ref()?.read(|state| {
+            state
+                .outgoing_submission()
+                .filter(|_| state.send_failed())
+                .map(|failed| failed.timing)
+        })
+    }
+
+    fn submit(
+        &mut self,
+        host: &HostData,
+        timing: Timing,
+        receipt: Option<editor_core::SendReceipt>,
+    ) -> Result<Submission, SendRefusal> {
         let (images, config) = self.readiness(host)?;
         self.refused = None;
         self.send_state = SendState::Idle;
@@ -1875,17 +2174,17 @@ impl Composer {
                 message,
                 create,
                 thread,
+                timing,
             },
             Some(receipt),
         )?;
-        let sent = local_send(&accepted, attempt);
         self.sending_images = self
             .thumbnails()
             .into_iter()
             .map(|thumbnail| thumbnail.image)
             .collect();
         self.clear_input();
-        Ok(sent)
+        Ok(accepted)
     }
 
     #[must_use]
@@ -2068,12 +2367,19 @@ fn turn_problem(
                 RunFailure::AlreadyWorking { .. } | RunFailure::NothingToContinue { .. },
             )),
         )
-        | (TurnAction::ClearGoal, Some(Failure::Run(RunFailure::NoGoal { .. }))) => return None,
+        | (TurnAction::ClearGoal, Some(Failure::Run(RunFailure::NoGoal { .. })))
+        | (
+            TurnAction::RemoveQueued | TurnAction::PlaceQueued,
+            Some(Failure::Run(RunFailure::NotQueued { .. })),
+        ) => return None,
         (TurnAction::Stop, _) => "Couldn't stop the run.",
         (TurnAction::Continue, _) => "Couldn't continue.",
         (TurnAction::ClearGoal, _) => "Couldn't clear the goal.",
         (TurnAction::Unpark, _) => "Couldn't cancel the pickup.",
         (TurnAction::Compact, _) => "Couldn't compact the conversation.",
+        (TurnAction::RemoveQueued, _) => "Couldn't remove the queued message.",
+        (TurnAction::PlaceQueued, _) => "Couldn't move the queued message.",
+        (TurnAction::RewordQueued, _) => "Couldn't edit the queued message.",
     };
     Some(editor_core::Problem::calling_forge(headline, error))
 }

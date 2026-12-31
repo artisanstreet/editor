@@ -282,7 +282,7 @@ impl Entry {
             let emit = Rc::clone(&emit);
             let settings = Rc::clone(&settings);
             EditorController::from_shared(state, move |event| match event {
-                EditorEvent::Submitted => emit(submit),
+                EditorEvent::Submitted | EditorEvent::ShiftSubmitted => emit(submit),
                 EditorEvent::Changed => emit(Event::Edited),
                 EditorEvent::PresentationChanged => {
                     settings(crate::settings::view::ViewAction::AccountPresentationChanged);

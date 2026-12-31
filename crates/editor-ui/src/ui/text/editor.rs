@@ -39,6 +39,7 @@ pub enum EditOutcome {
 pub enum CommandOutcome {
     Edit(EditOutcome),
     Submitted,
+    ShiftSubmitted,
     List(ListKey),
     Propagate,
     Ignored,
@@ -89,6 +90,20 @@ enum Side {
     After,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShiftEnter {
+    #[default]
+    Newline,
+    Submit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Enter {
+    Plain,
+    Shift,
+    Alt,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "reversed selection, disabled, the limit notice and an open list are independent editor states"
@@ -112,6 +127,7 @@ pub struct Editor {
     list_open: bool,
     clears_on_escape: bool,
     suggestion: Option<String>,
+    shift_enter: ShiftEnter,
     drag_origin: Option<(aqua_text::navigation::SelectionUnit, Range<usize>)>,
     vertical_goal_column: Option<usize>,
 }
@@ -149,6 +165,7 @@ impl Editor {
             list_open: false,
             clears_on_escape: false,
             suggestion: None,
+            shift_enter: ShiftEnter::default(),
             drag_origin: None,
             vertical_goal_column: None,
         }
@@ -200,6 +217,9 @@ impl Editor {
 
     pub fn set_list_open(&mut self, open: bool) {
         self.list_open = open;
+    }
+    pub const fn set_shift_enter(&mut self, shift_enter: ShiftEnter) {
+        self.shift_enter = shift_enter;
     }
     pub fn set_suggestion(&mut self, suggestion: Option<String>) {
         self.suggestion = suggestion;
@@ -744,15 +764,21 @@ impl Editor {
             })
             .map(|token| token.range)
     }
-    pub fn enter(&mut self, shift: bool) -> CommandOutcome {
+    pub fn enter(&mut self, enter: Enter) -> CommandOutcome {
         if self.disabled || self.composition.is_some() {
             return CommandOutcome::Ignored;
         }
-        if shift {
-            if self.mode == Mode::SingleLine {
+        match enter {
+            Enter::Shift | Enter::Alt if self.mode == Mode::SingleLine => {
                 return CommandOutcome::Submitted;
             }
-            return CommandOutcome::Edit(self.replace_input(None, "\n", None));
+            Enter::Shift if self.shift_enter == ShiftEnter::Submit => {
+                return CommandOutcome::ShiftSubmitted;
+            }
+            Enter::Shift | Enter::Alt => {
+                return CommandOutcome::Edit(self.replace_input(None, "\n", None));
+            }
+            Enter::Plain => {}
         }
         if self.list_open {
             return CommandOutcome::List(ListKey::Accept);

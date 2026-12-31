@@ -824,7 +824,9 @@ impl Viewer {
         let submitted = Rc::clone(&self.action);
         EditorController::from_shared(Rc::clone(&typing.field), move |event| match event {
             EditorEvent::Changed => changed.set(true),
-            EditorEvent::Submitted => submitted.set(Some(Action::Submitted)),
+            EditorEvent::Submitted | EditorEvent::ShiftSubmitted => {
+                submitted.set(Some(Action::Submitted));
+            }
             EditorEvent::PresentationChanged
             | EditorEvent::SelectionChanged { .. }
             | EditorEvent::List(_)

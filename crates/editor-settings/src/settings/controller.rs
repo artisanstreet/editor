@@ -777,6 +777,7 @@ impl SettingsController {
                 ThreadChange::Config
                 | ThreadChange::Reading
                 | ThreadChange::Parked
+                | ThreadChange::Queued
                 | ThreadChange::BackgroundWork
                 | ThreadChange::Usage
                 | ThreadChange::Waiting

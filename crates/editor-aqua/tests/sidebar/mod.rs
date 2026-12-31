@@ -241,6 +241,7 @@ pub(super) fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 
