@@ -174,7 +174,8 @@ pub(crate) fn assert_entries_match_items(conn: &Connection, when: &str) {
         .map(|row| {
             let (number, body) = row.unwrap();
             let item: Item = from_body(&body).unwrap();
-            let row = StoredRow::read(conn, &item.id).unwrap();
+            let (row, stored_number) = StoredRow::read(conn, &item.id).unwrap();
+            assert_eq!(stored_number, Some(number), "{when}: {}", item.id);
             let place = row.placement.place();
             let projection = Projection::of(&item, &drawn(conn, &item).unwrap().kind).unwrap();
             Expected {
@@ -623,6 +624,60 @@ async fn full_pages_of_an_agent_and_of_the_top_level_carry_whole_items() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn delivering_messages_keeps_their_text_and_rebuilds_an_outdated_entry() {
+    let world = World::new(1).await;
+    let thread = &world.threads[0];
+    let mut queued = Vec::new();
+    for (id, text) in [("a", "First\nsecond line"), ("b", "Follow up")] {
+        queued.push(
+            world
+                .store
+                .upsert_item(saved(thread, id, Status::Running, message(text)))
+                .await
+                .unwrap(),
+        );
+    }
+    let conn = world.connection();
+    let number = super::numbered(&conn, thread).unwrap().unwrap();
+    let outdated = number.key(Lane::Visible, queued[1].position);
+    conn.execute(include_str!("write_elsewhere.sql"), [outdated.value()])
+        .unwrap();
+
+    let run = RunId::from("live");
+    world
+        .store
+        .accept_inputs(
+            thread.clone(),
+            run.clone(),
+            queued.iter().map(|item| item.id.clone()).collect(),
+            crate::Delivered::Initial,
+        )
+        .await
+        .unwrap();
+
+    let page = world
+        .store
+        .transcript_page(
+            thread,
+            None,
+            ItemsQuery {
+                before: None,
+                after: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), queued.len());
+    for (before, after) in queued.iter().zip(&page.items) {
+        assert_eq!(before.kind, after.kind);
+        assert_eq!(after.run_id.as_ref(), Some(&run));
+        assert_eq!(after.status, Status::Done);
+    }
+    assert_entries_match_items(&conn, "after delivery");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_of_status_alone_reads_back_like_the_item_it_belongs_to() {
     let world = World::new(1).await;
     let thread = &world.threads[0];
@@ -938,15 +993,7 @@ async fn an_item_whose_body_names_another_position_opens_saves_and_stays_in_its_
     }
 }
 
-fn message(text: &str) -> ItemKind {
-    ItemKind::UserMessage {
-        text: text.into(),
-        images: Vec::new(),
-        steer: false,
-        from_agent: None,
-        sender: None,
-    }
-}
+use test_support::items::user_message as message;
 
 fn saved(thread: &ThreadId, id: &str, status: Status, kind: ItemKind) -> NewItem {
     NewItem {
@@ -1167,8 +1214,11 @@ async fn a_page_of_zero_rows_still_moves_on() {
     for _ in 0..40 {
         world.change().await;
     }
-    let (mut after, mut met) = (0, 0);
-    loop {
+    let items = world.within((0, u64::MAX));
+    let expected = transcript(&items, RowsView::Items);
+    assert!(!expected.is_empty());
+    let mut after = 0;
+    for (index, row) in expected.iter().enumerate() {
         let query = ItemsQuery {
             before: None,
             after: Some(after),
@@ -1179,15 +1229,10 @@ async fn a_page_of_zero_rows_still_moves_on() {
             .transcript_row_page(&world.threads[0], query, RowsView::Items)
             .await
             .unwrap();
-        assert_eq!(page.rows.len(), 1);
-        met += 1;
-        after = page.rows[0].last();
-        if !page.more {
-            break;
-        }
+        assert_eq!(page.rows.as_slice(), std::slice::from_ref(row));
+        assert_eq!(page.more, index + 1 < expected.len());
+        after = row.last();
     }
-    let items = world.within((0, u64::MAX));
-    assert_eq!(met, transcript(&items, RowsView::Items).len());
 }
 
 #[tokio::test(flavor = "multi_thread")]

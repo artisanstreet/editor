@@ -1,8 +1,5 @@
-use crate::sync::MachineIdentity;
-use artisan_account::{
-    CoreMachineClient, MachineCredential, network::NetworkError, network::push::Kind,
-};
-use artisan_api::{RunStatus, Status, ThreadId};
+use artisan_account::{CoreMachineClient, network::NetworkError, network::push::Kind};
+use artisan_api::{AttentionReason, RunOutcome, ThreadId};
 use forge_store::{Attention, Store};
 use futures::StreamExt as _;
 use std::time::Duration;
@@ -12,17 +9,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, thiserror::Error)]
 enum NotifyError {
     #[error(transparent)]
-    Thread(#[from] forge_store::ReadThreadError),
-    #[error(transparent)]
-    Project(#[from] forge_store::ReadProjectError),
-    #[error(transparent)]
-    Run(#[from] forge_store::LatestRunError),
-    #[error(transparent)]
-    Item(#[from] forge_store::ReadItemError),
-    #[error(transparent)]
-    Waiting(#[from] forge_store::AwaitsUserError),
-    #[error(transparent)]
-    Setting(#[from] forge_store::ReadSettingError),
+    Attention(#[from] forge_store::ReadAttentionError),
     #[error("look up notification recipients for machine {machine}")]
     Recipients {
         machine: String,
@@ -40,53 +27,17 @@ enum NotifyError {
 }
 
 async fn current(store: &Store, attention: &Attention) -> Result<Option<Kind>, NotifyError> {
-    let Some(thread) = store.thread(attention.thread()).await? else {
-        return Ok(None);
-    };
-    if thread.archived
-        || thread.parent_thread_id.is_some()
-        || store
-            .project(&thread.project_id)
-            .await?
-            .is_none_or(|project| project.removed)
-    {
-        return Ok(None);
-    }
-    match attention {
-        Attention::Question { item, .. } => Ok(store
-            .item(item)
-            .await?
-            .filter(|item| item.thread_id == thread.id && item.status == Status::AwaitingUser)
-            .map(|_| Kind::Question)),
-        Attention::Stopped { run, .. } => {
-            if !thread.is_unread()
-                || thread.background_work
-                || thread.parked_until.is_some()
-                || store.awaits_user(&thread.id).await?
-            {
-                return Ok(None);
-            }
-            let Some(latest) = store
-                .latest_run(&thread.id)
-                .await?
-                .filter(|latest| &latest.id == run)
-            else {
-                return Ok(None);
-            };
-            Ok(match latest.status() {
-                RunStatus::Done => Some(Kind::Finished),
-                RunStatus::Failed => Some(Kind::Failed),
-                RunStatus::Refused => Some(Kind::Refused),
-                RunStatus::Interrupted => {
-                    let key = forge_store::CONTINUE_AFTER_RESTART_KEY;
-                    let value = store.setting(key).await?;
-                    let resume = artisan_api::switch_decl(key).switch(value.as_ref()).on();
-                    (!resume).then_some(Kind::Interrupted)
-                }
-                RunStatus::Running | RunStatus::Cancelled => None,
-            })
-        }
-    }
+    Ok(match store.current_attention(attention).await? {
+        Some(AttentionReason::Question) => Some(Kind::Question),
+        Some(AttentionReason::Stopped(outcome)) => match outcome {
+            RunOutcome::Done => Some(Kind::Finished),
+            RunOutcome::Failed => Some(Kind::Failed),
+            RunOutcome::Refused => Some(Kind::Refused),
+            RunOutcome::Interrupted => Some(Kind::Interrupted),
+            RunOutcome::Cancelled => None,
+        },
+        None => None,
+    })
 }
 
 async fn recipients(core: &CoreMachineClient) -> Result<bool, NotifyError> {
@@ -161,23 +112,17 @@ async fn forward(store: &Store, core: &CoreMachineClient, changes: Receiver<Atte
     }).await;
 }
 
-pub(crate) async fn run(identity: MachineIdentity, store: Store, shutdown: CancellationToken) {
-    let credentials = MachineCredential::new(
-        identity.account_id,
-        identity.machine_id.clone(),
-        identity.secret,
-    );
-    let core = match CoreMachineClient::new(&crate::core::core_base_url(None), credentials) {
-        Ok(core) => core,
-        Err(error) => {
-            tracing::warn!(machine = %identity.machine_id, error = diagnostics::chain(&error), "cannot send device notifications");
-            return;
-        }
-    };
-    tokio::select! {
-        () = shutdown.cancelled() => {}
-        () = forward(&store, &core, store.subscribe_attention()) => {}
-    }
+pub(crate) fn start(
+    store: &Store,
+    core: CoreMachineClient,
+    shutdown: &CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) {
+    let changes = store.subscribe_attention();
+    let store = store.clone();
+    tasks.spawn(shutdown.clone().run_until_cancelled_owned(async move {
+        forward(&store, &core, changes).await;
+    }));
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ mod daemon;
 mod forge;
 mod format;
 mod images;
+mod item;
 pub mod machines;
 mod memory;
 mod remote;
@@ -16,22 +17,30 @@ mod validation;
 
 pub use awareness::AwarenessError;
 pub use forge::ForgeError;
-pub use server::{Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet};
+pub use item::{ReadItemError, read as read_item_for_peer};
+pub use memory::{is_tool as is_memory_tool, recall};
+pub use server::{
+    Admitted, Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet,
+};
 pub use tools::{CallToolError, read_for_peer};
 pub use transcript::{RenderError, ResolveError};
 
 use artisan_api::ThreadId;
-use forge_runs::{Hub, Refused};
+use forge_runs::{Hub, Memories, Refused};
 use serde_json::Value;
+use std::borrow::Cow;
 
 const INSTRUCTIONS: &str = "Artisan provides access to this workspace. \
-Use search_threads and read_thread for past decisions. Discovery defaults to \
-the caller's project on this Forge. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
+Use search_threads and read_thread for past decisions. Search and grep cover all accessible projects on this Forge by default. \
+Use scope=project for this project. Lists and file activity default to this project. \
+Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
-can only be answered by the user. Memory is shared by every harness: call recall at the start \
-of a task, remember facts that matter in future conversations, forget wrong ones. \
+can only be answered by the user; questions from agents you started are yours to answer with answer_agent. \
 Use the tools listed for this session.";
+
+const MEMORY_INSTRUCTIONS: &str = " All harnesses share memory. Call recall once at the start \
+of a new task. Reuse the index for the rest of that task. Use remember for durable facts and forget for errors.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArtisanError {
@@ -46,9 +55,13 @@ pub enum ArtisanError {
     #[error(transparent)]
     Awareness(#[from] AwarenessError),
     #[error(transparent)]
+    Item(#[from] ReadItemError),
+    #[error(transparent)]
     Tool(#[from] CallToolError),
     #[error(transparent)]
     Structured(#[from] StructuredError),
+    #[error("check whether agents may use memories")]
+    Memories(#[from] forge_store::ReadSettingError),
     #[error("{field} is required")]
     Missing { field: &'static str },
 }
@@ -58,8 +71,12 @@ impl ToolError for ArtisanError {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Awareness(error) => error.failure(),
+            Self::Item(error) => error.failure(),
             Self::Tool(error) => error.failure(),
-            Self::Caller { .. } | Self::Structured(_) | Self::Missing { .. } => Failure::Broken,
+            Self::Caller { .. }
+            | Self::Memories(_)
+            | Self::Structured(_)
+            | Self::Missing { .. } => Failure::Broken,
         }
     }
 }
@@ -100,14 +117,25 @@ impl ArtisanMcp {
         let thread = self.calling_thread(caller).await?;
         let canonical = artisan_api::canonical_tool_name(name);
         let project =
-            daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await?;
+            match daemon::scope::restrict(&self.hub, &thread, canonical, &mut arguments).await? {
+                daemon::scope::Access::Unrestricted => None,
+                daemon::scope::Access::Project(project) => Some(project),
+                daemon::scope::Access::ReadItem(item) => {
+                    let page = item::call_loaded(&self.hub, *item, arguments).await?;
+                    return Ok(ToolResult::structured(page)?);
+                }
+            };
+        if canonical == "read_thread_item" {
+            let page = item::call(&self.hub, &self.machines, arguments).await?;
+            return Ok(ToolResult::structured(page)?);
+        }
         if let Some(value) =
-            daemon::call(&self.hub, &self.machines, &thread, name, &arguments).await?
+            daemon::call(&self.hub, &self.machines, &thread, name, &mut arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
         if let Some(value) =
-            awareness::call(&self.hub, caller, project, name, &mut arguments).await?
+            awareness::call(&self.hub, &thread, project, name, &mut arguments).await?
         {
             return Ok(ToolResult::structured(value)?);
         }
@@ -116,13 +144,13 @@ impl ArtisanMcp {
                 .get("agent")
                 .and_then(Value::as_str)
                 .ok_or(ArtisanError::Missing { field: "agent" })?;
-            let thread = awareness::resolve_agent(&self.hub, agent, project).await?;
+            let target = awareness::resolve_agent(&self.hub, agent, project).await?;
             arguments
                 .as_object_mut()
                 .expect("invariant: arguments with an agent field are an object")
                 .remove("agent");
-            arguments["thread"] = serde_json::json!(thread);
-            let text = tools::call(&self.hub, caller, "read_thread", arguments).await?;
+            arguments["thread"] = serde_json::json!(target);
+            let text = tools::call(&self.hub, &thread, "read_thread", arguments).await?;
             return Ok(ToolResult::text(text));
         }
         if let Some(text) =
@@ -130,22 +158,23 @@ impl ArtisanMcp {
         {
             return Ok(ToolResult::text(text));
         }
-        if let Some(text) = memory::call(&self.hub, caller, canonical, &mut arguments).await? {
+        if let Some(text) = memory::call(&self.hub, &thread, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
-        if let Some(text) = skills::call(&self.hub, caller, canonical, &mut arguments).await? {
+        if let Some(text) = skills::call(&self.hub, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
         if let Some(text) = usage::call(&self.hub, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
-        let text = tools::call(&self.hub, caller, canonical, arguments).await?;
+        let text = tools::call(&self.hub, &thread, canonical, arguments).await?;
         Ok(ToolResult::text(text))
     }
 }
 
 impl ToolSet for ArtisanMcp {
     type Error = ArtisanError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         "artisan"
@@ -159,16 +188,26 @@ impl ToolSet for ArtisanMcp {
         INSTRUCTIONS
     }
 
+    async fn instructions_for(&self, _caller: &ThreadId) -> Result<Cow<'static, str>, Self::Error> {
+        Ok(match self.hub.memories().await? {
+            Memories::On => format!("{INSTRUCTIONS}{MEMORY_INSTRUCTIONS}").into(),
+            Memories::Off => INSTRUCTIONS.into(),
+        })
+    }
+
     fn tools(&self) -> Vec<Tool> {
-        let core = awareness::tools();
-        let mut tools = tools::tools();
-        tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
-        core.into_iter()
-            .chain(memory::tools())
-            .chain(tools)
-            .chain(skills::tools())
-            .chain(usage::tools())
-            .collect()
+        static TOOLS: std::sync::LazyLock<Box<[Tool]>> = std::sync::LazyLock::new(|| {
+            let core = awareness::tools();
+            let mut tools = tools::tools();
+            tools.retain(|tool| !core.iter().any(|new| new.name == tool.name));
+            core.into_iter()
+                .chain(memory::tools())
+                .chain(tools)
+                .chain(skills::tools())
+                .chain(usage::tools())
+                .collect()
+        });
+        TOOLS.to_vec()
     }
 
     fn tools_for(&self, caller: &ThreadId) -> Vec<Tool> {
@@ -196,6 +235,10 @@ impl ToolSet for ArtisanMcp {
                     artisan_api::canonical_tool_name(tool.name),
                 )
             });
+        }
+        match self.hub.memories().await? {
+            Memories::On => {}
+            Memories::Off => tools.retain(|tool| !memory::is_tool(tool.name)),
         }
         Ok(tools)
     }

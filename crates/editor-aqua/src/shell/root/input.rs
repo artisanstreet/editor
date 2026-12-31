@@ -55,13 +55,17 @@ impl RootViews {
             return;
         }
         let toward_end = delta_y > 0.0;
-        let edge = self.scroll.transcript_viewport.filter(|viewport| {
-            if toward_end {
-                viewport.distance_from_end <= 0.5
-            } else {
-                viewport.distance_from_start <= 0.5
-            }
-        });
+        let edge = self
+            .transcript
+            .observations
+            .current_viewport(conversation)
+            .filter(|viewport| {
+                if toward_end {
+                    viewport.distance_from_end <= 0.5
+                } else {
+                    viewport.distance_from_start <= 0.5
+                }
+            });
         if !crate::shell::wheel::targets_transcript(ui, at, delta_y) {
             return;
         }
@@ -191,7 +195,7 @@ impl RootViews {
         if let Some(consumed) = self.offer_thread_turn(shell, ui, input) {
             return Some(consumed);
         }
-        self.offer_wheel(ui, input, now)
+        self.offer_wheel(shell, ui, input, now)
     }
 
     fn note_settings_pane(&mut self) {
@@ -201,6 +205,7 @@ impl RootViews {
 
     fn offer_wheel(
         &mut self,
+        shell: &Shell,
         ui: &mut UiApp,
         input: &InputEvent,
         now: aqua::Instant,
@@ -215,8 +220,20 @@ impl RootViews {
             self.transcript.observations.cancel_deferred_scroll();
             self.scroll.wheel.cancel_transcript();
         }
+        let observations = &self.transcript.observations;
+        if let InputEvent::Scroll { at, delta, .. } = input
+            && delta.logical().y != 0.0
+            && let Some(workspace) = shell.entry.workspace()
+            && self.retained_rows == Some(workspace.conversation.rows_epoch())
+            && observations
+                .current_viewport(&workspace.conversation)
+                .is_none()
+            && crate::shell::wheel::targets_transcript(ui, *at, delta.logical().y)
+        {
+            observations.restore_reader(&workspace.conversation, ui);
+        }
         if let Some(distance) = self.scroll.wheel.beyond_transcript(ui, input)
-            && self.transcript.observations.defer_if_loading(ui, distance)
+            && observations.defer_if_loading(ui, distance)
         {
             self.scroll.wheel.cancel_transcript();
             return Some(true);
@@ -365,7 +382,7 @@ impl RootViews {
         if modifiers == aqua_core::Modifiers::ALT
             && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Left)
         {
-            shell.go_back();
+            shell.core.go_back();
             return;
         }
         if !command || modifiers.contains(aqua_core::Modifiers::SHIFT) {
@@ -384,10 +401,10 @@ impl RootViews {
                 ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
             }
             aqua_core::Key::Char(',') if !alt => {
-                shell.open_settings();
+                crate::shell::workspace::Workspace::open_settings(&mut shell.core);
             }
             aqua_core::Key::Char('n' | 'N') if !alt => {
-                shell.new_thread();
+                crate::shell::workspace::Workspace::new_thread(&mut shell.core);
             }
             aqua_core::Key::Char('k' | 'K') if !alt => {
                 shell.open_palette(ctx, window);

@@ -1,9 +1,10 @@
 use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use crate::read::JsonBody;
 use artisan_api::{Project, ProjectId, Run, Thread, ThreadCursor, ThreadId};
 use rusqlite::types::Value;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, named_params};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -14,6 +15,7 @@ operation_error!(FileActivityError(StorageError), "discover file activity");
 operation_error!(DiscoverWorkersError(StorageError), "discover workers");
 
 const INDEXED_CHARS: usize = 3;
+const INDEXED_WORKER_PAGE: usize = 30;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileCursor {
@@ -201,31 +203,33 @@ impl Store {
     pub async fn discover_workers(&self, query: Query) -> Result<Page, DiscoverWorkersError> {
         self.read(move |conn| {
             let limit = query.limit.clamp(1, 200) as usize;
+            let window = (limit.min(INDEXED_WORKER_PAGE) + 1) * (INDEXED_WORKER_PAGE + 1);
             let mut statement = conn
-                .prepare(include_str!("sql/discovery.sql"))
+                .prepare_cached(include_str!("sql/discovery.sql"))
                 .at("discovery.sql")?;
             let rows = statement
                 .query_map(
-                    params![
-                        query.project.map(|p| p.to_string()),
-                        query.parent.map(|p| p.to_string()),
-                        query.include_agents,
-                        query.active,
-                        crate::read::to_body(&query.live_threads)?,
-                        query.archived,
-                        query.title,
-                        query.target,
-                        query.cursor.as_ref().map(|c| c.activity_seq),
-                        query.cursor.as_ref().map(|c| c.id.as_str()),
-                        query.worktree,
-                        query.unread,
-                        limit + 1
-                    ],
+                    named_params! {
+                        ":project": query.project.as_ref().map(ProjectId::as_str),
+                        ":parent": query.parent.as_ref().map(ThreadId::as_str),
+                        ":include_agents": query.include_agents,
+                        ":active": query.active,
+                        ":live": crate::read::to_body(&query.live_threads)?,
+                        ":archived": query.archived,
+                        ":title": query.title,
+                        ":target": query.target,
+                        ":through": query.cursor.as_ref().map_or(i64::MAX as u64, |c| c.activity_seq),
+                        ":before_id": query.cursor.as_ref().map(|c| c.id.as_str()),
+                        ":worktree": query.worktree,
+                        ":unread": query.unread,
+                        ":window": window,
+                        ":limit": limit + 1,
+                    },
                     |row| {
                         Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, JsonBody<Thread>>(0)?,
+                            row.get::<_, JsonBody<Project>>(1)?,
+                            row.get::<_, Option<JsonBody<Run>>>(2)?,
                             row.get::<_, bool>(3)?,
                         ))
                     },
@@ -235,9 +239,9 @@ impl Store {
                 .map(|row| {
                     let (thread, project, run, awaiting_user) = row.at("discovery.sql")?;
                     Ok(Worker {
-                        thread: crate::read::from_body(&thread)?,
-                        project: crate::read::from_body(&project)?,
-                        latest_run: run.map(|s| crate::read::from_body(&s)).transpose()?,
+                        thread: thread.decode()?,
+                        project: project.decode()?,
+                        latest_run: run.map(JsonBody::decode).transpose()?,
                         awaiting_user,
                     })
                 })

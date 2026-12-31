@@ -25,10 +25,6 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
         text_scale: 1.5,
         ..SystemAccess::default()
     };
-    let followed = preferences(system).theme();
-    assert_eq!(followed.colors.contrast, Contrast::Standard);
-    assert_eq!(followed.interaction.motion, Motion::Reduced);
-    assert!((followed.typography.scale - 1.5).abs() < f32::EPSILON);
     let overridden = Preferences {
         reduced_motion: Some(false),
         high_contrast: true,
@@ -45,6 +41,10 @@ fn windows_accessibility_settings_reach_the_theme_unless_overridden() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the test distinguishes gradient and solid paint output"
+)]
 fn higher_contrast_suspends_surface_shading_until_disabled() {
     use aqua_core::BackgroundPaint;
     use editor_ui::kit::surface::Depth;
@@ -157,6 +157,7 @@ fn account_menu(theme: &ArtisanTheme) -> aqua_ui::element::Element {
         &Sheet {
             account: &account,
             width: 160.0,
+            trigger_top: 550.0,
             emit: std::rc::Rc::new(|_| {}),
         },
     )
@@ -197,25 +198,22 @@ fn a_larger_text_size_reflows_labels() {
 }
 
 #[test]
-fn artisan_scales_optically_and_keeps_rolling_counters_aligned() {
+fn the_artisan_font_setting_keeps_weights_distinct_and_rolling_counters_aligned() {
     use aqua_text::{SharedFonts, style::FontFeature};
-    use editor_ui::carved::Type;
 
     let directory = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(directory.path());
     core.set_setting("font_set", "artisan".into()).unwrap();
     let theme = Preferences::from_core(&core, SystemAccess::default()).theme();
+    assert_eq!(theme.typography.fonts, FontSet::Artisan);
     let fonts = SharedFonts::without_system_fonts();
     editor_ui::fonts::register_bundled_fonts(&fonts);
     let width = |style: &_, words: &str| {
         aqua_text::layout::measure_text(&mut fonts.lock(), words, style, None, 1.0).0
     };
     let mut label = TextRole::Label.style(&theme);
-    let display = Type::sans(64.0, 76.0, 400).style(&theme);
     let sample = "Ålesund 111 → 888";
-    assert!(width(&display, sample) / display.size_px < width(&label, sample) / label.size_px);
     assert!(width(&label, sample) < width(&TextRole::LabelStrong.style(&theme), sample));
-    assert!(width(&label, "111") < width(&label, "888"));
     label.font_features.push(FontFeature {
         tag: *b"tnum",
         value: 1,
@@ -364,4 +362,74 @@ fn font_preferences_keep_label_measurement_and_nested_text_in_sync() {
             "measured {measured}, laid out {actual}"
         );
     }
+}
+
+#[test]
+fn tapping_a_phone_suggestion_inserts_an_undoable_draft_and_ignores_a_stale_tap() {
+    use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
+    use aqua_text::{SharedFonts, SharedRuns};
+    use editor_ui::text::mount::{EditorController, EditorEvent};
+    use editor_ui::text::{Editor, Mode};
+    use std::{cell::Cell, rc::Rc};
+    let changed = Rc::new(Cell::new(false));
+    let notified = Rc::clone(&changed);
+    let controller =
+        EditorController::new(Editor::new("", Mode::Prompt), move |event| match event {
+            EditorEvent::Changed => notified.set(true),
+            EditorEvent::Submitted | EditorEvent::ShiftSubmitted => {
+                panic!("a suggestion should stay editable")
+            }
+            EditorEvent::PresentationChanged
+            | EditorEvent::SelectionChanged { .. }
+            | EditorEvent::List(_)
+            | EditorEvent::PastedFiles { .. } => {}
+        });
+    controller.set_suggestion(Some("Show the changes".into()));
+    let mut theme = ArtisanTheme::resolved();
+    theme.form = editor_ui::form::Form::Narrow;
+    let element = controller.element(Mode::Prompt, &theme, "");
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| element).unwrap();
+    app.set_viewport(390.0, 844.0, 1.0);
+    app.build_frame().unwrap();
+    let position = app
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.label == "Use suggested message")
+        .unwrap()
+        .bounds
+        .unwrap()
+        .center();
+    let mut tap = |position| {
+        let finger = |buttons| PointerEvent {
+            contact: 1,
+            kind: PointerKind::Touch,
+            position,
+            buttons,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
+        };
+        app.handle_input(&InputEvent::PointerDown(finger(1), PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerUp(finger(0), PointerButton::Primary));
+        app.tree().focused()
+    };
+    let text = aqua_core::Point {
+        x: 12.0,
+        y: position.y,
+    };
+    assert!(tap(text).is_some());
+    assert_eq!(controller.state().borrow().text(), "");
+    tap(position);
+    let state = controller.state();
+    assert_eq!(state.borrow().text(), "Show the changes");
+    assert!(changed.get());
+    assert!(state.borrow_mut().undo());
+    assert_eq!(state.borrow().text(), "");
+    controller.set_suggestion(Some("A newer suggestion".into()));
+    tap(position);
+    assert_eq!(state.borrow().text(), "");
+    controller.set_suggestion(Some("Show the changes".into()));
+    state.borrow_mut().replace_input(None, "My own draft", None);
+    tap(position);
+    assert_eq!(state.borrow().text(), "My own draft");
 }

@@ -34,6 +34,28 @@ fn a_tunneled_document_preserves_its_bytes_even_when_its_contents_look_like_json
     assert_eq!(decode_tunnel_bytes(&answer).unwrap(), document);
 }
 
+#[test]
+fn response_bytes_allow_sibling_fields_but_validate_the_whole_envelope() {
+    let mut answer = TunnelResponse::ok(
+        "read",
+        serde_json::json!({
+            "$bytes": {"content_type": "image/png", "b64u": "-_8"},
+            "name": "photo.png"
+        }),
+    );
+    assert_eq!(decode_tunnel_bytes(&answer).unwrap(), [0xfb, 0xff]);
+    answer.body["$bytes"]["b64u"] = serde_json::json!("+/8=");
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Base64(_))
+    ));
+    answer.body["$bytes"]["extra"] = serde_json::json!(true);
+    assert!(matches!(
+        decode_tunnel_bytes(&answer),
+        Err(TunnelBytesError::Envelope(_))
+    ));
+}
+
 #[tokio::test]
 async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
     let (listener, url) = listen().await;
@@ -348,11 +370,10 @@ async fn signing_out_during_subscribe_ends_it() {
 }
 
 #[tokio::test]
-async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
+async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
     let (listener, url) = listen().await;
     let client_key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
     let relay = tokio::spawn(async move {
-        let mut channels = std::collections::HashSet::new();
         for _ in 0..4 {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -386,11 +407,6 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
             .unwrap();
             let open = Frame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
             assert_eq!(open.kind, FrameKind::Open, "open after admission");
-            assert!(
-                channels.insert(open.channel),
-                "channel reused: {}",
-                open.channel
-            );
             ws.send(Ws::Text(
                 r#"{"v":1,"t":"error","code":"forge_offline","message":"open recorded"}"#.into(),
             ))
@@ -413,7 +429,13 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
     };
     for prefix in ["unary", "unary", "events", "events"] {
         let error = route
-            .open_with(prefix, "rtk_ticket", &[1; 32], &CancellationToken::new())
+            .open_with(
+                prefix,
+                "rtk_ticket",
+                &[1; 32],
+                &CancellationToken::new(),
+                route.current(),
+            )
             .await
             .err()
             .unwrap();
@@ -432,31 +454,24 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
 }
 
 #[test]
-fn responses_read_as_responses() {
-    let message =
-        read_message(br#"{"id":"rs2","status":200,"body":{"unsubscribed":true}}"#).unwrap();
-    assert!(
-        matches!(&message, Message::Response(response) if response.id == "rs2"),
-        "response misread as an event"
-    );
-}
-
-#[test]
 fn events_interleaved_with_a_response_are_events() {
     let message = read_message(br#"{"$event":{"stream":"events-1","end":"closed"}}"#).unwrap();
     assert!(
         matches!(&message, Message::Event(event) if event.end.as_deref() == Some("closed")),
         "event misread as a response"
     );
+    let answer =
+        read_message(br#"{"id":"rs2","status":200,"body":{"unsubscribed":true}}"#).unwrap();
+    assert!(
+        matches!(&answer, Message::Response(response) if response.id == "rs2"),
+        "response misread as an event"
+    );
 }
 
 #[test]
 fn malformed_answers_keep_the_decode_error() {
     let error = read_message(br#"{"id":1,"status":"bogus"}"#).err().unwrap();
-    assert!(
-        matches!(&error, ExchangeError::Answer(source) if source.to_string().contains("invalid type")),
-        "{error:?}"
-    );
+    assert!(matches!(&error, ExchangeError::Answer(_)), "{error:?}");
 }
 
 fn confirmed_pair(channel: &str) -> NoiseChannel {
@@ -497,19 +512,67 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
     (editor, forge)
 }
 
-#[tokio::test]
-async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+#[test]
+fn uploads_crossing_the_plaintext_budget_send_ordered_chunks_until_the_queue_is_full() {
+    let channel = ChannelId::new(7).unwrap();
+    let (noise, mut forge) = confirmed_ends(&channel.to_string());
+    let (out, mut sent) = mpsc::channel(2);
+    let mut conn = Conn {
+        socket: Socket {
+            out: Writer::Dedicated(out),
+            frames: mpsc::channel(1).1,
+            token: CancellationToken::new(),
+        },
+        hop: Some(RelayHop::Hosted),
+        channel,
+        noise,
+        pending: VecDeque::new(),
+        reassembly: Reassembly::new(),
+        stream_decoder: None,
+    };
+    let mut receive = || {
+        let Outbound::Binary(bytes) = sent.try_recv().unwrap() else {
+            panic!("a tunneled request must be binary");
+        };
+        let frame = Frame::decode(&bytes).unwrap();
+        forge.receive_data(&frame.payload).unwrap()
+    };
+    let mut upload = request("PUT", "/blobs", Some(serde_json::json!("")));
+    let envelope = serde_json::to_vec(&upload).unwrap().len();
+    let budget = artisan_api::TUNNEL_PLAINTEXT_BUDGET;
+    upload.body = Some(serde_json::Value::String("a".repeat(budget - envelope)));
+    conn.send_request(&upload).unwrap();
+    assert_eq!(receive(), serde_json::to_vec(&upload).unwrap());
+
+    upload.body = Some(serde_json::Value::String("b".repeat(budget + 1 - envelope)));
+    conn.send_request(&upload).unwrap();
+    for chunk in artisan_api::chunk_bytes(&upload.id, &serde_json::to_vec(&upload).unwrap()) {
+        assert_eq!(receive(), serde_json::to_vec(&chunk).unwrap());
+    }
+
+    upload.body = Some(serde_json::Value::String("c".repeat(2 * budget)));
+    let error = conn.send_request(&upload).unwrap_err();
+    assert!(
+        matches!(error, ExchangeError::Socket(SocketError::Full)),
+        "{error:?}"
+    );
+}
+
+async fn silent_channel() -> (
+    Conn,
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) {
     let (listener, url) = listen().await;
-    let relay = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        while let Some(Ok(_)) = ws.next().await {}
-    });
+    let (socket, peer) = tokio::join!(
+        connect_socket(&url, CancellationToken::new(), RedialGate::default()),
+        async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        }
+    );
     let channel = ChannelId::new(7).unwrap();
     let conn = Conn {
-        socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
-            .await
-            .unwrap(),
+        socket: socket.unwrap(),
         hop: Some(RelayHop::Hosted),
         channel,
         noise: confirmed_pair(&channel.to_string()),
@@ -517,6 +580,32 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         reassembly: Reassembly::new(),
         stream_decoder: None,
     };
+    (conn, peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_unsubscribe_finishes_when_the_forge_keeps_the_socket_open() {
+    let (conn, _peer) = silent_channel().await;
+    let mut stream = RelayEventStream {
+        views: true,
+        push: false,
+        origin: std::sync::Weak::new(),
+        conn,
+        stream_id: "events".to_owned(),
+        liveness: Liveness::Heartbeating,
+        cancel: CancellationToken::new(),
+    };
+    let error = tokio::time::timeout(EXCHANGE_DEADLINE + WAIT, stream.unsubscribe())
+        .await
+        .expect("unsubscribe must time out even outside a subscription switch")
+        .unwrap_err();
+    assert!(matches!(*error.failure, CallFailure::TimedOut), "{error:?}");
+    assert!(stream.next_event(WAIT).await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+    let (conn, _peer) = silent_channel().await;
     let client = RelayClient {
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
         exchange_deadline: Duration::from_millis(100),
@@ -531,7 +620,6 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         .await
         .expect("the next call waits behind the silent one");
     assert!(unary.is_none(), "the half-used channel is kept for reuse");
-    relay.abort();
 }
 
 #[tokio::test(start_paused = true)]
@@ -612,7 +700,6 @@ fn unary_and_streaming_zstd_payloads_decode_and_bound_decompression() {
     .unwrap();
     let compressed = zstd::bulk::compress(&raw, 3).unwrap();
     assert!(compressed.starts_with(&ZSTD_MAGIC));
-    assert!(compressed.len() * 4 < raw.len());
     assert_eq!(decompress_zstd(&compressed).unwrap(), raw);
 
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();

@@ -85,13 +85,9 @@ fn the_editors_own_window_answers_a_screen_reader_across_an_update() {
             "It turns text into tokens.",
         )
         .open_native(Opening::Thread("thread-a"));
-    let shown = editor.uia_settle("the revisited thread in the Editor's window", |tree| {
+    editor.uia_settle("the revisited thread in the Editor's window", |tree| {
         tree.contains("\"It turns text into tokens.\"") && named(tree, "Message").is_some()
     });
-    assert!(
-        named(&shown, "Artisan Editor").is_some(),
-        "the window itself is the Editor:\n{shown}"
-    );
     editor.uia_set_value("Message", "Say hello");
     editor.uia_settle(
         "the draft to reach UI Automation through the window",

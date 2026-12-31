@@ -4,6 +4,17 @@ const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 
 static HOST: LazyLock<Host> = LazyLock::new(Host::detect);
 
+#[must_use]
+pub fn interop_registered() -> bool {
+    cfg!(target_os = "linux")
+        && [
+            "/proc/sys/fs/binfmt_misc/WSLInterop",
+            "/proc/sys/fs/binfmt_misc/WSLInterop-late",
+        ]
+        .iter()
+        .any(|path| std::path::Path::new(path).exists())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
     Native,

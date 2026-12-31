@@ -1,10 +1,10 @@
 use super::replaying;
-use artisan_api::{EngineId, Event, ItemKind, Permissions, RunStatus, Status};
+use artisan_api::{EngineId, Event, ItemKind, Phase, RunStatus, Status};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_thread() {
     let replay = replaying(EngineId::Claude, "reply").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Say hello").await;
     let screen = replay.settled(since, &thread, 1).await;
@@ -52,13 +52,17 @@ async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_t
         ),
         "a stream opens with Hello"
     );
-    assert_eq!(replay.launches(), 1, "one turn runs the engine once");
+    assert_eq!(
+        replay.engine_files.launches(),
+        1,
+        "one turn runs the engine once"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_malformed_claude_permission_request_is_refused_and_the_turn_finishes() {
     let replay = replaying(EngineId::Claude, "malformed-permission").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Create a file").await;
     let screen = replay.settled(since, &thread, 1).await;
@@ -76,7 +80,7 @@ async fn a_malformed_claude_permission_request_is_refused_and_the_turn_finishes(
 #[tokio::test(flavor = "multi_thread")]
 async fn continuing_a_stopped_claude_turn_does_not_send_its_delivered_message_again() {
     let replay = replaying(EngineId::Claude, "stop-before-acknowledgement").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Refactor the parser").await;
     replay
@@ -102,13 +106,13 @@ async fn continuing_a_stopped_claude_turn_does_not_send_its_delivered_message_ag
             "assistant: Picked the parser refactor back up. (Done)",
         ]
     );
-    assert_eq!(replay.launches(), 2);
+    assert_eq!(replay.engine_files.launches(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_turn_leaves_a_complete_trace_of_its_frames() {
     let replay = replaying(EngineId::Claude, "reply").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Say hello").await;
     replay.settled(since, &thread, 1).await;
@@ -137,8 +141,8 @@ async fn a_claude_turn_leaves_a_complete_trace_of_its_frames() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_parent() {
     let replay = replaying(EngineId::Claude, "background-agent").await;
-    let report = replay.gate("report");
-    let thread = replay.thread(Permissions::Auto).await;
+    let report = replay.engine_files.gate("report");
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay
         .send(&thread, "Have an agent review the parser")
@@ -207,13 +211,17 @@ async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_pare
         Some(Status::Done),
         "the parent shows the agent finished"
     );
-    assert_eq!(replay.launches(), 3, "parent, agent, then the parent again");
+    assert_eq!(
+        replay.engine_files.launches(),
+        3,
+        "parent, agent, then the parent again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_the_same_run() {
     let replay = replaying(EngineId::Claude, "steer-interrupts-command").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Run the test suite").await;
     replay
@@ -244,8 +252,38 @@ async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_th
         ]
     );
     assert_eq!(
-        replay.launches(),
+        replay.engine_files.launches(),
         1,
         "the steer reaches the same Claude process the interrupt stopped"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_last_reply_claude_marked_stays_open_in_the_client() {
+    let replay = replaying(EngineId::Claude, "final-reply").await;
+    let thread = replay.thread().await;
+    let since = replay.head().await;
+    replay.send(&thread, "Merge the fix").await;
+    let screen = replay.settled(since, &thread, 1).await;
+    assert_eq!(screen.runs(&thread), [(RunStatus::Done, None)]);
+    let mut items: Vec<_> = screen.items.values().collect();
+    items.sort_by_key(|item| item.position);
+    let said: Vec<(&str, Phase)> = items
+        .into_iter()
+        .filter_map(|item| {
+            if let ItemKind::AssistantMessage { text, phase } = &item.kind {
+                Some((super::text(text), *phase))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("The tests pass.", Phase::Commentary),
+            ("The fix is in PR 15.", Phase::Commentary),
+            ("PR 15 is merged.", Phase::Final),
+        ]
     );
 }

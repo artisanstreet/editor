@@ -36,12 +36,13 @@ tracing.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+test-support = { workspace = true, features = ["replay"] }
 rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.6", path = "../workspace-hack" }
 
 [lints]
 workspace = true

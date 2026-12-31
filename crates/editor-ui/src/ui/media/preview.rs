@@ -858,22 +858,24 @@ impl Preview {
             }
             Picture::Comparison(full) => {
                 let comparison = Rc::clone(&emit);
-                full.state.slider(
-                    theme,
-                    "image-preview-compare",
-                    ComparisonLayout {
-                        frame: Size::new(stage_width, stage_height),
-                        image: aqua_core::Rect {
-                            x: left - stage_left,
-                            y: top - stage_top,
-                            w: width,
-                            h: height,
+                full.state
+                    .slider(
+                        theme,
+                        "image-preview-compare",
+                        ComparisonLayout {
+                            frame: Size::new(stage_width, stage_height),
+                            image: aqua_core::Rect {
+                                x: left - stage_left,
+                                y: top - stage_top,
+                                w: width,
+                                h: height,
+                            },
+                            zoomed: self.zoom > 1.0,
                         },
-                        zoomed: self.zoom > 1.0,
-                    },
-                    &full.model,
-                    Rc::new(move |event| comparison(Action::Compare(event))),
-                )
+                        &full.model,
+                        Rc::new(move |event| comparison(Action::Compare(event))),
+                    )
+                    .debug_selector(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
             }
             Picture::Settled(image) | Picture::Upgrading(image) => sliding_image(
                 image,
@@ -944,10 +946,11 @@ impl Preview {
         #[cfg(target_arch = "wasm32")]
         let video = false;
         let stage = track(
-            stage.build().with_key("image-preview-stage").on_input(
-                InputKind::PointerDown,
-                EventPhase::Bubble,
-                move |event| {
+            stage
+                .build()
+                .with_key("image-preview-stage")
+                .debug_selector(crate::ui::preferences::ZOOMS_ITS_OWN_CONTENT)
+                .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
                     if video {
                         return InputResponse {
                             stop_propagation: true,
@@ -976,8 +979,7 @@ impl Preview {
                         },
                         ..InputResponse::default()
                     }
-                },
-            ),
+                }),
             &emit,
             viewport,
         );

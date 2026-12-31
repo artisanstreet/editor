@@ -10,8 +10,8 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-use super::kit::{Density, Hover, Radius, Row, Space, Spaced, TextRole, control::focus_ring, live};
-use super::theme::{ArtisanTheme, Opacity};
+use super::kit::{Density, Radius, Row, Space, Spaced, TextRole, control::focus_ring, live};
+use super::theme::ArtisanTheme;
 
 const SEGMENT: Row = Row::ListItem(Density::Dense);
 const SEGMENT_TEXT: TextRole = TextRole::Caption;
@@ -45,7 +45,6 @@ pub struct SegmentedControl<T: Clone + Eq + 'static> {
     label: String,
     selected: T,
     options: Vec<Segment<T>>,
-    disabled: bool,
     carved: bool,
     change: Option<Change<T>>,
 }
@@ -76,7 +75,6 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             label: label.into(),
             selected,
             options: vec![first],
-            disabled: false,
             carved: false,
             change: None,
         }
@@ -138,7 +136,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
         for (index, option) in self.options.into_iter().enumerate() {
             let chosen = index == selected;
             if self.carved {
-                let change = (!self.disabled).then(|| self.change.clone()).flatten();
+                let change = self.change.clone();
                 let value = option.value.clone();
                 let item = super::carved::tabs::tab(
                     &theme,
@@ -148,7 +146,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
                         label: option.label,
                         glyph: option.glyph,
                         chosen,
-                        disabled: self.disabled,
+                        disabled: false,
                     },
                     change
                         .map(|change| -> Box<dyn Fn()> { Box::new(move || change(value.clone())) }),
@@ -180,19 +178,9 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             let mut button = bare_button()
                 .height(segment_height)
                 .style(style)
-                .child(live::layer(
-                    Hover::Neutral,
-                    &theme,
-                    Radius::Field.px(),
-                    chosen,
-                ))
+                .child(live::layer(&theme, Radius::Field.px(), chosen))
                 .child(text);
-            if self.disabled {
-                button = button.opacity(Opacity::Disabled.alpha());
-            }
-            if !self.disabled
-                && let Some(change) = self.change.clone()
-            {
+            if let Some(change) = self.change.clone() {
                 let value = option.value.clone();
                 button = button.on_activate(move || change(value.clone()));
             }
@@ -203,13 +191,11 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
                 .aria_label(option.label)
                 .aria_checked(chosen)
                 .focusable(false)
-                .disabled(self.disabled);
+                .disabled(false);
             if chosen {
                 item = item.aria_active_descendant();
             }
-            if !self.disabled {
-                item = live::track(item).cursor(aqua_core::CursorIcon::Pointer);
-            }
+            item = live::track(item).cursor(aqua_core::CursorIcon::Pointer);
             root = root.child(item);
         }
         if self.carved {
@@ -223,10 +209,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             .with_key(self.id)
             .role(Role::RadioGroup)
             .aria_label(self.label)
-            .focusable(!self.disabled);
-        if self.disabled {
-            return group;
-        }
+            .focusable(true);
         let current = Rc::new(Cell::new(selected));
         let change = self.change;
         group

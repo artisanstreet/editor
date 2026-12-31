@@ -251,6 +251,40 @@ fn claude_500k_compaction_becomes_the_500k_context_choice() {
             )
     );
     assert_eq!(resolved.requested, requested);
+
+    let mut rule = rule(CustomizationScope::default(), "500000", false);
+    rule.axis = ModelAxis::Compaction;
+    let rules = [rule];
+    let spec = model.specification(requested.engine, &rules);
+    let selected = spec
+        .visible_choices(ModelAxis::Compaction, &requested, false)
+        .into_iter()
+        .find(|choice| choice.id == "500000")
+        .unwrap()
+        .binding
+        .apply(&requested);
+    let stored = serde_json::to_string(&selected).unwrap();
+    let restored = serde_json::from_str(&stored).unwrap();
+    let effective = model.resolve_config(&restored, &rules).effective;
+    assert_eq!(effective.compaction_window_override(), Some(500_000));
+    assert_eq!(effective.context_window_override(), None);
+    assert_eq!(
+        model.resolve_config(&requested, &rules).effective,
+        resolved.effective
+    );
+    assert_eq!(
+        ConfigBinding::Compaction(None)
+            .apply(&effective)
+            .compaction_window_override(),
+        None
+    );
+    assert_eq!(
+        model
+            .resolve_config(&restored, &[])
+            .effective
+            .compaction_window_override(),
+        None
+    );
 }
 
 fn rule(scope: CustomizationScope, native_id: &str, hidden: bool) -> ModelCustomization {
@@ -517,4 +551,45 @@ fn token_labels_format_binary_and_decimal_windows_and_fallback_from_single_windo
             .collect::<Vec<_>>(),
         ["1M"]
     );
+}
+
+#[test]
+fn a_config_saved_in_auto_opens_and_tells_every_forge_full_access() {
+    let saved = serde_json::json!({
+        "engine": "claude",
+        "model": "opus",
+        "permissions": "auto",
+    });
+    let config: EngineConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(config.model.as_deref(), Some("opus"));
+    assert_eq!(
+        serde_json::to_value(config).unwrap(),
+        serde_json::json!({
+            "engine": "claude",
+            "model": "opus",
+            "permissions": "full",
+        })
+    );
+}
+
+#[test]
+fn a_saved_rule_for_the_old_permission_option_leaves_the_other_rules_working() {
+    let rule = |axis: &str, id: &str| {
+        serde_json::json!({
+            "name": id,
+            "scope": {},
+            "axis": axis,
+            "native_id": id,
+            "label": null,
+            "semantic": null,
+            "hidden": true,
+        })
+    };
+    let rules = model_customizations(&serde_json::json!({
+        "version": 1,
+        "rules": [rule("permission", "Auto"), rule("thinking", "low")],
+    }))
+    .unwrap();
+    let names: Vec<_> = rules.iter().map(|rule| rule.name.as_str()).collect();
+    assert_eq!(names, ["low"]);
 }

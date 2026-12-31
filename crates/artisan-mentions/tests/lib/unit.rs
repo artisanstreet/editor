@@ -71,6 +71,16 @@ fn unicode_byte_ranges_and_word_boundaries_are_stable() {
             .collect::<Vec<_>>(),
         ["review", "🦀"]
     );
+    let text = "a§review\u{2003}§🦀.";
+    let names = MentionNames::new(&["review", "🦀"]);
+    let mentions = names.mentions(text, '§');
+    assert_eq!(
+        mentions
+            .iter()
+            .map(|hit| text.get(hit.range.clone()))
+            .collect::<Vec<_>>(),
+        [Some("§🦀")]
+    );
 }
 #[test]
 fn long_unmatched_tokens_and_duplicate_names_remain_bounded() {

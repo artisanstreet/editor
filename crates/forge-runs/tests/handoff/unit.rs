@@ -3,6 +3,101 @@ use futures::future::BoxFuture;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn a_large_plan_keeps_the_same_handoff_text_across_json_escapes_and_split_characters() {
+    use artisan_api::{PlanStep, StepStatus};
+
+    for padding in 0..4 {
+        for body in ["🦆", "\n\t", "\"\\", "ë"] {
+            let mut steps = vec![
+                PlanStep {
+                    text: body.repeat(3000).into(),
+                    status: StepStatus::Pending,
+                };
+                14
+            ];
+            steps[0].text = "a".repeat(padding).into();
+            let plan = ItemKind::Plan {
+                steps: steps.into(),
+                proposal: None,
+                approval: None,
+            };
+            let expected = serde_json::to_string(&plan).unwrap();
+            let mut stored = plan.clone();
+            forge_content::compact_settled(&mut stored).unwrap();
+            assert!(large_collection(&stored));
+            assert_eq!(
+                encode_prefix(&plan).unwrap(),
+                bounded(&expected, ENTRY_BYTES)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_handoff_marks_a_truncated_source_even_when_its_prefix_fills_the_budget() {
+    let prefix = "abcd🙂0123456789abcdef";
+    assert_eq!(bounded_prefix(prefix.to_owned(), 24, 24), prefix);
+    assert_eq!(
+        bounded_prefix(prefix.to_owned(), 25, 24),
+        "abcd\n[entry truncated]"
+    );
+}
+
+#[tokio::test]
+async fn a_handoff_skips_stored_notices_between_messages_without_loading_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(&dir.path().join("forge")).unwrap();
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: dir.path().display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Codex),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let reply = |text: &str| ItemKind::AssistantMessage {
+        text: text.into(),
+        phase: artisan_api::Phase::Final,
+    };
+    let notice = ItemKind::Notice {
+        kind: artisan_api::NoticeKind::Info,
+        text: "x".repeat(artisan_api::INLINE_TEXT_BYTES + 1).into(),
+    };
+    for kind in [reply("first"), notice, reply("last")] {
+        store
+            .upsert_item(NewItem {
+                id: ItemId::new(),
+                thread_id: thread.id.clone(),
+                parent_id: None,
+                run_id: None,
+                native_id: None,
+                status: Status::Done,
+                kind,
+            })
+            .await
+            .unwrap();
+    }
+    let before = store.read_count();
+    let history = read(&store, &thread, &HashSet::new()).await.unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    assert!(!history.omitted);
+    assert_eq!(history.entries.len(), 2);
+    assert!(history.entries[0].text.ends_with("first\n"));
+    assert!(history.entries[1].text.ends_with("last\n"));
+}
+
+#[test]
 fn overflow_retains_the_request_and_latest_evidence_at_utf8_boundaries() {
     let transcript = Transcript {
         entries: vec![
@@ -29,12 +124,17 @@ fn overflow_retains_the_request_and_latest_evidence_at_utf8_boundaries() {
     assert_eq!(recent(&transcript.entries), "");
 }
 
-struct Rejecting {
-    prompts: Arc<Mutex<Vec<usize>>>,
-    rejection: fn(&forge_engines::Turn) -> SideQueryError,
+enum Reply {
+    Reject(fn(&forge_engines::Turn) -> SideQueryError),
+    Summary,
 }
 
-impl forge_engines::Harness for Rejecting {
+struct Recorder {
+    prompts: Arc<Mutex<Vec<usize>>>,
+    reply: Reply,
+}
+
+impl forge_engines::Harness for Recorder {
     fn run(
         &self,
         _turn: forge_engines::Turn,
@@ -49,36 +149,14 @@ impl forge_engines::Harness for Rejecting {
         _cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<forge_engines::SideReply, SideQueryError>> {
         self.prompts.lock().unwrap().push(turn.input.text.len());
-        let rejection = (self.rejection)(&turn);
-        Box::pin(async move { Err(rejection) })
-    }
-}
-
-struct Summarizing {
-    prompts: Arc<Mutex<Vec<usize>>>,
-}
-
-impl forge_engines::Harness for Summarizing {
-    fn run(
-        &self,
-        _turn: forge_engines::Turn,
-        _io: forge_engines::RunIo,
-    ) -> BoxFuture<'static, forge_engines::Outcome> {
-        Box::pin(async { forge_engines::Outcome::done() })
-    }
-
-    fn compact(
-        &self,
-        turn: forge_engines::Turn,
-        _cancel: CancellationToken,
-    ) -> BoxFuture<'static, Result<forge_engines::SideReply, SideQueryError>> {
-        self.prompts.lock().unwrap().push(turn.input.text.len());
-        Box::pin(async {
-            Ok(forge_engines::SideReply {
+        let reply = match self.reply {
+            Reply::Reject(reject) => Err(reject(&turn)),
+            Reply::Summary => Ok(forge_engines::SideReply {
                 text: "## Objective\n- finish the parser".to_owned(),
                 usage: forge_engines::SideUsage::default(),
-            })
-        })
+            }),
+        };
+        Box::pin(async move { reply })
     }
 }
 
@@ -97,9 +175,9 @@ async fn summarized_against(
     rejection: fn(&forge_engines::Turn) -> SideQueryError,
 ) -> (Result<String, ContextError>, Vec<usize>) {
     let prompts = Arc::new(Mutex::new(Vec::new()));
-    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Rejecting {
+    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Recorder {
         prompts: Arc::clone(&prompts),
-        rejection,
+        reply: Reply::Reject(rejection),
     });
     let (summary, _dir) =
         summarized_on(Arc::new(move |_| Arc::clone(&harness)), EngineId::Codex).await;
@@ -184,14 +262,15 @@ async fn summarized_on(
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_away_from_an_engine_without_side_queries_summarizes_on_the_new_engine() {
     let summarized = Arc::new(Mutex::new(Vec::new()));
-    let unsupported: Arc<dyn forge_engines::Harness> = Arc::new(Rejecting {
+    let unsupported: Arc<dyn forge_engines::Harness> = Arc::new(Recorder {
         prompts: Arc::new(Mutex::new(Vec::new())),
-        rejection: |turn| SideQueryError::Unsupported {
+        reply: Reply::Reject(|turn| SideQueryError::Unsupported {
             engine: turn.engine,
-        },
+        }),
     });
-    let summarizing: Arc<dyn forge_engines::Harness> = Arc::new(Summarizing {
+    let summarizing: Arc<dyn forge_engines::Harness> = Arc::new(Recorder {
         prompts: Arc::clone(&summarized),
+        reply: Reply::Summary,
     });
     let (summary, _dir) = summarized_on(
         Arc::new(move |engine| match engine {

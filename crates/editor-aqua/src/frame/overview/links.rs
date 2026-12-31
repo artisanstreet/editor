@@ -1,4 +1,6 @@
 use artisan_api::{ItemKind, Phase, Status, TextContent};
+use editor_ui::markdown::bare_url_ranges;
+use editor_ui::text::slice::slice;
 use url::Url;
 
 #[derive(Debug, Default)]
@@ -39,13 +41,8 @@ impl Links {
     #[must_use]
     pub fn from_reply(body: &str) -> Self {
         let mut links = Self::default();
-        for token in body
-            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '\x60' | '"'))
-        {
-            if !(token.starts_with("https://") || token.starts_with("http://")) {
-                continue;
-            }
-            let Ok(url) = Url::parse(token.trim_end_matches(['.', ',', '!'])) else {
+        for range in bare_url_ranges(body) {
+            let Ok(url) = Url::parse(slice(body, range)) else {
                 continue;
             };
             if !url.username().is_empty() || url.password().is_some() {

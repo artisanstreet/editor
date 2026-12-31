@@ -5,10 +5,12 @@ mod protocol;
 mod work;
 
 use artisan_account::{CoreMachineClient, MachineCredential};
-use artisan_api::{EngineId, Event, InstallState};
+use artisan_api::{EngineId, Event, Seq};
 use forge_runs::Hub;
-use forge_store::{AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription};
-use item::{Entry, Item, fingerprint};
+use forge_store::{
+    AccountSettings, AppliedSetting, HeldSetting, Standing, Subscription, SyncProjects,
+};
+use item::{Item, Upload, fingerprint};
 use local::{Local, Remotes};
 use protocol::{Client, Outcome, RequestError};
 use serde_json::Value;
@@ -16,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
-use work::{Outgoing, Subject, Wanted, Work};
+use work::{Outgoing, Wanted, Work, subjects};
 
 const INTERVAL: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -34,9 +36,29 @@ pub(crate) enum SyncError {
     Hold(#[from] forge_store::HoldAccountSettingsError),
 }
 
+type EnabledEngines = [Option<EngineId>; EngineId::ALL.len()];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Covered {
+    through: Seq,
+    enabled: EnabledEngines,
+}
+
+impl Covered {
+    fn needs_check(self, hub: &Hub) -> bool {
+        self.through != hub.store().head()
+            || self
+                .enabled
+                .into_iter()
+                .flatten()
+                .any(|engine| hub.engines().needs_install(engine))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Round {
-    Agreed,
+    Agreed(EnabledEngines),
+    Waiting,
     Conflicted,
 }
 
@@ -77,6 +99,106 @@ pub(crate) struct Sync {
     failing: BTreeMap<String, u32>,
 }
 
+fn project_scope(held: &BTreeMap<String, HeldSetting>, pulled: &protocol::Pulled) -> SyncProjects {
+    #[derive(serde::Deserialize)]
+    struct SavedName {
+        project: Option<serde::de::IgnoredAny>,
+    }
+
+    let incoming = pulled.entries.iter().any(|(key, change)| {
+        held.get(key)
+            .is_none_or(|prior| change.revision > prior.revision)
+    });
+    if incoming
+        || held.values().any(|setting| match &setting.standing {
+            Standing::Waiting { .. } => true,
+            Standing::Applied(applied) => !matches!(
+                serde_json::from_str::<SavedName>(&applied.name),
+                Ok(SavedName { project: None })
+            ),
+            Standing::Removed => false,
+        })
+    {
+        SyncProjects::All
+    } else {
+        SyncProjects::WithMemories
+    }
+}
+
+fn same_batch(left: &Wanted, right: &Wanted) -> bool {
+    left.value.is_some() == right.value.is_some()
+        && matches!((&left.item, &right.item),
+            (Item::Setting { key:a }, Item::Setting { key:b })
+            | (Item::ModelConfig { model: a }, Item::ModelConfig { model: b })
+            | (Item::HarnessConfig { engine: a }, Item::HarnessConfig { engine: b })
+            | (Item::ModelGroups { engine: a }, Item::ModelGroups { engine: b })
+            | (Item::DisabledSkill { id: a }, Item::DisabledSkill { id: b })
+            if a != b)
+}
+
+fn fits_batch(group: &[Wanted]) -> bool {
+    group.len() > 1
+        && group
+            .iter()
+            .map(|change| change.entry.as_ref().map_or(0, String::len) as u64)
+            .sum::<u64>()
+            <= forge_store::SETTINGS_BYTES
+}
+
+async fn apply_batch(hub: &Hub, group: &[Wanted]) -> Result<(), local::ApplyError> {
+    let (first, rest) = group
+        .split_first()
+        .expect("invariant: a settings batch has at least two edits");
+    if matches!(first.item, Item::Setting { .. }) {
+        let mut edits = Vec::with_capacity(group.len());
+        for change in group {
+            let Item::Setting { key } = &change.item else {
+                unreachable!(
+                    "invariant: grouped settings cannot contain {:?}",
+                    change.item
+                );
+            };
+            edits.push((
+                key.clone(),
+                local::checked_setting(key, change.value.clone())?,
+            ));
+        }
+        hub.store().set_settings(edits).await?;
+        return Ok(());
+    }
+    if matches!(first.item, Item::DisabledSkill { .. }) {
+        let ids = group
+            .iter()
+            .map(|change| {
+                let Item::DisabledSkill { id } = &change.item else {
+                    unreachable!(
+                        "invariant: grouped skill switches cannot contain {:?}",
+                        change.item
+                    );
+                };
+                id.clone()
+            })
+            .collect();
+        hub.store()
+            .set_skills_enabled(ids, first.value.is_none())
+            .await?;
+        return Ok(());
+    }
+    let (key, entry) = local::config_entry(&first.item, first.value.as_ref())?;
+    let mut edits = Vec::with_capacity(group.len());
+    edits.push((entry.to_owned(), first.value.clone()));
+    for change in rest {
+        let (other, entry) = local::config_entry(&change.item, change.value.as_ref())?;
+        assert_eq!(
+            key, other,
+            "invariant: a sync batch targets one setting map"
+        );
+        edits.push((entry.to_owned(), change.value.clone()));
+    }
+    hub.store().set_map_entries(key, edits).await?;
+    Ok(())
+}
+
 impl Sync {
     pub(crate) fn new(
         identity: crate::sync::MachineIdentity,
@@ -92,13 +214,12 @@ impl Sync {
         })
     }
 
-    async fn joined(&self) -> Result<bool, SyncError> {
-        let held = self
-            .hub
+    async fn snapshot(&self) -> Result<AccountSettings, SyncError> {
+        self.hub
             .store()
             .account_settings(self.client.account())
-            .await?;
-        Ok(held.cursor.is_some())
+            .await
+            .map_err(SyncError::Held)
     }
 
     async fn hold(
@@ -113,45 +234,34 @@ impl Sync {
         Ok(())
     }
 
-    pub(crate) async fn reconcile(&mut self) -> Result<(), SyncError> {
-        for _ in 0..MAX_ROUNDS {
-            if self.round().await? == Round::Agreed {
-                return Ok(());
+    async fn reconcile(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
+        for attempt in 1..=MAX_ROUNDS {
+            if attempt == MAX_ROUNDS {
+                snapshot.cursor = None;
+            }
+            match self.round(snapshot).await? {
+                round @ (Round::Agreed(_) | Round::Waiting) => return Ok(round),
+                Round::Conflicted if attempt == MAX_ROUNDS => break,
+                Round::Conflicted => snapshot = self.snapshot().await?,
             }
         }
         tracing::debug!("other computers kept changing the same settings; trying again later");
-        Ok(())
+        Ok(Round::Conflicted)
     }
 
-    async fn round(&mut self) -> Result<Round, SyncError> {
-        let AccountSettings { cursor, held } = self
-            .hub
-            .store()
-            .account_settings(self.client.account())
-            .await?;
-        let mut pulled = self.client.pull(cursor.unwrap_or(0)).await?;
-        let mut local = Local::read(&self.hub, &mut self.remotes).await?;
+    async fn round(&mut self, snapshot: AccountSettings) -> Result<Round, SyncError> {
+        let AccountSettings { cursor, held } = snapshot;
+        let pulled = self.client.pull(cursor.unwrap_or(0)).await?;
+        let scope = project_scope(&held, &pulled);
+        let local = Local::read(&self.hub, &mut self.remotes, scope).await?;
         let cipher = self.client.cipher().await?;
         let here: BTreeMap<String, (&Item, &Value)> = local
             .values
             .iter()
             .map(|(item, value)| (cipher.key(&item.name()), (item, value)))
             .collect();
-        let keys: BTreeSet<String> = held
-            .keys()
-            .chain(pulled.entries.keys())
-            .chain(here.keys())
-            .cloned()
-            .collect();
         let mut work = Work::default();
-        for key in keys {
-            let incoming = pulled.entries.remove(&key);
-            let subject = Subject {
-                held: held.get(&key),
-                local: here.get(&key).copied(),
-                incoming,
-                key,
-            };
+        for subject in subjects(&held, pulled.entries, here) {
             work.consider(&local, subject);
         }
         let Work {
@@ -159,9 +269,19 @@ impl Sync {
             wanted,
             pushes,
         } = work;
-        if !wanted.is_empty() {
+        let mut round = Round::Agreed(local.enabled);
+        let refreshed;
+        let pushes = if wanted.is_empty() {
+            pushes
+        } else {
             let applied = self.apply(&local, wanted).await;
-            local = Local::read(&self.hub, &mut self.remotes).await?;
+            refreshed = Local::read(&self.hub, &mut self.remotes, SyncProjects::All).await?;
+            round = Round::Agreed(refreshed.enabled);
+            let pushes = pushes
+                .into_iter()
+                .map(|push| push.refresh(&refreshed.values))
+                .collect();
+            drop(local);
             for Applied {
                 key,
                 revision,
@@ -169,7 +289,7 @@ impl Sync {
                 result,
             } in applied
             {
-                let standing = match (result, local.values.get(&item)) {
+                let standing = match (result, refreshed.values.get(&item)) {
                     (ApplyResult::Removed, _) => Standing::Removed,
                     (ApplyResult::Waiting(standing), _) => standing,
                     (ApplyResult::Written { .. }, Some(value)) => {
@@ -183,56 +303,84 @@ impl Sync {
                         applied: None,
                     },
                 };
+                if matches!(standing, Standing::Waiting { .. }) {
+                    round = Round::Waiting;
+                }
                 settled.insert(key, HeldSetting { revision, standing });
             }
+            pushes
+        };
+        settled.retain(|key, setting| held.get(key) != Some(setting));
+        if !settled.is_empty() || cursor != Some(pulled.reached) {
+            self.hold(settled, Some(pulled.reached)).await?;
         }
-        self.hold(settled, Some(pulled.reached)).await?;
-        self.push(&local, pushes).await
+        self.push(pushes, round).await
     }
 
     async fn apply(&mut self, local: &Local, mut wanted: Vec<Wanted>) -> Vec<Applied> {
         wanted.sort_by(|a, b| (a.value.is_some(), &a.item).cmp(&(b.value.is_some(), &b.item)));
         let (mut skills, mut servers) = (false, false);
         let mut outcomes = Vec::with_capacity(wanted.len());
-        for Wanted {
-            key,
-            revision,
-            item,
-            entry,
-            value,
-            applied,
-        } in wanted
-        {
-            let removing = value.is_none();
-            let result = match local.apply(&self.hub, &item, value).await {
-                Ok(()) => {
-                    skills |= matches!(item, Item::DisabledSkill { .. });
-                    servers |= matches!(item, Item::Server { .. });
-                    self.failing.remove(&key);
-                    if removing {
-                        ApplyResult::Removed
-                    } else {
-                        ApplyResult::Written { entry }
-                    }
-                }
-                Err(error) => {
-                    if self.failing.insert(key.clone(), revision) != Some(revision) {
-                        tracing::warn!(
-                            %key,
-                            revision,
+        let mut wanted = wanted.into_iter();
+        while let Some(group) = wanted.as_slice().chunk_by(same_batch).next() {
+            let count = group.len();
+            let grouped = fits_batch(group)
+                && match apply_batch(&self.hub, group).await {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::debug!(
+                            count,
                             error = diagnostics::chain(&error),
-                            "an account setting doesn't work on this computer yet"
+                            "retrying grouped settings individually"
                         );
+                        false
                     }
-                    ApplyResult::Waiting(Standing::Waiting { entry, applied })
-                }
-            };
-            outcomes.push(Applied {
+                };
+            for Wanted {
                 key,
                 revision,
                 item,
-                result,
-            });
+                entry,
+                value,
+                applied,
+            } in wanted.by_ref().take(count)
+            {
+                let removing = value.is_none();
+                let attempt = if grouped {
+                    Ok(())
+                } else {
+                    local.apply(&self.hub, &item, value).await
+                };
+                let result = match attempt {
+                    Ok(()) => {
+                        skills |= matches!(item, Item::DisabledSkill { .. });
+                        servers |= matches!(item, Item::Server { .. });
+                        self.failing.remove(&key);
+                        if removing {
+                            ApplyResult::Removed
+                        } else {
+                            ApplyResult::Written { entry }
+                        }
+                    }
+                    Err(error) => {
+                        if self.failing.insert(key.clone(), revision) != Some(revision) {
+                            tracing::warn!(
+                                %key,
+                                revision,
+                                error = diagnostics::chain(&error),
+                                "an account setting doesn't work on this computer yet"
+                            );
+                        }
+                        ApplyResult::Waiting(Standing::Waiting { entry, applied })
+                    }
+                };
+                outcomes.push(Applied {
+                    key,
+                    revision,
+                    item,
+                    result,
+                });
+            }
         }
         if skills && let Err(error) = self.hub.extensions().reconcile_skills().await {
             tracing::warn!(
@@ -246,7 +394,11 @@ impl Sync {
         outcomes
     }
 
-    async fn push(&mut self, local: &Local, outgoing: Vec<Outgoing>) -> Result<Round, SyncError> {
+    async fn push(
+        &mut self,
+        outgoing: Vec<Outgoing<'_>>,
+        mut round: Round,
+    ) -> Result<Round, SyncError> {
         let cipher = self.client.cipher().await?;
         let mut edits = Vec::with_capacity(outgoing.len());
         let mut standings = BTreeMap::new();
@@ -254,21 +406,18 @@ impl Sync {
             previous,
             item,
             key,
+            upload,
         } in outgoing
         {
-            let name = item.name();
-            let (entry, standing) = match local.values.get(&item) {
-                Some(value) => (
-                    Some(Entry {
-                        item: item.clone(),
-                        value: value.clone(),
-                    }),
+            let (standing, value) = match upload {
+                Some((fingerprint, payload)) => (
                     Standing::Applied(AppliedSetting {
-                        name,
-                        fingerprint: fingerprint(value),
+                        name: item.name(),
+                        fingerprint,
                     }),
+                    Some(payload),
                 ),
-                None => (None, Standing::Removed),
+                None => (Standing::Removed, None),
             };
             let print = match &standing {
                 Standing::Applied(applied) => applied.fingerprint.clone(),
@@ -278,6 +427,10 @@ impl Sync {
             if self.oversized.contains(&large) {
                 continue;
             }
+            let entry = value.map(|value| Upload {
+                item: &large.0,
+                value,
+            });
             if let Ok(edit) = cipher.edit(key.clone(), previous, entry.as_ref())? {
                 edits.push(edit);
                 standings.insert(key, standing);
@@ -286,7 +439,6 @@ impl Sync {
                 self.oversized.insert(large);
             }
         }
-        let mut round = Round::Agreed;
         let mut held = BTreeMap::new();
         for Outcome { key, revision } in self.client.push(&edits).await? {
             let Some(standing) = standings.remove(&key) else {
@@ -299,7 +451,9 @@ impl Sync {
                 None => round = Round::Conflicted,
             }
         }
-        self.hold(held, None).await?;
+        if !held.is_empty() {
+            self.hold(held, None).await?;
+        }
         Ok(round)
     }
 }
@@ -308,42 +462,65 @@ async fn synchronize(
     sync: &mut Sync,
     fleet: &CoreMachineClient,
     applied_fleet: &mut Option<u64>,
-) -> Result<(), TurnError> {
-    if !sync.joined().await? {
+) -> Result<Option<Covered>, TurnError> {
+    let through = sync.hub.store().head();
+    let snapshot = sync.snapshot().await?;
+    let checked_fleet = snapshot.cursor.is_none();
+    if checked_fleet {
         crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
     }
-    match sync.reconcile().await {
-        Ok(()) => Ok(()),
+    match sync.reconcile(snapshot).await {
+        Ok(Round::Agreed(enabled)) => Ok(Some(Covered { through, enabled })),
+        Ok(Round::Waiting | Round::Conflicted) => Ok(None),
         Err(SyncError::Remote(RequestError::Unsupported)) => {
-            Ok(crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?)
+            if !checked_fleet {
+                crate::fleet::reconcile(&sync.hub, fleet, applied_fleet).await?;
+            }
+            Ok(None)
         }
         Err(error) => Err(error.into()),
     }
 }
 
-async fn provision(hub: &Hub, mut synced: watch::Receiver<u64>) {
+async fn provision(hub: &Hub, mut synced: watch::Receiver<Option<Covered>>) {
     while synced.changed().await.is_ok() {
-        install_engines(hub).await;
+        let covered = *synced.borrow_and_update();
+        install_engines(hub, covered).await;
     }
 }
 
-async fn install_engines(hub: &Hub) {
+async fn install_engines(hub: &Hub, covered: Option<Covered>) {
+    if covered.is_some_and(|snapshot| !snapshot.needs_check(hub)) {
+        return;
+    }
+    let keys = EngineId::ALL.map(EngineId::enabled_setting);
+    let mut settings = match hub.store().settings(&keys).await {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            tracing::debug!(
+                error = diagnostics::chain(&error),
+                "reading engine settings individually"
+            );
+            None
+        }
+    };
     for engine in EngineId::ALL {
-        let wanted = match hub.store().setting(engine.enabled_setting()).await {
-            Ok(value) => value == Some(Value::Bool(true)),
-            Err(error) => {
-                tracing::warn!(%engine, error = diagnostics::chain(&error), "couldn't read whether an engine is on");
-                false
-            }
+        let key = engine.enabled_setting();
+        let wanted = match &settings {
+            Some(values) => values.get(key) == Some(&Value::Bool(true)),
+            None => match hub.store().setting(key).await {
+                Ok(value) => value == Some(Value::Bool(true)),
+                Err(error) => {
+                    tracing::warn!(%engine, error = diagnostics::chain(&error), "couldn't read whether an engine is on");
+                    false
+                }
+            },
         };
-        if wanted
-            && matches!(
-                hub.engines().install_state(engine),
-                InstallState::Absent | InstallState::Failed { .. }
-            )
-            && let Err(error) = hub.engines().install(engine).await
-        {
-            tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
+        if wanted && hub.engines().needs_install(engine) {
+            settings = None;
+            if let Err(error) = hub.engines().install(engine).await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "could not install an engine the account uses");
+            }
         }
     }
 }
@@ -352,24 +529,34 @@ fn shared_setting(event: &Event) -> bool {
     matches!(event, Event::Setting { key, .. } if local::shares(key))
 }
 
-async fn changed(changes: &mut Subscription) {
+async fn changed(changes: &mut Subscription, covered: Option<Covered>) {
     loop {
         match changes.recv().await {
+            Ok(event)
+                if event
+                    .seq
+                    .zip(covered)
+                    .is_some_and(|(seq, round)| seq <= round.through) => {}
             Ok(_) | Err(RecvError::Lagged(_)) => return,
             Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 }
 
-async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Sender<u64>) {
+async fn keep_synced(
+    mut sync: Sync,
+    fleet: CoreMachineClient,
+    synced: watch::Sender<Option<Covered>>,
+) {
     let mut changes = sync.hub.store().subscribe_only(shared_setting);
     let mut applied_fleet = None;
     let mut failure = None;
     loop {
-        match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
-            Ok(()) => {
+        let covered = match synchronize(&mut sync, &fleet, &mut applied_fleet).await {
+            Ok(covered) => {
                 failure = None;
-                synced.send_modify(|turns| *turns += 1);
+                synced.send_modify(|latest| *latest = covered);
+                covered
             }
             Err(error) => {
                 let error = diagnostics::chain(&error);
@@ -377,11 +564,12 @@ async fn keep_synced(mut sync: Sync, fleet: CoreMachineClient, synced: watch::Se
                     tracing::warn!(machine = fleet.machine_id(), %error, "could not share settings between computers");
                 }
                 failure = Some(error);
+                None
             }
-        }
+        };
         tokio::select! {
             () = tokio::time::sleep(INTERVAL) => {}
-            () = changed(&mut changes) => tokio::time::sleep(SETTLE).await,
+            () = changed(&mut changes, covered) => tokio::time::sleep(SETTLE).await,
         }
     }
 }
@@ -410,7 +598,7 @@ pub(crate) async fn run(
             return;
         }
     };
-    let (synced, turns) = watch::channel(0);
+    let (synced, turns) = watch::channel(None);
     tokio::select! {
         () = shutdown.cancelled() => {}
         () = keep_synced(sync, fleet, synced) => {}

@@ -159,6 +159,73 @@ async fn only_editors_that_ask_for_browsers_are_sent_them() {
     .await;
 }
 
+fn engine_changes(
+    revision: Option<u64>,
+    sign_in: artisan_api::SignInState,
+    usage: Option<artisan_api::UsageLimits>,
+    discovery: artisan_api::DiscoveryState,
+) -> [Event; 3] {
+    let engine = artisan_api::EngineId::Claude;
+    [
+        Event::EngineSignIn {
+            engine,
+            sign_in,
+            revision,
+        },
+        Event::EngineUsage {
+            engine,
+            usage,
+            revision,
+        },
+        Event::EngineDiscovery {
+            engine,
+            discovery,
+            revision,
+        },
+    ]
+}
+
+fn publish_engine_changes(store: &forge_store::Store, rev: u64) {
+    for event in engine_changes(
+        Some(rev),
+        artisan_api::SignInState::SignedOut,
+        None,
+        artisan_api::DiscoveryState::Refreshing {
+            last_success_at: None,
+        },
+    ) {
+        store.publish_live(event);
+    }
+    store.publish_live(Event::Setting {
+        key: "after_delta".to_owned(),
+        value: serde_json::Value::Null,
+    });
+}
+
+fn check_engine_deltas(received: &[Envelope], engines: Vec<artisan_api::EngineStatus>) {
+    let current = engines
+        .into_iter()
+        .find(|status| status.engine == artisan_api::EngineId::Claude)
+        .expect("Claude is present in the HTTP snapshot");
+    let deltas = received
+        .iter()
+        .map(|e| &e.event)
+        .filter(|event| {
+            matches!(
+                event,
+                Event::EngineSignIn { .. }
+                    | Event::EngineUsage { .. }
+                    | Event::EngineDiscovery { .. }
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deltas,
+        engine_changes(None, current.sign_in, current.usage, current.discovery).each_ref(),
+        "deltas must read current state without acknowledging another queued change"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gate_granular_events()
 {
@@ -170,7 +237,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .send()
         .await
         .unwrap();
-    read_events(warmup, "browser listener settled", |envelope| {
+    let initial = read_events(warmup, "browser listener settled", |envelope| {
         matches!(
             &envelope.event,
             Event::Browsers { browsers, .. }
@@ -178,6 +245,20 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         )
     })
     .await;
+    let checkpoints: Vec<_> = initial
+        .iter()
+        .filter_map(|envelope| {
+            if let Event::Engine { revision, .. } = envelope.event {
+                Some(revision)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let (complete, interrupted) = checkpoints.split_last().expect("full engine snapshot");
+    assert_eq!(checkpoints.len(), artisan_api::EngineId::ALL.len());
+    assert!(interrupted.iter().all(Option::is_none));
+    assert!(complete.is_some());
     let state: artisan_api::State = editor
         .http()
         .get(editor.url("/state?compact=true"))
@@ -189,19 +270,6 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let engines_rev = state.engines_revision.expect("engines_revision");
     let browsers_rev = state.browsers_revision.expect("browsers_revision");
-    let publish = |rev| {
-        store.publish_live(Event::EngineDiscovery {
-            engine: artisan_api::EngineId::Claude,
-            discovery: artisan_api::DiscoveryState::Refreshing {
-                last_success_at: None,
-            },
-            revision: Some(rev),
-        });
-        store.publish_live(Event::Setting {
-            key: "after_delta".to_owned(),
-            value: serde_json::Value::Null,
-        });
-    };
     let sentinel = |envelope: &Envelope| matches!(&envelope.event, Event::Setting { key, .. } if key == "after_delta");
 
     let delta_url = format!(
@@ -216,7 +284,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let received = read_events(stream, "delta events", |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
-            publish(engines_rev + 1);
+            publish_engine_changes(&store, engines_rev + 1);
         }
         sentinel(envelope)
     })
@@ -226,14 +294,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
             .iter()
             .any(|e| matches!(e.event, Event::Engine { .. } | Event::Browsers { .. }))
     );
-    assert!(received.iter().any(|e| matches!(
-        e.event,
-        Event::EngineDiscovery {
-            engine: artisan_api::EngineId::Claude,
-            revision: Some(_),
-            ..
-        }
-    )));
+    check_engine_deltas(&received, state.engines);
 
     let legacy = editor
         .http()
@@ -243,7 +304,7 @@ async fn current_revisions_skip_initial_engine_and_browser_bursts_and_deltas_gat
         .unwrap();
     let legacy_events = read_events(legacy, "legacy translated engine event", |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
-            publish(engines_rev + 2);
+            publish_engine_changes(&store, engines_rev + 2);
         }
         sentinel(envelope)
     })
@@ -279,6 +340,12 @@ async fn delta_stream_emits_run_usage_for_observed_and_drops_background_usage_an
     let task_ids = ids.clone();
     let received = read_events(stream, "filtered delta stream", move |envelope| {
         if matches!(envelope.event, Event::Hello { .. }) {
+            trigger.publish_live(Event::Setting {
+                key: "delta_ready".to_owned(),
+                value: serde_json::Value::Bool(true),
+            });
+        }
+        if matches!(&envelope.event, Event::Setting { key, .. } if key == "delta_ready") {
             let s = trigger.clone();
             let ids = task_ids.clone();
             tokio::spawn(async move { publish_delta_workload(&s, &ids).await });
@@ -461,59 +528,6 @@ async fn publish_delta_workload(store: &forge_store::Store, ids: &DeltaIds) {
     });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn settling_a_thread_updates_the_settled_count_of_editors_that_ask_for_it() {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId};
-
-    let (_dir, address, store) = forge().await;
-    let editor = paired(&store, address, "laptop").await;
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".to_owned(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
-    let response = editor
-        .http()
-        .get(editor.url(&format!("/events?since={}&settled=true", store.head())))
-        .send()
-        .await
-        .unwrap();
-    let settle = |envelope: &Envelope| {
-        if envelope.event == (Event::SettledThreads { count: 0 }) {
-            let (store, id) = (store.clone(), thread.id.clone());
-            tokio::spawn(async move { store.settle_thread(&id, store.head()).await.unwrap() });
-        }
-        envelope.event == (Event::SettledThreads { count: 1 })
-    };
-    let events = read_events(response, "the count after settling", settle).await;
-    let counts: Vec<_> = events
-        .iter()
-        .filter(|envelope| matches!(envelope.event, Event::SettledThreads { .. }))
-        .map(|envelope| envelope.event.clone())
-        .collect();
-    assert_eq!(
-        counts,
-        [
-            Event::SettledThreads { count: 0 },
-            Event::SettledThreads { count: 1 }
-        ]
-    );
-}
-
 fn edit(
     id: &ItemId,
     thread: &ThreadId,
@@ -635,14 +649,30 @@ async fn every_edit_of_the_open_thread_carries_what_its_edits_add_up_to() {
     assert_eq!(edits_sent(received).last(), Some(&edited(1, 2)));
 }
 
-async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: ThreadId) {
+async fn observe_settled_count(streams: &mut [tokio::sync::mpsc::Receiver<u32>], expected: u32) {
+    for (index, stream) in streams.iter_mut().enumerate() {
+        let count = test_support::wait::within(
+            &format!("settled count {expected} on stream {index}"),
+            std::time::Duration::from_secs(10),
+            stream.recv(),
+        )
+        .await;
+        assert_eq!(count, Some(expected), "stream {index}");
+    }
+}
+
+async fn drive_settled_transitions(
+    store: forge_store::Store,
+    t1: ThreadId,
+    t2: ThreadId,
+    counts: &mut [tokio::sync::mpsc::Receiver<u32>],
+) {
     use artisan_api::UpdateThread;
     use std::collections::HashSet;
-    use std::time::Duration;
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    observe_settled_count(counts, 0).await;
     store.settle_thread(&t1, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    observe_settled_count(counts, 1).await;
     store
         .insert_user_message(forge_store::NewItem {
             id: ItemId::new(),
@@ -661,9 +691,9 @@ async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: 
         })
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    observe_settled_count(counts, 0).await;
     store.settle_thread(&t1, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    observe_settled_count(counts, 1).await;
     store
         .update_thread(
             &t1,
@@ -674,13 +704,14 @@ async fn drive_settled_transitions(store: forge_store::Store, t1: ThreadId, t2: 
         )
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    observe_settled_count(counts, 0).await;
     store.settle_thread(&t2, store.head()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    observe_settled_count(counts, 1).await;
     store
         .remove_inactive_threads(i64::MAX, HashSet::new(), 100)
         .await
         .unwrap();
+    observe_settled_count(counts, 0).await;
     store.publish_live(Event::Setting {
         key: "settled_done".to_owned(),
         value: serde_json::Value::Bool(true),
@@ -732,11 +763,16 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
         streams.push(response);
     }
 
-    let drive = tokio::spawn(drive_settled_transitions(store, thread1.id, thread2.id));
+    let mut counts = Vec::new();
     let mut handles = Vec::new();
     for response in streams {
+        let (report, count) = tokio::sync::mpsc::channel(1);
+        counts.push(count);
         handles.push(tokio::spawn(async move {
             let events = read_events(response, "settled transitions", |envelope| {
+                if let Event::SettledThreads { count } = &envelope.event {
+                    report.try_send(*count).unwrap();
+                }
                 matches!(
                     &envelope.event,
                     Event::Setting { key, .. } if key == "settled_done"
@@ -756,7 +792,7 @@ async fn multiple_settled_streams_track_settle_unread_archive_and_removal() {
         }));
     }
 
-    drive.await.unwrap();
+    drive_settled_transitions(store, thread1.id, thread2.id, &mut counts).await;
     for handle in handles {
         assert_eq!(handle.await.unwrap(), [0, 1, 0, 1, 0, 1, 0]);
     }
@@ -832,6 +868,43 @@ async fn sidebar_has_projects_and_summaries_and_cannot_request_transcript_or_eng
             .iter()
             .any(|env| matches!(&env.event, Event::Run { run } if run.id == ids.obs_run))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_head_never_hides_a_requested_range_of_transcript_rows() {
+    let (_dir, address, store) = forge().await;
+    let editor = paired(&store, address, "page").await;
+    let ids = seed_delta_threads(&store).await;
+    let before = store.head();
+    publish_delta_workload(&store, &ids).await;
+    let current = store.head();
+    for params in [
+        format!("resume={before}&rows=chains"),
+        format!("resume={current}&rows=items&after=0"),
+    ] {
+        let page: artisan_api::RowsPage = editor
+            .http()
+            .get(editor.url(&format!(
+                "/threads/{}/transcript?compact=true&{params}",
+                ids.background
+            )))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(page.rows.iter().any(
+            |row| matches!(row, artisan_api::PageRow::Item(item) if item.id == ids.noop_item)
+        ));
+        assert!(
+            page.runs
+                .iter()
+                .all(|run| run.config.is_none() && run.session_id.is_none())
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

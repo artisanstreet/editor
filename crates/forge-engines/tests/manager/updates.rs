@@ -3,7 +3,9 @@ use artisan_api::InstallState;
 use sha2::Digest as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use test_support::http::StubServer;
-use test_support::wait::{LIVENESS, within};
+#[cfg(unix)]
+use test_support::wait::LIVENESS;
+use test_support::wait::within;
 
 const ENGINE: EngineId = EngineId::Codex;
 
@@ -169,12 +171,31 @@ async fn silent_update_waits_for_other_processes_then_refreshes_models_and_prese
     ));
     assert_eq!(engines.binary(ENGINE).unwrap(), active.path());
     assert_eq!(std::fs::read_to_string(active.path()).unwrap(), "original");
-    drop(active);
     let mut changes = engines.subscribe();
-    engines
-        .update_when_idle(ENGINE, artifact(), &vendor)
+    let replacement = Arc::new(replacement);
+    let activation =
+        engines.activate_when_idle(ENGINE, artifact().feed, &vendor, Arc::clone(&replacement));
+    tokio::pin!(activation);
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(2 * CHECK_IDLE, &mut activation)
+            .await
+            .is_err(),
+        "an update cannot finish while another process leases the executable"
+    );
+    assert_eq!(
+        layout
+            .current(ENGINE)
+            .expect("read the live version")
+            .as_deref(),
+        Some("1.0.0")
+    );
+    drop(active);
+    tokio::time::advance(CHECK_IDLE).await;
+    tokio::time::resume();
+    within("the staged update to activate", LIVENESS, activation)
         .await
-        .unwrap();
+        .expect("activate after the last lease is released");
     within("refreshed model list", LIVENESS, async {
         while engines.status(ENGINE).default_model.as_deref() != Some("added-model") {
             changes.recv().await.unwrap();

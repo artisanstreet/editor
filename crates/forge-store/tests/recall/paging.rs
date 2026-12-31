@@ -1,21 +1,12 @@
-use super::{item, said, thread};
-use artisan_api::{EngineId, ItemId, ItemKind, Output, Status, ThreadId, ToolKind};
+use super::{Dice, said, shell, thread};
+use artisan_api::{EngineId, ItemId, ThreadId};
 use forge_store::{NewItem, RecallScope, SearchCursor, Store};
 use std::collections::BTreeMap;
 
 const MATCHES: usize = 30;
 const EDITED_PAGES: usize = 14;
 
-struct Dice(u64);
-
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 >> 33).expect("31 bits fit in usize") % sides
-    }
-
     fn matching_text(&mut self) -> String {
         format!(
             "{}{}{}",
@@ -29,11 +20,11 @@ impl Dice {
         match self.roll(4) {
             0 => {
                 let output = self.matching_text();
-                called(thread, "cargo build", &output)
+                shell(thread, "cargo build", &output)
             }
             1 => {
                 let command = self.matching_text();
-                called(thread, &command, "done")
+                shell(thread, &command, "done")
             }
             _ => said(thread, &self.matching_text()),
         }
@@ -56,27 +47,81 @@ impl Dice {
     }
 }
 
-fn called(thread: &ThreadId, command: &str, output: &str) -> NewItem {
-    item(
-        thread,
-        Status::Done,
-        ItemKind::Tool {
-            tool: ToolKind::Shell {
-                command: command.into(),
-                cwd: None,
-                background: false,
-                watch: false,
-            },
-            title: None,
-            output: Some(Output::from_text(output)),
-            exit_code: Some(0),
-            approval: None,
-        },
-    )
-}
-
 async fn save(store: &Store, new: NewItem) -> ItemId {
     store.upsert_item(new).await.expect("save an item").id
+}
+
+#[tokio::test]
+async fn ranked_snippets_match_smaller_pages_across_interleaved_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Wetlands").await;
+    let other = thread(&store, EngineId::Codex, "Unrelated").await;
+    for i in 0..17 {
+        let text = if i % 3 == 0 {
+            format!("grey heron {i}")
+        } else {
+            format!("a heron flying in the grey sky {i}")
+        };
+        save(&store, said(&home, &text)).await;
+        save(&store, said(&other, "grey heron")).await;
+    }
+    let search = |limit, cursor| {
+        store.recall_search(
+            RecallScope {
+                thread: Some(home.clone()),
+                ..RecallScope::default()
+            },
+            "grey heron".into(),
+            false,
+            limit,
+            cursor,
+        )
+    };
+    let page = search(12, None).await.unwrap();
+    let mut expected = Vec::new();
+    let mut cursor = None;
+    for _ in 0..4 {
+        let small = search(3, cursor).await.unwrap();
+        expected.extend(small.hits);
+        cursor = small.next;
+    }
+    assert_eq!(page.hits.len(), 12);
+    assert_eq!(page.hits, expected);
+    assert_eq!(page.next, cursor);
+    let rest = search(12, page.next).await.unwrap();
+    assert_eq!(rest.hits.len(), 5);
+    assert!(rest.next.is_none());
+}
+
+#[tokio::test]
+async fn search_resumes_on_either_side_of_the_boundary_between_text_and_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Wetlands").await;
+    for text in ["grey heron qx", "another grey heron qx"] {
+        save(&store, said(&home, text)).await;
+        save(&store, shell(&home, "watch", text)).await;
+    }
+    for query in ["grey heron", "qx"] {
+        let search = |output, limit, cursor| {
+            store.recall_search(RecallScope::default(), query.into(), output, limit, cursor)
+        };
+        let all = search(true, 4, None).await.unwrap();
+        assert_eq!(all.hits.len(), 4);
+        assert!(all.next.is_none());
+        let text = search(false, 2, None).await.unwrap();
+        assert_eq!(text.hits, all.hits[..2]);
+        assert!(text.next.is_none());
+        for limit in [2, 3] {
+            let first = search(true, limit, None).await.unwrap();
+            let after = first.next.expect("the output still has matches");
+            assert_eq!(matches!(after, SearchCursor::Text(_)), limit == 2);
+            let second = search(true, limit, Some(after)).await.unwrap();
+            assert!(second.next.is_none());
+            assert_eq!([first.hits, second.hits].concat(), all.hits);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -79,26 +79,78 @@ impl FromStr for EngineId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "SentEngineConfig")]
 pub struct EngineConfig {
     pub engine: EngineId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
-    pub permissions: Permissions,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub variant: Option<String>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    #[serde(default)]
     pub options: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Serialize)]
+struct SentEngineConfig {
+    engine: EngineId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    permissions: FullAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    options: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<EngineConfig> for SentEngineConfig {
+    fn from(config: EngineConfig) -> Self {
+        let EngineConfig {
+            engine,
+            model,
+            effort,
+            speed,
+            variant,
+            options,
+        } = config;
+        Self {
+            engine,
+            model,
+            effort,
+            permissions: FullAccess::Full,
+            speed,
+            variant,
+            options,
+        }
+    }
+}
+
 impl EngineConfig {
+    pub(crate) const CUSTOM_COMPACTION: &str = "custom_compaction_window";
+    pub(crate) const LEGACY_COMPACTION: &str = "compaction_window";
+
+    pub(crate) fn compaction_window_key(&self) -> &'static str {
+        if self.options.contains_key(Self::CUSTOM_COMPACTION) {
+            Self::CUSTOM_COMPACTION
+        } else {
+            Self::LEGACY_COMPACTION
+        }
+    }
+
     pub fn compaction_window_override(&self) -> Option<u64> {
+        self.window_override(self.compaction_window_key())
+    }
+
+    fn window_override(&self, key: &str) -> Option<u64> {
         self.options
-            .get("compaction_window")
+            .get(key)
             .and_then(serde_json::Value::as_u64)
             .filter(|tokens| (1..=100_000_000).contains(tokens))
     }
@@ -109,7 +161,6 @@ impl EngineConfig {
             engine,
             model: None,
             effort: None,
-            permissions: Permissions::Auto,
             speed: None,
             variant: None,
             options: serde_json::Map::new(),
@@ -118,18 +169,13 @@ impl EngineConfig {
 
     #[must_use]
     pub fn context_window_override(&self) -> Option<u64> {
-        self.options
-            .get("context_window")
-            .and_then(serde_json::Value::as_u64)
-            .filter(|tokens| (1..=100_000_000).contains(tokens))
+        self.window_override("context_window")
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Permissions {
-    #[default]
-    Auto,
+pub enum FullAccess {
     Full,
 }
 
@@ -556,6 +602,29 @@ pub struct UsageWindow {
     pub resets_at: Option<crate::Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<UsageForecast>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageReset {
+    Ahead { left: std::time::Duration },
+    AboutNow,
+    Passed,
+}
+
+impl UsageReset {
+    pub const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_hours(1);
+
+    #[must_use]
+    pub fn at(resets_at: crate::Timestamp, now: crate::Timestamp) -> Self {
+        let apart = std::time::Duration::from_millis(resets_at.abs_diff(now));
+        if resets_at > now {
+            Self::Ahead { left: apart }
+        } else if apart < Self::SETTLES_WITHIN {
+            Self::AboutNow
+        } else {
+            Self::Passed
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

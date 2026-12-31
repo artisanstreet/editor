@@ -355,11 +355,12 @@ impl Sidebar {
 
     pub fn tick(&mut self, now: Instant, reduced: bool) -> bool {
         let moving = self.animating();
+        let face = self.wordmark.face();
         self.wordmark.advance(now, reduced);
         self.width = self.width.settle(now);
         self.search = self.search.settle(now);
         self.drawer = self.drawer.settle(now);
-        moving || self.animating()
+        moving || self.animating() || face != self.wordmark.face()
     }
 
     #[must_use]
@@ -401,7 +402,7 @@ impl Sidebar {
                 let effects = self.menu.apply(event);
                 if effects
                     .iter()
-                    .any(|effect| !matches!(effect, Effect::FlipTheme))
+                    .any(|effect| !matches!(effect, Effect::FlipTheme | Effect::ReadUsage))
                 {
                     self.show_drawer(false, now, reduced);
                 }

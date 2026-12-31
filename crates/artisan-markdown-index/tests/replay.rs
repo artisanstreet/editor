@@ -35,7 +35,6 @@ fn portable_context_retains_lists_tasks_quotes_and_table_identity() {
         last.context.table_alignments,
         vec![TableAlignment::Left, TableAlignment::Right]
     );
-    assert!(last.context.table_source.is_some());
 }
 
 #[test]

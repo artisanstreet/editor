@@ -1,4 +1,3 @@
-use crate::beneath::{OpenBeneathError, OpenRootError};
 use crate::extensions::{
     AdoptSkillError, DiscardSkillError, EnabledSkillsError, GlobalPromptError, InstallSkillError,
     MarketplaceInstallError, MarketplaceSearchError, PROMPT_MAX_BYTES, ReconcileSkillsError,
@@ -9,7 +8,7 @@ use crate::operation::{
     AnswerError, AnswerRefusal, CancelError, ClearGoalError, ClearGoalRefusal, ContinueError,
     ContinueRefusal, SendError, StopFailure, UpdateError,
 };
-use crate::resources::{ResourceError, RootError};
+use crate::resources::ResourceError;
 use crate::runtime::{ControlError, EditorReplyError, PeerError};
 use crate::scratch::ThreadFolderError;
 use artisan_api::{
@@ -138,7 +137,7 @@ pub fn content(error: &ContentError) -> Failure {
         ContentError::RangeLimit { limit } => Failure::Resource(ResourceFailure::RangeLimit {
             limit: u64::from(*limit),
             min: 4,
-            max: u64::from(artisan_api::CONTENT_RANGE_BYTES),
+            max: artisan_api::RESOURCE_RANGE_BYTES as u64,
         }),
         ContentError::OffsetPastEnd {
             content,
@@ -194,6 +193,7 @@ fn answer_refused(item: Option<&ItemId>, refused: &AnswerRefused) -> Failure {
 fn send_rejected(rejected: &SendRejected) -> Failure {
     match rejected {
         SendRejected::ThreadNotFound(thread) => thread_missing(thread),
+        SendRejected::NotQueued(item) => Failure::Run(RunFailure::NotQueued { item: item.clone() }),
         SendRejected::IdConflict(item) => {
             Failure::Run(RunFailure::MessageIdTaken { item: item.clone() })
         }
@@ -226,7 +226,7 @@ fn send_rejected(rejected: &SendRejected) -> Failure {
 }
 
 #[must_use]
-fn input(failure: &InputFailure) -> Failure {
+pub fn input(failure: &InputFailure) -> Failure {
     match failure {
         InputFailure::Rejected(rejected) => send_rejected(rejected),
         InputFailure::Write(write) => self::write(write),
@@ -270,29 +270,14 @@ pub fn setting(failure: &SettingFailure) -> Failure {
 
 #[must_use]
 pub fn draft(scope: &str, failure: &SettingFailure) -> Failure {
-    match failure {
-        SettingFailure::Write(WriteFailure::SettingsFull { bytes, .. }) => {
-            Failure::Draft(artisan_api::DraftFailure::Full {
-                scope: scope.to_owned(),
-                bytes: *bytes,
-                limit: forge_store::SETTINGS_BYTES,
-            })
-        }
-        SettingFailure::Write(
-            WriteFailure::ThreadNotFound { .. }
-            | WriteFailure::ItemMoved { .. }
-            | WriteFailure::NotAnInput { .. }
-            | WriteFailure::RunMoved(_)
-            | WriteFailure::Content(_)
-            | WriteFailure::Storage(_),
-        )
-        | SettingFailure::Customizations(_)
-        | SettingFailure::RevisionExhausted
-        | SettingFailure::PromptVersion { .. }
-        | SettingFailure::McpChanged { .. }
-        | SettingFailure::McpUnnamed
-        | SettingFailure::McpTargetMissing { .. }
-        | SettingFailure::McpNameTaken { .. } => setting(failure),
+    if let SettingFailure::Write(WriteFailure::SettingsFull { bytes, .. }) = failure {
+        Failure::Draft(artisan_api::DraftFailure::Full {
+            scope: scope.to_owned(),
+            bytes: *bytes,
+            limit: forge_store::SETTINGS_BYTES,
+        })
+    } else {
+        setting(failure)
     }
 }
 
@@ -373,6 +358,7 @@ pub fn create_thread(error: &CreateThreadError) -> Failure {
                 limit: wide(forge_store::MAX_TITLE_BYTES),
             })
         }
+        CreateThreadError::LastProject { source, .. } => write(source),
         CreateThreadError::Storage { .. } => Failure::Internal,
     }
 }
@@ -511,6 +497,7 @@ impl SendError {
                 engine: *engine,
             }),
             Self::Store(store) => input(&store.cause),
+            Self::Queue(queue) => input(&queue.cause),
             Self::Peer { source, .. } => source.wire(),
             Self::ReadThread(_)
             | Self::Route { .. }
@@ -537,7 +524,7 @@ impl crate::WatchThreadError {
     pub fn wire(&self) -> Failure {
         match self {
             Self::NoThread { thread } => thread_missing(thread),
-            Self::ReadThread(_) | Self::View(_) => Failure::Internal,
+            Self::Context(_) | Self::View(_) => Failure::Internal,
         }
     }
 }
@@ -591,7 +578,7 @@ impl UpdateError {
         match self {
             Self::Store(store) => update_thread(&store.thread, &store.cause),
             Self::Peer { source, .. } => source.wire(),
-            Self::ReadThread(_) | Self::Route { .. } => Failure::Internal,
+            Self::Route { .. } => Failure::Internal,
         }
     }
 }
@@ -615,8 +602,7 @@ impl ClearGoalError {
             }),
             Self::Send { source, .. } => source.wire(),
             Self::Peer { source, .. } => source.wire(),
-            Self::ReadThread(_)
-            | Self::Inspector(_)
+            Self::ReadGoal(_)
             | Self::LatestRun(_)
             | Self::Prepare { .. }
             | Self::Engine { .. }
@@ -706,38 +692,10 @@ impl ResourceError {
                 *bytes,
                 artisan_api::TUNNEL_BODY_MAX_BYTES as u64,
             ),
-            Self::Outside { path: file } => {
-                Failure::Resource(ResourceFailure::Outside { path: path(file) })
-            }
-            Self::Refused { path: file, .. } | Self::NotAnImage { path: file } => {
-                Failure::Resource(ResourceFailure::Refused { path: path(file) })
-            }
-            Self::Linked { path: file, .. } => {
-                Failure::Resource(ResourceFailure::Linked { path: path(file) })
-            }
             Self::Folder(source) => source.wire(),
-            Self::Root { source } => match &**source {
-                RootError::Open {
-                    resolved,
-                    source:
-                        OpenRootError::Walk(OpenBeneathError::Linked { .. })
-                        | OpenRootError::Replaced { .. },
-                } => Failure::Resource(ResourceFailure::Linked {
-                    path: path(resolved),
-                }),
-                RootError::Open {
-                    source:
-                        OpenRootError::Walk(OpenBeneathError::Open { .. })
-                        | OpenRootError::Identify { .. },
-                    ..
-                }
-                | RootError::Resolve { .. } => Failure::Internal,
-            },
-            Self::Read { .. }
-            | Self::Open { .. }
-            | Self::Task { .. }
-            | Self::KeptAtView(_)
-            | Self::Snapshot { .. } => Failure::Internal,
+            Self::Read { .. } | Self::Task { .. } | Self::KeptAtView(_) | Self::Snapshot { .. } => {
+                Failure::Internal
+            }
         }
     }
 }
@@ -746,7 +704,8 @@ impl McpStoreError {
     #[must_use]
     pub const fn wire(&self) -> Failure {
         match self {
-            Self::Servers(_)
+            Self::Snapshot(_)
+            | Self::Servers(_)
             | Self::ReadStatuses(_)
             | Self::EncodeStatuses(_)
             | Self::RecordStatuses(_)
@@ -934,11 +893,9 @@ impl GlobalPromptError {
     pub fn wire(&self) -> Failure {
         match self {
             Self::TakeOver(source) => setting(&source.cause),
-            Self::Read(_)
-            | Self::ArtisanSystemPrompt(_)
-            | Self::Candidates(_)
-            | Self::Version(_)
-            | Self::Engines(_) => Failure::Internal,
+            Self::Projection(_) | Self::Candidates(_) | Self::Snapshot(_) | Self::Engines(_) => {
+                Failure::Internal
+            }
         }
     }
 }

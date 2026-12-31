@@ -203,10 +203,7 @@ async fn attempt(
         trace_dir: None,
     };
     let reply = execute(hub, query, feed, turn, route.run.clone()).await?;
-    if !hub.enabled(ENABLED).await
-        || route.profile != hub.daemon_profile().await?
-        || route.profile.quiet(project, hub.store().now())
-    {
+    if !hub.accepts_daemon_reply(project, &route.profile).await? {
         return Err(InferenceError::Superseded {
             project: project.clone(),
         });

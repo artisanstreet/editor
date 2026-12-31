@@ -1,7 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
-assertion_line: 94
-expression: "editor.settle(\"the agent row to name its machine\", |view|\n{ view.shows(\"on Studio\") })"
+expression: "editor.settle(\"the panel and the activity to name the agent\", |view|\n{ view.find(Role::Button, \"Ada\").is_some() && view.shows(\"Spawned Ada\") })"
 ---
 Group "Artisan Editor" [focused]
   Button "Hide sidebar"
@@ -41,14 +40,24 @@ Group "Artisan Editor" [focused]
         Label "Port the parser on the Studio"
     ListItem
     ListItem
-      Button "Open agent"
-        Label "Agent"
-        Label "Port the parser"
-        Label "on Studio"
+      Label "Spawned Ada"
   ComboBox "No model" [collapsed]
     Label "No model"
   Button "Attach files"
   ScrollView
     MultilineTextInput "Message"
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Send message" [disabled]
+  Group "Project: Project"
+    Label "Project"
+    Label "Project"
+  Group "Machine: Forge"
+    Label "Machine"
+    Label "Forge"
+  Group "Waiting for context usage."
+    ProgressIndicator value="0%" [0 of 0..100]
+  List "1 agent"
+    Button "Ada"
+      Label "Ada"
+      Label "Port the parser"

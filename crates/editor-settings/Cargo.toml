@@ -22,6 +22,7 @@ aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-ui = { workspace = true }
 aqua-text.workspace = true
+chrono.workspace = true
 artisan-account.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
 artisan-payload.workspace = true
@@ -35,7 +36,7 @@ editor-ui.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aqua-media.workspace = true
-workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.6", path = "../workspace-hack" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"

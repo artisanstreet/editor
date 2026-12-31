@@ -6,7 +6,7 @@
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button, Container, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use editor_ui::kit::bare_button;
@@ -21,7 +21,7 @@ use editor_ui::{
     },
     form::Form,
     kit::{
-        ButtonTone, Hover, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, live,
+        ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, live,
         surface::{Depth, tint},
     },
     theme::ArtisanTheme,
@@ -144,7 +144,7 @@ pub(crate) fn prompt_body(
                     Depth::Recessed
                         .style(theme, carve.well)
                         .flex_grow(1.0)
-                        .min_height(Length::Px(320.0))
+                        .min_height(Length::Px(160.0))
                         .radius(Length::Px(RADIUS_MD))
                         .shadows(carve.inset()),
                 )
@@ -194,6 +194,40 @@ pub fn actions() -> Container {
     )
 }
 
+pub(crate) fn halves(gap: f32, left: Element, right: Element) -> Element {
+    let half = |side: Element| {
+        side.style(
+            Style::new()
+                .width(Length::Pct(50.0))
+                .min_width(Length::Px(0.0))
+                .flex_shrink(1.0),
+        )
+    };
+    inline(gap)
+        .width(Length::Pct(100.0))
+        .child(half(left))
+        .child(half(right))
+        .build()
+}
+
+pub(crate) fn footer(start: Option<Element>, end: Element) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .gap(8.0)
+                .align(AlignItems::CENTER)
+                .justify(if start.is_some() {
+                    JustifyContent::SPACE_BETWEEN
+                } else {
+                    JustifyContent::END
+                }),
+        )
+        .children(start)
+        .child(end)
+        .build()
+}
+
 pub(crate) fn fixed(child: Element) -> Element {
     fixed_to(CONTROL_WIDTH, child)
 }
@@ -224,6 +258,19 @@ pub fn button(
 ) -> Element {
     CarvedButton::label(id.into(), *theme, carved_tone(tone), label)
         .disabled(disabled)
+        .on_activate(move |_| on_activate())
+        .build()
+}
+
+pub(crate) fn sized_button(
+    theme: &ArtisanTheme,
+    id: impl Into<String>,
+    label: &str,
+    width: f32,
+    on_activate: impl Fn() + 'static,
+) -> Element {
+    CarvedButton::label(id.into(), *theme, CarvedTone::Secondary, label)
+        .width(width)
         .on_activate(move |_| on_activate())
         .build()
 }
@@ -317,7 +364,7 @@ pub(crate) fn found_heading(
         Ink::Plain
     };
     let opener = live::track(
-        Button::builder()
+        bare_button()
             .height(24.0)
             .radius(RADIUS_SM)
             .style(
@@ -336,7 +383,7 @@ pub(crate) fn found_heading(
                         bottom: 0.0,
                     }),
             )
-            .child(live::layer(Hover::Neutral, theme, RADIUS_SM, false))
+            .child(live::layer(theme, RADIUS_SM, false))
             .child(heading_text(theme, page_ink, page))
             .on_activate(open)
             .build()
@@ -400,6 +447,18 @@ pub fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
 }
 
+pub(crate) fn centered_card(theme: &ArtisanTheme, body: Element) -> Element {
+    Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(
+            card_box(theme, vec![body])
+                .style(Style::new().max_width(Length::Px(440.0)))
+                .build(),
+        )
+        .build()
+}
+
 pub(crate) fn filled_card(theme: &ArtisanTheme, body: Element, footer: Element) -> Element {
     card_box(theme, vec![body, footer])
         .style(Style::new().flex_grow(1.0))
@@ -454,49 +513,207 @@ pub fn row(
     row_of(theme, text, control, !description.is_empty())
 }
 
+pub(crate) enum Value {
+    Empty,
+    Loading,
+    Text(String),
+    Shown(Element),
+}
+
+impl Value {
+    pub(crate) fn text(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+
+    fn build(self, theme: &ArtisanTheme) -> Option<Element> {
+        match self {
+            Self::Empty => None,
+            Self::Loading => Some(
+                Container::new()
+                    .width(72.0)
+                    .height(8.0)
+                    .style(
+                        Style::new()
+                            .flex_shrink(0.0)
+                            .radius(Length::Px(4.0))
+                            .background(Carve::of(theme).ink.with_alpha(0.08).to_paint()),
+                    )
+                    .build()
+                    .aria_label("Loading"),
+            ),
+            Self::Text(value) => Some(
+                LABEL
+                    .text(theme, ink_color(theme, Ink::Muted), value)
+                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                    .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+                    .build(),
+            ),
+            Self::Shown(element) => Some(element),
+        }
+    }
+}
+
+pub(crate) fn value_row(
+    theme: &ArtisanTheme,
+    title: &str,
+    value: Value,
+    control: Option<Element>,
+) -> Element {
+    value_row_inset(theme, PAD_X, title, value, control)
+}
+
+fn value_row_inset(
+    theme: &ArtisanTheme,
+    inset: f32,
+    title: &str,
+    value: Value,
+    control: Option<Element>,
+) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .height(ROW_HEIGHT)
+        .style(
+            Style::new()
+                .gap(24.0)
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::SPACE_BETWEEN)
+                .flex_shrink(0.0)
+                .padding_insets(aqua_core::Insets {
+                    left: inset,
+                    right: inset,
+                    top: 0.0,
+                    bottom: 0.0,
+                }),
+        )
+        .child(
+            LABEL
+                .text(theme, ink_color(theme, Ink::Plain), title.to_owned())
+                .wrap(false)
+                .build(),
+        )
+        .child(
+            Container::new()
+                .style(
+                    Style::new()
+                        .gap(16.0)
+                        .flex_grow(1.0)
+                        .min_width(Length::Px(0.0))
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::END),
+                )
+                .children(value.build(theme))
+                .children(control)
+                .build(),
+        )
+        .build()
+}
+
+const LIST_ROWS: f32 = 5.5;
+
+pub const LIST: &str = "settings-dialog-list";
+pub const LIST_EDGE_TOP: &str = "settings-dialog-list-edge-top";
+pub const LIST_EDGE_BOTTOM: &str = "settings-dialog-list-edge-bottom";
+
+#[must_use]
+pub fn list_edge_color(theme: &ArtisanTheme) -> editor_ui::theme::Oklch {
+    editor_ui::chrome::card::Surfaces::of(theme).inner
+}
+
+pub(crate) struct Entry {
+    pub(crate) title: String,
+    pub(crate) value: Value,
+    pub(crate) control: Option<Element>,
+}
+
+pub(crate) fn list(
+    theme: &ArtisanTheme,
+    edges: &editor_ui::scroll_edge::ScrollEdges,
+    entries: Vec<Entry>,
+) -> Element {
+    use editor_ui::scroll_edge::Edge;
+    let rows = entries.into_iter().enumerate().map(|(index, entry)| {
+        let row = value_row_inset(theme, 0.0, &entry.title, entry.value, entry.control);
+        if index == 0 { row } else { ruled(theme, row) }
+    });
+    let color = list_edge_color(theme);
+    Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().flex_shrink(0.0))
+        .child(
+            aqua_ui::element::Scroll::new()
+                .preserve_offset(true)
+                .width(Length::Pct(100.0))
+                .style(
+                    Style::new()
+                        .axis(aqua_ui::style::Axis::Column)
+                        .max_height(Length::Px(LIST_ROWS * ROW_HEIGHT)),
+                )
+                .children(rows)
+                .build()
+                .with_key(LIST),
+        )
+        .child(edges.band(LIST_EDGE_TOP, Edge::Top, color))
+        .child(edges.band(LIST_EDGE_BOTTOM, Edge::Bottom, color))
+        .build()
+}
+
+pub(crate) fn centered(child: Element) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(Style::new().justify(JustifyContent::CENTER))
+        .child(child)
+        .build()
+}
+
 pub(crate) fn stack_gap(pixels: f32) -> Container {
     Container::column().style(Style::new().gap(pixels).min_width(Length::Px(0.0)))
 }
 
 pub(crate) fn row_of(
-    _theme: &ArtisanTheme,
+    theme: &ArtisanTheme,
     text: Element,
     control: Option<Element>,
     auto: bool,
 ) -> Element {
+    let narrow = theme.form == Form::Narrow;
+    let vertical = if auto {
+        16.0
+    } else if narrow {
+        12.0
+    } else {
+        0.0
+    };
     let mut row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(24.0)
+            .wrap(narrow)
+            .column_gap(if narrow { 12.0 } else { 24.0 })
+            .row_gap(8.0)
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if auto { 16.0 } else { 0.0 },
-                bottom: if auto { 16.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(PAD_X, vertical)),
     );
     if !auto {
-        row = row.height(ROW_HEIGHT);
+        row = row.style(Style::new().min_height(Length::Px(ROW_HEIGHT)));
     }
-    row.child(
-        Container::new()
-            .style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0)))
-            .child(text)
-            .build(),
-    )
-    .children(control.map(|control| {
-        Container::new()
-            .style(
-                Style::new()
-                    .gap(8.0)
-                    .align(AlignItems::CENTER)
-                    .flex_shrink(0.0),
-            )
-            .child(control)
-            .build()
-    }))
-    .build()
+    let mut label = Style::new().flex_shrink(1.0).min_width(Length::Px(0.0));
+    if narrow && !auto && control.is_some() {
+        label = label.max_width(Length::Pct(66.0));
+    }
+    row.child(Container::new().style(label).child(text).build())
+        .children(control.map(|control| {
+            Container::new()
+                .style(
+                    Style::new()
+                        .gap(8.0)
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::END)
+                        .flex_grow(if narrow { 1.0 } else { 0.0 })
+                        .flex_shrink(0.0),
+                )
+                .child(control)
+                .build()
+        }))
+        .build()
 }
 
 pub fn block(content: Element) -> Element {
@@ -533,7 +750,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
-pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str, name: &str) -> Element {
     const DIGIT: Type = Type::mono(20.0, 24.0, 500);
     let carve = Carve::of(theme);
     let width = if code.len() > 9 { 25.0 } else { 38.0 };
@@ -566,7 +783,7 @@ pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
         .style(Style::new().justify(JustifyContent::CENTER))
         .children(cells)
         .build()
-        .aria_label(format!("Pairing code {code}"))
+        .aria_label(format!("{name} {code}"))
 }
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {
@@ -741,7 +958,7 @@ pub(crate) fn licence(
     let rim = 1.0;
     let top = if edges.first { RADIUS_MD - rim } else { 0.0 };
     let bottom = if edges.last { RADIUS_MD - rim } else { 0.0 };
-    let fill = live::layer(Hover::Neutral, theme, 0.0, false).style(
+    let fill = live::layer(theme, 0.0, false).style(
         Style::new()
             .absolute_at(
                 Some(rim),
@@ -842,46 +1059,6 @@ fn licence_well(theme: &ArtisanTheme, carve: &Carve, body: &str) -> Element {
         .build()
 }
 
-pub(crate) fn hero(identity: Element, actions: Element) -> Element {
-    Container::new()
-        .width(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .gap(20.0)
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::SPACE_BETWEEN)
-                .padding_insets(aqua_core::Insets {
-                    left: PAD_X,
-                    right: PAD_X,
-                    top: 22.0,
-                    bottom: 22.0,
-                }),
-        )
-        .child(identity)
-        .child(actions)
-        .build()
-}
-
-pub(crate) fn overlap(width: f32, height: f32, layers: Vec<(f32, Element)>) -> Element {
-    layers
-        .into_iter()
-        .fold(
-            Container::new()
-                .width(width)
-                .height(height)
-                .style(Style::new().flex_shrink(0.0)),
-            |stack, (top, layer)| {
-                stack.child(
-                    Container::new()
-                        .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
-                        .child(layer)
-                        .build(),
-                )
-            },
-        )
-        .build()
-}
-
 pub fn machine_row(
     tile: Option<Element>,
     text: Element,
@@ -899,21 +1076,19 @@ pub fn machine_row(
         .children(tile)
         .child(text)
         .build();
-    let mut row = Container::new().width(Length::Pct(100.0)).style(
+    let row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(16.0)
+            .wrap(!padded)
+            .column_gap(16.0)
+            .row_gap(8.0)
+            .min_height(Length::Px(ROW_HEIGHT))
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if padded { 14.0 } else { 0.0 },
-                bottom: if padded { 14.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(
+                PAD_X,
+                if padded { 14.0 } else { 10.0 },
+            )),
     );
-    if !padded {
-        row = row.height(ROW_HEIGHT);
-    }
     row.child(left)
         .children(control.map(|control| {
             Container::new()
@@ -952,7 +1127,7 @@ pub(crate) fn pressable_text(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
     bare_button()
         .child(
@@ -995,11 +1170,14 @@ pub(crate) fn language_card(
         .build();
     card(
         theme,
-        vec![machine_row(
-            None,
-            language,
-            input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
-            true,
-        )],
+        vec![
+            machine_row(
+                None,
+                language,
+                input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
+                true,
+            )
+            .style(Style::new().wrap(true)),
+        ],
     )
 }

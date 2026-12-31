@@ -4,15 +4,19 @@ use crate::Hub;
 use artisan_api::daemon::board::{Activity, Board, Condition, Entry, Source};
 use artisan_api::daemon::{BOARD, ENABLED, HOUR, PROFILE, Profile, Role};
 use artisan_api::{
-    CreateThread, EngineConfig, EngineId, Event, ItemKind, ProjectId, Seq, Timestamp, ToolKind,
+    CreateThread, EngineConfig, EngineId, Envelope, Event, ItemKind, ProjectId, Seq, Timestamp,
+    ToolKind,
 };
 use forge_store::daemon::{
-    ChangesError, Observation, ReadBoardError, ReminderError, UpdateBoardError,
+    Activation, ActivationError, ChangesError, Conversation, Observation, ReadBoardError,
+    ReminderError, UpdateBoardError,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
+    #[error(transparent)]
+    Activation(#[from] ActivationError),
     #[error(transparent)]
     Profile(#[from] RouteError),
     #[error(transparent)]
@@ -22,11 +26,9 @@ enum ServiceError {
     #[error(transparent)]
     Changes(#[from] ChangesError),
     #[error(transparent)]
-    Projects(#[from] forge_store::ReadProjectsError),
-    #[error(transparent)]
     Conversations(#[from] forge_store::daemon::ConversationsError),
     #[error(transparent)]
-    Thread(#[from] forge_store::ReadThreadError),
+    ObservationThreads(#[from] forge_store::daemon::ObservationThreadsError),
     #[error(transparent)]
     Create(#[from] forge_store::CreateThreadError),
     #[error(transparent)]
@@ -41,8 +43,6 @@ enum ServiceError {
 enum ActionError {
     #[error(transparent)]
     Reminder(#[from] ReminderError),
-    #[error(transparent)]
-    Update(#[from] UpdateBoardError),
     #[error(transparent)]
     Briefing(#[from] briefing::BriefingError),
     #[error(transparent)]
@@ -96,10 +96,21 @@ fn wake(event: &Event, active: bool) -> Wake {
     Wake::Skip
 }
 
-fn queued(feed: &forge_store::Subscription, active: bool, mut pending: Wake) -> Wake {
+fn notification(envelope: &Envelope, active: Option<&Active>) -> Wake {
+    let pending = wake(&envelope.event, active.is_some());
+    if pending == Wake::Schedule
+        && let (Some(active), Some(seq)) = (active, envelope.seq)
+        && seq <= active.scheduled_through
+    {
+        return Wake::Skip;
+    }
+    pending
+}
+
+fn queued(feed: &forge_store::Subscription, active: Option<&Active>, mut pending: Wake) -> Wake {
     for _ in 0..128 {
         match feed.try_recv() {
-            Ok(envelope) => pending = pending.max(wake(&envelope.event, active)),
+            Ok(envelope) => pending = pending.max(notification(&envelope, active)),
             Err(TryRecvError::Lagged(skipped)) => {
                 tracing::debug!(skipped, "rescan Daemon changes");
                 return Wake::Reload;
@@ -114,11 +125,17 @@ struct Active {
     since: Seq,
     profile: Profile,
     observed: Seq,
+    scheduled_through: Seq,
+}
+
+fn subscribe(hub: &Hub, observing: bool) -> forge_store::Subscription {
+    hub.store()
+        .subscribe_only(move |event| wake(event, observing) != Wake::Skip)
 }
 
 impl Hub {
     pub(crate) fn start_daemon(&self) {
-        let feed = self.store().subscribe();
+        let feed = subscribe(self, false);
         let hub = self.clone();
         self.inner.tasks.spawn(async move { run(hub, feed).await });
     }
@@ -139,11 +156,13 @@ async fn finish(job: &mut Option<Job>) {
 async fn run(hub: Hub, mut feed: forge_store::Subscription) {
     let mut job = None;
     let mut active = None;
+    let mut observing = false;
     let mut due = None;
     let mut pending = Wake::Reload;
     while !hub.inner.shutdown.is_cancelled() {
-        pending = queued(&feed, active.is_some(), pending);
+        pending = queued(&feed, active.as_ref(), pending);
         if pending != Wake::Skip {
+            let alternate = (pending == Wake::Reload).then(|| subscribe(&hub, !observing));
             due = match process(&hub, &mut active, pending, &mut job).await {
                 Ok(next) => next,
                 Err(error) => {
@@ -152,6 +171,12 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
                     Some(hub.store().now().saturating_add(30_000))
                 }
             };
+            if let Some(next) = alternate
+                && observing != active.is_some()
+            {
+                observing = active.is_some();
+                feed = next;
+            }
         }
         pending = tokio::select! {
             biased;
@@ -160,7 +185,7 @@ async fn run(hub: Hub, mut feed: forge_store::Subscription) {
             () = hub.inner.daemon.notified() => Wake::Reload,
             () = schedule::wait(hub.store().now(), due) => if active.is_some() { Wake::Schedule } else { Wake::Reload },
             message = feed.recv() => match message {
-                Ok(envelope) => wake(&envelope.event, active.is_some()),
+                Ok(envelope) => notification(&envelope, active.as_ref()),
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::debug!(skipped, "rescan Daemon changes");
                     Wake::Reload
@@ -189,17 +214,16 @@ async fn process(
     }
     let through = hub.store().head();
     if pending == Wake::Reload {
-        let since = hub.store().daemon_start().await?;
-        if since == 0 {
+        let Some(Activation { since, profile }) = hub.store().daemon_activation(None).await? else {
             *state = None;
             return Ok(None);
-        }
-        let profile = hub.daemon_profile().await?;
+        };
         let observed = initialize(hub, since, &profile).await?;
         *state = Some(Active {
             since,
             profile,
             observed,
+            scheduled_through: since,
         });
     }
     let Some(active) = state else {
@@ -207,8 +231,8 @@ async fn process(
     };
     if matches!(pending, Wake::Reload | Wake::Observe) {
         while active.observed < through {
-            let items = hub.store().daemon_changes(active.observed, through).await?;
-            let Some(last) = items.last() else {
+            let page = hub.store().daemon_changes(active.observed, through).await?;
+            let Some(last) = page.items.last() else {
                 active.observed = through;
                 break;
             };
@@ -217,13 +241,14 @@ async fn process(
                 hub.inner.daemon.notify_one();
                 return Ok(None);
             }
-            observe(hub, active, items, cursor).await?;
-            active.observed = cursor;
+            observe(hub, active, page.items, cursor).await?;
+            active.observed = page.reached;
             if hub.inner.shutdown.is_cancelled() {
                 return Ok(None);
             }
         }
     }
+    active.scheduled_through = hub.store().head();
     let board = hub.store().daemon_board().await?;
     let now = hub.store().now();
     let Some(next) = schedule::next(&board, &active.profile, now, job.is_some()) else {
@@ -232,8 +257,11 @@ async fn process(
     if next.at > now {
         return Ok(Some(next.at));
     }
-    if hub.store().daemon_start().await? != active.since
-        || active.profile != hub.daemon_profile().await?
+    if hub
+        .store()
+        .daemon_activation(Some(active.since))
+        .await?
+        .is_none_or(|current| current.profile != active.profile)
     {
         return Ok(None);
     }
@@ -276,24 +304,29 @@ async fn handle(
 async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, ServiceError> {
     hub.ensure_scratch_project().await?;
     let store = hub.store();
-    let projects = store.projects().await?;
-    let config = hub
-        .default_config()
-        .await?
-        .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
     let conversations = store.daemon_conversations().await?;
-    for project in projects.iter().filter(|project| !project.removed) {
-        if !conversations.contains_key(&project.id) {
-            let id = project.id.conversation();
+    if conversations
+        .iter()
+        .any(|(_, conversation)| matches!(conversation, Conversation::Missing { .. }))
+    {
+        let config = hub
+            .default_config()
+            .await?
+            .unwrap_or_else(|| EngineConfig::new(EngineId::Claude));
+        for (project, conversation) in &conversations {
+            let Conversation::Missing { name } = conversation else {
+                continue;
+            };
+            let id = project.conversation();
             store
                 .create_thread(CreateThread {
                     id,
-                    project_id: project.id.clone(),
+                    project_id: project.clone(),
                     config: config.clone(),
-                    title: Some(if project.id.is_scratch() {
+                    title: Some(if project.is_scratch() {
                         profile.name.clone()
                     } else {
-                        project.name.clone()
+                        name.clone()
                     }),
                     parent_thread_id: None,
                     spawned_by: None,
@@ -308,16 +341,17 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
                 board.activation = since;
                 board.cursor = since;
             }
-            for (project, last) in conversations {
-                if let Some(at) = last {
-                    board.observe_message(&project, at);
+            let projects: std::collections::HashSet<_> =
+                conversations.iter().map(|(id, _)| id).collect();
+            for (project, conversation) in &conversations {
+                if let Conversation::Existing {
+                    last_message: Some(at),
+                } = conversation
+                {
+                    board.observe_message(project, *at);
                 }
             }
-            board.retain_projects(|id| {
-                projects
-                    .iter()
-                    .any(|project| !project.removed && &project.id == id)
-            });
+            board.retain_projects(|id| projects.contains(id));
             board.cursor
         })
         .await?)
@@ -326,22 +360,22 @@ async fn initialize(hub: &Hub, since: Seq, profile: &Profile) -> Result<Seq, Ser
 async fn observe(
     hub: &Hub,
     active: &Active,
-    items: Vec<Observation>,
+    mut items: Vec<Observation>,
     cursor: Seq,
 ) -> Result<(), ServiceError> {
+    if items
+        .iter()
+        .all(|change| stimuli::unrelated_shell(&change.item))
+    {
+        items.clear();
+    }
     let mut entries = Vec::new();
     let mut events = Vec::new();
-    let mut threads = std::collections::BTreeMap::new();
+    let threads = hub.store().observation_threads(&items).await?;
     let mut batch = stimuli::Batch::default();
     for Observation { item, input_cutoff } in items {
-        let thread = match threads.entry(item.thread_id.clone()) {
-            std::collections::btree_map::Entry::Occupied(old) => old.into_mut(),
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                let Some(thread) = hub.store().thread(&item.thread_id).await? else {
-                    continue;
-                };
-                slot.insert(thread)
-            }
+        let Some(thread) = threads.get(&item.thread_id) else {
+            continue;
         };
         if thread.archived {
             continue;
@@ -349,7 +383,7 @@ async fn observe(
         if let ItemKind::AssistantMessage { text, .. } = &item.kind
             && thread.is_daemon()
         {
-            let text = briefing::compact(&hub.store().resolve_text(text).await?, 700);
+            let text = hub.store().daemon_summary(text).await?;
             if !text.is_empty() && text != "On it." {
                 entries.push((
                     input_cutoff,
@@ -420,9 +454,7 @@ async fn postpone(
         ActionError::Respond(_) => {
             "Couldn’t process a project update. Check available models and limits."
         }
-        ActionError::Reminder(_) | ActionError::Update(_) => {
-            "Couldn’t deliver the update. Will retry later."
-        }
+        ActionError::Reminder(_) => "Couldn’t deliver the update. Will retry later.",
     }
     .to_owned();
     hub.store()
@@ -479,3 +511,7 @@ async fn postpone(
         })
         .await
 }
+
+#[cfg(test)]
+#[path = "../../tests/daemon/service/wake.rs"]
+mod tests;

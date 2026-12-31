@@ -129,6 +129,39 @@ fn signed_in(data: &Path) -> Engines {
 }
 
 #[tokio::test]
+async fn the_next_sync_uses_the_new_enrollment_on_the_same_server() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = StubServer::serve(Router::new().route(
+        "/v1/editor/credentials/list",
+        post({
+            let seen = Arc::clone(&seen);
+            move |headers: HeaderMap| async move {
+                seen.lock().unwrap().push(headers["x-ast-machine"].clone());
+                Json(json!({"account_id":"alice","entries":[]}))
+            }
+        }),
+    ))
+    .await;
+    let data = tempfile::tempdir().unwrap();
+    let mut endpoint = Endpoint::new(server.url());
+    let mut observed = Observed::default();
+    let mut reports = Reports::default();
+    for id in [1, 2] {
+        let engines = enrolled(data.path(), id);
+        synchronize(
+            data.path(),
+            &engines,
+            Some(&mut observed),
+            &mut reports,
+            &mut endpoint,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(seen.lock().unwrap().as_slice(), ["machine-1", "machine-2"]);
+}
+
+#[tokio::test]
 async fn a_separate_process_consuming_a_removal_updates_the_running_editors_status() {
     let server = core().await;
     let data = tempfile::tempdir().unwrap();
@@ -139,7 +172,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
         &service,
         Some(&mut observed),
         &mut Reports::default(),
-        server.url(),
+        &mut Endpoint::new(server.url()),
     )
     .await
     .unwrap();
@@ -148,13 +181,14 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
     let removed = StubServer::serve(Router::new().route("/v1/editor/credentials/list", post(|| async {
         Json(json!({"account_id":"alice","entries":[{"engine":"codex","seat":"primary","revision":2,"available":false}]}))
     }))).await;
+    let mut replacement = Endpoint::new(removed.url());
     let cli = Engines::new(data.path());
     synchronize(
         data.path(),
         &cli,
         None,
         &mut Reports::default(),
-        removed.url(),
+        &mut replacement,
     )
     .await
     .unwrap();
@@ -165,7 +199,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
         &service,
         Some(&mut observed),
         &mut Reports::default(),
-        removed.url(),
+        &mut replacement,
     )
     .await
     .unwrap();
@@ -175,6 +209,7 @@ async fn a_separate_process_consuming_a_removal_updates_the_running_editors_stat
 #[tokio::test]
 async fn revocation_clears_imports_but_outages_preserve_them() {
     let core = core().await;
+    let mut endpoint = Endpoint::new(core.url());
     let first = tempfile::tempdir().unwrap();
     let source = signed_in(first.path());
     let slot = Slot::primary(EngineId::Codex);
@@ -184,7 +219,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &source,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -197,7 +232,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -209,12 +244,13 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         (StatusCode::UNAUTHORIZED, false),
     ] {
         let deny = StubServer::serve(Router::new().fallback(move || async move { status })).await;
+        let mut rejected = Endpoint::new(deny.url());
         let result = synchronize(
             second.path(),
             &replacement,
             None,
             &mut Reports::default(),
-            deny.url(),
+            &mut rejected,
         )
         .await;
         assert!(
@@ -227,7 +263,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
             &source,
             None,
             &mut Reports::default(),
-            deny.url(),
+            &mut rejected,
         )
         .await
         .unwrap_err();
@@ -238,7 +274,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -249,7 +285,7 @@ async fn revocation_clears_imports_but_outages_preserve_them() {
         &replacement,
         None,
         &mut Reports::default(),
-        core.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -285,6 +321,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
     .await;
 
     let first = tempfile::tempdir().unwrap();
+    let mut endpoint = Endpoint::new(server.url());
     let source = claude_computer(first.path(), 1);
     let claude_dir = source.home(EngineId::Claude).join(".claude");
     fs::create_dir_all(&claude_dir).unwrap();
@@ -306,7 +343,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
         &source,
         None,
         &mut Reports::default(),
-        server.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -319,7 +356,7 @@ async fn claude_oauth_session_replicates_to_a_newly_enrolled_computer() {
         &joined,
         None,
         &mut Reports::default(),
-        server.url(),
+        &mut endpoint,
     )
     .await
     .unwrap();
@@ -488,7 +525,7 @@ fn access_token(engines: &Engines) -> String {
 }
 
 async fn sync(data: &Path, engines: &Engines, reports: &mut Reports, url: &str) {
-    synchronize(data, engines, None, reports, url)
+    synchronize(data, engines, None, reports, &mut Endpoint::new(url))
         .await
         .expect("sync engine sign-ins");
 }
@@ -600,4 +637,118 @@ async fn copies_of_one_account_that_rotated_apart_settle_on_the_newest() {
         |data: &Path| fs::read_to_string(data.join("engine-logins/claude-primary.json")).unwrap();
     assert!(record(desk.path()).contains("Bound"));
     assert!(record(mini.path()).contains("Bound"));
+}
+
+fn save_account(home: &Path, access: &str, expires_at: i64, organization: &str) {
+    let folder = home.join(".claude");
+    fs::create_dir_all(&folder).expect("create the Claude folder");
+    fs::write(
+        folder.join(".credentials.json"),
+        json!({"claudeAiOauth": {"accessToken": access, "refreshToken": access, "expiresAt": expires_at, "accountUuid": "acc-alice", "organizationUuid": organization}}).to_string(),
+    )
+    .expect("save the Claude login");
+    fs::write(folder.join(".claude.json"), "{}").expect("save the Claude settings");
+}
+
+#[tokio::test]
+async fn signing_in_to_the_same_account_again_leaves_one_account_with_the_newest_login() {
+    let (core, fleet) = fleet().await;
+    let later = artisan_api::now() + 6 * 60 * 60 * 1000;
+    let (desk, mini) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let pool = desk.path().join("engines/claude/accounts");
+    save_account(
+        &pool.join("aaaaaaaaaaaa"),
+        "oat-again",
+        later + 1_000,
+        "org-1",
+    );
+    save_account(&pool.join("bbbbbbbbbbbb"), "oat-work", later, "org-2");
+    let desktop = claude_computer(desk.path(), 1);
+    save_account(&desktop.home(EngineId::Claude), "oat-first", later, "org-1");
+    let mut reports = Reports::default();
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    let laptop = claude_computer(mini.path(), 2);
+    let mut seen = Observed::default();
+    synchronize(
+        mini.path(),
+        &laptop,
+        Some(&mut seen),
+        &mut reports,
+        &mut Endpoint::new(core.url()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(laptop.pooled_account_ids(EngineId::Claude).len(), 2);
+
+    merge_duplicates(desk.path(), &desktop).await;
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    synchronize(
+        mini.path(),
+        &laptop,
+        Some(&mut seen),
+        &mut reports,
+        &mut Endpoint::new(core.url()),
+    )
+    .await
+    .unwrap();
+    for computer in [&desktop, &laptop] {
+        assert_eq!(access_token(computer), "oat-again");
+        let left = computer.pooled_account_ids(EngineId::Claude);
+        assert_eq!(
+            left.iter()
+                .map(artisan_api::AccountId::as_str)
+                .collect::<Vec<_>>(),
+            ["bbbbbbbbbbbb"],
+            "the same person's other organization keeps its own account"
+        );
+    }
+    let slot = ("claude".to_owned(), "aaaaaaaaaaaa".to_owned());
+    assert!(fleet.lock().unwrap().entries[&slot].1.is_none());
+    merge_duplicates(desk.path(), &desktop).await;
+    assert!(reports.open.is_empty(), "{:?}", reports.open);
+}
+
+#[tokio::test]
+async fn a_renewed_login_is_shared_while_claude_is_still_busy_reading_usage() {
+    let (core, fleet) = fleet().await;
+    let desk = tempfile::tempdir().unwrap();
+    let desktop = claude_computer(desk.path(), 1);
+    let binary = desk
+        .path()
+        .join("engines/claude/versions/1.0.0")
+        .join(forge_engines::host_entry(EngineId::Claude).unwrap());
+    let lingering = RENEWING_CLAUDE.replace("  echo '{\"result\":\"\"}'", "  exec sleep 50");
+    assert_ne!(lingering, RENEWING_CLAUDE);
+    fs::write(&binary, lingering).unwrap();
+    sign_in_claude(&desktop, "oat-shared", artisan_api::now() + 10 * 60 * 1000);
+    let mut reports = Reports::default();
+    sync(desk.path(), &desktop, &mut reports, core.url()).await;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        sync(desk.path(), &desktop, &mut reports, core.url()),
+    )
+    .await
+    .expect("the renewed login waited for the usage report");
+    let slot = ("claude".to_owned(), "primary".to_owned());
+    assert_eq!(fleet.lock().unwrap().entries[&slot].0, 2);
+    assert_eq!(access_token(&desktop), "oat-renewed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_login_is_looked_up_often_at_first_and_then_at_the_normal_pace() {
+    let mut reports = Reports::default();
+    let slot = Subject::Slot(Slot::primary(EngineId::Claude));
+    let pace = |reports: &Reports| reports.interval(tokio::time::Instant::now());
+    assert_eq!(pace(&reports), INTERVAL);
+    let revoked = SyncError::Revoked {
+        engine: EngineId::Claude,
+    };
+    reports.failed(slot.clone(), &revoked);
+    assert_eq!(pace(&reports), REVOKED_INTERVAL);
+    tokio::time::advance(REVOKED_PATIENCE).await;
+    reports.failed(slot.clone(), &revoked);
+    assert_eq!(pace(&reports), INTERVAL);
+    reports.succeeded(&slot);
+    reports.failed(slot, &revoked);
+    assert_eq!(pace(&reports), REVOKED_INTERVAL);
 }

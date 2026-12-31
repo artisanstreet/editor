@@ -41,7 +41,6 @@ impl From<CoreCallError> for RequestError {
             other @ (CoreCallError::Proof { .. }
             | CoreCallError::Encode { .. }
             | CoreCallError::Reach { .. }
-            | CoreCallError::ReadRefusal { .. }
             | CoreCallError::Decode { .. }) => Self::Request(other),
         }
     }
@@ -145,24 +144,41 @@ impl Cipher {
     }
 }
 
-pub(super) struct Client {
-    core: CoreClient,
-    machine: MachineIdentity,
-    cipher: OnceCell<Cipher>,
+pub(super) struct Endpoint<'a> {
+    url: &'a str,
+    core: Option<CoreClient>,
 }
 
-impl Client {
-    pub(super) fn new(machine: MachineIdentity, url: &str) -> Result<Self, RequestError> {
-        if !crate::core::protects_secrets(url) {
-            return Err(RequestError::Transport);
-        }
-        Ok(Self {
-            core: CoreClient::new(url)?,
+impl<'a> Endpoint<'a> {
+    pub(super) const fn new(url: &'a str) -> Self {
+        Self { url, core: None }
+    }
+
+    pub(super) fn client(&mut self, machine: MachineIdentity) -> Result<Client<'_>, RequestError> {
+        let core = match &mut self.core {
+            Some(core) => core,
+            vacant @ None => {
+                if !crate::core::protects_secrets(self.url) {
+                    return Err(RequestError::Transport);
+                }
+                vacant.insert(CoreClient::new(self.url)?)
+            }
+        };
+        Ok(Client {
+            core,
             machine,
             cipher: OnceCell::new(),
         })
     }
+}
 
+pub(super) struct Client<'a> {
+    core: &'a CoreClient,
+    machine: MachineIdentity,
+    cipher: OnceCell<Cipher>,
+}
+
+impl Client<'_> {
     pub(super) fn matches(&self, machine: &MachineIdentity) -> bool {
         self.machine.machine_id == machine.machine_id
             && self.machine.account_id == machine.account_id

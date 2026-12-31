@@ -22,7 +22,7 @@ use super::{
 };
 use editor_core::{Core, HostId, HostInstance, Screen};
 use editor_ui::{
-    kit::{Button, ButtonTone, Divider, Hover, IconSize, Row, RowItem, Space, Spaced, Surface},
+    kit::{Button, ButtonTone, Divider, IconSize, Row, RowItem, Space, Spaced, Surface},
     popover::Popover,
     theme::ArtisanTheme,
 };
@@ -559,35 +559,33 @@ pub(crate) fn thread_menu(
         if action == MenuAction::Archive {
             content = content.child(Divider::Rule.build(theme, Surface::Menu.padding_px()));
         }
-        let (id, icon, label, hover) = match action {
+        let (id, icon, label) = match action {
             MenuAction::Settle { .. } => (
                 "sidebar-menu-settle",
                 AssetId::TABLER_CIRCLE_CHECK,
                 "Settle Thread",
-                Hover::Neutral,
             ),
             MenuAction::Rename => (
                 "sidebar-menu-rename",
                 AssetId::TABLER_PENCIL,
                 "Rename Thread",
-                Hover::Neutral,
             ),
             MenuAction::MarkUnread => (
                 "sidebar-menu-unread",
                 AssetId::TABLER_BELL,
                 "Mark as Unread",
-                Hover::Neutral,
             ),
             MenuAction::Archive => (
                 "sidebar-menu-archive",
                 AssetId::TABLER_ARCHIVE,
                 "Archive Thread",
-                Hover::Destructive,
             ),
         };
-        let icon_color = match hover {
-            Hover::Destructive => theme.colors.destructive_text,
-            Hover::Neutral => theme.colors.text_muted,
+        let destructive = action == MenuAction::Archive;
+        let icon_color = if destructive {
+            theme.colors.destructive_text
+        } else {
+            theme.colors.text_muted
         };
         let selected_thread = menu.target.thread.clone();
         let selected_host = host.id.clone();
@@ -605,9 +603,10 @@ pub(crate) fn thread_menu(
                     action,
                 });
             });
-        content = content.child(match hover {
-            Hover::Destructive => item.destructive().build(),
-            Hover::Neutral => item.build(),
+        content = content.child(if destructive {
+            item.destructive().build()
+        } else {
+            item.build()
         });
     }
     let dismiss = Rc::clone(emit);

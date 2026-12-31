@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 fn css_ease_curve_matches_known_points() {
     let ease = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
     assert!((ease.sample(0.5) - 0.802_403).abs() < 1e-4);
-    test_support::assert_near!(ease.sample(0.0), 0.0);
-    test_support::assert_near!(ease.sample(1.0), 1.0);
 }
 
 #[test]

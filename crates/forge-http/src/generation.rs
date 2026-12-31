@@ -1,4 +1,5 @@
 use crate::endpoints::DirectPort;
+use crate::events::Outgoing;
 use artisan_api::Envelope;
 use axum::{
     Json, Router,
@@ -128,6 +129,7 @@ async fn control(
         command @ (Command::Activate
         | Command::Drain
         | Command::Accept { .. }
+        | Command::Queue { .. }
         | Command::Answer { .. }
         | Command::Cancel { .. }
         | Command::Continue { .. }
@@ -145,9 +147,9 @@ async fn control(
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
-enum Frame {
+enum Frame<E> {
     Live {
-        envelope: Box<Envelope>,
+        envelope: E,
     },
     Committed,
     Holds {
@@ -165,7 +167,7 @@ struct Following {
 }
 
 impl Following {
-    fn holds_changed(&mut self) -> Option<Frame> {
+    fn holds_changed(&mut self) -> Option<Frame<Outgoing>> {
         let holds = self.hub.draining_holds();
         if holds == self.holds {
             return None;
@@ -174,29 +176,25 @@ impl Following {
         holds.map(|threads| Frame::Holds { threads })
     }
 
-    async fn next(&mut self) -> Option<Frame> {
-        if let Some(frame) = self.holds_changed() {
+    async fn next(&mut self) -> Option<Frame<Outgoing>> {
+        let holds_unchanged = self.holds.is_some()
+            && matches!(self.held.has_changed(), Ok(false))
+            && matches!(self.overlap.has_changed(), Ok(false));
+        if !holds_unchanged && let Some(frame) = self.holds_changed() {
             return Some(frame);
         }
         loop {
             tokio::select! {
                 received = self.live.recv() => {
                     let envelope = match received {
-                        Ok(published) => Envelope::clone(&published),
-                        Err(RecvError::Lagged(_)) => Envelope {
-                            seq: None,
-                            live_revision: 0,
-                            edits: None,
-                            event: artisan_api::Event::Reset,
-                        },
+                        Ok(published) => Outgoing::Shared(published),
+                        Err(RecvError::Lagged(_)) => Outgoing::reset(),
                         Err(RecvError::Closed) => return None,
                     };
                     if matches!(envelope.event, artisan_api::Event::Browsers { .. }) {
                         continue;
                     }
-                    return Some(Frame::Live {
-                        envelope: Box::new(envelope),
-                    });
+                    return Some(Frame::Live { envelope });
                 }
                 changed = self.own_commits.changed() => {
                     changed.ok()?;
@@ -386,56 +384,45 @@ async fn follow_generations(
 ) {
     let mut overlap = generation.watch();
     let mut peers = HashSet::new();
+    let mut reads = PeerReads::Working;
+    if overlap.borrow().overlapping() {
+        overlap.mark_changed();
+    }
     loop {
-        let overlapping = overlap.borrow_and_update().overlapping();
+        let overlapping = overlap.borrow().overlapping();
         tokio::select! {
             () = stop.cancelled() => break,
+            () = reads.due() => {}
             () = wake.peers.notified(), if overlapping => {}
             changed = overlap.changed() => if changed.is_err() { break },
         }
+        match hub.follow_peers().await {
+            Ok(members) => {
+                reads = PeerReads::Working;
+                peers.retain(|id| members.iter().any(|member| member.id == *id));
+                for member in members {
+                    if member.id != generation.member().id && peers.insert(member.id.clone()) {
+                        tasks.spawn(relay_peer(
+                            hub.clone(),
+                            member,
+                            stop.clone(),
+                            Arc::clone(&wake),
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                reads = reads.failed();
+                tracing::warn!(
+                    generation = %generation.member().id,
+                    error = diagnostics::chain(&error),
+                    retry = ?reads,
+                    "follow the other generations"
+                );
+            }
+        }
         wake.committed.notify_one();
-        follow(&hub, &generation, &mut peers, &wake, &stop, &tasks).await;
         hub.runtime_changed();
-    }
-}
-
-async fn follow(
-    hub: &Hub,
-    generation: &forge_runs::runtime::Generation,
-    peers: &mut HashSet<String>,
-    wake: &Arc<Wake>,
-    stop: &CancellationToken,
-    tasks: &TaskTracker,
-) {
-    if let Err(error) = hub.follow_peers().await {
-        tracing::warn!(
-            generation = %generation.member().id,
-            error = diagnostics::chain(&error),
-            "follow the other generations"
-        );
-    }
-    let members = match generation.registry().list_peers().await {
-        Ok(members) => members,
-        Err(error) => {
-            tracing::debug!(
-                generation = %generation.member().id,
-                error = diagnostics::chain(&error),
-                "list the generations to relay"
-            );
-            return;
-        }
-    };
-    peers.retain(|id| members.iter().any(|member| member.id == *id));
-    for member in members {
-        if member.id == generation.member().id || !peers.insert(member.id.clone()) {
-            continue;
-        }
-        tasks.spawn(relay_peer(
-            hub.clone(),
-            member,
-            stop.clone(),
-            Arc::clone(wake),
-        ));
     }
 }
 
@@ -651,6 +638,7 @@ async fn relay(
     hub.store().relay_live(artisan_api::Event::Reset);
     wake.committed.notify_one();
     while let Some(chunk) = stream.next().await {
+        let mut scanned = pending.len();
         pending.extend_from_slice(&chunk.map_err(|source| RelayLiveError::Read {
             generation: generation(),
             source,
@@ -661,19 +649,22 @@ async fn relay(
                 bytes: LIVE_FRAME_BYTES,
             });
         }
-        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-            let frame: Frame = serde_json::from_slice(&pending[..end]).map_err(|source| {
-                RelayLiveError::Decode {
-                    generation: generation(),
-                    source,
-                }
-            })?;
+        while let Some(offset) = pending[scanned..].iter().position(|byte| *byte == b'\n') {
+            let end = scanned + offset;
+            let frame: Frame<Box<Envelope>> =
+                serde_json::from_slice(&pending[..end]).map_err(|source| {
+                    RelayLiveError::Decode {
+                        generation: generation(),
+                        source,
+                    }
+                })?;
             match frame {
                 Frame::Live { envelope } => hub.store().relay_live(envelope.event),
                 Frame::Committed => wake.committed.notify_one(),
                 Frame::Holds { threads } => hub.peer_holds(&member.id, threads),
             }
             pending.drain(..=end);
+            scanned = 0;
         }
     }
     Ok(())

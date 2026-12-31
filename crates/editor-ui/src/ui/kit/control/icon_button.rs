@@ -1,7 +1,7 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::surface::{Surface, Underlay};
 use crate::ui::kit::tokens::{IconSize, Inset, Radius, concentric};
 use crate::ui::theme::ArtisanTheme;
@@ -55,7 +55,7 @@ pub struct IconButton {
     finish: Finish,
     radius: f32,
     muted: bool,
-    hover: Hover,
+    still: bool,
     disabled: bool,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
 }
@@ -88,7 +88,7 @@ impl IconButton {
             finish,
             radius: Radius::Field.px(),
             muted: false,
-            hover: Hover::Neutral,
+            still: false,
             disabled: false,
             on_activate: None,
         }
@@ -138,6 +138,12 @@ impl IconButton {
     }
 
     #[must_use]
+    pub const fn still(mut self) -> Self {
+        self.still = true;
+        self
+    }
+
+    #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -162,9 +168,7 @@ impl IconButton {
     fn build_inner(self, glyph: Option<Element>) -> Element {
         let theme = self.theme;
         let edge = self.size.edge();
-        let rest = if self.hover == Hover::Destructive {
-            theme.colors.destructive_text
-        } else if self.muted {
+        let rest = if self.muted {
             theme.colors.text_muted
         } else {
             theme.colors.text
@@ -183,8 +187,8 @@ impl IconButton {
             let surfaces = crate::ui::chrome::card::Surfaces::of(&theme);
             button = button.fill(underlay.floating_fill(&surfaces).to_paint());
         }
-        if !self.disabled {
-            button = button.child(live::layer(self.hover, &theme, self.radius, false));
+        if !self.disabled && !self.still {
+            button = button.child(live::layer(&theme, self.radius, false));
         }
         button = button.child(glyph.unwrap_or_else(|| {
             source_asset_glyph(self.icon, self.size.glyph().px(), rest.to_reference_paint())
@@ -200,6 +204,12 @@ impl IconButton {
             debug_selector: None,
         };
         activatable(button, activation, |element| {
+            if self.still {
+                let element = element
+                    .cursor(CursorIcon::Pointer)
+                    .focus_visible_style(focus_ring(&theme));
+                return pressable(element, &theme, 1.0);
+            }
             let hover = Style::new().hsl_text_color(theme.colors.text.to_reference_text_color());
             let element = live::track(
                 element

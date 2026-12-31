@@ -115,6 +115,12 @@ impl From<CallError> for PeerFailure {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerCallError {
+    #[error("the browser request was not sent to {machine}")]
+    Dial {
+        machine: String,
+        #[source]
+        source: Box<artisan_account::relay_client::DialRelayError>,
+    },
     #[error("reach the Forge on {machine}")]
     Reach {
         machine: String,
@@ -126,7 +132,9 @@ pub enum PeerCallError {
         machine: String,
         failure: PeerFailure,
     },
-    #[error("The Forge on {machine} restarted before the browser answered. Try again.")]
+    #[error(
+        "The Forge on {machine} has no record of this browser call. Check the browser before retrying."
+    )]
     Lost { machine: String },
     #[error("The browser on {machine} didn't answer within {} s.", within.as_secs())]
     TimedOut {
@@ -318,6 +326,12 @@ impl Peers {
         let mut answer = self
             .send(machine, "POST", "/browsers/calls", Some(body))
             .await;
+        if let Err(MachinesError::Dial(source)) = answer {
+            return Err(PeerCallError::Dial {
+                machine: label(),
+                source: Box::new(source),
+            });
+        }
         let path = format!("/browsers/calls/{}", call.id);
         let mut lost = 0;
         loop {

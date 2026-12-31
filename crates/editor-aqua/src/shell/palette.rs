@@ -22,8 +22,27 @@ type Recency = (Timestamp, HostId, ThreadId);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     label: String,
-    detail: String,
+    detail: Detail,
     screen: Screen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Detail {
+    Shortcut,
+    SwitchHost,
+    Keywords(&'static str),
+    Project(ProjectId),
+}
+
+impl Detail {
+    fn search_text(&self) -> &'static str {
+        match self {
+            Self::Shortcut => "Ctrl+N",
+            Self::SwitchHost => "Host",
+            Self::Keywords(text) => text,
+            Self::Project(_) => "",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -37,7 +56,6 @@ pub struct HostSnapshot<'a> {
 
 pub(crate) struct SearchHost {
     pub id: HostId,
-    pub name: String,
     pub client: ForgeClient,
     pub instance: HostInstance,
 }
@@ -46,15 +64,13 @@ struct SearchUpdate {
     generation: u64,
     host: HostId,
     instance: HostInstance,
-    name: String,
     result: Result<Vec<Thread>, crate::core::client::CallError>,
 }
 
-struct SearchResult {
-    host: HostId,
-    instance: HostInstance,
-    name: String,
-    result: Result<Vec<Thread>, crate::core::client::CallError>,
+enum Reply {
+    Pending,
+    Matches(Vec<Thread>),
+    Unreachable,
 }
 
 pub struct Palette {
@@ -62,8 +78,7 @@ pub struct Palette {
     highlighted: usize,
     entries: Vec<Entry>,
     search_error: Option<SearchProblem>,
-    search: Option<Vec<SearchResult>>,
-    pending: usize,
+    search: HashMap<HostInstance, Reply>,
     generation: u64,
     request: Option<AbortOnDropHandle<()>>,
     delivery: crate::core::delivery::Delivery<SearchUpdate>,
@@ -79,7 +94,6 @@ fn insert_thread(
     entries: &mut Vec<(Recency, Entry)>,
     thread: &Thread,
     host: &HostId,
-    detail: &str,
     limit: usize,
 ) {
     let key = (thread.activity_at, host.clone(), thread.id.clone());
@@ -96,7 +110,7 @@ fn insert_thread(
                     .title
                     .clone()
                     .unwrap_or_else(|| "Untitled thread".into()),
-                detail: detail.to_owned(),
+                detail: Detail::Project(thread.project_id.clone()),
                 screen: Screen::Thread {
                     host: host.clone(),
                     thread: thread.id.clone(),
@@ -127,8 +141,7 @@ impl Default for Palette {
             highlighted: 0,
             entries: Vec::new(),
             search_error: None,
-            search: None,
-            pending: 0,
+            search: HashMap::new(),
             generation: 0,
             request: None,
             delivery: crate::core::delivery::Delivery::new(SEARCH_MAILBOX),
@@ -149,18 +162,13 @@ impl Palette {
         self.query = query;
         self.generation = self.generation.wrapping_add(1);
         self.request = None;
-        self.search = None;
-        self.search_error = None;
-        self.pending = 0;
+        self.search.clear();
         let query = self.query.trim().to_owned();
-        if query.is_empty() {
+        if query.is_empty() || hosts.is_empty() {
             return;
         }
-        if hosts.is_empty() {
-            self.search_error = Some(SearchProblem::NoForge);
-            return;
-        }
-        self.pending = hosts.len();
+        self.search
+            .extend(hosts.iter().map(|host| (host.instance, Reply::Pending)));
         let generation = self.generation;
         let sender = self.delivery.sender();
         self.request = Some(AbortOnDropHandle::new(
@@ -177,16 +185,15 @@ impl Palette {
                                 ..Default::default()
                             })
                             .await;
-                        (host.id, host.instance, host.name, result)
+                        (host.id, host.instance, result)
                     }
                 }))
                 .buffer_unordered(4);
-                while let Some((host, instance, name, result)) = responses.next().await {
+                while let Some((host, instance, result)) = responses.next().await {
                     let update = SearchUpdate {
                         generation,
                         host,
                         instance,
-                        name,
                         result: result.map(|page| page.threads),
                     };
                     if sender.send(update).await.is_err() {
@@ -197,39 +204,33 @@ impl Palette {
         ));
     }
 
-    pub(crate) fn drain(&mut self, core: &crate::core::Core) -> bool {
+    pub(crate) fn drain(&mut self) -> bool {
         let mut changed = false;
         for update in self.delivery.drain() {
-            if update.generation != self.generation
-                || core
-                    .host_if_instance(&update.host, update.instance)
-                    .is_none()
+            if update.generation == self.generation
+                && let Some(reply) = self.search.get_mut(&update.instance)
             {
-                continue;
+                *reply = match update.result {
+                    Ok(threads) => Reply::Matches(threads),
+                    Err(error) => {
+                        tracing::warn!(
+                            host = %update.host,
+                            error = %::diagnostics::chain(&error),
+                            "thread search failed on a Forge"
+                        );
+                        Reply::Unreachable
+                    }
+                };
+                changed = true;
             }
-            if let Err(error) = &update.result {
-                tracing::warn!(
-                    host = %update.host,
-                    error = %::diagnostics::chain(error),
-                    "thread search failed on a Forge"
-                );
-            }
-            self.pending = self.pending.saturating_sub(1);
-            let search = self.search.get_or_insert_with(Vec::new);
-            search.push(SearchResult {
-                host: update.host,
-                instance: update.instance,
-                name: update.name,
-                result: update.result,
-            });
-            changed = true;
         }
         changed
     }
 
-    #[must_use]
-    const fn searching(&self) -> bool {
-        self.pending > 0
+    fn searching(&self) -> bool {
+        self.search
+            .values()
+            .any(|reply| matches!(reply, Reply::Pending))
     }
 
     #[expect(
@@ -246,7 +247,7 @@ impl Palette {
         if let Some(host) = active {
             commands.push(Entry {
                 label: if daemon { "Home" } else { "New thread" }.into(),
-                detail: "Ctrl+N".into(),
+                detail: Detail::Shortcut,
                 screen: if daemon {
                     Screen::Home
                 } else {
@@ -258,21 +259,21 @@ impl Palette {
             });
             commands.push(Entry {
                 label: "Marketplace".into(),
-                detail: "Skills and MCP servers".into(),
+                detail: Detail::Keywords("Skills and MCP servers"),
                 screen: Screen::Marketplace,
             });
         }
         if !daemon {
             commands.push(Entry {
                 label: "Computers".into(),
-                detail: "Remote desktop".into(),
+                detail: Detail::Keywords("Remote desktop"),
                 screen: Screen::Computers,
             });
         }
         if active.is_some() {
             commands.push(Entry {
                 label: "Usage".into(),
-                detail: "Engine limits and spend".into(),
+                detail: Detail::Keywords("Engine limits and spend"),
                 screen: Screen::Usage,
             });
         }
@@ -280,7 +281,7 @@ impl Palette {
             if !daemon && Some(host.id) != active {
                 commands.push(Entry {
                     label: format!("Switch to {}", host.name),
-                    detail: "Host".into(),
+                    detail: Detail::SwitchHost,
                     screen: Screen::NewThread {
                         host: host.id.clone(),
                         project: None,
@@ -289,7 +290,7 @@ impl Palette {
             }
         }
         for (label, page) in [
-            ("Settings", SettingsPage::General),
+            ("General", SettingsPage::General),
             (
                 "Appearance",
                 SettingsPage::Section(SettingsSection::Appearance),
@@ -336,7 +337,7 @@ impl Palette {
             }
             commands.push(Entry {
                 label: label.into(),
-                detail: "Settings".into(),
+                detail: Detail::Keywords("Settings"),
                 screen: Screen::Settings(page),
             });
         }
@@ -351,35 +352,29 @@ impl Palette {
         commands.retain(|entry| {
             query.is_empty()
                 || entry.label.to_lowercase().contains(&query)
-                || entry.detail.to_lowercase().contains(&query)
+                || entry.detail.search_text().to_lowercase().contains(&query)
                 || (query == "rdp" && entry.screen == Screen::Computers)
         });
-        let mut threads = Vec::new();
-        if let Some(search) = &mut self.search {
-            search.retain(|result| {
-                hosts
-                    .iter()
-                    .any(|host| host.id == &result.host && host.instance == result.instance)
-            });
-            let mut found = Vec::new();
-            let mut failures = 0;
-            for result in search {
-                match &result.result {
-                    Ok(found_threads) => {
-                        for thread in found_threads.iter().filter(|thread| {
-                            thread.parent_thread_id.is_none() && (daemon || !thread.is_daemon())
-                        }) {
-                            insert_thread(&mut found, thread, &result.host, &result.name, SHOWN);
-                        }
-                    }
-                    Err(_) => failures += 1,
-                }
-            }
-            self.search_error = (failures > 0).then_some(SearchProblem::Unreachable(failures));
-            threads.extend(found.into_iter().map(|(_, entry)| entry));
+        self.search
+            .retain(|instance, _| hosts.iter().any(|host| host.instance == *instance));
+        if !self.searching() {
+            self.request = None;
         }
+        let mut found = Vec::new();
+        let mut failures = 0;
         let mut recent = Vec::new();
         for host in hosts {
+            match self.search.get(&host.instance) {
+                Some(Reply::Matches(threads)) => {
+                    for thread in threads.iter().filter(|thread| {
+                        thread.parent_thread_id.is_none() && (daemon || !thread.is_daemon())
+                    }) {
+                        insert_thread(&mut found, thread, host.id, SHOWN);
+                    }
+                }
+                Some(Reply::Unreachable) => failures += 1,
+                Some(Reply::Pending) | None => {}
+            }
             for thread in host.threads.values().filter(|thread| {
                 !thread.archived
                     && thread.parent_thread_id.is_none()
@@ -396,9 +391,15 @@ impl Palette {
                 {
                     continue;
                 }
-                insert_thread(&mut recent, thread, host.id, detail, SHOWN);
+                insert_thread(&mut recent, thread, host.id, SHOWN);
             }
         }
+        self.search_error = if self.search.is_empty() && !query.is_empty() {
+            Some(SearchProblem::NoForge)
+        } else {
+            (failures > 0).then_some(SearchProblem::Unreachable(failures))
+        };
+        let mut threads: Vec<_> = found.into_iter().map(|(_, entry)| entry).collect();
         for (_, entry) in recent {
             if !threads
                 .iter()
@@ -412,6 +413,18 @@ impl Palette {
             .and_then(|screen| entries.iter().position(|entry| entry.screen == screen))
             .unwrap_or(0);
         self.entries = entries;
+    }
+
+    pub(crate) fn load_projects(&self, core: &mut crate::core::Core) {
+        for entry in &self.entries {
+            if let (Screen::Thread { host, .. }, Detail::Project(project)) =
+                (&entry.screen, &entry.detail)
+                && let Some(owner) = core.host_mut(host)
+            {
+                owner.load_repository(project, false);
+                owner.load_project_icon(project);
+            }
+        }
     }
 
     fn up(&mut self) {

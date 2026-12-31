@@ -2,6 +2,26 @@ use super::scenario;
 use artisan_api::RunStatus;
 use std::time::Duration;
 
+async fn wait_for_monitor(parked: &mut scenario::Running, dir: &std::path::Path) {
+    let outcome = parked
+        .outcome(Duration::from_secs(10))
+        .await
+        .expect("the reply ends the run although the monitor runs on");
+    assert_eq!(
+        outcome.run_outcome().status(),
+        RunStatus::Done,
+        "{:?}",
+        outcome.error()
+    );
+    let replied = dir.join("replied");
+    test_support::wait::eventually(
+        "the parked session to answer Claude's sync",
+        test_support::wait::LIVENESS,
+        || std::future::ready(replied.exists()),
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_turn_ends_when_claude_replays_queued_messages_as_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -34,23 +54,7 @@ async fn a_message_after_a_parked_reply_reaches_the_session_whose_monitor_still_
     let dir = tempfile::tempdir().unwrap();
     let turn = scenario::turn(dir.path(), "claude-monitor-steer", &[]);
     let mut parked = scenario::start_with(turn.clone(), std::sync::Arc::new(scenario::Elapsed));
-    let outcome = parked
-        .outcome(Duration::from_secs(10))
-        .await
-        .expect("the reply ends the run although the monitor runs on");
-    assert_eq!(
-        outcome.run_outcome().status(),
-        RunStatus::Done,
-        "{:?}",
-        outcome.error()
-    );
-    let replied = dir.path().join("replied");
-    test_support::wait::eventually(
-        "the parked session to answer Claude's sync",
-        test_support::wait::LIVENESS,
-        || std::future::ready(replied.exists()),
-    )
-    .await;
+    wait_for_monitor(&mut parked, dir.path()).await;
     let mut next = turn;
     next.input = crate::UserInput {
         text: "change course".to_owned(),
@@ -109,23 +113,7 @@ async fn stopping_forge_ends_a_parked_session_whose_monitor_still_runs() {
     let dir = tempfile::tempdir().unwrap();
     let turn = scenario::turn(dir.path(), "claude-monitor-steer", &[]);
     let mut parked = scenario::start_with(turn, std::sync::Arc::new(scenario::Elapsed));
-    let outcome = parked
-        .outcome(Duration::from_secs(10))
-        .await
-        .expect("the reply ends the run although the monitor runs on");
-    assert_eq!(
-        outcome.run_outcome().status(),
-        RunStatus::Done,
-        "{:?}",
-        outcome.error()
-    );
-    let replied = dir.path().join("replied");
-    test_support::wait::eventually(
-        "the parked session to answer Claude's sync",
-        test_support::wait::LIVENESS,
-        || std::future::ready(replied.exists()),
-    )
-    .await;
+    wait_for_monitor(&mut parked, dir.path()).await;
     parked.close_residents().await;
     assert!(
         matches!(parked.news().await, crate::ResidentNews::Closed { .. }),

@@ -1,10 +1,9 @@
 use super::*;
 
-#[tokio::test]
-async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
+async fn interrupt_start(start: &str, confirm: &str, limit: u64) {
     let fixture = Fixture::with(&[
-        ("ARTISAN_TEST_START_DELAY_MS", "200"),
-        ("ARTISAN_TEST_INTERRUPT_DELAY_MS", "0"),
+        ("ARTISAN_TEST_START_DELAY_MS", start),
+        ("ARTISAN_TEST_INTERRUPT_DELAY_MS", confirm),
     ]);
     let (_, inbox) = mpsc::channel(8);
     let (events, _received) = mpsc::channel(1024);
@@ -25,7 +24,7 @@ async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
     )
     .await;
     cancel.cancel();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), running)
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(limit), running)
         .await
         .unwrap()
         .unwrap();
@@ -46,6 +45,11 @@ async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
             .unwrap()
             .starts_with("thread-")
     );
+}
+
+#[tokio::test]
+async fn cancellation_during_turn_start_waits_for_its_id_and_interrupts_it() {
+    interrupt_start("200", "0", 5).await;
 }
 
 #[tokio::test]
@@ -106,48 +110,5 @@ async fn an_unconfirmed_interrupt_fails_and_unsubscribes_instead_of_claiming_can
 
 #[tokio::test]
 async fn a_deferred_interrupt_receives_its_full_confirmation_grace() {
-    let fixture = Fixture::with(&[
-        ("ARTISAN_TEST_START_DELAY_MS", "4000"),
-        ("ARTISAN_TEST_INTERRUPT_DELAY_MS", "2000"),
-    ]);
-    let (_, inbox) = mpsc::channel(8);
-    let (events, _received) = mpsc::channel(1024);
-    let cancel = CancellationToken::new();
-    let io = RunIo {
-        inbox,
-        events,
-        cancel: cancel.clone(),
-        residency: crate::Residency::channel().0,
-    };
-    let harness = super::super::CodexHarness.run(fixture.turn("slow", None), io);
-    let running = tokio::spawn(harness);
-    let starting = fixture.root.join("input.starting");
-    test_support::wait::eventually(
-        "ChatGPT to start the turn",
-        test_support::wait::LIVENESS,
-        || std::future::ready(starting.exists()),
-    )
-    .await;
-    cancel.cancel();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), running)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        outcome.run_outcome().status(),
-        artisan_api::RunStatus::Cancelled
-    );
-    let input = read(&fixture.root.join("input"));
-    let interrupt: serde_json::Value = input
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|value| value["method"] == "turn/interrupt")
-        .unwrap();
-    assert_eq!(interrupt["params"]["turnId"], "turn-1");
-    assert!(
-        interrupt["params"]["threadId"]
-            .as_str()
-            .unwrap()
-            .starts_with("thread-")
-    );
+    interrupt_start("4000", "2000", 10).await;
 }

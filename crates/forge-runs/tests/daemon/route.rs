@@ -27,7 +27,7 @@ pub(super) async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
             catalog,
             ..Surroundings::system()
         },
-        false,
+        None,
     )
     .await;
     let hub = &fixture.hub;
@@ -59,6 +59,42 @@ pub(super) async fn setup_with(harness: Arc<dyn Harness>) -> Fixture {
         .unwrap()
         .id;
     fixture
+}
+
+#[tokio::test]
+async fn late_replies_require_an_enabled_daemon_and_the_original_profile() {
+    let fixture = standby_fixture(Arc::new(|_, _| panic!("no requests expected"))).await;
+    let hub = &fixture.hub;
+    let store = hub.store();
+    let project = ProjectId::scratch();
+    let original = hub.daemon_profile().await.unwrap();
+    let accepts = || hub.accepts_daemon_reply(&project, &original);
+
+    assert!(!accepts().await.unwrap());
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert!(accepts().await.unwrap());
+    store
+        .set_setting(PROFILE.into(), json!({"personality": "Brief"}))
+        .await
+        .unwrap();
+    assert!(!accepts().await.unwrap());
+    store
+        .set_setting(PROFILE.into(), json!({"name": ""}))
+        .await
+        .unwrap();
+    assert!(matches!(
+        accepts().await,
+        Err(daemon::RouteError::Profile(_))
+    ));
+    store
+        .set_setting(ENABLED.into(), false.into())
+        .await
+        .unwrap();
+    assert!(!accepts().await.unwrap());
+    hub.stop(test_support::wait::LIVENESS).await;
 }
 
 async fn ask(fixture: &Fixture, text: &str) {
@@ -217,7 +253,6 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
                 io.emit(reply("reported", "Fixed. Both checks passed."))
                     .await;
             } else {
-                assert_eq!(turn.config.permissions, Permissions::Auto);
                 io.emit(reply("result", "Both checks passed")).await;
             }
             Outcome::done()
@@ -240,7 +275,6 @@ async fn a_delegate_acknowledges_once_and_returns_its_result_in_the_same_chat() 
             SpawnAgent {
                 task: "Correct palette".into(),
                 prompt: "Run the checks".into(),
-                permissions: Some(Permissions::Full),
                 ..SpawnAgent::default()
             },
         )
@@ -451,7 +485,6 @@ async fn delegate_on_another_engine(personal: EngineId, worker: EngineId) {
             assert_eq!(turn.engine, worker);
             assert_eq!(turn.launch.session_title.as_deref(), Some(task_name));
             assert!(!turn.input.text.contains("private preference"));
-            assert_eq!(turn.config.permissions, Permissions::Auto);
             assert!(turn.input.text.ends_with("Verify the build"));
             io.emit(reply("verified", "It passes.")).await;
             Outcome::done()
@@ -630,6 +663,7 @@ async fn a_project_can_steer_its_own_live_task_without_reading_the_personal_conv
     ));
     let remaining = hub.agents(chat).await.unwrap();
     assert!(remaining.iter().all(|agent| agent.agent != task.agent));
+    hub.stop(test_support::wait::LIVENESS).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

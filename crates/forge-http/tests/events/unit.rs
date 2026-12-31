@@ -198,25 +198,7 @@ fn settled_test_app(dir: &std::path::Path) -> (App, forge_store::Store) {
     let store = forge_store::Store::open(dir).unwrap();
     let engines = forge_engines::Engines::new(dir);
     let hub = forge_runs::Hub::new(store.clone(), engines, dir.to_path_buf());
-    let browsers =
-        forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
-    let app = App {
-        hub,
-        forge_version: "test".into(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tasks: tokio_util::task::TaskTracker::new(),
-        repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
-        icons: Arc::default(),
-        pair_limiter: Arc::default(),
-        folders: Arc::default(),
-        browsers,
-        updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
-        settled: Arc::default(),
-        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
-            crate::desktop::place::WindowsComputer::named("Office"),
-        ))),
-        computers: crate::desktop::computer::tests::office(),
-    };
+    let app = crate::relay::tests::app_with(hub);
     (app, store)
 }
 
@@ -275,6 +257,129 @@ async fn expect_all_settled(receivers: &mut [mpsc::Receiver<Envelope>], expected
     for rx in receivers {
         assert_eq!(next_settled(rx).await, expected);
     }
+}
+
+async fn send_activity_with_an_unchanged_count(
+    store: &forge_store::Store,
+    id: &ThreadId,
+    events: &mut mpsc::Receiver<Envelope>,
+) {
+    for n in 1..=8 {
+        bump_activity(store, id.clone()).await;
+        let seq = store
+            .set_setting("marker".to_owned(), n.into())
+            .await
+            .unwrap();
+        test_support::wait::within(
+            "activity and marker delivery",
+            test_support::wait::LIVENESS,
+            async {
+                loop {
+                    let event = events.recv().await.unwrap();
+                    assert!(!matches!(event.event, Event::SettledThreads { .. }));
+                    if event.seq == Some(seq) {
+                        break;
+                    }
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn the_activity_feed_wakes_for_unread_root_threads_but_skips_their_children() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(directory.path()).unwrap();
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let root = new_thread(&store, project.id).await;
+    let activity = Since::from_events_path("/events?view=activity").unwrap();
+    let changes = store.follow(move |event| activity.sends(event));
+    let child = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: root.project_id,
+            config: root.config,
+            title: None,
+            parent_thread_id: Some(root.id.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    store.mark_unread(&child.id).await.unwrap().unwrap();
+    assert_eq!(store.activity().await.unwrap().unread, 0);
+    store.mark_unread(&root.id).await.unwrap().unwrap();
+    let first = tokio::time::timeout(test_support::wait::LIVENESS, changes.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Change::Event(change) if matches!(
+        &change.event, Event::Thread { thread } if thread.id == root.id && thread.is_unread()
+    )));
+    assert_eq!(store.activity().await.unwrap().unread, 1);
+}
+
+#[tokio::test]
+async fn settled_counts_skip_unsettled_activity_and_children_but_track_restored_threads() {
+    use artisan_api::{CreateProject, ProjectId, UpdateThread};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = new_thread(&store, project.id).await;
+    let (mut events, streaming) =
+        spawn_stream(&app, format!("/events?since={}&settled=true", store.head()));
+    assert_eq!(next_settled(&mut events).await, 0);
+    let refreshes = app.settled.refreshes();
+    send_activity_with_an_unchanged_count(&store, &thread.id, &mut events).await;
+    assert_eq!(app.settled.refreshes() - refreshes, 0);
+    store.settle_thread(&thread.id, store.head()).await.unwrap();
+    assert_eq!(next_settled(&mut events).await, 1);
+    for (archived, expected) in [(true, 0), (false, 1)] {
+        store
+            .update_thread(
+                &thread.id,
+                UpdateThread {
+                    archived: Some(archived),
+                    ..UpdateThread::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(next_settled(&mut events).await, expected);
+    }
+    let refreshes = app.settled.refreshes();
+    let child = store
+        .create_thread(artisan_api::CreateThread {
+            id: ThreadId::new(),
+            project_id: thread.project_id,
+            config: thread.config,
+            title: None,
+            parent_thread_id: Some(thread.id.clone()),
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    store.settle_thread(&child.id, store.head()).await.unwrap();
+    send_activity_with_an_unchanged_count(&store, &child.id, &mut events).await;
+    assert_eq!(app.settled.refreshes() - refreshes, 0);
+    bump_activity(&store, thread.id).await;
+    assert_eq!(next_settled(&mut events).await, 0);
+    streaming.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -452,6 +557,62 @@ async fn a_commit_reaches_a_stream_without_another_read_of_the_store() {
     );
     assert_eq!(store.read_count(), reads);
     streaming.abort();
+}
+
+#[tokio::test]
+async fn a_stalled_activity_reader_does_not_hold_back_other_readers_or_its_reconnection() {
+    use test_support::wait::{LIVENESS, eventually, within};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = new_thread(&store, project.id.clone()).await;
+    let path = "/events?since=0&view=activity";
+    let (sender, mut stalled) = mpsc::channel(1);
+    let slow = app.clone();
+    let sending = tokio::spawn(async move {
+        let scope = Since::from_events_path(path).unwrap();
+        forward(&slow, &scope, &sender).await
+    });
+    next_within(&mut stalled, "the stalled reader's hello").await;
+    eventually("a full activity queue", LIVENESS, || async {
+        stalled.capacity() == 0
+    })
+    .await;
+
+    let (mut active, reading) = spawn_stream(&app, path.into());
+    next_within(&mut active, "the other reader's hello").await;
+    let first = next_within(&mut active, "the initial activity").await;
+    assert!(matches!(first.event, Event::Activity { activity } if activity.unread == 0));
+    store.mark_unread(&thread.id).await.unwrap();
+    let updated = next_within(&mut active, "the other reader's count").await;
+    assert!(matches!(updated.event, Event::Activity { activity } if activity.unread == 1));
+    drop(stalled);
+    let disconnected = within("the stalled reader's disconnect", LIVENESS, sending)
+        .await
+        .unwrap();
+    assert!(matches!(
+        disconnected,
+        Err(ForwardError::Send {
+            source: SinkError::Gone,
+            ..
+        })
+    ));
+    reading.abort();
+
+    store.remove_project(&project.id).await.unwrap();
+    let (mut resumed, reconnecting) = spawn_stream(&app, path.into());
+    next_within(&mut resumed, "the reconnected reader's hello").await;
+    let latest = next_within(&mut resumed, "the remaining activity").await;
+    assert!(matches!(latest.event, Event::Activity { activity } if activity.unread == 0));
+    reconnecting.abort();
 }
 
 #[tokio::test]

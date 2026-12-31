@@ -1,6 +1,12 @@
 use artisan_api::{EngineId, ItemKind, TextContent};
 use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
+fn toggle_daemon(editor: &mut test_support::scenario::Editor) {
+    editor.press(Key::Char(','), Modifiers::CONTROL);
+    editor.click(Role::Button, "Experiments");
+    editor.click(Role::Switch, "Daemon");
+}
+
 #[test]
 fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
@@ -9,9 +15,7 @@ fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate
         .open(Opening::Thread("previous"));
     editor.shows("Original answer");
     for pass in 0..2 {
-        editor.press(Key::Char(','), Modifiers::CONTROL);
-        editor.click(Role::Button, "Experiments");
-        editor.click(Role::Switch, "Daemon");
+        toggle_daemon(&mut editor);
         let home = editor.settle("the same project and personal chat to be ready", |view| {
             view.find(Role::Dialog, "Settings").is_none()
                 && view.find(Role::Button, "Bev").is_some()
@@ -26,12 +30,20 @@ fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate
             editor.click(Role::MultilineTextInput, "Message");
             editor.type_text("A draft for this project");
         }
-        editor.shows("A draft for this project");
-        editor.press(Key::Char(','), Modifiers::CONTROL);
-        editor.click(Role::Button, "Experiments");
-        editor.click(Role::Switch, "Daemon");
-        let previous = editor.shows("Original answer");
-        assert!(!previous.contains("A draft for this project"));
+        editor.settle("the project's own composer to hold its draft", |view| {
+            view.part(Role::MultilineTextInput, Some("Message"))
+                .is_some_and(|composer| composer.contains("A draft for this project"))
+        });
+        toggle_daemon(&mut editor);
+        editor.settle(
+            "the old thread's composer without the project's draft",
+            |view| {
+                view.shows("Original answer")
+                    && view
+                        .part(Role::MultilineTextInput, Some("Message"))
+                        .is_some_and(|composer| !composer.contains("A draft for this project"))
+            },
+        );
     }
 }
 
@@ -42,9 +54,7 @@ fn discussing_a_search_result_carries_its_source_to_the_project_without_sending_
         .exchange("notes", "What shipped?", "The typography fix.")
         .open(Opening::Thread("notes"));
     editor.shows("The typography fix.");
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::TextInput, "Search");
     editor.type_text("Release");
@@ -76,9 +86,7 @@ fn a_project_can_reopen_its_chat_after_it_leaves_the_latest_threads_page() {
     }
     let mut editor = scenario.open(Opening::Thread("history-310"));
     editor.shows("A later answer");
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::Button, "Project");
     editor.shows("First we chose blue.");
@@ -92,9 +100,7 @@ fn a_collapsed_sidebar_keeps_both_chats_one_click_away_and_preserves_each_draft(
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.press(Key::Char('b'), Modifiers::CONTROL);
     editor.click(Role::Button, "Project");
@@ -116,9 +122,7 @@ fn the_chat_activity_button_opens_the_right_activity_and_keeps_the_draft_when_re
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::Button, "Project");
     editor.click(Role::MultilineTextInput, "Message");
@@ -144,9 +148,7 @@ fn a_project_reply_reaches_home_and_can_be_quoted_in_a_personal_draft_without_se
         .signed_in_claude("claude-haiku-5-5")
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::Button, "Bev");
     editor.click(Role::MultilineTextInput, "Message");
@@ -182,9 +184,7 @@ fn home_offers_setup_before_the_first_send_and_can_resume_a_project() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("previous", "Old")
         .open(Opening::Thread("previous"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     let page = editor.shows("Recent projects");
     editor.click(Role::Button, "Set up models");
     if page.contains("Sign in to Claude Code") {
@@ -208,9 +208,7 @@ fn a_restarted_forge_reopens_saved_activity_and_the_same_chat_without_replaying_
         .signed_in_claude("claude-haiku-5-5")
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.settle("the project conversation to be ready", |view| {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
@@ -258,9 +256,7 @@ fn adding_a_computer_with_empty_conversations_keeps_the_personal_and_project_his
         .exchange("daemon-project", "Next step?", "Finish the timeline.")
         .open(Opening::Thread("new"));
     editor.shows("Welcome here.");
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.settle("both chats ready", |view| {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
@@ -287,9 +283,7 @@ fn global_activity_opens_the_project_result_on_the_computer_that_ran_it() {
         .thread_in(artisan_api::ProjectId::scratch(), "daemon-scratch", "Bev")
         .exchange("daemon-scratch", "What’s here?", "Welcome to Studio.")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.settle("both computers ready", |view| {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
@@ -337,17 +331,13 @@ fn turning_daemon_off_while_a_computer_is_away_sticks_when_it_reconnects() {
         .thread("other", "Studio work")
         .open(Opening::Thread("old"));
     editor.shows("Message");
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.settle("the assistant to finish loading", |view| {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
     editor.stop_forge();
-    editor.shows("Forge on Forge is unavailable");
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    editor.shows("Forge is unavailable");
+    toggle_daemon(&mut editor);
     editor.shows("Studio work");
     editor.start_forge_again();
     editor.settle("both ordinary thread lists to return", |view| {
@@ -364,9 +354,7 @@ fn archiving_a_short_name_survives_restarting_the_forge() {
         .project_name("studio/fish-money")
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.right_click(Role::Button, "fish-money");
     editor.click(Role::MenuItem, "Archive Project");
@@ -413,9 +401,7 @@ fn chat_activity_only_describes_personal_actions() {
             },
         )
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::Button, "Bev");
     editor.click(Role::Button, "Activity for Bev");
@@ -434,9 +420,7 @@ fn a_long_project_title_keeps_the_assistant_inside_the_window() {
         .project_name(title)
         .thread("old", "Old")
         .open(Opening::Thread("old"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     editor.shows("Message Bev");
     editor.click(Role::Button, title);
     for (width, height) in [(2576., 1448.), (1600., 900.)] {
@@ -460,9 +444,7 @@ fn embedded_video_tracks_the_padded_chat_width_after_resize() {
         .thread("daemon-project", "Project")
         .exchange("daemon-project", "Review", &response)
         .open(Opening::Thread("daemon-project"));
-    editor.press(Key::Char(','), Modifiers::CONTROL);
-    editor.click(Role::Button, "Experiments");
-    editor.click(Role::Switch, "Daemon");
+    toggle_daemon(&mut editor);
     for width in [1600., 510., 1600.] {
         editor.resize(width, 1000.);
         editor.settle("video within the message", |view| {

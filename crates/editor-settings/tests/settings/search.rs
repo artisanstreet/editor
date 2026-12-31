@@ -73,7 +73,7 @@ fn pages() -> Vec<Page<&'static str>> {
 
 fn names(hit: &Hit<&'static str>) -> Vec<String> {
     match &hit.section.body {
-        Body::Whole(content) | Body::Editing(content) => vec![(*content).to_owned()],
+        Body::Whole(content) => vec![(*content).to_owned()],
         Body::Rows(rows) => rows
             .iter()
             .map(|row| match row {
@@ -145,23 +145,6 @@ fn words_match_from_their_start_and_through_punctuation() {
 fn a_failure_stays_beside_the_setting_it_belongs_to() {
     assert_eq!(found("docs"), [rows(SKILLS, &["docs", "failure"])]);
     assert!(found("failure").is_empty());
-}
-
-#[test]
-fn an_open_form_stays_in_the_results_whatever_the_query_matches() {
-    let mut pages = pages();
-    pages.push(Page {
-        target: SettingsPage::Account,
-        keywords: "",
-        sections: vec![Section::new(
-            Some("Phone number"),
-            "",
-            Body::Editing("form"),
-        )],
-    });
-    let hits = search("fps", pages);
-    assert_eq!(names(&hits[0]), ["form"]);
-    assert_eq!(names(&hits[1]), ["Refresh rate"]);
 }
 
 #[test]

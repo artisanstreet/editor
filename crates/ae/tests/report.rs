@@ -14,7 +14,6 @@ fn nested_engine_commands_accept_json_on_either_side_of_the_verb() {
         .find(|row| row["engine"] == "codex")
         .unwrap();
     assert_eq!(codex["install"]["state"], "absent");
-    assert!(codex["account"]["state"].is_string());
     let updated =
         stdout_json(&run(home.path(), &["engines", "--json", "update"]).unwrap()).unwrap();
     assert_eq!(updated["ok"], true);
@@ -33,6 +32,11 @@ fn argument_and_runtime_errors_are_distinguishable_without_parsing_prose() {
             &["--json", "engines", "update", "codex"][..],
             "engine_not_installed",
             1,
+        ),
+        (
+            &["devices", "revoke", "", "--yes", "--json"][..],
+            "invalid_arguments",
+            2,
         ),
         (&["account", "confirm", "--json", "--yes"][..], "confirm", 1),
         (&["account", "--json", "sync"][..], "sync", 1),

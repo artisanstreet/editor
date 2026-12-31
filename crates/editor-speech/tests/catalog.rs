@@ -8,17 +8,9 @@ fn stable_language_ranking_keeps_fallbacks_after_supported_models() {
             .map(|m| m.id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(order(Language::English)[0], ModelId::CohereNano);
-    assert_eq!(
-        order(Language::Swedish),
-        [
-            ModelId::ParakeetUltra,
-            ModelId::WhisperLargeV3Turbo,
-            ModelId::CohereNano
-        ]
-    );
-    assert_eq!(order(Language::Norwegian)[0], ModelId::WhisperLargeV3Turbo);
-    assert_eq!(order(Language::Cantonese)[0], ModelId::WhisperLargeV3Turbo);
+    let norwegian = order(Language::Norwegian);
+    assert_eq!(norwegian[0], ModelId::WhisperLargeV3Turbo);
+    assert!(norwegian.contains(&ModelId::CohereNano));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -18,7 +18,6 @@ use forge_runs::Hub;
 use forge_runs::failure as wire;
 use forge_store::ImageVariant;
 use serde::{Deserialize, Serialize};
-use sha2::Digest as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::CompressionLevel;
@@ -41,6 +40,7 @@ pub(crate) struct App {
     pub settled: Arc<events::SettledThreads>,
     pub desktop: Arc<crate::desktop::place::Desktop>,
     pub computers: forge_computer::Computers,
+    pub machines: forge_mcp::machines::Machines,
 }
 
 #[derive(Clone)]
@@ -141,8 +141,10 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/inspector", get(inspector))
         .route("/threads/{id}/resource", get(resource))
         .route("/threads/{id}/messages", post(send_message))
+        .merge(queue_routes())
         .route("/threads/{id}/peer-messages", post(send_from_peer))
         .route("/threads/{id}/read", post(read_for_peer))
+        .route("/threads/{id}/read-item", post(read_item_for_peer))
         .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/restarts/{run}/{due}", delete(cancel_restart))
@@ -156,23 +158,10 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .merge(daemon_routes())
-        .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
-        .route(
-            "/mcp/sign-in/start",
-            post(crate::extensions::mcp_sign_in_start),
-        )
-        .route(
-            "/mcp/sign-in/finish",
-            post(crate::extensions::mcp_sign_in_finish),
-        )
-        .route(
-            "/mcp/sign-in/cancel",
-            post(crate::extensions::mcp_sign_in_cancel),
-        )
-        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
+        .merge(mcp_routes())
         .route("/engines/{engine}/default-model", put(set_default_model))
-        .route("/engines/{engine}/default-access", put(set_default_access))
+        .route("/engines/{engine}/default-access", put(set_default_engine))
         .route("/engines/{engine}/model-config", put(set_model_config))
         .route("/engines/{engine}/model-groups", put(set_model_group))
         .route("/drafts/{scope}", get(draft).put(set_draft))
@@ -219,6 +208,35 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn mcp_routes() -> Router<App> {
+    Router::new()
+        .route("/mcp", patch(mutate_mcp))
+        .route(
+            "/mcp/sign-in/start",
+            post(crate::extensions::mcp_sign_in_start),
+        )
+        .route(
+            "/mcp/sign-in/finish",
+            post(crate::extensions::mcp_sign_in_finish),
+        )
+        .route(
+            "/mcp/sign-in/cancel",
+            post(crate::extensions::mcp_sign_in_cancel),
+        )
+        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
+}
+
+fn queue_routes() -> Router<App> {
+    Router::new()
+        .route("/threads/{id}/queue", post(queue_message))
+        .route(
+            "/threads/{id}/queue/{item}",
+            get(queued_message)
+                .patch(change_queued)
+                .delete(remove_queued),
+        )
 }
 
 fn desktop_routes() -> Router<App> {
@@ -313,6 +331,8 @@ pub(crate) enum Missing {
     Project(ProjectId),
     #[error("item {0} not found")]
     Item(ItemId),
+    #[error("message {0} is not queued")]
+    Queued(ItemId),
     #[error("agent {0} not found")]
     Agent(ItemId),
     #[error("agent {agent} in thread {thread} not found")]
@@ -336,6 +356,9 @@ impl Missing {
                 project: project.clone(),
             }),
             Self::Item(item) => Failure::Thread(ThreadFailure::ItemNotFound { item: item.clone() }),
+            Self::Queued(item) => {
+                Failure::Run(artisan_api::RunFailure::NotQueued { item: item.clone() })
+            }
             Self::Agent(agent) => Failure::Agent(AgentFailure::NotFound {
                 agent: agent.clone(),
             }),
@@ -496,8 +519,10 @@ pub(crate) enum ListDirectoryError {
         #[source]
         source: std::io::Error,
     },
-    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries or {LISTING_BYTES} bytes", path.display())]
-    TooLarge { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries", path.display())]
+    TooManyEntries { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_BYTES} bytes", path.display())]
+    TooManyBytes { path: PathBuf },
 }
 
 impl ListDirectoryError {
@@ -513,11 +538,17 @@ impl ListDirectoryError {
             Self::Inspect { entry, .. } => Failure::Resource(ResourceFailure::Unlistable {
                 path: entry.clone(),
             }),
-            Self::TooLarge { .. } => Failure::Resource(ResourceFailure::TooLarge {
+            Self::TooManyEntries { .. } => Failure::Resource(ResourceFailure::TooLarge {
                 subject: Limited::Listing,
                 actual: None,
                 limit: u64::try_from(LISTING_ENTRIES)
                     .expect("invariant: the listing entry limit fits in u64"),
+            }),
+            Self::TooManyBytes { .. } => Failure::Resource(ResourceFailure::TooLarge {
+                subject: Limited::ListingBytes,
+                actual: None,
+                limit: u64::try_from(LISTING_BYTES)
+                    .expect("invariant: the listing byte limit fits in u64"),
             }),
         }
     }
@@ -708,9 +739,7 @@ route_errors! {
     BlobVariant(forge_store::BlobVariantError) => internal,
     ImageVariant(forge_store::ImageVariantError) => internal,
     Authorize(forge_store::AuthorizeError) => internal,
-    AwaitingItems(forge_store::AwaitingItemsError) => internal,
     Unpark(forge_store::UnparkError) => internal,
-    TurnHolders(forge_store::TurnHoldersError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
     CreateThread(forge_store::CreateThreadError) => wire::create_thread,
@@ -722,9 +751,10 @@ route_errors! {
     ReadDraft(forge_store::ReadDraftError) => internal,
     ReadItem(forge_store::ReadItemError) => internal,
     ReadProject(forge_store::ReadProjectError) => internal,
+    ReadProjects(forge_store::ReadProjectsError) => internal,
     ReadThread(forge_store::ReadThreadError) => internal,
     RemoveProject(forge_store::RemoveProjectError) => internal,
-    SetDefaultAccess(forge_store::SetDefaultAccessError) => |error| wire::setting(&error.cause),
+    SetDefaultEngine(forge_store::SetDefaultEngineError) => |error| wire::setting(&error.cause),
     SetDefaultModel(forge_store::SetDefaultModelError) => |error| wire::setting(&error.cause),
     SetDraft(forge_store::SetDraftError) => |error| wire::draft(&error.scope, &error.cause),
     SetModelConfig(forge_store::SetModelConfigError) => |error| wire::setting(&error.cause),
@@ -734,6 +764,7 @@ route_errors! {
     State(forge_store::StateError) => internal,
     TokenHistory(forge_store::TokenHistoryError) => internal,
     TextSearch(forge_store::TextSearchError) => internal,
+    AgentPage(forge_store::AgentPageError) => internal,
     TranscriptPage(forge_store::TranscriptPageError) => internal,
     TranscriptRows(forge_store::TranscriptRowsError) => internal,
     WorkPage(forge_store::WorkPageError) => internal,
@@ -755,9 +786,13 @@ route_errors! {
     McpStore(forge_runs::McpStoreError) => forge_runs::McpStoreError::wire,
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
+    ReadQueued(forge_store::ReadQueuedError) => internal,
+    ChangeQueued(forge_store::ChangeQueuedError) => |error| wire::input(&error.cause),
+    RemoveQueued(forge_store::RemoveQueuedError) => |error| wire::input(&error.cause),
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
     ReadForPeer(forge_mcp::CallToolError) => internal,
+    ReadItemForPeer(forge_mcp::ReadItemError) => forge_mcp::ReadItemError::wire,
     WatchForPeer(forge_runs::WatchThreadError) => forge_runs::WatchThreadError::wire,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
@@ -872,6 +907,8 @@ struct WireMode {
     #[serde(default)]
     compact: bool,
     #[serde(default)]
+    projects_only: bool,
+    #[serde(default)]
     desktop_approval: bool,
     rows: Option<artisan_api::RowsView>,
 }
@@ -880,6 +917,27 @@ fn strip_wire_runs(runs: &mut [artisan_api::Run]) {
     for run in runs {
         run.session_id = None;
         run.config = None;
+    }
+}
+
+fn compact_model(model: &artisan_api::Model) -> artisan_api::Model {
+    artisan_api::Model {
+        evidence: artisan_api::ModelEvidence::default(),
+        id: model.id.clone(),
+        name: model.name.clone(),
+        description: model.description.clone(),
+        efforts: model.efforts.clone(),
+        default_effort: model.default_effort.clone(),
+        effort_notes: model.effort_notes.clone(),
+        context_window: model.context_window,
+        context_windows: model.context_windows.clone(),
+        supports_images: model.supports_images,
+        speeds: model.speeds.clone(),
+        variants: model.variants.clone(),
+        default_variant: model.default_variant.clone(),
+        lab: model.lab.clone(),
+        group: model.group.clone(),
+        section: model.section.clone(),
     }
 }
 
@@ -893,7 +951,7 @@ pub(crate) fn compact_engine_status(
         status.partial_commands = true;
     }
     let full_len = status.models.len();
-    let models: Vec<_> = if trim_models && full_len > 1 {
+    if trim_models && full_len > 1 {
         let mut kept: Vec<_> = status
             .models
             .iter()
@@ -901,26 +959,18 @@ pub(crate) fn compact_engine_status(
                 status.default_model.as_deref() == Some(model.id.as_str())
                     || keep_model == Some(model.id.as_str())
             })
-            .cloned()
+            .map(compact_model)
             .collect();
         if kept.is_empty()
             && let Some(first) = status.models.first()
         {
-            kept.push(first.clone());
+            kept.push(compact_model(first));
         }
-        kept
-    } else {
-        status.models.to_vec()
-    };
-    let models: Vec<_> = models
-        .into_iter()
-        .map(|mut model| {
-            model.evidence = artisan_api::ModelEvidence::default();
-            model
-        })
-        .collect();
-    status.partial_models = models.len() < full_len;
-    status.models = Arc::from(models);
+        status.models = Arc::from(kept);
+    } else if status.models.iter().any(|model| !model.evidence.is_empty()) {
+        status.models = status.models.iter().map(compact_model).collect();
+    }
+    status.partial_models = status.models.len() < full_len;
     status
 }
 
@@ -941,12 +991,39 @@ struct WorkspaceState {
     state: State,
 }
 
-async fn state(
-    AppState(app): AppState<App>,
-    Query(wire): Query<WireMode>,
-) -> Result<Json<WorkspaceState>> {
+async fn state(AppState(app): AppState<App>, Query(wire): Query<WireMode>) -> Result<Response> {
+    if wire.projects_only {
+        let projects = app
+            .hub
+            .store()
+            .projects()
+            .await?
+            .into_iter()
+            .map(|project| artisan_api::PeerProject {
+                id: project.id,
+                name: project.name,
+                removed: project.removed,
+            })
+            .collect();
+        return Ok(Json(artisan_api::PeerProjects { projects }).into_response());
+    }
+    Ok(workspace(&app, wire).await?.into_response())
+}
+
+async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
+    let query = match (wire.view, wire.compact, wire.resume) {
+        (events::View::Sidebar, ..) => forge_store::WorkspaceQuery::Sidebar,
+        (_, true, None) => forge_store::WorkspaceQuery::Compact,
+        (_, true, Some(since)) => forge_store::WorkspaceQuery::Resume(since),
+        (_, false, _) => forge_store::WorkspaceQuery::Full,
+    };
+    let forge_store::WorkspaceSnapshot {
+        mut snapshot,
+        resumed_from,
+        waiting,
+        turn_holders,
+    } = app.hub.store().workspace(query).await?;
     if wire.view == events::View::Sidebar {
-        let mut snapshot = app.hub.store().state_compact().await?;
         strip_wire_runs(&mut snapshot.runs);
         return Ok(Json(WorkspaceState {
             resumed_from: None,
@@ -954,6 +1031,7 @@ async fn state(
                 platform: artisan_api::platform::Platform::current(),
                 head: snapshot.head,
                 protocol: artisan_api::PROTOCOL_VERSION,
+                queues_messages: true,
                 forge_version: app.forge_version.clone(),
                 desktop: artisan_api::desktop::Support::Unreported,
                 desktop_place: artisan_api::desktop::shared::Place::Unreported,
@@ -961,8 +1039,8 @@ async fn state(
                 threads: snapshot.threads,
                 threads_next: snapshot.threads_next,
                 runs: snapshot.runs,
-                waiting: app.hub.store().items_awaiting_user().await?,
-                turn_holders: app.hub.store().items_holding_the_turn().await?,
+                waiting,
+                turn_holders,
                 settings: serde_json::Map::new(),
                 engines: Vec::new(),
                 engines_revision: None,
@@ -973,11 +1051,6 @@ async fn state(
             },
         }));
     }
-    let (mut snapshot, resumed_from) = match (wire.compact, wire.resume) {
-        (true, Some(since)) => app.hub.store().resume_state(since).await?,
-        (true, None) => (app.hub.store().state_compact().await?, None),
-        (false, _) => (app.hub.store().state().await?, None),
-    };
     let engines_revision = app.hub.engines().revision();
     let preferred = wire
         .compact
@@ -1003,8 +1076,6 @@ async fn state(
     }
     let browsers_revision = app.browsers.revision();
     let browsers = app.browsers.browsers();
-    let waiting = app.hub.store().items_awaiting_user().await?;
-    let turn_holders = app.hub.store().items_holding_the_turn().await?;
     Ok(Json(WorkspaceState {
         resumed_from,
         state: State {
@@ -1021,6 +1092,7 @@ async fn state(
                 .advertised(wire.desktop_approval),
             desktop_place: app.desktop.place().await,
             protocol: artisan_api::PROTOCOL_VERSION,
+            queues_messages: true,
             projects: snapshot.projects,
             threads: snapshot.threads,
             threads_next: snapshot.threads_next,
@@ -1115,7 +1187,11 @@ async fn create_project(
     if !path.is_dir() {
         return Err(Rejected::NotADirectory { path: request.path }.into());
     }
-    Ok(Json(app.hub.store().create_project(request).await?))
+    let project = app.hub.store().create_project(request).await?;
+    let id = project.id.clone();
+    let tasks = app.tasks.clone();
+    tasks.spawn(async move { app.learn_repository(&id).await });
+    Ok(Json(project))
 }
 
 async fn remove_project(
@@ -1164,11 +1240,17 @@ async fn project_icon(
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             continue;
         }
-        let source = metadata.modified().ok().map(|modified| IconSource::File {
-            path: path.clone(),
-            modified,
-            len: metadata.len(),
-        });
+        let source = match metadata.modified() {
+            Ok(modified) => Some(IconSource::File {
+                path: path.clone(),
+                modified,
+                len: metadata.len(),
+            }),
+            Err(error) => {
+                tracing::debug!(project = %id, path = %path.display(), %error, "load project icon without caching");
+                None
+            }
+        };
         match source
             .as_ref()
             .and_then(|source| app.icons.get(source, store))
@@ -1192,6 +1274,9 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");
+                if !error.cause.invalid_image() {
+                    continue;
+                }
                 Icon::Unusable
             }
         };
@@ -1202,28 +1287,85 @@ async fn project_icon(
             return Ok(Json(Some(blob)));
         }
     }
-    let root = PathBuf::from(&project.path);
-    let Some(bytes) = app.repositories.avatar(&root).await else {
-        return Ok(Json(None));
-    };
-    let source = IconSource::Avatar(sha2::Sha256::digest(&bytes).into());
+    Ok(Json(project_avatar(&app, &id, root).await))
+}
+
+async fn project_avatar(app: &App, id: &ProjectId, root: &std::path::Path) -> Option<BlobRef> {
+    let (source, bytes) = app.repositories.avatar(root).await?.into_parts();
+    let store = app.hub.store();
     let icon = if let Some(icon) = app.icons.get(&source, store) {
         icon
     } else {
-        let icon = match store.put_image(bytes).await {
+        let icon = match store.put_image(bytes.into()).await {
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");
+                if !error.cause.invalid_image() {
+                    return None;
+                }
                 Icon::Unusable
             }
         };
         app.icons.insert(source, icon.clone());
         icon
     };
-    Ok(Json(match icon {
+    match icon {
         Icon::Blob(blob) => Some(blob),
         Icon::Unusable => None,
-    }))
+    }
+}
+
+impl App {
+    async fn keep_web_url(
+        &self,
+        id: &ProjectId,
+        repository: Option<&artisan_api::ProjectRepository>,
+    ) {
+        let web_url = repository.and_then(|repository| repository.web_url.clone());
+        if let Err(error) = self.hub.store().set_project_web_url(id, web_url).await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "keep a project's repository address"
+            );
+        }
+    }
+
+    async fn learn_repository(&self, id: &ProjectId) {
+        match self.hub.store().project(id).await {
+            Ok(Some(project)) if !project.removed => {
+                let repository = self
+                    .repositories
+                    .read(std::path::Path::new(&project.path))
+                    .await;
+                self.keep_web_url(id, repository.as_ref()).await;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                error = diagnostics::chain(&error),
+                "read a project before finding its repository"
+            ),
+        }
+    }
+
+    pub(crate) async fn learn_repositories(&self) {
+        use futures::StreamExt as _;
+        let projects = match self.hub.store().projects().await {
+            Ok(projects) => projects,
+            Err(error) => {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "list the projects before finding their repositories"
+                );
+                return;
+            }
+        };
+        futures::stream::iter(projects)
+            .filter(|project| std::future::ready(!project.removed && !project.id.is_scratch()))
+            .for_each_concurrent(4, |project| async move {
+                self.learn_repository(&project.id).await;
+            })
+            .await;
+    }
 }
 
 async fn project_repository(
@@ -1236,9 +1378,10 @@ async fn project_repository(
         .store()
         .project(&id)
         .await?
-        .ok_or(Missing::Project(id))?;
+        .ok_or_else(|| Missing::Project(id.clone()))?;
     let path = PathBuf::from(project.path);
     let repository = app.repositories.read(&path).await;
+    app.keep_web_url(&id, repository.as_ref()).await;
     Ok(Json(repository))
 }
 
@@ -1246,18 +1389,7 @@ async fn create_thread(
     AppState(app): AppState<App>,
     Json(request): Json<CreateThread>,
 ) -> Result<Json<Thread>> {
-    let started_by_user = request.parent_thread_id.is_none() && request.spawned_by.is_none();
-    let thread = app.hub.store().create_thread(request).await?;
-    if started_by_user {
-        app.hub
-            .store()
-            .set_setting(
-                artisan_api::LAST_PROJECT_KEY.into(),
-                serde_json::Value::String(thread.project_id.as_str().to_owned()),
-            )
-            .await?;
-    }
-    Ok(Json(thread))
+    Ok(Json(app.hub.store().create_editor_thread(request).await?))
 }
 
 async fn threads_page(
@@ -1380,18 +1512,27 @@ async fn transcript(
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
 ) -> Result<Json<Option<WirePage>>> {
+    use forge_store::TranscriptRefresh;
+
     let id = ThreadId(id);
     let store = app.hub.store();
-    if let Some(since) = wire.resume
+    let page = if let Some(since) = wire.resume
         && query.before.is_none()
         && query.after.is_none()
-        && store.transcript_unchanged(&id, since).await?
     {
-        return Ok(Json(None));
-    }
-    let page = match wire.rows {
-        None => WirePage::Items(store.transcript_rows(&id, query).await?),
-        Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+        match store
+            .refresh_transcript(&id, query.limit, wire.rows, since)
+            .await?
+        {
+            TranscriptRefresh::Unchanged => return Ok(Json(None)),
+            TranscriptRefresh::Items(items) => WirePage::Items(items),
+            TranscriptRefresh::Rows(rows) => WirePage::Rows(rows),
+        }
+    } else {
+        match wire.rows {
+            None => WirePage::Items(store.transcript_rows(&id, query).await?),
+            Some(view) => WirePage::Rows(store.transcript_row_page(&id, query, view).await?),
+        }
     };
     Ok(Json(Some(page.for_wire(wire.compact))))
 }
@@ -1423,19 +1564,18 @@ async fn agent_items(
     Query(query): Query<ItemsQuery>,
     Query(wire): Query<WireMode>,
 ) -> Result<Json<WirePage>> {
-    let owner = app
+    use forge_store::AgentPage;
+
+    let page = match app
         .hub
         .store()
-        .item(&agent)
+        .agent_page(&thread, &agent, query, wire.rows)
         .await?
-        .ok_or_else(|| Missing::Agent(agent.clone()))?;
-    if owner.thread_id != thread || !matches!(owner.kind, artisan_api::ItemKind::Agent { .. }) {
-        return Err(Missing::AgentInThread { thread, agent }.into());
-    }
-    let store = app.hub.store();
-    let page = match wire.rows {
-        None => WirePage::Items(store.transcript_page(&thread, Some(&agent), query).await?),
-        Some(view) => WirePage::Rows(store.agent_row_page(&thread, &agent, query, view).await?),
+    {
+        AgentPage::Missing => return Err(Missing::Agent(agent).into()),
+        AgentPage::NotInThread => return Err(Missing::AgentInThread { thread, agent }.into()),
+        AgentPage::Items(items) => WirePage::Items(items),
+        AgentPage::Rows(rows) => WirePage::Rows(rows),
     };
     Ok(Json(page.for_wire(wire.compact)))
 }
@@ -1471,7 +1611,7 @@ async fn content_range(
     if !id.is_valid()
         || !query
             .limit
-            .is_none_or(|limit| (4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit))
+            .is_none_or(|limit| (4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)))
     {
         return Err(Rejected::ContentQuery { content: id }.into());
     }
@@ -1557,7 +1697,12 @@ async fn resource(
                 path: written.path,
                 source,
             })?;
-        return Ok(Json(page).into_response());
+        let encoded = base64::encoded_len(page.bytes.len(), false)
+            .expect("invariant: a bounded resource range fits in Base64");
+        let mut body = Vec::with_capacity(encoded + 128);
+        serde_json::to_writer(&mut body, &page)
+            .expect("invariant: a resource range contains only numbers and Base64 text");
+        return Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response());
     }
     let bytes = match app
         .hub
@@ -1592,6 +1737,41 @@ async fn send_message(
     Ok(Json(app.hub.send_message(&ThreadId(id), message).await?))
 }
 
+async fn queue_message(
+    AppState(app): AppState<App>,
+    Path(id): Path<ThreadId>,
+    Json(message): Json<SendMessage>,
+) -> Result<Json<artisan_api::Queued>> {
+    Ok(Json(app.hub.queue_message(&id, message).await?))
+}
+
+async fn queued_message(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<Json<SendMessage>> {
+    match app.hub.store().queued_message(&thread, &item).await? {
+        Some(message) => Ok(Json(message)),
+        None => Err(Missing::Queued(item).into()),
+    }
+}
+
+async fn remove_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<StatusCode> {
+    app.hub.store().remove_queued(thread, item).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+    Json(change): Json<artisan_api::QueuedChange>,
+) -> Result<StatusCode> {
+    app.hub.store().change_queued(thread, item, change).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn send_from_peer(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
@@ -1606,12 +1786,23 @@ async fn read_for_peer(
     Json(arguments): Json<serde_json::Value>,
 ) -> Result<Json<artisan_api::PeerRead>> {
     let thread = ThreadId(id);
-    if app.hub.store().thread(&thread).await?.is_none() {
-        return Err(Missing::Thread(thread).into());
+    match forge_mcp::read_for_peer(&app.hub, &thread, arguments).await {
+        Ok(text) => Ok(Json(artisan_api::PeerRead { text })),
+        Err(forge_mcp::CallToolError::MissingThread { thread }) => {
+            Err(Missing::Thread(thread).into())
+        }
+        Err(error) => Err(error.into()),
     }
-    Ok(Json(artisan_api::PeerRead {
-        text: forge_mcp::read_for_peer(&app.hub, &thread, arguments).await?,
-    }))
+}
+
+async fn read_item_for_peer(
+    AppState(app): AppState<App>,
+    Path(thread): Path<ThreadId>,
+    Json(request): Json<artisan_api::PeerItemRequest>,
+) -> Result<Json<artisan_api::PeerItemPage>> {
+    Ok(Json(
+        forge_mcp::read_item_for_peer(&app.hub, Some(&thread), request).await?,
+    ))
 }
 
 async fn watch_for_peer(
@@ -1749,17 +1940,11 @@ async fn mutate_mcp(
     Ok(Json(servers))
 }
 
-async fn set_default_access(
+async fn set_default_engine(
     AppState(app): AppState<App>,
     Path(engine): Path<EngineId>,
-    Json(permissions): Json<artisan_api::Permissions>,
 ) -> Result<Json<artisan_api::EngineConfig>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .set_default_access(engine, permissions)
-            .await?,
-    ))
+    Ok(Json(app.hub.store().set_default_engine(engine).await?))
 }
 
 async fn set_default_model(
@@ -1780,7 +1965,7 @@ fn available_model(
 ) -> std::result::Result<artisan_api::Model, Rejected> {
     app.hub
         .engines()
-        .status(engine)
+        .cached_listing(engine)
         .models
         .iter()
         .find(|model| model.id == id)
@@ -1839,7 +2024,7 @@ async fn put_blob(AppState(app): AppState<App>, body: axum::body::Body) -> Resul
     let bytes = axum::body::to_bytes(body, forge_store::MAX_BLOB_BYTES + 1024)
         .await
         .map_err(ReceiveBlobError)?;
-    Ok(Json(upload.put(bytes.to_vec()).await?))
+    Ok(Json(upload.put(bytes.into()).await?))
 }
 
 async fn put_upload(
@@ -1851,10 +2036,7 @@ async fn put_upload(
         .await
         .map_err(ReceiveBlobError)?;
     Ok(Json(
-        app.hub
-            .store()
-            .put_upload(query.name, bytes.to_vec())
-            .await?,
+        app.hub.store().put_upload(query.name, bytes.into()).await?,
     ))
 }
 
@@ -1921,6 +2103,60 @@ async fn engine_commands(
     Json(app.hub.engines().commands(engine))
 }
 
+fn until_shutdown(
+    app: &App,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let stop = app.shutdown.clone();
+    app.tasks.spawn(async move {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = work => {}
+        }
+    })
+}
+
+async fn change_version(hub: Hub, engine: EngineId, command: artisan_api::EngineCommand) {
+    use artisan_api::EngineCommand as Command;
+    let engines = hub.engines();
+    let label = command.as_str();
+    let result = match command {
+        Command::Install {} => engines.install(engine).await.map(drop),
+        Command::Update {} => engines.update(engine).await.map(drop),
+        Command::Rollback {} => engines.rollback(engine).await.map(drop),
+        Command::Use { version } => engines.use_version(engine, &version).await,
+        Command::Login { .. }
+        | Command::LoginApiKey { .. }
+        | Command::LoginCode { .. }
+        | Command::CancelLogin { .. }
+        | Command::Logout { .. }
+        | Command::Refresh { .. }
+        | Command::RefreshUsage { .. }
+        | Command::Versions { .. }
+        | Command::AddAccount { .. }
+        | Command::AccountLoginCode { .. }
+        | Command::CancelAccountLogin { .. }
+        | Command::RemoveAccount { .. }
+        | Command::SetPooling { .. } => {
+            unreachable!("only installation commands spawn a worker")
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(error) = hub.extensions().reconcile_global_prompt().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
+            }
+            if let Err(error) = hub.extensions().reconcile_skills().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
+            }
+            engines.refresh(engine).await;
+        }
+        Err(error) => {
+            tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
+        }
+    }
+}
+
 async fn engine_action(
     AppState(app): AppState<App>,
     Path(engine): Path<EngineId>,
@@ -1934,48 +2170,10 @@ async fn engine_action(
     }
     match command {
         Command::Install {} | Command::Update {} | Command::Rollback {} | Command::Use { .. } => {
-            let stop = app.shutdown.clone();
-            let hub = app.hub.clone();
-            app.tasks.spawn(async move {
-                let label = command.as_str();
-                let result = tokio::select! {
-                    () = stop.cancelled() => return,
-                    result = async { match command {
-                        Command::Install {} => engines.install(engine).await.map(drop),
-                        Command::Update {} => engines.update(engine).await.map(drop),
-                        Command::Rollback {} => engines.rollback(engine).await.map(drop),
-                        Command::Use { version } => engines.use_version(engine, &version).await,
-                        Command::Login { .. }
-                        | Command::LoginApiKey { .. }
-                        | Command::LoginCode { .. }
-                        | Command::CancelLogin { .. }
-                        | Command::Logout { .. }
-                        | Command::Refresh { .. }
-                        | Command::Versions { .. }
-                        | Command::AddAccount { .. }
-                        | Command::AccountLoginCode { .. }
-                        | Command::CancelAccountLogin { .. }
-                        | Command::RemoveAccount { .. }
-                        | Command::SetPooling { .. } => {
-                            unreachable!("only installation commands spawn a worker")
-                        }
-                    } } => result,
-                };
-                match result {
-                    Ok(()) => {
-                        if let Err(error) = hub.extensions().reconcile_global_prompt().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
-                        }
-                        if let Err(error) = hub.extensions().reconcile_skills().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
-                        }
-                        engines.refresh(engine).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
-                    }
-                }
-            });
+            drop(until_shutdown(
+                &app,
+                change_version(app.hub.clone(), engine, command),
+            ));
         }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
@@ -2018,7 +2216,17 @@ async fn engine_action(
             engines.remove_account(engine, &account)?;
         }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
-        Command::Refresh {} => engines.refresh(engine).await,
+        Command::Refresh {} => {
+            let refresh = until_shutdown(&app, async move { engines.refresh(engine).await });
+            if let Err(error) = refresh.await {
+                tracing::warn!(%engine, %error, "refreshing an engine");
+            }
+        }
+        Command::RefreshUsage {} => {
+            drop(until_shutdown(&app, async move {
+                engines.refresh_all_usage(engine).await;
+            }));
+        }
         Command::Versions {} => {
             engines.list_versions(engine).await?;
         }
@@ -2048,6 +2256,29 @@ async fn list_dir(Query(query): Query<ListQuery>) -> Result<Json<DirListing>> {
     Ok(Json(listing))
 }
 
+fn listing_size(
+    path: &std::path::Path,
+    previous_entries: usize,
+    previous_bytes: usize,
+    name: &str,
+    entry_path: &str,
+) -> std::result::Result<usize, ListDirectoryError> {
+    if previous_entries >= LISTING_ENTRIES {
+        return Err(ListDirectoryError::TooManyEntries {
+            path: path.to_owned(),
+        });
+    }
+    let bytes = previous_bytes
+        .saturating_add(name.len())
+        .saturating_add(entry_path.len());
+    if bytes > LISTING_BYTES {
+        return Err(ListDirectoryError::TooManyBytes {
+            path: path.to_owned(),
+        });
+    }
+    Ok(bytes)
+}
+
 fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, ListDirectoryError> {
     let reader = std::fs::read_dir(path).map_err(|source| ListDirectoryError::Read {
         path: path.to_owned(),
@@ -2062,14 +2293,7 @@ fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, Lis
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let entry_path = entry.path().to_string_lossy().into_owned();
-        bytes = bytes
-            .saturating_add(name.len())
-            .saturating_add(entry_path.len());
-        if entries.len() >= LISTING_ENTRIES || bytes > LISTING_BYTES {
-            return Err(ListDirectoryError::TooLarge {
-                path: path.to_owned(),
-            });
-        }
+        bytes = listing_size(path, entries.len(), bytes, &name, &entry_path)?;
         let is_dir = entry
             .file_type()
             .map_err(|source| ListDirectoryError::Inspect {
@@ -2121,3 +2345,7 @@ async fn pair(
     };
     Ok(Json(PairResponse { device_id }))
 }
+
+#[cfg(test)]
+#[path = "../tests/routes/listing.rs"]
+mod listing;

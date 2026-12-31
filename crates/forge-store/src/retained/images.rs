@@ -2,7 +2,7 @@ use super::{
     Retained, RetainedError, companion, list, read_if_present, remove_if_present, write_durably,
 };
 use artisan_api::{BlobHash, Timestamp};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -265,15 +265,11 @@ impl Scan {
                 self.tables.pop();
             }
             Table::Ranged { name, after } => {
-                let through: Option<i64> = self
-                    .conn
-                    .query_row(
-                        &over(include_str!("../sql/retained/range_end.sql"), name),
-                        [*after, ROWS_PER_STEP],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .flatten();
+                let through: Option<i64> = self.conn.query_row(
+                    &over(include_str!("../sql/retained/range_end.sql"), name),
+                    [*after, ROWS_PER_STEP],
+                    |row| row.get(0),
+                )?;
                 match through {
                     Some(through) => {
                         let sql = over(include_str!("../sql/retained/hashes_in_range.sql"), name);

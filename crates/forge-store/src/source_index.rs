@@ -3,7 +3,7 @@ use crate::error::AtStep as _;
 use crate::error::StorageError;
 use artisan_api::{
     ContentId, ContentRef, SourceIndexFormat, SourceIndexHeader, SourceIndexQuery,
-    SourceIndexRange, SourceLeafDescriptor, TextContent,
+    SourceIndexRange, SourceLeafDescriptor,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 mod spool;
@@ -70,41 +70,59 @@ const fn cache_version(format: SourceIndexFormat) -> u32 {
     }
 }
 
-fn header(
+pub(crate) enum IndexState<T> {
+    Missing,
+    Unindexed(ContentRef),
+    Published(T),
+}
+
+impl<T> IndexState<T> {
+    pub(crate) fn published(self) -> Option<T> {
+        match self {
+            Self::Published(value) => Some(value),
+            Self::Missing | Self::Unindexed(_) => None,
+        }
+    }
+}
+
+fn index_state(
     conn: &Connection,
     id: &ContentId,
     format: SourceIndexFormat,
-) -> Result<Option<SourceIndexHeader>> {
-    if !id.is_valid() {
-        return Err(SourceIndexError::InvalidIdentity {
-            source_id: id.clone(),
-        });
-    }
-    conn.query_row(
-        include_str!("sql/sources/index_header.sql"),
-        params![id.as_str(), cache_version(format), format.as_str()],
-        |row| {
-            Ok(SourceIndexHeader {
-                format,
-                source: ContentRef {
+) -> Result<IndexState<SourceIndexHeader>> {
+    let step = "sources/index_header.sql";
+    let state = conn
+        .prepare_cached(include_str!("sql/sources/index_header.sql"))
+        .at(step)?
+        .query_row(
+            params![id.as_str(), cache_version(format), format.as_str()],
+            |row| {
+                let source = ContentRef {
                     id: id.clone(),
                     bytes: row.get(0)?,
                     lines: row.get(1)?,
-                },
-                metadata: ContentRef {
-                    id: ContentId(row.get(2)?),
-                    bytes: row.get(3)?,
-                    lines: row.get(4)?,
-                },
-                version: artisan_api::SOURCE_INDEX_VERSION,
-                leaves: row.get(5)?,
-            })
-        },
-    )
-    .optional()
-    .at("sources/index_header.sql")
-    .map_err(Into::into)
+                };
+                let Some(metadata) = row.get::<_, Option<String>>(2)? else {
+                    return Ok(IndexState::Unindexed(source));
+                };
+                Ok(IndexState::Published(SourceIndexHeader {
+                    format,
+                    source,
+                    metadata: ContentRef {
+                        id: ContentId(metadata),
+                        bytes: row.get(3)?,
+                        lines: row.get(4)?,
+                    },
+                    version: artisan_api::SOURCE_INDEX_VERSION,
+                    leaves: row.get(5)?,
+                }))
+            },
+        )
+        .optional()
+        .at(step)?;
+    Ok(state.unwrap_or(IndexState::Missing))
 }
+
 pub(crate) struct PreparedIndex {
     source: ContentRef,
     format: SourceIndexFormat,
@@ -113,32 +131,26 @@ pub(crate) struct PreparedIndex {
 
 pub(crate) enum Prepared {
     Missing,
-    Indexed,
+    Indexed(SourceIndexRange),
     Built(PreparedIndex),
 }
 
 pub(crate) fn prepare(
     conn: &Connection,
     id: &ContentId,
-    format: SourceIndexFormat,
+    query: &SourceIndexQuery,
 ) -> Result<Prepared> {
-    if header(conn, id, format)?.is_some() {
-        return Ok(Prepared::Indexed);
-    }
-    let Some(source) = conn
-        .query_row(include_str!("sql/content/size.sql"), [id.as_str()], |row| {
-            Ok(ContentRef {
-                id: id.clone(),
-                bytes: row.get(0)?,
-                lines: row.get(1)?,
-            })
-        })
-        .optional()
-        .at("content/size.sql")?
-    else {
-        return Ok(Prepared::Missing);
+    let source = match range(conn, id, query)? {
+        IndexState::Published(page) => return Ok(Prepared::Indexed(page)),
+        IndexState::Missing => return Ok(Prepared::Missing),
+        IndexState::Unindexed(source) => source,
     };
-    let text = crate::content::resolve(conn, &TextContent::Stored(source.clone()))?;
+    let format = query.format;
+    let text = match crate::content::source_text(conn, &source) {
+        Ok(text) => text,
+        Err(ContentError::Missing { .. }) => return Ok(Prepared::Missing),
+        Err(error) => return Err(error.into()),
+    };
     if ContentRef::from_text(&text) != source {
         return Err(SourceIndexError::IdentityMismatch {
             source_id: id.clone(),
@@ -180,22 +192,11 @@ pub(crate) enum Staging {
     Staged(PreparedIndex),
 }
 
-fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            include_str!("sql/sources/present.sql"),
-            params![source.id.as_str(), source.bytes, source.lines],
-            |row| row.get(0),
-        )
-        .at("sources/present.sql")?)
-}
-
 pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) -> Result<Staging> {
-    if header(conn, &prepared.source.id, prepared.format)?.is_some() {
-        return Ok(Staging::Published);
-    }
-    if !source_present(conn, &prepared.source)? {
-        return Ok(Staging::Gone);
+    match prepared.state(conn)? {
+        IndexState::Published(_) => return Ok(Staging::Published),
+        IndexState::Missing => return Ok(Staging::Gone),
+        IndexState::Unindexed(_) => {}
     }
     let mut insert = conn
         .prepare_cached(include_str!("sql/sources/stage_leaf.sql"))
@@ -220,6 +221,16 @@ pub(crate) fn stage(conn: &Connection, mut prepared: PreparedIndex, batch: u64) 
 }
 
 impl PreparedIndex {
+    fn state(&self, conn: &Connection) -> Result<IndexState<SourceIndexHeader>> {
+        let state = index_state(conn, &self.source.id, self.format)?;
+        if let IndexState::Unindexed(source) = &state
+            && source != &self.source
+        {
+            return Ok(IndexState::Missing);
+        }
+        Ok(state)
+    }
+
     #[must_use]
     pub(crate) fn batches(&self) -> u64 {
         self.data.count().div_ceil(LEAVES_PER_WRITE)
@@ -230,11 +241,10 @@ pub(crate) fn publish(
     conn: &crate::content::Stamped<'_>,
     mut prepared: PreparedIndex,
 ) -> Result<Option<SourceIndexHeader>> {
-    if let Some(existing) = header(conn, &prepared.source.id, prepared.format)? {
-        return Ok(Some(existing));
-    }
-    if !source_present(conn, &prepared.source)? {
-        return Ok(None);
+    match prepared.state(conn)? {
+        IndexState::Published(header) => return Ok(Some(header)),
+        IndexState::Missing => return Ok(None),
+        IndexState::Unindexed(_) => {}
     }
     let count = prepared.data.count();
     let metadata_ref = prepared.data.publish(conn, &prepared.source.id)?;
@@ -259,20 +269,19 @@ pub(crate) fn publish(
         ],
     )
     .at("sources/insert_index.sql")?;
-    header(conn, &prepared.source.id, prepared.format)
+    Ok(index_state(conn, &prepared.source.id, prepared.format)?.published())
 }
 pub(crate) fn range(
     conn: &Connection,
     id: &ContentId,
     query: &SourceIndexQuery,
-) -> Result<Option<SourceIndexRange>> {
-    let Some(index) = header(conn, id, query.format)? else {
-        return Ok(None);
+) -> Result<IndexState<SourceIndexRange>> {
+    let index = match index_state(conn, id, query.format)? {
+        IndexState::Missing => return Ok(IndexState::Missing),
+        IndexState::Unindexed(source) => return Ok(IndexState::Unindexed(source)),
+        IndexState::Published(index) => index,
     };
     let limit = query.limit.unwrap_or(artisan_api::SOURCE_INDEX_PAGE_LEAVES);
-    if !(1..=artisan_api::SOURCE_INDEX_PAGE_LEAVES).contains(&limit) {
-        return Err(SourceIndexError::PageLimit { limit });
-    }
     let start = query
         .offset
         .unwrap_or_else(|| index.leaves.saturating_sub(u64::from(limit)));
@@ -323,7 +332,7 @@ pub(crate) fn range(
             source_id: id.clone(),
         });
     }
-    Ok(Some(SourceIndexRange {
+    Ok(IndexState::Published(SourceIndexRange {
         index,
         start,
         end,

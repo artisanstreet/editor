@@ -83,8 +83,6 @@ impl<L: ResourceLoader, T: Send + 'static> Loads<L, T> {
         let abort = task.abort_handle();
         if ticket.attach(abort.clone()) {
             state.jobs.insert(id, Job { ticket, abort });
-        } else {
-            abort.abort();
         }
     }
     pub(crate) fn drain(&self, mut finish: impl FnMut(T) -> L::Output) -> bool {

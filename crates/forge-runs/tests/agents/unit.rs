@@ -1,5 +1,5 @@
 use super::*;
-use artisan_api::{EngineStatus, Model};
+use artisan_api::Model;
 
 fn model(id: &str, efforts: &[&str]) -> Model {
     serde_json::from_value(serde_json::json!({
@@ -9,18 +9,19 @@ fn model(id: &str, efforts: &[&str]) -> Model {
     .unwrap()
 }
 
-fn status(engine: EngineId, models: Vec<Model>, default: &str) -> EngineStatus {
-    let mut status: EngineStatus = serde_json::from_value(serde_json::json!({
-        "engine": engine, "install": {"state": "absent"}, "sign_in": {"state": "unknown"},
-        "models": [], "default_model": default, "usage": null,
-    }))
-    .unwrap_or_else(|_| panic!("status shape"));
-    status.install = InstallState::Installed {
-        version: "1".into(),
-        update: None,
-    };
-    status.models = models.into();
-    status
+fn status(engine: EngineId, models: Vec<Model>, default: &str) -> AgentHarness {
+    AgentHarness {
+        engine,
+        install: InstallState::Installed {
+            version: "1".into(),
+            update: None,
+        },
+        listing: forge_engines::CachedListing {
+            models: models.into(),
+            default: Some(default.into()),
+        },
+        sign_in: SignInState::Unknown,
+    }
 }
 
 fn parent() -> EngineConfig {
@@ -73,25 +74,22 @@ fn another_harness_without_a_model_gets_its_default_and_says_so() {
 }
 
 #[test]
-fn what_the_model_lacks_falls_back_with_a_warning_and_permissions_cap() {
+fn what_the_model_lacks_falls_back_with_a_warning() {
     let codex = status(EngineId::Codex, vec![model("gpt-b", &["low"])], "gpt-b");
     let request = SpawnAgent {
         harness: Some(EngineId::Codex),
         model: Some("claude-opus".into()),
         effort: Some("max".into()),
-        permissions: Some(Permissions::Full),
         ..SpawnAgent::default()
     };
     let (config, warnings) = resolve(&parent(), &request, &codex).unwrap();
     assert_eq!(config.model.as_deref(), Some("gpt-b"));
     assert_eq!(config.effort.as_deref(), Some("low"));
-    assert_eq!(config.permissions, Permissions::Auto);
     assert_eq!(
         warnings,
         [
             "ChatGPT has no model claude-opus; using gpt-b.",
             "gpt-b has no effort max; using low.",
-            "Permissions capped at auto (the parent's).",
         ]
     );
 }
@@ -258,7 +256,6 @@ fn changing_a_model_keeps_what_still_fits_and_replaces_what_does_not() {
     );
     let (kept, warnings) = reconfigure(
         &parent(),
-        Permissions::Auto,
         ConfigChange {
             effort: Some("low".into()),
             ..ConfigChange::default()
@@ -272,7 +269,6 @@ fn changing_a_model_keeps_what_still_fits_and_replaces_what_does_not() {
 
     let (moved, warnings) = reconfigure(
         &parent(),
-        Permissions::Auto,
         ConfigChange {
             model: Some("haiku".into()),
             ..ConfigChange::default()
@@ -283,39 +279,4 @@ fn changing_a_model_keeps_what_still_fits_and_replaces_what_does_not() {
     assert_eq!(moved.model.as_deref(), Some("haiku"));
     assert_eq!(moved.effort.as_deref(), Some("low"));
     assert_eq!(warnings, ["haiku has no effort high; using low."]);
-}
-
-#[test]
-fn access_changes_only_as_far_as_the_calling_thread_runs() {
-    let claude = status(EngineId::Claude, vec![model("opus", &["high"])], "opus");
-    let full = EngineConfig {
-        permissions: Permissions::Full,
-        ..parent()
-    };
-    let ask = |permissions| ConfigChange {
-        permissions: Some(permissions),
-        ..ConfigChange::default()
-    };
-    let access = |current: &EngineConfig, acting, change| {
-        let (config, warnings) = reconfigure(current, acting, change, &claude).unwrap();
-        (config.permissions, warnings.len())
-    };
-    assert_eq!(
-        access(&parent(), Permissions::Auto, ask(Permissions::Full)),
-        (Permissions::Auto, 1),
-        "a thread running in auto raised another thread to full"
-    );
-    assert_eq!(
-        access(&parent(), Permissions::Full, ask(Permissions::Full)),
-        (Permissions::Full, 0)
-    );
-    assert_eq!(
-        access(&full, Permissions::Auto, ask(Permissions::Auto)),
-        (Permissions::Auto, 0)
-    );
-    assert_eq!(
-        access(&full, Permissions::Auto, ConfigChange::default()),
-        (Permissions::Full, 0),
-        "an unrelated change lowered the thread's access"
-    );
 }

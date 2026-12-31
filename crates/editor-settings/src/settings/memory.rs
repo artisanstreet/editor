@@ -24,6 +24,7 @@ pub enum Listing {
     #[default]
     Stale,
     Loading,
+    ReloadPending,
     Loaded(Vec<MemorySummary>),
     Failed(Problem),
 }
@@ -65,12 +66,14 @@ pub enum MemoryResult {
 pub struct Ticket {
     pub host: String,
     generation: u64,
+    read: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct MemoryForm {
     host: Option<String>,
     generation: u64,
+    read: u64,
     pub listing: Listing,
     pub opened: Option<Opened>,
     pub forgetting: HashSet<MemoryKey>,
@@ -94,8 +97,10 @@ impl MemoryForm {
     }
 
     pub fn invalidate(&mut self) {
-        if matches!(self.listing, Listing::Loaded(_) | Listing::Failed(_)) {
-            self.listing = Listing::Stale;
+        match self.listing {
+            Listing::Loading => self.listing = Listing::ReloadPending,
+            Listing::Loaded(_) | Listing::Failed(_) => self.listing = Listing::Stale,
+            Listing::Stale | Listing::ReloadPending => {}
         }
     }
 
@@ -103,6 +108,7 @@ impl MemoryForm {
         Some(Ticket {
             host: self.host.clone()?,
             generation: self.generation,
+            read: self.read,
         })
     }
 
@@ -118,15 +124,18 @@ impl MemoryForm {
                 self.listing = Listing::Loading;
                 Some((ticket, Operation::List))
             }
-            Listing::Loading | Listing::Loaded(_) | Listing::Failed(_) => None,
+            Listing::Loading | Listing::ReloadPending | Listing::Loaded(_) | Listing::Failed(_) => {
+                None
+            }
         }
     }
 
     pub fn open(&mut self, key: MemoryKey) -> Option<(Ticket, Operation)> {
-        let ticket = self.ticket()?;
         if self.saving() || self.forgetting.contains(&key) {
             return None;
         }
+        self.read += 1;
+        let ticket = self.ticket()?;
         self.error = None;
         self.opened = Some(Opened::Reading(key.clone()));
         Some((ticket, Operation::Read(key)))
@@ -184,16 +193,20 @@ impl MemoryForm {
         }
         match result {
             MemoryResult::Listed(result) => {
-                if matches!(self.listing, Listing::Loading) {
-                    self.listing = match result {
+                self.listing = match self.listing {
+                    Listing::ReloadPending => Listing::Stale,
+                    Listing::Loading => match result {
                         Ok(memories) => Listing::Loaded(memories),
                         Err(problem) => Listing::Failed(problem),
-                    };
-                }
+                    },
+                    Listing::Loaded(_) | Listing::Failed(_) | Listing::Stale => return None,
+                };
                 None
             }
             MemoryResult::Read(key, result) => {
-                if !matches!(&self.opened, Some(Opened::Reading(open)) if *open == key) {
+                if ticket.read != self.read
+                    || !matches!(&self.opened, Some(Opened::Reading(open)) if *open == key)
+                {
                     return None;
                 }
                 match result {
@@ -214,6 +227,7 @@ impl MemoryForm {
                 };
                 match result {
                     Ok(revised) => {
+                        self.changed();
                         self.replace(&key, &revised.summary);
                     }
                     Err(problem) => {
@@ -227,6 +241,7 @@ impl MemoryForm {
                 self.forgetting.remove(&key);
                 match result {
                     Ok(()) => {
+                        self.changed();
                         if let Listing::Loaded(memories) = &mut self.listing {
                             memories.retain(|memory| MemoryKey::of(memory) != key);
                         }
@@ -235,6 +250,12 @@ impl MemoryForm {
                 }
                 None
             }
+        }
+    }
+
+    fn changed(&mut self) {
+        if matches!(self.listing, Listing::Loading) {
+            self.listing = Listing::ReloadPending;
         }
     }
 

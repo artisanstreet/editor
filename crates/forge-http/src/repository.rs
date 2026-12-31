@@ -1,7 +1,10 @@
+use artisan_account::network::public::{PublicAddresses, is_public};
 use artisan_api::{BlobRef, ProjectRepository};
+use axum::body::Bytes;
+use sha2::Digest as _;
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -10,33 +13,6 @@ use tokio::sync::{Mutex, Semaphore};
 const ENTRIES: usize = 64;
 const AVATAR_BYTES: usize = 512 * 1024;
 const MAX_REDIRECTS: usize = 3;
-
-#[derive(Debug, thiserror::Error)]
-#[error("{host} has no address on the public internet")]
-struct NoPublicAddress {
-    host: String,
-}
-
-struct PublicAddresses;
-
-impl reqwest::dns::Resolve for PublicAddresses {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_owned();
-        Box::pin(async move {
-            let public: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .filter(|address| is_public(address.ip()))
-                .collect();
-            if public.is_empty() {
-                let refused: Box<dyn std::error::Error + Send + Sync> =
-                    Box::new(NoPublicAddress { host });
-                return Err(refused);
-            }
-            let addresses: reqwest::dns::Addrs = Box::new(public.into_iter());
-            Ok(addresses)
-        })
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AvatarError {
@@ -90,9 +66,72 @@ pub(crate) struct Repositories {
 #[derive(Default)]
 struct Observation {
     touched: Option<Instant>,
-    repository: Option<(Instant, Option<ProjectRepository>)>,
-    avatar: Option<(Instant, Option<Vec<u8>>)>,
+    repository: Option<(Instant, Option<Arc<ObservedRepository>>)>,
 }
+
+struct ObservedRepository {
+    details: ProjectRepository,
+    avatar: Mutex<AvatarCache>,
+}
+
+#[derive(Default)]
+struct AvatarCache {
+    current: Option<(Instant, Option<Avatar>)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Avatar {
+    digest: [u8; 32],
+    bytes: Bytes,
+}
+
+impl Avatar {
+    pub(crate) fn into_parts(self) -> (IconSource, Bytes) {
+        (IconSource::Avatar(self.digest), self.bytes)
+    }
+}
+
+impl Observation {
+    async fn refresh(&mut self, path: &Path) -> Option<Arc<ObservedRepository>> {
+        self.touched = Some(Instant::now());
+        if let Some((at, repository)) = &self.repository
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return repository.clone();
+        }
+        let details = read(path).await;
+        if let Some((at, current)) = &mut self.repository
+            && current.as_ref().map(|repository| &repository.details) == details.as_ref()
+        {
+            *at = Instant::now();
+            return current.clone();
+        }
+        let repository = details.map(|details| {
+            Arc::new(ObservedRepository {
+                details,
+                avatar: Mutex::default(),
+            })
+        });
+        self.repository = Some((Instant::now(), repository.clone()));
+        repository
+    }
+}
+
+impl AvatarCache {
+    fn remember_avatar(&mut self, downloaded: Option<Vec<u8>>) -> Option<Avatar> {
+        let avatar = downloaded.map(|bytes| Avatar {
+            digest: sha2::Sha256::digest(&bytes).into(),
+            bytes: bytes.into(),
+        });
+        let retained = avatar.as_ref().map(|image| Avatar {
+            digest: image.digest,
+            bytes: Bytes::copy_from_slice(&image.bytes),
+        });
+        self.current = Some((Instant::now(), retained));
+        avatar
+    }
+}
+
 impl Repositories {
     pub(crate) fn new() -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -132,34 +171,23 @@ impl Repositories {
         entries.insert(path.to_owned(), Arc::clone(&entry));
         entry
     }
-    async fn refresh(&self, path: &Path, entry: &mut Observation) {
-        entry.touched = Some(Instant::now());
-        if entry
-            .repository
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(2))
-        {
-            return;
-        }
-        let repository = read(path).await;
-        if entry.repository.as_ref().map(|(_, repo)| repo) != Some(&repository) {
-            entry.avatar = None;
-        }
-        entry.repository = Some((Instant::now(), repository));
-    }
     pub(crate) async fn read(&self, path: &Path) -> Option<ProjectRepository> {
         let _permit = self.slot().await;
         let entry = self.entry(path).await;
-        let mut entry = entry.lock().await;
-        self.refresh(path, &mut entry).await;
-        entry.repository.as_ref().and_then(|(_, repo)| repo.clone())
+        entry
+            .lock()
+            .await
+            .refresh(path)
+            .await
+            .map(|repository| repository.details.clone())
     }
-    pub(crate) async fn avatar(&self, path: &Path) -> Option<Vec<u8>> {
+
+    pub(crate) async fn avatar(&self, path: &Path) -> Option<Avatar> {
         let _permit = self.slot().await;
         let entry = self.entry(path).await;
-        let mut entry = entry.lock().await;
-        self.refresh(path, &mut entry).await;
-        if let Some((at, avatar)) = &entry.avatar {
+        let repository = entry.lock().await.refresh(path).await?;
+        let mut cache = repository.avatar.lock().await;
+        if let Some((at, avatar)) = &cache.current {
             let ttl = if avatar.is_some() {
                 Duration::from_secs(300)
             } else {
@@ -169,29 +197,19 @@ impl Repositories {
                 return avatar.clone();
             }
         }
-        let avatar = match entry
-            .repository
-            .as_ref()
-            .and_then(|(_, repo)| repo.as_ref())
-        {
-            Some(repo) => {
-                let limit = Duration::from_secs(8);
-                let fetched = tokio::time::timeout(limit, owner_avatar(&self.http, repo))
-                    .await
-                    .unwrap_or(Err(AvatarError::Slow(limit)));
-                fetched.unwrap_or_else(|error| {
-                    tracing::debug!(
-                        "owner avatar for {}: {}",
-                        path.display(),
-                        diagnostics::chain(&error)
-                    );
-                    None
-                })
-            }
-            None => None,
-        };
-        entry.avatar = Some((Instant::now(), avatar.clone()));
-        avatar
+        let limit = Duration::from_secs(8);
+        let fetched = tokio::time::timeout(limit, owner_avatar(&self.http, &repository.details))
+            .await
+            .unwrap_or(Err(AvatarError::Slow(limit)));
+        let avatar = fetched.unwrap_or_else(|error| {
+            tracing::debug!(
+                "owner avatar for {}: {}",
+                path.display(),
+                diagnostics::chain(&error)
+            );
+            None
+        });
+        cache.remember_avatar(avatar)
     }
 }
 
@@ -400,7 +418,8 @@ fn web_url(remote: &str) -> Option<String> {
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    (!host.is_empty() && !path.is_empty()).then(|| format!("https://{host}/{path}"))
+    (!host.is_empty() && !path.is_empty())
+        .then(|| format!("https://{}/{path}", host.to_ascii_lowercase()))
 }
 
 async fn owner_avatar(
@@ -565,68 +584,6 @@ fn public_https_destination(url: &url::Url) -> bool {
             }
             None => false,
         }
-}
-
-fn is_public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_public_v4(address),
-        IpAddr::V6(address) => match V6Route::of(address) {
-            V6Route::Native => is_public_v6(address),
-            V6Route::Embedded(embedded) => is_public_v4(embedded),
-            V6Route::Opaque => false,
-        },
-    }
-}
-
-enum V6Route {
-    Native,
-    Embedded(Ipv4Addr),
-    Opaque,
-}
-
-impl V6Route {
-    fn of(address: Ipv6Addr) -> Self {
-        let v4 = |high: u16, low: u16| {
-            let [a, b] = high.to_be_bytes();
-            let [c, d] = low.to_be_bytes();
-            Ipv4Addr::new(a, b, c, d)
-        };
-        match address.segments() {
-            [0, 0, 0, 0, 0, 0xffff | 0, high, last]
-            | [0, 0, 0, 0, 0xffff, 0, high, last]
-            | [0x0064, 0xff9b, 0, 0, 0, 0, high, last]
-            | [0x2002, high, last, ..] => Self::Embedded(v4(high, last)),
-            [0x0064, 0xff9b, 0x0001, ..] | [0x2001, 0, ..] => Self::Opaque,
-            _ => Self::Native,
-        }
-    }
-}
-
-fn is_public_v4(address: Ipv4Addr) -> bool {
-    let [first, second, third, _] = address.octets();
-    !(address.is_unspecified()
-        || address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        || address.is_broadcast()
-        || address.is_documentation()
-        || address.is_multicast()
-        || first == 0
-        || first >= 240
-        || (first == 100 && (64..128).contains(&second))
-        || (first == 192 && second == 0 && third == 0)
-        || (first == 198 && (18..20).contains(&second)))
-}
-
-fn is_public_v6(address: Ipv6Addr) -> bool {
-    let [first, second, ..] = address.segments();
-    !(address.is_unspecified()
-        || address.is_loopback()
-        || address.is_multicast()
-        || address.is_unique_local()
-        || address.is_unicast_link_local()
-        || (first & 0xffc0) == 0xfec0
-        || (first == 0x2001 && second == 0x0db8))
 }
 
 #[derive(Debug)]
@@ -824,8 +781,7 @@ fn host_kind(web_url: &str) -> &'static str {
         .trim_start_matches("https://")
         .split('/')
         .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+        .expect("invariant: splitting the repository URL yields a host segment");
     let is = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     if is("github.com") {
         "github"

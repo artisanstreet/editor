@@ -1,8 +1,9 @@
 use super::*;
+use crate::events::EnvelopeSink as _;
 use artisan_account::NoiseChannel;
 
-pub(super) const ACCOUNT: &str = "acct_00000000000000000000000000";
-pub(super) const MACHINE: &str = "mch_11111111111111111111111111";
+pub(crate) const ACCOUNT: &str = "acct_00000000000000000000000000";
+pub(crate) const MACHINE: &str = "mch_11111111111111111111111111";
 
 pub(super) fn ctx(channel: u16) -> ChannelCtx {
     ChannelCtx {
@@ -64,38 +65,57 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
         channel: channel_one(),
         outbound: outbound.clone(),
     };
-    let item = "x".repeat(512 * 1024);
-    let pump = tokio::spawn(async move {
-        loop {
-            let envelope = artisan_api::Envelope {
-                seq: None,
-                live_revision: 0,
-                edits: None,
-                event: artisan_api::Event::Suggestion {
-                    thread_id: artisan_api::ThreadId("thread".into()),
-                    text: Some(item.clone()),
-                },
-            };
-            if crate::events::EnvelopeSink::send(&sink, envelope.into())
-                .await
-                .is_err()
-            {
-                break;
+    let envelope = artisan_api::Envelope {
+        seq: None,
+        live_revision: 0,
+        edits: None,
+        event: artisan_api::Event::Suggestion {
+            thread_id: artisan_api::ThreadId("thread".into()),
+            text: Some("x".repeat(512 * 1024)),
+        },
+    };
+    let send = || sink.send(envelope.clone().into());
+    test_support::wait::within(
+        "the stream to fill the byte budget",
+        test_support::wait::LIVENESS,
+        async {
+            send().await.expect("queue the first frame");
+            let frame_bytes = QUEUED_BYTES
+                .checked_sub(outbound.budget.available_permits())
+                .expect("the byte budget cannot grow");
+            assert!(
+                frame_bytes >= 512 * 1024,
+                "the event must charge for its payload"
+            );
+            let capacity = QUEUED_BYTES / frame_bytes;
+            for _ in 1..capacity {
+                send().await.expect("fill the remaining budget");
             }
-        }
-    });
-    for _ in 0..10_000 {
-        tokio::task::yield_now().await;
-    }
-    let queued = QUEUED_BYTES - outbound.budget.available_permits();
-    assert!(queued <= QUEUED_BYTES, "{queued} bytes queued");
-    assert!(
-        rx.len() * 512 * 1024 <= QUEUED_BYTES,
-        "{} frames of 512 KiB queued for a reader that never reads",
-        rx.len()
-    );
-    pump.abort();
-    rx.close();
+            assert_eq!(rx.len(), capacity);
+            assert_eq!(
+                outbound.budget.available_permits(),
+                QUEUED_BYTES % frame_bytes
+            );
+            let next = tokio::task::unconstrained(send());
+            tokio::pin!(next);
+            assert!(
+                futures::poll!(&mut next).is_pending(),
+                "the next frame needs room in the byte budget"
+            );
+            let (_, msg) = rx.recv().await.expect("read one event");
+            let StreamMsg::Event { frame, .. } = msg else {
+                panic!("expected an event")
+            };
+            assert_eq!(frame.bytes.len(), frame_bytes);
+            drop(frame);
+            next.await
+                .expect("the released permits admit one more frame");
+            assert_eq!(rx.len(), capacity);
+        },
+    )
+    .await;
+    drop(rx);
+    assert_eq!(outbound.budget.available_permits(), QUEUED_BYTES);
 }
 
 #[tokio::test(start_paused = true)]
@@ -138,6 +158,41 @@ async fn a_quiet_tunneled_stream_still_sends_a_heartbeat_the_editor_can_time() {
 }
 
 #[tokio::test]
+async fn tunneled_downloads_preserve_bytes_and_content_type() {
+    let request = artisan_api::TunnelRequest {
+        id: "r1".into(),
+        method: "GET".into(),
+        path: "/blobs/file".into(),
+        body: None,
+    };
+    for (mime, bytes) in [
+        ("image/webp", b"\xfb\xff".as_slice()),
+        ("application/octet-stream", b""),
+        ("application/octet-stream", b"[ 1,  2 ]\n"),
+        ("text/plain", br#"{ "value": true }"#),
+        ("application/jsonl", b"[ 1 ]\n"),
+        ("text/plain", b" null\n"),
+    ] {
+        let app =
+            axum::Router::new().fallback(move || async move { ([("content-type", mime)], bytes) });
+        let response = dispatch_request(
+            &request,
+            &app,
+            crate::routes::TunnelAuth {
+                account: ACCOUNT.into(),
+            },
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type.as_deref(), Some(mime));
+        let (content_type, decoded) =
+            artisan_api::request_body_bytes(Some(&response.body)).unwrap();
+        assert_eq!(content_type, mime);
+        assert_eq!(decoded, bytes);
+    }
+}
+
+#[tokio::test]
 async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
     let request = artisan_api::TunnelRequest {
         id: "r1".into(),
@@ -165,18 +220,19 @@ async fn a_tunneled_call_with_a_broken_bytes_body_is_refused_with_the_reason() {
     );
 }
 
-pub(crate) fn test_app() -> crate::routes::App {
+pub(crate) fn test_app() -> (tempfile::TempDir, crate::routes::App) {
     let dir = tempfile::tempdir().unwrap();
-    app_in(Box::leak(Box::new(dir)).path().to_owned())
+    let app = app_in(dir.path().to_owned());
+    (dir, app)
 }
 
-pub(super) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
+pub(crate) fn app_in(dir: std::path::PathBuf) -> crate::routes::App {
     let store = forge_store::Store::open(&dir).unwrap();
     let engines = forge_engines::Engines::new(&dir);
     app_with(forge_runs::Hub::new(store, engines, dir))
 }
 
-pub(super) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
+pub(crate) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
     let browsers =
         forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
     crate::routes::App {
@@ -195,5 +251,6 @@ pub(super) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
             crate::desktop::place::WindowsComputer::named("Office"),
         ))),
         computers: crate::desktop::computer::tests::office(),
+        machines: forge_mcp::machines::Machines::Unenrolled,
     }
 }

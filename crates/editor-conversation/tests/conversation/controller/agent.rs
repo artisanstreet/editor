@@ -1,30 +1,7 @@
+use super::reset_tests::fixture_at;
 use super::*;
 use crate::conversation::viewport::State;
 use artisan_api::{Status, TextContent};
-use editor_core::{ForgeClient, HostConfig, HostKind};
-
-fn fixture() -> (tempfile::TempDir, std::net::TcpListener, Core, Conversation) {
-    let directory = tempfile::tempdir().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let config = HostConfig {
-        id: HostId("agent-host".into()),
-        name: "Agent Forge".into(),
-        address: listener.local_addr().unwrap().to_string(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(
-        &config.address,
-        &config.fingerprint,
-        core.identity().unwrap(),
-    )
-    .unwrap();
-    test_support::editor::core::connect_client(&mut core, &config, client);
-    let mut conversation = Conversation::new(&core);
-    conversation.open_thread(&mut core, config.id, ThreadId("thread".into()));
-    (directory, listener, core, conversation)
-}
 
 fn item(id: &str, position: Seq, parent: Option<&str>, kind: ItemKind) -> Item {
     Item {
@@ -101,7 +78,8 @@ fn page(items: Vec<Item>) -> ItemsPage {
 
 #[test]
 fn scrolling_up_into_a_subagent_task_stops_following_the_tail() {
-    let (_directory, _listener, mut core, mut conversation) = fixture();
+    let (_directory, _listener, mut core, mut conversation) =
+        fixture_at(editor_core::Clock::system());
     let thread = origin(&conversation);
     deliver(
         &mut conversation,

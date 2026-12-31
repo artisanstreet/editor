@@ -6,8 +6,8 @@ use artisan_api::{ItemId, ThreadId};
 use forge_engines::UserInput;
 use forge_store::{DataLock, Store, ThreadIdsError};
 use std::collections::HashSet;
-use std::io;
-use std::io::Write as _;
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader, Seek as _};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "run-images";
@@ -203,12 +203,39 @@ fn ensure_folder(data: &Path, thread: &ThreadId) -> Result<PathBuf, FolderError>
     Ok(dir)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FolderMode {
+    Create,
+    Existing,
+}
+
+fn existing_folder(data: &Path, thread: &ThreadId) -> Result<Option<PathBuf>, FolderError> {
+    let Some(root) = Root::existing(data)? else {
+        return Ok(None);
+    };
+    let dir = thread_folder(data, thread);
+    let entry = std::fs::symlink_metadata(&dir);
+    if let Err(error) = &entry
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        return Ok(None);
+    }
+    plain_folder(thread, &dir, entry)?;
+    root.recheck()?;
+    Ok(Some(dir))
+}
+
 pub(crate) async fn grantable_folder(
     data: &Path,
     thread: &ThreadId,
-) -> Result<Result<PathBuf, FolderError>, tokio::task::JoinError> {
+    mode: FolderMode,
+) -> Result<Result<Option<PathBuf>, FolderError>, tokio::task::JoinError> {
     let (data, thread) = (data.to_path_buf(), thread.clone());
-    tokio::task::spawn_blocking(move || ensure_folder(&data, &thread)).await
+    tokio::task::spawn_blocking(move || match mode {
+        FolderMode::Create => ensure_folder(&data, &thread).map(Some),
+        FolderMode::Existing => existing_folder(&data, &thread),
+    })
+    .await
 }
 
 fn remove_entry(path: &Path) -> Result<bool, RemoveImagesError> {
@@ -340,7 +367,7 @@ impl ThreadImages {
         }
     }
 
-    pub(crate) async fn deliver(&self, message: &Message) -> UserInput {
+    pub(crate) async fn deliver(&self, message: Message) -> UserInput {
         let copies = if message.stored.is_empty() {
             Vec::new()
         } else {
@@ -358,9 +385,9 @@ impl ThreadImages {
             }
         };
         UserInput {
-            id: message.id.clone(),
-            text: with_image_paths(message.text.clone(), &copies),
-            images: message.stored.clone(),
+            id: message.id,
+            text: with_image_paths(message.text, &copies),
+            images: message.stored,
         }
     }
 }
@@ -398,20 +425,28 @@ fn copy_one(thread: &ThreadId, data: &Path, from: &Path) -> Result<PathBuf, Imag
 }
 
 fn copy_pristine(from: &Path, dir: &Path, to: &Path) -> io::Result<()> {
-    let pristine = std::fs::read(from)?;
-    if intact(to, &pristine) {
+    let mut pristine = File::open(from)?;
+    let length = pristine.metadata()?.len();
+    if intact(to, &mut pristine, length)? {
         return Ok(());
     }
     let mut partial = tempfile::Builder::new()
         .prefix(".")
         .suffix(PARTIAL_SUFFIX)
         .tempfile_in(dir)?;
-    partial.write_all(&pristine)?;
+    pristine.rewind()?;
+    if io::copy(&mut pristine, partial.as_file_mut())? != length {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the stored image changed size during the copy",
+        ));
+    }
     match partial.persist(to) {
         Ok(_) => Ok(()),
         Err(error) => {
             drop(error.file);
-            if intact(to, &pristine) {
+            pristine.rewind()?;
+            if intact(to, &mut pristine, length)? {
                 Ok(())
             } else {
                 Err(error.error)
@@ -420,37 +455,79 @@ fn copy_pristine(from: &Path, dir: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn intact(copy: &Path, pristine: &[u8]) -> bool {
+fn intact(copy: &Path, pristine: &mut File, length: u64) -> io::Result<bool> {
+    const BUFFER_BYTES: usize = 8 * 1024;
     match std::fs::symlink_metadata(copy) {
-        Ok(entry) if entry.file_type().is_file() => {}
-        Ok(_) => return false,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Ok(entry) if entry.file_type().is_file() && entry.len() == length => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
             tracing::warn!(copy = %copy.display(), %error, "check an image copy; copying it again");
-            return false;
+            return Ok(false);
         }
     }
-    match std::fs::read(copy) {
-        Ok(bytes) => bytes == pristine,
-        Err(error) => {
-            tracing::warn!(copy = %copy.display(), %error, "read an image copy; copying it again");
-            false
+    let unreadable = |error: io::Error| {
+        tracing::warn!(copy = %copy.display(), %error, "read an image copy; copying it again");
+        Ok(false)
+    };
+    let capacity = usize::try_from(length).map_or(BUFFER_BYTES, |size| size.clamp(1, BUFFER_BYTES));
+    let mut candidate = match File::open(copy) {
+        Ok(file) => BufReader::with_capacity(capacity, file),
+        Err(error) => return unreadable(error),
+    };
+    let mut original = BufReader::with_capacity(capacity, pristine);
+    loop {
+        let stored = match original.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        let copied = match candidate.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return unreadable(error),
+        };
+        let compared = stored.len().min(copied.len());
+        if compared == 0 {
+            return Ok(stored.is_empty() && copied.is_empty());
         }
+        if stored[..compared] != copied[..compared] {
+            return Ok(false);
+        }
+        original.consume(compared);
+        candidate.consume(compared);
     }
 }
 
-fn with_image_paths(text: String, images: &[Option<PathBuf>]) -> String {
-    let lines: Vec<String> = images
-        .iter()
-        .enumerate()
-        .map(|(index, path)| match path {
-            Some(path) => format!("[Image {} is saved at {}]", index + 1, path.display()),
-            None => format!("[The file path of image {} isn't available.]", index + 1),
-        })
-        .collect();
-    match (text.is_empty(), lines.is_empty()) {
-        (_, true) => text,
-        (true, false) => lines.join("\n"),
-        (false, false) => format!("{text}\n\n{}", lines.join("\n")),
+fn with_image_paths(mut text: String, images: &[Option<PathBuf>]) -> String {
+    use std::fmt::Write as _;
+    if images.is_empty() {
+        return text;
     }
+    let mut paths = String::new();
+    for (index, path) in images.iter().enumerate() {
+        if index > 0 {
+            paths.push('\n');
+        }
+        match path {
+            Some(path) => write!(
+                paths,
+                "[Image {} is saved at {}]",
+                index + 1,
+                path.display()
+            ),
+            None => write!(
+                paths,
+                "[The file path of image {} isn't available.]",
+                index + 1
+            ),
+        }
+        .expect("invariant: a String accepts image locations");
+    }
+    if text.is_empty() {
+        return paths;
+    }
+    text.reserve_exact(paths.len() + 2);
+    text.push_str("\n\n");
+    text.push_str(&paths);
+    text
 }

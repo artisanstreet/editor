@@ -1,48 +1,5 @@
 use editor_aqua::conversation::stored::{ROW_WINDOW, retired_leaves, row_window};
 
-#[cfg(feature = "qualification")]
-#[test]
-fn paint_serial_advances_at_callback_and_survives_observation_clear() {
-    use aqua_text::document::SelectionDocumentId;
-    use editor_aqua::conversation::fold::Row;
-    use editor_aqua::conversation::presentation::MarkdownOwners;
-    use editor_aqua::conversation::view::transcript::{RowSnapshot, TranscriptObservations};
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-
-    let observations = TranscriptObservations::default();
-    let snapshot = RowSnapshot {
-        row: Row::Unread,
-        version: 1,
-        end: 0.0,
-        item_seq: None,
-        source: None,
-        active: Rc::new(Cell::new(true)),
-        revealed: true,
-        preparing: false,
-        reveal_ready: None,
-        live: None,
-        stored: None,
-    };
-    let (_, paint) = observations.callbacks(
-        snapshot,
-        Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(1)))),
-    );
-    let bounds = aqua_core::Rect {
-        x: 0.0,
-        y: 0.0,
-        w: 10.0,
-        h: 10.0,
-    };
-    let baseline = observations.qualification_paint_serial();
-    paint(bounds);
-    assert_eq!(observations.drain().painted[0].serial, baseline + 1);
-    observations.clear();
-    assert_eq!(observations.qualification_paint_serial(), baseline + 1);
-    paint(bounds);
-    assert_eq!(observations.drain().painted[0].serial, baseline + 2);
-}
-
 #[test]
 fn leaves_outside_the_moved_window_retire_unless_mounted() {
     let mounted = |ordinal: usize| ordinal == 3;
@@ -97,7 +54,7 @@ mod reply {
     use editor_aqua::conversation::fold::{Row, Slot};
     use editor_aqua::conversation::presentation::{BodyKey, MarkdownOwners, PresentationScope};
     use editor_aqua::conversation::stored::StoredConversation;
-    use editor_aqua::conversation::view::factory::{RealizedRow, RowServiceParts, RowServices};
+    use editor_aqua::conversation::view::factory::{RowServiceParts, RowServices};
     use editor_aqua::conversation::view::row_cache::RowCache;
     use editor_aqua::core::host::ScopedSourceProvider;
     use editor_aqua::core::{Core, ForgeClient, HostKind, Screen, hosts, runtime::runtime};
@@ -130,6 +87,19 @@ mod reply {
     }
 
     impl StoredReply {
+        fn services(&self) -> RowServices {
+            RowServices::new(
+                &self.scope,
+                RowServiceParts {
+                    provider: self.provider.clone(),
+                    document: SelectionDocumentId(77),
+                    stored: Rc::clone(&self.stored),
+                    ..service_parts(&self.core, &self.scope)
+                },
+            )
+            .expect("the source belongs to this row")
+        }
+
         fn wait(&self, step: &str) {
             let remaining = self
                 .deadline
@@ -154,21 +124,8 @@ mod reply {
             .unwrap();
             let (_, allocate) = source_ids(1000);
             let factory = row_factory_with(
-                RowServices::new(
-                    &self.scope,
-                    RowServiceParts {
-                        provider: self.provider.clone(),
-                        document: SelectionDocumentId(77),
-                        stored: Rc::clone(&self.stored),
-                        ..service_parts(&self.core, &self.scope)
-                    },
-                )
-                .unwrap(),
-                vec![RealizedRow {
-                    model,
-                    disclosure: editor_aqua::conversation::disclosure::RowDisclosure::default(),
-                    held: false,
-                }],
+                self.services(),
+                vec![realized(model)],
                 self.scope.clone(),
                 Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(77)))),
                 true,
@@ -193,16 +150,7 @@ mod reply {
                 .collect();
             let keys: Vec<_> = rows.iter().map(|row| row.model.row.key()).collect();
             let factory = row_factory(
-                RowServices::new(
-                    &self.scope,
-                    RowServiceParts {
-                        provider: self.provider.clone(),
-                        document: SelectionDocumentId(77),
-                        stored: Rc::clone(&self.stored),
-                        ..service_parts(&self.core, &self.scope)
-                    },
-                )
-                .unwrap(),
+                self.services(),
                 rows,
                 self.scope.clone(),
                 Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(77)))),

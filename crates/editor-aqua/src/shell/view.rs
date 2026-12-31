@@ -13,37 +13,20 @@ use aqua_ui::{
 pub(super) const CONVERSATION_WIDTH: f32 = 768.0;
 const FORGES_WIDTH: f32 = 560.0;
 
-pub(crate) struct WorkspaceElements {
-    pub body: Element,
-    pub settings_dialog: Option<Element>,
-    pub palette: Option<Element>,
-    pub copy_menu: Option<Element>,
-    pub image_preview: Option<Element>,
-}
-
 pub(crate) fn workspace(
     workspace_key: u64,
     theme: &ArtisanTheme,
-    elements: WorkspaceElements,
+    body: Element,
+    image_preview: Option<Element>,
 ) -> Element {
-    let mut root = Container::column()
+    Container::column()
         .width(Length::Pct(100.0))
         .height(Length::Pct(100.0))
         .style(frame(theme))
         .style(TextRole::Label.inherit(theme))
-        .child(elements.body);
-    for overlay in [
-        elements.settings_dialog,
-        elements.palette,
-        elements.copy_menu,
-        elements.image_preview,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        root = root.child(overlay);
-    }
-    root.build()
+        .child(body)
+        .children(image_preview)
+        .build()
         .with_key(workspace_key)
         .debug_selector("workspace-root")
 }
@@ -51,8 +34,6 @@ pub(crate) fn workspace(
 pub(crate) struct ComposerParts {
     pub questionnaires: Option<Element>,
     pub attachments: Option<Element>,
-    pub mention_overlay: Option<Element>,
-    pub thread_error: Option<Element>,
     pub shift: f32,
     pub measurement: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     pub above: Option<Element>,
@@ -93,7 +74,17 @@ pub(crate) fn conversation_virtual(
     let card = if workspace.conversation.agent.is_some() {
         None
     } else {
-        Some(measured_composer(workspace, core, theme, parts)?)
+        Some(
+            Container::column()
+                .width(Length::Pct(100.0))
+                .child(crate::ui::scroll_edge::bottom_backdrop(
+                    theme.colors.background,
+                    EDGE - crate::conversation::view::composer_lift(viewport_width),
+                    Space::S24.px(),
+                ))
+                .child(measured_composer(workspace, core, theme, parts)?)
+                .build(),
+        )
     };
     Ok(crate::conversation::view::layout_batched_thread_element(
         &workspace.conversation,
@@ -142,9 +133,8 @@ pub(crate) fn composer_card(
         let question = workspace
             .conversation
             .question_pages
-            .current_question(&composer.questionnaire)
-            .cloned();
-        composer.placeholder(host, question.as_ref())
+            .current_question(&composer.questionnaire);
+        composer.placeholder(host, question, crate::composer::view::by_touch(theme))
     };
     let card = if let Some(history) = workspace.history_footer(core, host, theme) {
         history
@@ -156,8 +146,8 @@ pub(crate) fn composer_card(
             placeholder,
             parts.questionnaires,
             parts.attachments,
-            parts.mention_overlay,
-            parts.thread_error,
+            None,
+            None,
             core.clock().now(),
         )
     };
@@ -202,13 +192,18 @@ fn measured_composer(
     if let Some(above) = above {
         column = column.child(above);
     }
-    if core.daemon_enabled()
-        && let Some(id) = core.workspace_screen().thread().filter(|id| id.is_daemon())
+    if let Some(id) = core.workspace_screen().thread()
         && let Some(worker) = host.pending_worker(id)
     {
+        let title = if id.is_daemon() {
+            super::daemon::label(host, &worker.project_id)
+        } else {
+            "An agent needs your approval".to_owned()
+        };
         column = column.child(super::daemon::review(
             host,
             worker,
+            title,
             theme,
             &workspace.sidebar_emit(),
         ));
@@ -225,7 +220,6 @@ pub(crate) fn conversation_body(
     theme: &ArtisanTheme,
     viewport_width: f32,
     body: Element,
-    overlays: Vec<Element>,
     parts: ComposerParts,
 ) -> Result<Element, BuildError> {
     let card = if workspace.conversation.agent.is_some() {
@@ -235,7 +229,7 @@ pub(crate) fn conversation_body(
     };
     Ok(crate::conversation::view::thread_frame(
         body,
-        overlays,
+        Vec::new(),
         card,
         None,
         crate::conversation::view::Sheet {

@@ -7,9 +7,10 @@ use forge_engines::{
     COMPACTION_NUDGE, SideQueryError, UserInput, compaction_prompt, is_compaction_summary,
 };
 use forge_store::{
-    LatestRunError, NewItem, ReadThreadError, ResolveCollectionsError, ResolveTextError,
+    NewItem, ReadThreadWithRunError, ResolveCollectionsError, ResolveTextError,
     TranscriptPageError, UpsertItemError,
 };
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use tokio_util::sync::CancellationToken;
@@ -54,16 +55,10 @@ pub(crate) enum ContextError {
         thread: ThreadId,
         parent: ThreadId,
         #[source]
-        source: ReadThreadError,
+        source: ReadThreadWithRunError,
     },
     #[error("parent thread {parent} of thread {thread} is gone")]
     NoParent { thread: ThreadId, parent: ThreadId },
-    #[error("read the latest run of parent thread {parent}")]
-    ParentRun {
-        parent: ThreadId,
-        #[source]
-        source: LatestRunError,
-    },
     #[error("store the handoff's compaction item {item} as {status:?}")]
     StoreCompaction {
         item: ItemId,
@@ -101,14 +96,8 @@ pub(crate) enum ContextError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AttemptFailure {
-    #[error("native compaction returned no portable summary")]
-    NoPortableSummary,
-    #[error("compaction summary did not match the required template or size limit")]
-    Template,
-    #[error("the summary request failed")]
-    Query(#[source] SideQueryError),
-}
+#[error("the summary request failed")]
+pub(crate) struct AttemptFailure(#[source] SideQueryError);
 
 #[derive(Debug)]
 struct Entry {
@@ -137,33 +126,29 @@ pub(crate) async fn context(
         thread: thread.clone(),
         session: previous,
     };
-    let mut transcript = read(hub, &source.thread, pending).await?;
+    let mut transcript = read(hub.store(), &source.thread, pending).await?;
     if transcript.entries.is_empty()
         && thread.spawned_by.is_none()
         && let Some(parent) = &thread.parent_thread_id
     {
+        let (parent_thread, session) = hub
+            .store()
+            .thread_with_latest_run(parent)
+            .await
+            .map_err(|source| ContextError::ReadParent {
+                thread: thread.id.clone(),
+                parent: parent.clone(),
+                source,
+            })?
+            .ok_or_else(|| ContextError::NoParent {
+                thread: thread.id.clone(),
+                parent: parent.clone(),
+            })?;
         source = Source {
-            thread: hub
-                .store()
-                .thread(parent)
-                .await
-                .map_err(|source| ContextError::ReadParent {
-                    thread: thread.id.clone(),
-                    parent: parent.clone(),
-                    source,
-                })?
-                .ok_or_else(|| ContextError::NoParent {
-                    thread: thread.id.clone(),
-                    parent: parent.clone(),
-                })?,
-            session: hub.store().latest_run(parent).await.map_err(|source| {
-                ContextError::ParentRun {
-                    parent: parent.clone(),
-                    source,
-                }
-            })?,
+            thread: parent_thread,
+            session,
         };
-        transcript = read(hub, &source.thread, &HashSet::new()).await?;
+        transcript = read(hub.store(), &source.thread, &HashSet::new()).await?;
     }
     if transcript.entries.is_empty() {
         return Ok(None);
@@ -172,7 +157,7 @@ pub(crate) async fn context(
     let summary = summarize_or_fall_back(
         hub,
         &source,
-        target(thread, compaction.run),
+        thread.clone(),
         &transcript,
         compaction.cancel(),
     )
@@ -182,18 +167,17 @@ pub(crate) async fn context(
 }
 
 async fn read(
-    hub: &Hub,
+    store: &forge_store::Store,
     thread: &Thread,
     pending: &HashSet<ItemId>,
 ) -> Result<Transcript, ContextError> {
-    let store = hub.store();
     let mut entries = Vec::new();
     let mut bytes = 0;
     let mut before = None;
     let mut omitted = false;
     'pages: loop {
         let page = store
-            .transcript_page(
+            .transcript_items(
                 &thread.id,
                 None,
                 ItemsQuery {
@@ -207,15 +191,24 @@ async fn read(
                 thread: thread.id.clone(),
                 source,
             })?;
-        for item in page.items.iter().rev() {
+        before = page
+            .items
+            .first()
+            .filter(|_| page.more)
+            .map(|item| item.position);
+        for item in page.items.into_iter().rev() {
             if pending.contains(&item.id)
                 || !item.status.is_terminal()
+                || matches!(
+                    item.kind,
+                    ItemKind::Notice { .. } | ItemKind::Compaction { summary: None, .. }
+                )
                 || (matches!(item.kind, ItemKind::UserMessage { .. })
                     && item.status != Status::Done)
             {
                 continue;
             }
-            if let Some(entry) = entry(hub, item.clone()).await? {
+            if let Some(entry) = entry(store, item).await? {
                 if bytes + entry.text.len() > HISTORY_BYTES {
                     omitted = true;
                     break 'pages;
@@ -224,19 +217,18 @@ async fn read(
                 entries.push(entry);
             }
         }
-        match page.items.first() {
-            Some(oldest) if page.more => before = Some(oldest.position),
-            _ => break,
+        if before.is_none() {
+            break;
         }
     }
     entries.reverse();
     Ok(Transcript { entries, omitted })
 }
 
-async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
-    let store = hub.store();
+async fn entry(store: &forge_store::Store, item: Item) -> Result<Option<Entry>, ContextError> {
     let status = item.status;
     let id = item.id.clone();
+    let large = large_collection(&item.kind);
     let item = store
         .resolve_item_collections(item)
         .await
@@ -246,57 +238,61 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         })?;
     item.require_full()?;
     let mut kind = item.kind;
-    let mut texts = Vec::new();
-    let Ok(()) = kind.try_visit_texts(|text| {
-        texts.push(text.clone());
+    let mut sources = Vec::new();
+    let Ok(()) = kind.try_visit_texts_mut(|text| {
+        match text {
+            artisan_api::TextContent::Stored(source) => sources.push(source.clone()),
+            artisan_api::TextContent::Inline(value) => {
+                if value.len() > ENTRY_BYTES {
+                    let total = value.len() as u64;
+                    *value = bounded_prefix(std::mem::take(value), total, ENTRY_BYTES);
+                }
+            }
+        }
         Ok::<(), Infallible>(())
     });
-    let mut resolved = Vec::with_capacity(texts.len());
-    for text in texts {
-        let text = store
-            .resolve_text(&text)
+    if !sources.is_empty() {
+        let mut resolved = store
+            .stored_prefixes(sources, ENTRY_BYTES)
             .await
             .map_err(|source| ContextError::Text {
                 item: id.clone(),
                 source,
-            })?;
-        resolved.push(bounded(&text, ENTRY_BYTES));
+            })?
+            .into_iter();
+        let Ok(()) = kind.try_visit_texts_mut(|text| {
+            if let artisan_api::TextContent::Stored(source) = text {
+                let prefix = resolved.next().unwrap_or_else(|| {
+                    unreachable!("invariant: item {id} visits the texts it was resolved from")
+                });
+                *text = bounded_prefix(prefix, source.bytes, ENTRY_BYTES).into();
+            }
+            Ok::<(), Infallible>(())
+        });
     }
-    let mut resolved = resolved.into_iter();
-    let Ok(()) = kind.try_visit_texts_mut(|text| {
-        *text = resolved
-            .next()
-            .unwrap_or_else(|| {
-                unreachable!("invariant: item {id} visits the texts it was resolved from")
-            })
-            .into();
-        Ok::<(), Infallible>(())
-    });
     let encode = |kind: &ItemKind| {
-        serde_json::to_string(kind).map_err(|source| ContextError::Encode {
-            item: id.clone(),
-            source,
-        })
-    };
-    let inline = |text: &artisan_api::TextContent| -> String {
-        text.inline()
-            .unwrap_or_else(|| {
-                unreachable!("invariant: item {id}'s texts were resolved inline above")
+        let result = if large {
+            encode_prefix(kind)
+        } else {
+            serde_json::to_string(kind)
+        };
+        result
+            .map(Cow::Owned)
+            .map_err(|source| ContextError::Encode {
+                item: id.clone(),
+                source,
             })
-            .to_owned()
     };
     let (user, label, text) = match &mut kind {
-        ItemKind::UserMessage { text, .. } => (true, "User", inline(text)),
-        ItemKind::AssistantMessage { text, .. } => (false, "Assistant", inline(text)),
+        ItemKind::UserMessage { text, .. } => (true, "User", inline(text, &id)),
+        ItemKind::AssistantMessage { text, .. } => (false, "Assistant", inline(text, &id)),
         ItemKind::Tool { output, .. } => {
             if let Some(output) = output {
-                let text = inline(output.text.require_full(&id)?);
-                let shortened: String = text.chars().take(1250).collect();
-                output.text = if shortened.len() < text.len() {
-                    format!("{shortened}\n[tool output truncated]").into()
-                } else {
-                    shortened.into()
-                };
+                let text = inline(output.text.require_full(&id)?, &id);
+                if let Some((end, _)) = text.char_indices().nth(1250) {
+                    let kept = text.split_at(end).0;
+                    output.text = format!("{kept}\n[tool output truncated]").into();
+                }
             }
             (false, "Assistant tool call and result", encode(&kind)?)
         }
@@ -306,8 +302,8 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         ItemKind::Compaction {
             summary: Some(summary),
             ..
-        } => (false, "Previous checkpoint", inline(summary)),
-        ItemKind::Error { message, .. } => (false, "Error", inline(message)),
+        } => (false, "Previous checkpoint", inline(summary, &id)),
+        ItemKind::Error { message, .. } => (false, "Error", inline(message, &id)),
         ItemKind::Image { .. } => (false, "Image", encode(&kind)?),
         ItemKind::Notice { .. } | ItemKind::Compaction { summary: None, .. } => return Ok(None),
     };
@@ -318,6 +314,46 @@ async fn entry(hub: &Hub, item: Item) -> Result<Option<Entry>, ContextError> {
         user,
         text: format!("[{label}] ({status:?}):\n{}\n", bounded(&text, ENTRY_BYTES)),
     }))
+}
+
+fn large_collection(kind: &ItemKind) -> bool {
+    let mut large = false;
+    let Ok(()) = kind.try_visit_collection_sources(|source| {
+        large |= source.bytes > (2 * ENTRY_BYTES) as u64;
+        Ok::<_, Infallible>(())
+    });
+    large
+}
+
+fn encode_prefix(kind: &ItemKind) -> serde_json::Result<String> {
+    let mut bytes = vec![0; ENTRY_BYTES + 1];
+    let mut output = bytes.as_mut_slice();
+    if let Err(error) = serde_json::to_writer(&mut output, kind)
+        && !(output.is_empty() && error.io_error_kind() == Some(std::io::ErrorKind::WriteZero))
+    {
+        return Err(error);
+    }
+    let written = ENTRY_BYTES + 1 - output.len();
+    bytes.truncate(written);
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) if written > ENTRY_BYTES && error.utf8_error().error_len().is_none() => {
+            let boundary = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(boundary);
+            String::from_utf8(bytes).expect("invariant: the complete characters form valid UTF-8")
+        }
+        Err(error) => unreachable!("invariant: the JSON serializer emits UTF-8: {error}"),
+    };
+    Ok(bounded_prefix(text, written as u64, ENTRY_BYTES))
+}
+
+fn inline<'a>(text: &'a artisan_api::TextContent, id: &ItemId) -> Cow<'a, str> {
+    Cow::Borrowed(
+        text.inline().unwrap_or_else(|| {
+            unreachable!("invariant: item {id}'s texts were resolved inline above")
+        }),
+    )
 }
 
 fn recent(entries: &[Entry]) -> String {
@@ -388,17 +424,6 @@ fn serialized(transcript: &Transcript, budget: usize) -> String {
     text
 }
 
-fn target(thread: &Thread, run: &Run) -> Thread {
-    let mut target = thread.clone();
-    target.config = run.config.clone().unwrap_or_else(|| EngineConfig {
-        permissions: thread.config.permissions,
-        ..EngineConfig::new(run.engine)
-    });
-    target.config.engine = run.engine;
-    target.config.model.clone_from(&run.model);
-    target
-}
-
 async fn summarize_or_fall_back(
     hub: &Hub,
     source: &Source,
@@ -424,7 +449,6 @@ async fn summarize_or_fall_back(
             | ContextError::Elided(_)
             | ContextError::ReadParent { .. }
             | ContextError::NoParent { .. }
-            | ContextError::ParentRun { .. }
             | ContextError::StoreCompaction { .. }),
         ) => failure,
     };
@@ -474,10 +498,7 @@ async fn summarize(
         .session
         .as_ref()
         .and_then(|run| run.config.clone())
-        .unwrap_or_else(|| EngineConfig {
-            permissions: source.thread.config.permissions,
-            ..EngineConfig::new(engine)
-        });
+        .unwrap_or_else(|| EngineConfig::new(engine));
     thread.config.engine = engine;
     thread.config.model = model;
     let launch = crate::launch::LaunchSession::current(engine, source.session.as_ref());
@@ -489,6 +510,7 @@ async fn summarize(
     } = crate::run::prepare(
         hub,
         &thread,
+        crate::run::Purpose::Auxiliary,
         &launch,
         UserInput {
             text: compaction_prompt(),
@@ -507,7 +529,7 @@ async fn summarize(
     let mut last: Option<AttemptFailure> = None;
     let window = hub
         .engines()
-        .status(engine)
+        .cached_listing(engine)
         .models
         .iter()
         .find(|model| Some(&model.id) == thread.config.model.as_ref())
@@ -542,14 +564,16 @@ async fn summarize(
                         return Ok(reply.text.trim().to_owned());
                     }
                     if reply.text.trim().is_empty() && turn.session_id.is_some() {
-                        last = Some(AttemptFailure::NoPortableSummary);
                         break;
                     }
-                    last = Some(AttemptFailure::Template);
-                    if retry == 0 {
-                        turn.input.text.push_str("\n\n");
-                        turn.input.text.push_str(COMPACTION_NUDGE);
+                    if retry != 0 {
+                        return Err(ContextError::Template {
+                            thread: thread.id.clone(),
+                            engine,
+                        });
                     }
+                    turn.input.text.push_str("\n\n");
+                    turn.input.text.push_str(COMPACTION_NUDGE);
                 }
                 Err(failure) => {
                     if share.is_some() && !failure.exceeds_context() {
@@ -559,16 +583,10 @@ async fn summarize(
                             source: failure,
                         });
                     }
-                    last = Some(AttemptFailure::Query(failure));
+                    last = Some(AttemptFailure(failure));
                     break;
                 }
             }
-        }
-        if matches!(last, Some(AttemptFailure::Template)) {
-            return Err(ContextError::Template {
-                thread: thread.id.clone(),
-                engine,
-            });
         }
     }
     Err(ContextError::Exhausted {
@@ -589,13 +607,21 @@ fn render(summary: &str, tail: &str) -> String {
     )
 }
 
-fn bounded(text: &str, budget: usize) -> String {
-    const SUFFIX: &str = "\n[entry truncated]";
+fn bounded(text: &str, budget: usize) -> Cow<'_, str> {
     if text.len() <= budget {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
-    let (kept, _) = text.split_at(text.floor_char_boundary(budget.saturating_sub(SUFFIX.len())));
-    format!("{kept}{SUFFIX}")
+    let prefix = text.split_at(text.floor_char_boundary(budget)).0;
+    Cow::Owned(bounded_prefix(prefix.to_owned(), text.len() as u64, budget))
+}
+
+fn bounded_prefix(mut prefix: String, total: u64, budget: usize) -> String {
+    const SUFFIX: &str = "\n[entry truncated]";
+    if total > budget as u64 {
+        prefix.truncate(prefix.floor_char_boundary(budget.saturating_sub(SUFFIX.len())));
+        prefix.push_str(SUFFIX);
+    }
+    prefix
 }
 
 impl crate::run::Compaction<'_> {

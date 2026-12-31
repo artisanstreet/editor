@@ -2,15 +2,14 @@ use crate::RecallIndex;
 use crate::Store;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
+use artisan_api::folded::{self, Folded};
 use artisan_api::{
     ItemId, ProjectId, SearchCoverage, Seq, TextHit, TextSearchPage, TextSearchQuery, ThreadId,
     Timestamp,
 };
-use folded::Folded;
 use rusqlite::Connection;
 use std::collections::HashMap;
-
-pub(crate) mod folded;
+use std::ops::Range;
 
 type Result<T, E = StorageError> = std::result::Result<T, E>;
 
@@ -24,28 +23,28 @@ const SNIPPET_BEFORE: usize = 24;
 const SNIPPET_CHARS: usize = 120;
 
 fn snippet(text: &str, start: usize, end: usize) -> (String, (u32, u32)) {
-    let (before, _) = text.split_at(start);
-    let (_, after) = text.split_at(end);
+    let (before, rest) = text.split_at(start);
+    let (matched, after) = rest.split_at(end - start);
+    let context = SNIPPET_CHARS - matched.chars().take(SNIPPET_CHARS).count();
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
     let line_end = after.find('\n').map_or(text.len(), |at| end + at);
     let (_, lead_in) = before.split_at(line_start);
     let from = lead_in
         .char_indices()
         .rev()
-        .nth(SNIPPET_BEFORE - 1)
-        .map_or(line_start, |(at, _)| line_start + at);
+        .take(context.min(SNIPPET_BEFORE))
+        .last()
+        .map_or(start, |(at, _)| line_start + at);
     let lead = if from > line_start { "…" } else { "" };
     let (_, shown) = text.split_at(line_end).0.split_at(from);
-    let body: String = shown.chars().take(SNIPPET_CHARS).collect();
-    let tail = if from + body.len() < line_end {
-        "…"
-    } else {
-        ""
+    let (body, tail) = match shown.char_indices().nth(SNIPPET_CHARS) {
+        Some((at, _)) => (shown.split_at(at).0, "…"),
+        None => (shown, ""),
     };
     let shown_end = (end - from).min(body.len());
     let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     (
-        format!("{lead}{body}{tail}"),
+        [lead, body, tail].concat(),
         (
             narrow(lead.len() + start - from),
             narrow(lead.len() + shown_end),
@@ -56,6 +55,19 @@ fn snippet(text: &str, start: usize, end: usize) -> (String, (u32, u32)) {
 fn indexed_phrase(wanted: &str) -> Option<String> {
     (wanted.chars().count() >= TRIGRAM_CHARS && !wanted.contains('\0'))
         .then(|| format!("folded : \"{}\"", wanted.replace('"', "\"\"")))
+}
+
+fn original_match(text: &str, wanted: &str, at: usize) -> Option<Range<usize>> {
+    let end = at + wanted.len();
+    if text.get(..end).is_some_and(str::is_ascii)
+        && text.as_bytes().get(end).is_none_or(u8::is_ascii)
+        && text
+            .get(at..end)
+            .is_some_and(|hit| hit.eq_ignore_ascii_case(wanted))
+    {
+        return Some(at..end);
+    }
+    Folded::new(text).find(wanted)
 }
 
 pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Vec<TextHit>> {
@@ -82,8 +94,13 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
     let mut hits = Vec::new();
     let mut scan = rows.query(rusqlite::params_from_iter(phrase)).at(step)?;
     while let Some(row) = scan.next().at(step)? {
-        let thread_id = ThreadId::from(row.get::<_, String>(0).at(step)?);
-        if per_thread.get(&thread_id).copied().unwrap_or(0) >= HITS_PER_THREAD {
+        let thread_id = row
+            .get_ref(0)
+            .at(step)?
+            .as_str()
+            .map_err(rusqlite::Error::from)
+            .at(step)?;
+        if per_thread.get(thread_id).copied().unwrap_or(0) >= HITS_PER_THREAD {
             continue;
         }
         let folded = row
@@ -92,21 +109,22 @@ pub(crate) fn text_hits(conn: &Connection, query: &TextSearchQuery) -> Result<Ve
             .as_bytes()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        if candidate.find(folded).is_none() {
+        let Some(at) = candidate.find(folded) else {
             continue;
-        }
+        };
         let text = row
             .get_ref(6)
             .at(step)?
             .as_str()
             .map_err(rusqlite::Error::from)
             .at(step)?;
-        let Some(std::ops::Range { start, end }) = Folded::new(text).find(&wanted) else {
+        let Some(Range { start, end }) = original_match(text, &wanted, at) else {
             continue;
         };
         let (snippet, matched) = snippet(text, start, end);
         let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
         let length = narrow(text.len());
+        let thread_id = ThreadId::from(thread_id);
         *per_thread.entry(thread_id.clone()).or_default() += 1;
         hits.push(TextHit {
             thread_title: row.get(4).at(step)?,

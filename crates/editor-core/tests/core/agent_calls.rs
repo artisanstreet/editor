@@ -118,126 +118,35 @@ fn an_agent_hears_success_only_once_the_setting_is_on_disk() {
     assert_eq!(forge.stored(), json!({"dark_mode": true}));
 }
 
-fn read_model_choices(forge: &mut Forge, stage: &str) -> [EditorReply; 3] {
-    [
-        "curated_models",
-        "show_all_models",
-        "hide_bad_model_options",
-    ]
-    .map(|key| {
-        forge.call(
-            &format!("{stage}-{key}"),
-            EditorCall::SettingGet {
-                key: key.to_owned(),
-            },
-        )
-    })
-}
-
-#[test]
-fn an_agent_sees_the_same_model_choices_as_the_picker_across_switch_changes() {
-    let mut forge = forge();
-    for key in ["show_all_models", "hide_bad_model_options"] {
-        forge
-            .stubbed
-            .core
-            .set_setting(key, json!(true))
-            .expect("save the original choices");
-    }
-    let expected = |flags: [bool; 3]| flags.map(|flag| EditorReply::Ok(json!(flag)));
-    assert_eq!(
-        read_model_choices(&mut forge, "mixed"),
-        expected([false, true, true]),
-        "older settings can show all models but filter their options"
-    );
-    for (stage, value, choices) in [
-        ("recommended", json!(true), expected([true, false, true])),
-        ("everything", json!(false), expected([false, true, false])),
-        ("restore", json!(null), expected([false, true, true])),
-    ] {
-        let reply = forge.call(
-            stage,
-            EditorCall::SettingSet {
-                key: "curated_models".into(),
-                value: value.clone(),
-            },
-        );
-        assert_eq!(
-            reply,
-            EditorReply::Ok(json!({"key": "curated_models", "value": value})),
-            "setting {stage} must be saved"
-        );
-        assert_eq!(
-            read_model_choices(&mut forge, stage),
-            choices,
-            "the Editor and agent must agree after {stage}"
-        );
-    }
-    let stored = forge.stored();
-    assert_eq!(
-        stored["show_all_models"], true,
-        "restoring the individual choices keeps the original model list"
-    );
-    assert_eq!(
-        stored["hide_bad_model_options"], true,
-        "restoring the individual choices keeps the original option filter"
-    );
-    let saved = forge.call(
-        "hide-older-models",
-        EditorCall::SettingSet {
-            key: "show_all_models".into(),
-            value: json!(false),
-        },
-    );
-    assert_eq!(
-        saved,
-        EditorReply::Ok(json!({"key": "show_all_models", "value": false})),
-        "the individual choices become writable again"
-    );
-    let visible = forge.call(
-        "read-switch",
+fn read(forge: &mut Forge, key: &str) -> EditorReply {
+    forge.call(
+        key,
         EditorCall::SettingGet {
-            key: "curated_models".into(),
+            key: key.to_owned(),
+            also: Vec::new(),
         },
-    );
-    assert_eq!(
-        visible,
-        EditorReply::Ok(json!(true)),
-        "the Settings switch follows the individual choices again"
-    );
+    )
 }
 
 #[test]
-fn an_agent_cannot_silently_overwrite_choices_masked_by_the_models_switch() {
+fn a_list_of_settings_returns_the_same_values_until_the_first_failed_read() {
     let mut forge = forge();
-    let saved = forge.call(
-        "set-switch",
-        EditorCall::SettingSet {
-            key: "curated_models".into(),
-            value: json!(true),
+    let values = ["theme", "cache_warnings", "zoom"].map(|key| read(&mut forge, key));
+    let reply = forge.call(
+        "together",
+        EditorCall::SettingGet {
+            key: "theme".into(),
+            also: ["cache_warnings", "zoom", "curated_models", "high_contrast"]
+                .map(String::from)
+                .into(),
         },
     );
+    let EditorReply::Ok(together) = reply else {
+        panic!("expected the successful settings before the Forge key");
+    };
+    let replies: Vec<EditorReply> = serde_json::from_value(together).unwrap();
+    assert_eq!(&replies[..3], &values);
     assert!(
-        matches!(saved, EditorReply::Ok(_)),
-        "the switch should be persisted first: {saved:?}"
+        matches!(&replies[3..], [EditorReply::Error(message)] if message.contains("curated_models"))
     );
-    let stored = forge.stored();
-    for (key, value) in [("show_all_models", true), ("hide_bad_model_options", false)] {
-        let reply = forge.call(
-            key,
-            EditorCall::SettingSet {
-                key: key.into(),
-                value: json!(value),
-            },
-        );
-        assert!(
-            matches!(&reply, EditorReply::Error(message) if message.contains(key) && message.contains("curated_models") && message.contains("null")),
-            "the agent needs a way to change {key} again: {reply:?}"
-        );
-        assert_eq!(
-            forge.stored(),
-            stored,
-            "a refused write to {key} must leave the user's choices intact"
-        );
-    }
 }

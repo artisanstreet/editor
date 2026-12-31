@@ -1,6 +1,5 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PrivateFileError {
@@ -60,53 +59,21 @@ pub fn write_file(path: &Path, contents: &[u8]) -> Result<(), PrivateFileError> 
             path: path.to_path_buf(),
         })?;
     create_folder(folder)?;
-    let temporary = temporary_path(path);
-    let written = write_new(&temporary, contents).and_then(|()| {
-        std::fs::rename(&temporary, path).map_err(|source| PrivateFileError::Replace {
-            path: path.to_path_buf(),
-            source,
-        })
-    });
-    if written.is_err() {
-        match std::fs::remove_file(&temporary) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(PrivateFileError::Write {
-                    path: temporary,
-                    source: error,
-                });
-            }
-        }
-    }
-    written
-}
-
-fn write_new(path: &Path, contents: &[u8]) -> Result<(), PrivateFileError> {
     let failed = |source| PrivateFileError::Write {
         path: path.to_path_buf(),
         source,
     };
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, FILE_MODE);
-    let mut file = options.open(path).map_err(failed)?;
-    restrict(path, FILE_MODE)?;
-    file.write_all(contents).map_err(failed)?;
-    file.sync_all().map_err(failed)
-}
-
-fn temporary_path(path: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    path.with_file_name(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
+    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(failed)?;
+    restrict_file(temporary.path())?;
+    temporary.write_all(contents).map_err(failed)?;
+    temporary.as_file().sync_all().map_err(failed)?;
+    temporary
+        .persist(path)
+        .map_err(|error| PrivateFileError::Replace {
+            path: path.to_path_buf(),
+            source: error.error,
+        })?;
+    Ok(())
 }
 
 const FOLDER_MODE: u32 = 0o700;

@@ -1,6 +1,7 @@
 use super::{paths, write_if_changed};
 use artisan_api::EngineId;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,20 @@ pub enum PromptApplied {
 
 #[must_use]
 pub fn normalize_prompt(text: &str) -> String {
-    text.replace("\r\n", "\n").trim().to_owned()
+    normalized(text).into_owned()
+}
+
+fn normalized(text: &str) -> Cow<'_, str> {
+    let text = text.trim();
+    if text.as_bytes().contains(&b'\r') {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn same_prompt(on_disk: &str, canonical: &str) -> bool {
+    on_disk == canonical || normalized(on_disk) == normalized(canonical)
 }
 
 #[must_use]
@@ -57,8 +71,8 @@ fn read_text(home: &Path, path: &Path) -> io::Result<Option<String>> {
         .transpose()
 }
 
-fn present(home: &Path, path: &Path) -> bool {
-    !matches!(crate::home::read(home, in_home(home, path)), Ok(None))
+fn present(path: &Path) -> bool {
+    !matches!(fs::metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathBuf)> {
@@ -66,7 +80,7 @@ fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathB
     let overrides: Vec<PathBuf> = paths
         .shadows
         .iter()
-        .filter(|path| present(home, path))
+        .filter(|path| present(path))
         .cloned()
         .collect();
     let read = overrides
@@ -74,6 +88,12 @@ fn source(engine: EngineId, home: &Path) -> Option<(PathBuf, Vec<PathBuf>, PathB
         .cloned()
         .unwrap_or_else(|| paths.prompt.clone());
     Some((read, overrides, paths.prompt))
+}
+
+#[must_use]
+pub fn prompt_display(engine: EngineId, home: &Path) -> Option<String> {
+    let (read, _, _) = source(engine, home)?;
+    Some(display(home, &read))
 }
 
 #[must_use]
@@ -91,10 +111,7 @@ pub fn inspect_prompt(engine: EngineId, home: &Path, canonical: &str) -> Option<
     let (read, overrides, _) = source(engine, home)?;
     Some(
         match read_text(home, &read).map(Option::unwrap_or_default) {
-            Ok(text)
-                if overrides.is_empty()
-                    && normalize_prompt(&text) == normalize_prompt(canonical) =>
-            {
+            Ok(text) if overrides.is_empty() && same_prompt(&text, canonical) => {
                 PromptApplied::Synced
             }
             Ok(text) => PromptApplied::Drifted(text),
@@ -221,7 +238,7 @@ pub(super) fn reconcile(
             })?
             .unwrap_or_default();
         let record_file = record_path(home);
-        if normalize_prompt(&on_disk) == normalize_prompt(canonical) && overrides.is_empty() {
+        if overrides.is_empty() && same_prompt(&on_disk, canonical) {
             if let Err(error) = write_if_changed(&record_file, prompt_digest(&on_disk).as_bytes()) {
                 tracing::warn!(%engine, file = %record_file.display(), "couldn't record the global prompt: {error}");
             }
@@ -229,20 +246,12 @@ pub(super) fn reconcile(
         }
         let record = read_record(engine, home)?;
         let first_takeover = record.is_none();
-        let unchanged = record.as_deref() == Some(prompt_digest(&on_disk).as_str());
-        if !(first_takeover || unchanged || force) {
+        if !force
+            && record
+                .as_deref()
+                .is_some_and(|recorded| recorded != prompt_digest(&on_disk))
+        {
             return Ok((Reconciled::Drifted, on_disk));
-        }
-        let backups = crate::home::forge_records(home).join(BACKUPS);
-        let stamp = artisan_api::now();
-        if (first_takeover || force) && !normalize_prompt(&on_disk).is_empty() {
-            back_up(&read, on_disk.as_bytes(), &backups, stamp).map_err(|source| {
-                ApplyPromptError::Write {
-                    engine,
-                    path: read.clone(),
-                    source,
-                }
-            })?;
         }
         let configuring = |path: &Path| {
             let path = path.to_path_buf();
@@ -252,16 +261,27 @@ pub(super) fn reconcile(
                 source,
             }
         };
-        for path in &overrides {
-            if path != &read {
-                let shadowed = read_text(home, path)
-                    .map_err(|source| ApplyPromptError::Read {
-                        engine,
-                        path: path.clone(),
-                        source,
-                    })?
-                    .unwrap_or_default();
-                back_up(path, shadowed.as_bytes(), &backups, stamp).map_err(|source| {
+        if first_takeover || force || !overrides.is_empty() {
+            let backups = crate::home::forge_records(home).join(BACKUPS);
+            let stamp = artisan_api::now();
+            for path in overrides.iter().chain([&prompt]) {
+                let original;
+                let bytes = if path == &read {
+                    on_disk.as_bytes()
+                } else {
+                    original = crate::home::read(home, in_home(home, path)).map_err(|source| {
+                        ApplyPromptError::Read {
+                            engine,
+                            path: path.clone(),
+                            source,
+                        }
+                    })?;
+                    let Some(bytes) = original.as_deref() else {
+                        continue;
+                    };
+                    bytes
+                };
+                back_up(path, bytes, &backups, stamp).map_err(|source| {
                     ApplyPromptError::Write {
                         engine,
                         path: path.clone(),
@@ -269,10 +289,12 @@ pub(super) fn reconcile(
                     }
                 })?;
             }
+        }
+        for path in &overrides {
             crate::home::remove_config(engine, home, in_home(home, path))
                 .map_err(configuring(path))?;
         }
-        let recorded = if normalize_prompt(canonical).is_empty() {
+        let recorded = if canonical.trim().is_empty() {
             crate::home::remove_config(engine, home, in_home(home, &prompt))
                 .map_err(configuring(&prompt))?;
             prompt_digest("")
@@ -312,7 +334,13 @@ fn back_up(
         || "prompt".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    fs::write(backups.join(format!("{name}.{stamp}")), text)
+    let mut backup = tempfile::Builder::new()
+        .prefix(&format!("{name}.{stamp}."))
+        .tempfile_in(backups)?;
+    io::Write::write_all(&mut backup, text)?;
+    backup.as_file().sync_all()?;
+    backup.keep().map_err(|error| error.error)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -74,7 +74,40 @@ struct Slot {
     resting: Mutex<std::collections::HashMap<artisan_api::Seat, artisan_api::Timestamp>>,
     model_reading: tokio::sync::Mutex<()>,
     versions: Mutex<Arc<[PublishedVersion]>>,
-    commands: Mutex<Arc<[SlashCommand]>>,
+    commands: Mutex<Commands>,
+}
+
+#[derive(Debug)]
+struct Commands {
+    reported: usize,
+    all: Arc<[SlashCommand]>,
+}
+
+impl Commands {
+    fn new(engine: EngineId) -> Self {
+        Self {
+            reported: 0,
+            all: crate::commands::own(engine).into(),
+        }
+    }
+
+    fn replace(&mut self, engine: EngineId, commands: Vec<SlashCommand>) -> bool {
+        if self.all[..self.reported] == commands {
+            return false;
+        }
+        let reported = commands.len();
+        let mut all = commands;
+        for builtin in crate::commands::own(engine) {
+            if !all.iter().any(|command| command.name == builtin.name) {
+                all.push(builtin);
+            }
+        }
+        *self = Self {
+            reported,
+            all: all.into(),
+        };
+        true
+    }
 }
 
 #[derive(Debug, Default)]
@@ -103,9 +136,9 @@ fn discovery_retry_delay(attempts: u32) -> Duration {
 }
 
 #[derive(Debug, Clone, Default)]
-struct CachedListing {
-    models: Arc<[Model]>,
-    default: Option<String>,
+pub struct CachedListing {
+    pub models: Arc<[Model]>,
+    pub default: Option<String>,
 }
 impl From<Listing> for CachedListing {
     fn from(listing: Listing) -> Self {
@@ -326,7 +359,7 @@ impl Engines {
                 resting: Mutex::new(std::collections::HashMap::new()),
                 model_reading: tokio::sync::Mutex::new(()),
                 versions: Mutex::new(Arc::from([])),
-                commands: Mutex::new(Arc::from([])),
+                commands: Mutex::new(Commands::new(engine)),
             }
         });
         let http = reqwest::Client::builder()
@@ -362,7 +395,7 @@ impl Engines {
     pub fn status(&self, engine: EngineId) -> EngineStatus {
         let slot = self.slot(engine);
         let install = self.install_state(engine);
-        let listing = lock(&slot.models).listing.clone().unwrap_or_default();
+        let listing = self.cached_listing(engine);
         EngineStatus {
             discovery: lock(&slot.models).discovery.clone(),
             engine,
@@ -396,8 +429,24 @@ impl Engines {
         self.publish(engine);
     }
 
+    #[must_use]
+    pub fn needs_install(&self, engine: EngineId) -> bool {
+        matches!(
+            lock(&self.slot(engine).install).state(),
+            install::State::Absent {} | install::State::Failed { .. }
+        )
+    }
+
     pub fn install_state(&self, engine: EngineId) -> InstallState {
         install::view(lock(&self.slot(engine).install).state())
+    }
+
+    #[must_use]
+    pub fn cached_listing(&self, engine: EngineId) -> CachedListing {
+        lock(&self.slot(engine).models)
+            .listing
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -420,27 +469,13 @@ impl Engines {
 
     #[must_use]
     pub fn commands(&self, engine: EngineId) -> Arc<[SlashCommand]> {
-        let reported = lock(&self.slot(engine).commands).clone();
-        let own: Vec<SlashCommand> = crate::commands::own(engine)
-            .into_iter()
-            .filter(|own| !reported.iter().any(|command| command.name == own.name))
-            .collect();
-        if own.is_empty() {
-            return reported;
-        }
-        reported.iter().cloned().chain(own).collect()
+        Arc::clone(&lock(&self.slot(engine).commands).all)
     }
 
     pub fn set_commands(&self, engine: EngineId, commands: Vec<SlashCommand>) {
-        let commands: Arc<[SlashCommand]> = crate::commands::reported(commands).into();
-        {
-            let mut current = lock(&self.slot(engine).commands);
-            if *current == commands {
-                return;
-            }
-            *current = commands;
+        if replace_commands(self.slot(engine), engine, commands) {
+            self.publish(engine);
         }
-        self.publish(engine);
     }
 
     fn published(&self, engine: EngineId) -> Arc<[PublishedVersion]> {
@@ -595,7 +630,7 @@ impl Engines {
             return Err(ValidateVersionError::TooOld {
                 engine,
                 version: version.to_owned(),
-                minimum: host_spec(engine).minimum.unwrap_or_default(),
+                minimum: host_spec(engine).minimum,
             });
         }
         Ok(())
@@ -912,6 +947,11 @@ struct ModelRefreshOutcome {
     discovery_only: Option<artisan_api::DiscoveryState>,
 }
 
+fn replace_commands(slot: &Slot, engine: EngineId, commands: Vec<SlashCommand>) -> bool {
+    let commands = crate::commands::reported(commands);
+    lock(&slot.commands).replace(engine, commands)
+}
+
 fn commit_model_refresh(
     slot: &Slot,
     engine: EngineId,
@@ -926,15 +966,10 @@ fn commit_model_refresh(
     cache.reads += 1;
     match result {
         Ok(mut listing) => {
-            let commands_changed = listing.commands.take().is_some_and(|commands| {
-                let next: Arc<[SlashCommand]> = crate::commands::reported(commands).into();
-                let mut current = lock(&slot.commands);
-                let changed = *current != next;
-                if changed {
-                    *current = next;
-                }
-                changed
-            });
+            let commands_changed = listing
+                .commands
+                .take()
+                .is_some_and(|commands| replace_commands(slot, engine, commands));
             let listing = CachedListing::from(listing);
             let listing_changed = cache.listing.as_ref().is_none_or(|previous| {
                 previous.models != listing.models || previous.default != listing.default

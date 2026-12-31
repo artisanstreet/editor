@@ -2,7 +2,7 @@ use super::grant::Lease;
 use crate::shared::{
     Action,
     keys::evdev,
-    platform::linux::compositor::{keyboard::keysym, wire::input::button_code},
+    platform::linux::compositor::{keyboard::keysym, wheel::Steps, wire::input::button_code},
 };
 use artisan_api::desktop::shared::{ButtonChange, InputFailure, KeyChange, Phase, Wheel};
 use ashpd::desktop::remote_desktop::{
@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub(crate) struct Notifier {
     pub remote: RemoteDesktop,
     pub lease: Arc<Lease>,
+    pub wheel: std::sync::Mutex<Steps>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,13 +62,18 @@ impl Notifier {
     async fn scroll(&self, by: Wheel) -> Result<(), ashpd::Error> {
         match by {
             Wheel::Notches120 { x, y } => {
+                let (x, y) = self
+                    .wheel
+                    .lock()
+                    .expect("invariant: wheel accumulation cannot panic")
+                    .push(x, y);
                 for (axis, amount) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
-                    if amount / 120 != 0 {
+                    if amount != 0 {
                         self.remote
                             .notify_pointer_axis_discrete(
                                 &self.lease,
                                 axis,
-                                amount / 120,
+                                amount,
                                 NotifyPointerAxisDiscreteOptions::default(),
                             )
                             .await?;

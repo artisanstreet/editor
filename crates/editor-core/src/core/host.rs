@@ -1,5 +1,6 @@
 mod browsers;
 mod change;
+pub(in crate::core) mod curation;
 mod database_rollback;
 mod expected;
 mod forge_update;
@@ -25,7 +26,7 @@ mod wsl;
 pub use change::{HostChange, ThreadChange};
 pub use database_rollback::RollbackNotice;
 pub use forge_update::ForgeUpdate;
-pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
+pub use overlay::{EditReport, EditThreadError, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadHold, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use project_icons::ReadStanding;
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
@@ -92,8 +93,7 @@ impl ScopedSourceProvider {
             Result<artisan_api::SourceIndexRange, crate::core::client::RangeError>,
         >,
     > {
-        let _authority = self.authority.upgrade()?;
-        let client = self.client.clone();
+        let client = self.client()?;
         Some(Box::pin(async move {
             client
                 .source_index_range(&source, format, offset, limit)
@@ -111,8 +111,7 @@ impl ScopedSourceProvider {
             Result<artisan_api::ContentRange, crate::core::client::RangeError>,
         >,
     > {
-        let _authority = self.authority.upgrade()?;
-        let client = self.client.clone();
+        let client = self.client()?;
         Some(Box::pin(async move {
             client.content_range(&source, offset, limit).await
         }))
@@ -280,9 +279,8 @@ pub(super) enum HostCompletion {
         Result<Vec<u8>, crate::core::client::CallError>,
     ),
     Preference(
-        u64,
         preferences::Choice,
-        preferences::Preference,
+        artisan_api::EngineConfig,
         Result<(), crate::core::client::CallError>,
     ),
     WslProbe(
@@ -434,6 +432,7 @@ pub struct HostData {
     pub forge_version: Option<String>,
     pub desktop: artisan_api::desktop::Support,
     pub desktop_place: artisan_api::desktop::shared::Place,
+    queues_messages: bool,
     checkpoint: snapshot::Checkpoint,
     activity: Option<artisan_api::Activity>,
     pub platform: artisan_api::platform::Platform,
@@ -455,7 +454,6 @@ pub struct HostData {
     catalog_load: Projection,
     projection_generation: u64,
     pending_events: HostEffects,
-    prompt_revision: u64,
     catalog_revision: u64,
     skill_catalog: SkillCatalog,
     waiting: HashMap<ThreadId, BTreeSet<ItemId>>,
@@ -484,9 +482,6 @@ pub struct HostData {
     suggestions: HashMap<ThreadId, String>,
     observed: watch::Sender<Option<ThreadId>>,
     demand: watch::Sender<connection::Subscription>,
-    permission_written: watch::Sender<BTreeMap<ThreadId, u64>>,
-    permission_queue: HashMap<ThreadId, VecDeque<u64>>,
-    permission_serial: u64,
     summary: Option<summary::Observed>,
     summary_generation: u64,
     retry: Arc<Notify>,
@@ -545,7 +540,6 @@ impl HostData {
             connection::Cursor::restored(snapshot.cursor(), services.background.clone()),
         );
         let pending_events = HostEffects::new(id.clone(), effects);
-        let settings = HostSettings::new(id.clone());
         let mut host = Self {
             instance: pending_events.instance,
             source_authority: RefCell::new(Rc::new(())),
@@ -558,6 +552,7 @@ impl HostData {
             forge_version: None,
             desktop: artisan_api::desktop::Support::Unreported,
             desktop_place: artisan_api::desktop::shared::Place::Unreported,
+            queues_messages: false,
             checkpoint: snapshot::Checkpoint::Empty,
             activity: None,
             platform: artisan_api::platform::Platform::Unreported,
@@ -567,7 +562,7 @@ impl HostData {
             threads: HashMap::new(),
             runs: HashMap::new(),
             stopping: HashMap::new(),
-            settings,
+            settings: HostSettings::new(config.id.clone()),
             engines: BTreeMap::new(),
             engine_models_load: None,
             engine_commands_reads: HashMap::new(),
@@ -579,7 +574,6 @@ impl HostData {
             catalog_load: Projection::default(),
             projection_generation: 0,
             pending_events,
-            prompt_revision: 0,
             catalog_revision: 0,
             skill_catalog: SkillCatalog::Absent,
             waiting: HashMap::new(),
@@ -608,9 +602,6 @@ impl HostData {
             suggestions: HashMap::new(),
             observed,
             demand,
-            permission_written: watch::Sender::new(BTreeMap::new()),
-            permission_queue: HashMap::new(),
-            permission_serial: 0,
             summary: None,
             summary_generation: 0,
             retry,
@@ -624,6 +615,14 @@ impl HostData {
         };
         host.restore_snapshot(snapshot);
         host
+    }
+    pub(crate) fn rename(&mut self, name: &str) -> bool {
+        if self.name == name {
+            return false;
+        }
+        name.clone_into(&mut self.name);
+        self.client.rename(name);
+        true
     }
     pub fn instance(&self) -> HostInstance {
         self.instance
@@ -680,6 +679,16 @@ impl HostData {
             || self.is_live() && self.settings.daemon_board().activation != 0
     }
 
+    pub fn needs_the_user(&self, thread: &Thread) -> bool {
+        match (&thread.parent_thread_id, &thread.spawned_by) {
+            (Some(parent), Some(task)) => self
+                .waiting
+                .get(parent)
+                .is_some_and(|items| items.contains(task)),
+            (Some(_) | None, None) | (None, Some(_)) => self.is_waiting(&thread.id),
+        }
+    }
+
     pub fn pending_worker(&self, conversation: &ThreadId) -> Option<&Thread> {
         self.waiting
             .iter()
@@ -687,6 +696,7 @@ impl HostData {
             .filter_map(|(id, _)| self.threads.get(id))
             .filter(|thread| {
                 !thread.archived
+                    && self.needs_the_user(thread)
                     && (thread.parent_thread_id.as_ref() == Some(conversation)
                         || thread.delegated_to(conversation))
             })
@@ -700,6 +710,14 @@ impl HostData {
                 .get(thread)
                 .is_some_and(|run| run.status().is_live() && run.engine == EngineId::Claude)
             && self.tools_hold_the_turn(thread)
+    }
+    pub fn can_queue(&self, thread: &ThreadId) -> bool {
+        self.queues_messages && !thread.is_daemon() && self.has_live_run(thread)
+    }
+    pub fn queued(&self, thread: &ThreadId) -> &[artisan_api::QueuedMessage] {
+        self.threads
+            .get(thread)
+            .map_or(&[], |thread| thread.queued.as_slice())
     }
     fn tools_hold_the_turn(&self, thread: &ThreadId) -> bool {
         self.turn_holders
@@ -859,13 +877,9 @@ impl HostData {
         let run = match self.stopping.get(&thread).cloned() {
             Some(stopping) => match stopping.hold(run) {
                 stopping::Held::Stopping(held) => held,
-                stopping::Held::Settled(settled) => {
+                stopping::Held::Settled(run) | stopping::Held::Other(run) => {
                     self.stopping.remove(&thread);
-                    settled
-                }
-                stopping::Held::Other(other) => {
-                    self.stopping.remove(&thread);
-                    other
+                    run
                 }
             },
             None => run,
@@ -954,7 +968,6 @@ impl HostData {
     fn invalidate_prompt(&mut self) {
         self.prompt_load = Projection::default();
         self.global_prompt = None;
-        self.prompt_revision = self.prompt_revision.saturating_add(1);
     }
     pub fn remember_prompt(&mut self, prompt: artisan_api::GlobalPrompt) -> bool {
         let expected = self
@@ -1103,6 +1116,14 @@ impl HostData {
     }
 
     #[must_use]
+    pub fn repository_url(&self, project: &ProjectId) -> Option<&str> {
+        self.projects
+            .get(project)
+            .and_then(|project| project.web_url.as_deref())
+            .or_else(|| self.repository(project)?.web_url.as_deref())
+    }
+
+    #[must_use]
     pub fn repository_standing(&self, project: &ProjectId) -> ReadStanding {
         if self.repository_reads.contains_key(project)
             || self.repositories_waiting.contains(project)
@@ -1234,6 +1255,7 @@ impl HostData {
         self.forge_version = Some(state.forge_version);
         self.desktop = state.desktop;
         self.desktop_place = state.desktop_place;
+        self.queues_messages = state.queues_messages;
         self.platform = state.platform;
         self.rollback_notice = RollbackNotice::from_state(state.database_rollback);
         self.settings.replace(state.settings, state.head);
@@ -1372,8 +1394,8 @@ impl HostData {
                     events.push(HostEvent::ImagesChanged);
                 }
             }
-            HostCompletion::Preference(generation, choice, preference, result) => {
-                if self.finish_preference(generation, choice, preference, result) {
+            HostCompletion::Preference(choice, config, result) => {
+                if self.finish_preference(choice, config, result) {
                     events.changed(HostChange::Preferences);
                 }
             }
@@ -1453,18 +1475,12 @@ impl HostData {
         self.prompt_load = Projection::default();
         match result {
             Ok(prompt) => {
-                let expected = self
-                    .settings
-                    .get("global_prompt_version")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                if prompt.version < expected {
-                    self.prompt_load.view.error = Some(crate::core::Problem::new(
-                        "Forge returned an older version of the prompt. Try again to refresh it.",
-                    ));
-                } else {
-                    self.global_prompt = Some(Arc::new(prompt));
+                if self.remember_prompt(prompt) {
+                    return;
                 }
+                self.prompt_load.view.error = Some(crate::core::Problem::new(
+                    "Forge returned an older version of the prompt. Try again to refresh it.",
+                ));
             }
             Err(error) => {
                 self.prompt_load.view.error = Some(crate::core::Problem::calling_forge(
@@ -1831,15 +1847,15 @@ impl HostData {
         events.changed(HostChange::Engines);
     }
     fn apply_project(&mut self, project: Project, events: &HostEffects) {
-        self.repositories.remove(&project.id);
-        self.repository_reads.remove(&project.id);
-        self.repositories_waiting.retain(|id| *id != project.id);
-        self.start_repository_reads();
         let moved = self
             .projects
             .get(&project.id)
             .is_none_or(|old| old.path != project.path);
         if project.removed || moved {
+            self.repositories.remove(&project.id);
+            self.repository_reads.remove(&project.id);
+            self.repositories_waiting.retain(|id| *id != project.id);
+            self.start_repository_reads();
             self.project_icons.forget(&project.id);
         } else {
             self.project_icons.refresh(&project.id);

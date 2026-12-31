@@ -69,13 +69,11 @@ async fn a_batch_answers_its_malformed_requests_and_not_its_notifications() {
     ]))
     .await
     .unwrap();
-    assert_eq!(
-        reply,
-        json!([
-            {"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"A JSON-RPC request has a method name."}},
-            {"jsonrpc":"2.0","id":2,"result":{}},
-        ])
-    );
+    assert_eq!(reply.as_array().map(Vec::len), Some(2), "{reply}");
+    assert_eq!(reply[0]["id"], 1, "{reply}");
+    assert_eq!(reply[0]["error"]["code"], -32600, "{reply}");
+    assert_eq!(reply[1]["id"], 2, "{reply}");
+    assert_eq!(reply[1]["result"], json!({}), "{reply}");
     let empty = replies(json!([])).await.unwrap();
     assert_eq!(empty["error"]["code"], -32600, "{empty}");
     assert!(
@@ -102,12 +100,20 @@ struct Gated {
     created: Arc<AtomicUsize>,
 }
 
-fn no_properties() -> Value {
-    json!({})
+fn bounded_titles() -> Value {
+    json!({
+        "titles": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": { "type": "string", "minLength": 1, "maxLength": 2 },
+        }
+    })
 }
 
 impl ToolSet for Gated {
     type Error = NeverFails;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         "gated"
@@ -127,7 +133,7 @@ impl ToolSet for Gated {
             .map(|name| Tool {
                 name,
                 description: name,
-                properties: no_properties,
+                properties: bounded_titles,
                 required: &[],
                 output_schema: None,
                 read_only: false,
@@ -260,4 +266,52 @@ async fn between_runs_the_address_lists_its_tools_but_refuses_to_call_them() {
         reply[3],
         json!({"jsonrpc":"2.0","id":4,"error":{"code":-32001,"message":format!("Artisan refused this call: thread {thread} has no live run, so its Artisan tools are unavailable until its next turn.")}})
     );
+}
+
+#[tokio::test]
+async fn only_titles_within_the_character_and_item_limits_reach_the_tool() {
+    let set = Gated::default();
+    let caller = GatewayCaller {
+        thread: ThreadId::new(),
+        ended: CancellationToken::new(),
+        acting: Acting::Run {
+            stopped: CancellationToken::new(),
+        },
+    };
+    let request = |titles: Value| {
+        let mut request = tool_call(1, "create_thread");
+        request["params"]["arguments"]["titles"] = titles;
+        request
+    };
+    for (titles, issue) in [
+        (
+            json!([]),
+            "arguments.titles has length 0. The minItems is 1.",
+        ),
+        (
+            json!(["a", "b", "c"]),
+            "arguments.titles has length 3. The maxItems is 2.",
+        ),
+        (
+            json!(["猫", ""]),
+            "arguments.titles[1] has length 0. The minLength is 1.",
+        ),
+        (
+            json!(["a🐈猫"]),
+            "arguments.titles[0] has length 3. The maxLength is 2.",
+        ),
+    ] {
+        let reply = server::handle(&set, &caller, request(titles))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["message"],
+            issue
+        );
+    }
+    let reply = server::handle(&set, &caller, request(json!(["猫", "a🐈"])))
+        .await
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], false);
+    assert_eq!(set.created.load(Ordering::SeqCst), 1);
 }

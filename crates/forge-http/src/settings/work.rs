@@ -1,9 +1,10 @@
-use super::item::{Entry, Item, fingerprint};
+use super::item::{Entry, Item, Payload, fingerprint, measure};
 use super::local::Local;
 use super::plan::{Base, Change, Step, plan};
 use super::protocol::Incoming;
 use forge_store::{AppliedSetting, HeldSetting, Standing};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 pub(super) struct Wanted {
@@ -15,17 +16,30 @@ pub(super) struct Wanted {
     pub applied: Option<AppliedSetting>,
 }
 
-pub(super) struct Outgoing {
+pub(super) struct Outgoing<'a> {
     pub previous: u32,
     pub item: Item,
     pub key: String,
+    pub upload: Option<(String, Payload<'a>)>,
+}
+
+impl Outgoing<'_> {
+    pub(super) fn refresh(self, values: &BTreeMap<Item, Value>) -> Outgoing<'_> {
+        let upload = values.get(&self.item).map(measure);
+        Outgoing {
+            previous: self.previous,
+            item: self.item,
+            key: self.key,
+            upload,
+        }
+    }
 }
 
 #[derive(Default)]
-pub(super) struct Work {
+pub(super) struct Work<'a> {
     pub held: BTreeMap<String, HeldSetting>,
     pub wanted: Vec<Wanted>,
-    pub pushes: Vec<Outgoing>,
+    pub pushes: Vec<Outgoing<'a>>,
 }
 
 pub(super) struct Subject<'a> {
@@ -35,10 +49,43 @@ pub(super) struct Subject<'a> {
     pub key: String,
 }
 
-fn applied(held: Option<&HeldSetting>) -> Option<AppliedSetting> {
+pub(super) fn subjects<'a>(
+    held: &'a BTreeMap<String, HeldSetting>,
+    incoming: BTreeMap<String, Incoming>,
+    local: BTreeMap<String, (&'a Item, &'a Value)>,
+) -> impl Iterator<Item = Subject<'a>> {
+    let mut held = held.iter().peekable();
+    let mut incoming = incoming.into_iter().peekable();
+    let mut local = local.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let key = [
+            held.peek().map(|(key, _)| *key),
+            incoming.peek().map(|(key, _)| key),
+            local.peek().map(|(key, _)| key),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .cloned()?;
+        Some(Subject {
+            held: held
+                .next_if(|(name, _)| *name == &key)
+                .map(|(_, saved)| saved),
+            local: local
+                .next_if(|(name, _)| *name == key)
+                .map(|(_, value)| value),
+            incoming: incoming
+                .next_if(|(name, _)| *name == key)
+                .map(|(_, change)| change),
+            key,
+        })
+    })
+}
+
+fn applied(held: Option<&HeldSetting>) -> Option<&AppliedSetting> {
     match &held?.standing {
-        Standing::Applied(applied) => Some(applied.clone()),
-        Standing::Waiting { applied, .. } => applied.clone(),
+        Standing::Applied(applied) => Some(applied),
+        Standing::Waiting { applied, .. } => applied.as_ref(),
         Standing::Removed => None,
     }
 }
@@ -63,20 +110,43 @@ fn base(held: Option<&HeldSetting>) -> Base<'_> {
     }
 }
 
-fn newest(held: Option<&HeldSetting>, incoming: Option<Incoming>) -> Option<Incoming> {
-    let waiting = held.and_then(|held| match &held.standing {
-        Standing::Waiting { entry, .. } => Some(Incoming {
-            revision: held.revision,
-            entry: entry.clone(),
-        }),
-        Standing::Applied(_) | Standing::Removed => None,
-    });
-    incoming
-        .filter(|incoming| held.is_none_or(|held| incoming.revision > held.revision))
-        .or(waiting)
+enum Update {
+    StillWaiting,
+    Check(Option<Incoming>),
 }
 
-impl Work {
+fn newest(
+    local: &Local,
+    held: Option<&HeldSetting>,
+    incoming: Option<Incoming>,
+    has_local: bool,
+) -> Update {
+    if let Some(fresh) =
+        incoming.filter(|next| held.is_none_or(|prior| next.revision > prior.revision))
+    {
+        return Update::Check(Some(fresh));
+    }
+    let Some(HeldSetting {
+        revision,
+        standing: Standing::Waiting { entry, .. },
+    }) = held
+    else {
+        return Update::Check(None);
+    };
+    if !has_local
+        && let Some(text) = entry
+        && let Ok(shared) = serde_json::from_str::<Entry<Item, serde::de::IgnoredAny>>(text)
+        && local.withholds(&shared.item)
+    {
+        return Update::StillWaiting;
+    }
+    Update::Check(Some(Incoming {
+        revision: *revision,
+        entry: entry.clone(),
+    }))
+}
+
+impl<'a> Work<'a> {
     fn wait(&mut self, key: String, incoming: Incoming, applied: Option<AppliedSetting>) {
         self.held.insert(
             key,
@@ -90,15 +160,18 @@ impl Work {
         );
     }
 
-    pub(super) fn consider(&mut self, local: &Local, subject: Subject<'_>) {
+    pub(super) fn consider(&mut self, local: &Local, subject: Subject<'a>) {
         let Subject {
             key,
             held,
-            incoming,
             local: here,
+            incoming,
         } = subject;
+        let change = match newest(local, held, incoming, here.is_some()) {
+            Update::StillWaiting => return,
+            Update::Check(change) => change,
+        };
         let known = applied(held);
-        let change = newest(held, incoming);
         let decoded = change
             .as_ref()
             .and_then(|change| change.entry.as_deref())
@@ -109,19 +182,18 @@ impl Work {
             Err(error) => {
                 tracing::debug!(%key, %error, "kept an account setting this version can't read");
                 let change = change.expect("invariant: only a change is decoded");
-                self.wait(key, change, known);
+                self.wait(key, change, known.cloned());
                 return;
             }
         };
-        let named = known
-            .as_ref()
-            .map(|known| Item::parse(&known.name))
-            .transpose()
-            .expect("invariant: held settings were named by this store");
         let Some(item) = here
-            .map(|(item, _)| item.clone())
-            .or_else(|| shared.as_ref().map(|entry| entry.item.clone()))
-            .or(named)
+            .map(|(item, _)| Cow::Borrowed(item))
+            .or_else(|| shared.as_ref().map(|entry| Cow::Borrowed(&entry.item)))
+            .or_else(|| {
+                let item = Item::parse(&known?.name)
+                    .expect("invariant: held settings were named by this store");
+                Some(Cow::Owned(item))
+            })
         else {
             if let Some(Incoming { revision, .. }) = change {
                 let standing = Standing::Removed;
@@ -131,32 +203,32 @@ impl Work {
         };
         if local.withholds(&item) {
             if let Some(change) = change {
-                self.wait(key, change, known);
+                self.wait(key, change, known.cloned());
             }
             return;
         }
         let shared_print = shared.as_ref().map(|entry| fingerprint(&entry.value));
-        let local_print = here.map(|(_, value)| fingerprint(value));
+        let upload = here.map(|(_, value)| measure(value));
+        let remote = change.as_ref().map(|entry| {
+            let revision = entry.revision;
+            match shared_print.as_deref() {
+                Some(fingerprint) => Change::Set {
+                    revision,
+                    fingerprint,
+                },
+                None => Change::Removed { revision },
+            }
+        });
         let step = plan(
             base(held),
-            change.as_ref().map(|change| {
-                shared_print.as_deref().map_or(
-                    Change::Removed {
-                        revision: change.revision,
-                    },
-                    |fingerprint| Change::Set {
-                        revision: change.revision,
-                        fingerprint,
-                    },
-                )
-            }),
-            local_print.as_deref(),
+            remote,
+            upload.as_ref().map(|(print, _)| print.as_str()),
         );
         match step {
             Step::Keep => {}
             Step::Settle { revision } => {
-                let fingerprint =
-                    local_print.expect("invariant: settling compares a local setting");
+                let (fingerprint, _) =
+                    upload.expect("invariant: settling compares a local setting");
                 let name = item.name();
                 let standing = Standing::Applied(AppliedSetting { name, fingerprint });
                 self.held.insert(key, HeldSetting { revision, standing });
@@ -168,16 +240,28 @@ impl Work {
             Step::Apply { revision } | Step::Delete { revision } => self.wanted.push(Wanted {
                 key,
                 revision,
-                item,
+                item: item.into_owned(),
                 entry: change.and_then(|change| change.entry),
                 value: shared.map(|entry| entry.value),
-                applied: known,
+                applied: known.cloned(),
             }),
-            Step::Push { previous } | Step::Remove { previous } => self.pushes.push(Outgoing {
-                previous,
-                item,
-                key,
-            }),
+            Step::Push { previous } | Step::Remove { previous } => {
+                if let Some(change) = change
+                    && held.is_none_or(|held| change.revision > held.revision)
+                {
+                    self.wait(key.clone(), change, known.cloned());
+                }
+                self.pushes.push(Outgoing {
+                    previous,
+                    item: item.into_owned(),
+                    key,
+                    upload,
+                });
+            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/settings/work.rs"]
+mod tests;

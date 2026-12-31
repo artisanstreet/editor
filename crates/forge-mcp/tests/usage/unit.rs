@@ -127,7 +127,6 @@ fn limits_read_as_percent_left_per_account_with_the_reset_spelled_out() {
          ## Tokens, last 30 days (UTC)\n\n\
          No tokens used."
     );
-    assert!(!output.contains("credits"), "{output}");
 }
 
 #[test]

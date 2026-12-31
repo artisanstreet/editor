@@ -33,6 +33,7 @@ mod rail_refresh;
 mod read_watch;
 pub mod reveal;
 mod sections;
+pub(super) use sections::HEADER;
 mod sidebar;
 mod sources;
 mod thread_content;
@@ -125,20 +126,21 @@ struct ImagePreview {
     focus_pending: bool,
 }
 
+pub(crate) type HeaderTool = Box<dyn Fn(&crate::ui::theme::ArtisanTheme) -> Element>;
+
 #[derive(Default)]
 pub struct RootViews {
+    pub(crate) header_tool: Option<HeaderTool>,
     computers: computers::Grid,
     desktop: desktop::Desktop,
     noted: Invalidation,
-    #[cfg(feature = "qualification")]
-    qualification_paint: crate::qualification::observation::PaintCollector,
     workspace_key: Option<u64>,
     rows_invalidated: Rc<Cell<bool>>,
     retained_rows: Option<u64>,
     ui_now: aqua::Instant,
-    sign_in_dirty: bool,
     work_clock: Option<web_time::Instant>,
     restart: crate::shell::restart_banner::Stack,
+    sidebar_notices: crate::shell::sidebar_notices::SidebarNotices,
     cache_expiry: Option<crate::shell::cache_banner::ExpiryWatch>,
     cache_dismissals: crate::shell::cache_banner::Dismissals,
     cache_dismiss_requests: crate::shell::cache_banner::DismissRequests,
@@ -321,6 +323,10 @@ impl SectionViews for RootViews {
         std::mem::take(&mut self.noted)
     }
 
+    fn record_transcript_scroll(&self, distance: f32) {
+        self.transcript.observations.record_scroll_input(distance);
+    }
+
     fn reader_moved_transcript(&mut self) {
         self.transcript.observations.note_reader_move();
         self.scroll.wheel.cancel_transcript();
@@ -390,9 +396,9 @@ impl SectionViews for RootViews {
         ui: &mut UiApp,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-        frame: u64,
+        _frame: u64,
     ) -> Invalidation {
-        self.complete_frame(shell, ui, ctx, window, frame);
+        self.complete_frame(shell, ui, ctx, window);
         std::mem::take(&mut self.noted)
     }
 

@@ -13,7 +13,7 @@ pub(super) trait Machine: Sized {
 }
 
 impl Worker {
-    pub(super) fn start<M: Machine>(
+    pub(super) fn spawn<M: Machine>(
         build: impl FnOnce() -> Result<M, DecodeError> + Send + 'static,
     ) -> Result<Self, DecodeError> {
         let (requests, waiting) = mpsc::channel::<(Vec<u8>, oneshot::Sender<Decoded>)>();

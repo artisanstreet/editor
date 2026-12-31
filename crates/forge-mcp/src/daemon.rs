@@ -2,7 +2,7 @@ mod relay;
 pub(crate) mod scope;
 use crate::Tool;
 use crate::machines::Machines;
-use crate::tools::{CallToolError, approve, forge};
+use crate::tools::{CallToolError, forge};
 use artisan_api::daemon::board::Condition;
 use artisan_api::daemon::control::{Manage, Report, WatchRequest};
 use artisan_api::daemon::relay::Brief;
@@ -41,7 +41,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "daemon_watch",
-            description: "List, set, reschedule or remove this conversation’s watches and reminders. Use only for an explicit user request. For a reminder or deferral give minutes from now. For GitHub checks and reviews the user will be asked to approve access.",
+            description: "List, set, reschedule or remove this conversation’s watches and reminders. Use only for an explicit user request. For a reminder or deferral give minutes from now.",
             properties: || {
                 json!({
                     "action":{"type":"string","enum":["list","remind","tests","checks","reviews","defer","remove"]},
@@ -57,7 +57,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "daemon_workspace",
-            description: "Keep project notes, plans, evidence and drafts outside the repository. List names, read, write or delete a note. Read existing content before replacing it. Names are lowercase letters, digits and dashes. Never store secrets. Keep durable facts in shared Artisan memory.",
+            description: "Keep project notes, plans, evidence and drafts outside the repository. List names, read, write or delete a note. Read existing content before replacing it. Names are lowercase letters, digits and dashes. Never store secrets.",
             properties: || {
                 json!({
                     "action":{"type":"string","enum":["list","read","write","delete"]},
@@ -124,8 +124,8 @@ struct Delegate {
     prompt: String,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(arguments: &Value) -> Result<T, CallToolError> {
-    serde_json::from_value(arguments.clone())
+fn decode<T: serde::de::DeserializeOwned>(arguments: &mut Value) -> Result<T, CallToolError> {
+    serde_json::from_value(arguments.take())
         .map_err(|error| Refused(format!("Check the arguments. {error}")).into())
 }
 
@@ -145,7 +145,7 @@ pub(crate) async fn call(
     machines: &Machines,
     thread: &Thread,
     name: &str,
-    arguments: &Value,
+    arguments: &mut Value,
 ) -> Result<Option<Value>, CallToolError> {
     if !matches!(
         name,
@@ -173,24 +173,15 @@ pub(crate) async fn call(
                         Refused("Clear the entire workspace in Daemon settings.".into()).into(),
                     );
                 }
-                Request::Delete { name: note } => {
-                    approve(
-                        hub,
-                        &thread.id,
-                        name,
-                        format!("Delete the workspace note “{}”?", note.as_str()),
-                    )
-                    .await?;
-                }
-                Request::List | Request::Read { .. } | Request::Write { .. } => {}
+                Request::List
+                | Request::Read { .. }
+                | Request::Write { .. }
+                | Request::Delete { .. } => {}
             }
             manage(hub, Manage::Workspace { project, request }).await?
         }
         "daemon_watch" => {
             let watch: Watch = decode(arguments)?;
-            if matches!(watch, Watch::Checks { .. } | Watch::Reviews { .. }) {
-                approve(hub,&thread.id,name,"Allow recurring read-only checks of this branch’s GitHub pull request on this computer?".into()).await?;
-            }
             manage(
                 hub,
                 Manage::Watch {

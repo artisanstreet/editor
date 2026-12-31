@@ -7,18 +7,13 @@ fn installing_a_remote_feed_keeps_it_for_later_updates() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let (feed, server) = serve(directory.clone());
     publish(&directory, &key, "1.0.0");
-    let mut command = ae();
-    isolate(&mut command, home.path());
-    let output = command
-        .args([
+    let output = run_ae(
+        home.path(),
+        &key,
+        &[
             "install", "--forge", "none", "--editor", "none", "--yes", "--from", &feed,
-        ])
-        .env(
-            "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
-        )
-        .output()
-        .unwrap();
+        ],
+    );
     assert!(
         output.status.success(),
         "{}",
@@ -32,16 +27,7 @@ fn installing_a_remote_feed_keeps_it_for_later_updates() {
         feed
     );
     let updated = publish(&directory, &key, "1.1.0");
-    let mut command = ae();
-    isolate(&mut command, home.path());
-    let output = command
-        .args(["update", "--yes"])
-        .env(
-            "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
-        )
-        .output()
-        .unwrap();
+    let output = run_ae(home.path(), &key, &["update", "--yes"]);
     assert!(
         output.status.success(),
         "{}",
@@ -70,7 +56,7 @@ fn run_ae(home: &Path, key: &SigningKey, args: &[&str]) -> Output {
         .args(args)
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
+            hex::encode(key.verifying_key().to_bytes()),
         )
         .output()
         .unwrap()
@@ -160,8 +146,8 @@ fn publish_with_mac_editor(dir: &Path, key: &SigningKey, editor: &[u8]) {
     let manifest = serde_json::json!({
         "version": "1.0.0",
         "artifacts": [
-            {"app": "ae", "os": "macos", "arch": std::env::consts::ARCH, "file": "ae-macos", "sha256": hex(&Sha256::digest(carrier))},
-            {"app": "editor", "os": "macos", "arch": std::env::consts::ARCH, "file": "Artisan-Editor-macos.tar.gz", "sha256": hex(&Sha256::digest(&app))},
+            {"app": "ae", "os": "macos", "arch": std::env::consts::ARCH, "file": "ae-macos", "sha256": hex::encode(Sha256::digest(carrier))},
+            {"app": "editor", "os": "macos", "arch": std::env::consts::ARCH, "file": "Artisan-Editor-macos.tar.gz", "sha256": hex::encode(Sha256::digest(&app))},
         ],
     })
     .to_string();
@@ -189,7 +175,7 @@ fn installing_the_editor_on_a_mac_hands_the_releases_installer_the_editor_from_i
         ])
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
+            hex::encode(key.verifying_key().to_bytes()),
         )
         .env("ARTISAN_TEST_EDITOR", &handed)
         .output()

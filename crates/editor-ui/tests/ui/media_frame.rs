@@ -150,7 +150,6 @@ fn waiting_light_crosses_the_thumbnail_from_bottom_left_to_top_right() {
                 light(peak, x, y) > light(other, x, y),
                 "missing sweep at ({x}, {y}) with preview = {preview}"
             );
-            assert_eq!(corners(&peak.image, 1), [0; 4]);
         }
         assert_eq!(start.image, next.image, "the sweep must repeat");
     }

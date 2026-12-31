@@ -76,7 +76,8 @@ pub struct RowData {
     pub group: Rc<Group>,
     pub remote: bool,
     pub engine: artisan_api::EngineId,
-    pub activity: (Timestamp, Seq),
+    pub activity_at: Timestamp,
+    pub prompted_at: Timestamp,
     pub id: ThreadId,
     pub title: Title,
     pub project: ProjectId,
@@ -131,7 +132,7 @@ impl Slot {
 
     fn hides_at(&self) -> Option<Timestamp> {
         (self.place == Place::Working && self.row.state == RowState::Idle)
-            .then_some(self.row.activity.0.saturating_add(DAY))
+            .then_some(self.row.activity_at.saturating_add(DAY))
     }
 }
 
@@ -171,17 +172,14 @@ impl<'a> Reading<'a> {
         }
     }
 
-    const fn activity(&self) -> (Timestamp, Seq) {
-        (self.thread.activity_at, self.thread.activity_seq)
-    }
-
     fn agrees_with(&self, slot: &Slot) -> bool {
         let row = &slot.row;
         self.place == slot.place
             && self.state == row.state
             && self.selected == row.selected
             && self.settleable == row.settleable
-            && self.activity() == row.activity
+            && self.thread.activity_at == row.activity_at
+            && self.thread.prompted_or_created_at() == row.prompted_at
             && self.thread.config.engine == row.engine
             && row.title.agrees_with(self.title)
             && self.thread.project_id == row.project
@@ -202,7 +200,7 @@ struct HostRows {
     hidden: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct GroupRows {
     working: OrderedRows,
     settled: OrderedRows,
@@ -218,10 +216,10 @@ impl GroupRows {
         }
     }
 
-    fn recent(&self) -> Option<(Timestamp, Seq)> {
+    fn recent(&self) -> Option<Timestamp> {
         [&self.working, &self.settled, &self.hidden]
             .into_iter()
-            .filter_map(|rows| rows.first().map(|row| row.activity))
+            .filter_map(|rows| rows.first().map(|row| row.prompted_at))
             .max()
     }
 }
@@ -553,7 +551,8 @@ impl Lists {
                 group,
                 remote,
                 engine: thread.config.engine,
-                activity: reading.activity(),
+                activity_at: thread.activity_at,
+                prompted_at: thread.prompted_or_created_at(),
                 id: id.clone(),
                 title: Title::of(reading.title),
                 project: project.id.clone(),
@@ -687,14 +686,7 @@ impl Lists {
 
     fn rows_of(&mut self, key: &GroupKey) -> &mut GroupRows {
         if !self.groups.contains_key(key) {
-            self.groups.insert(
-                key.clone(),
-                GroupRows {
-                    working: OrderedRows::default(),
-                    settled: OrderedRows::default(),
-                    hidden: OrderedRows::default(),
-                },
-            );
+            self.groups.insert(key.clone(), GroupRows::default());
         }
         self.groups
             .get_mut(key)
@@ -843,15 +835,15 @@ pub struct HitRow {
     pub title: String,
     pub snippet: String,
     pub matched: Range<usize>,
-    pub needle: String,
+    pub query: Rc<str>,
     pub depth: (u32, u32),
 }
 
 impl HitRow {
     #[must_use]
-    pub fn of(hit: &artisan_api::TextHit) -> Option<Self> {
+    pub fn of(hit: &artisan_api::TextHit, query: Rc<str>) -> Option<Self> {
         let matched = hit.matched.0 as usize..hit.matched.1 as usize;
-        let needle = hit.snippet.get(matched.clone())?.to_owned();
+        hit.snippet.get(matched.clone())?;
         Some(Self {
             thread: hit.thread_id.clone(),
             item: hit.item_id.clone(),
@@ -863,7 +855,7 @@ impl HitRow {
                 .unwrap_or_else(|| UNTITLED.to_owned()),
             snippet: hit.snippet.clone(),
             matched,
-            needle,
+            query,
             depth: (hit.offset.0, hit.length),
         })
     }
@@ -945,8 +937,7 @@ impl HostSnapshot for editor_core::HostData {
     }
 
     fn repository_url(&self, id: &ProjectId) -> Option<&str> {
-        self.repository(id)
-            .and_then(|repository| repository.web_url.as_deref())
+        self.repository_url(id)
     }
 
     fn is_waiting(&self, id: &ThreadId) -> bool {

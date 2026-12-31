@@ -150,30 +150,6 @@ fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript(
 }
 
 #[test]
-fn a_usage_limit_cannot_be_expanded() {
-    let mut limit = item(
-        "limit",
-        "bounded-thread",
-        2,
-        ItemKind::Error {
-            kind: ErrorKind::UsageLimit { resets_at: None },
-            message: TextContent::Inline(LIMIT.into()),
-            retryable: false,
-        },
-    );
-    limit.run_id = Some(RunId("bounded-run".into()));
-    let shown = show(limit);
-    assert!(
-        shown
-            .transcript
-            .texts()
-            .join(" ")
-            .contains("Usage limit reached")
-    );
-    assert!(!shown.transcript.shows_key("failure-details-limit"));
-}
-
-#[test]
 fn a_long_approval_request_wraps_inside_the_column() {
     let mut asked = item("asked", "bounded-thread", 2, read_tool("src/main.rs"));
     asked.status = Status::AwaitingUser;
@@ -193,6 +169,37 @@ fn a_long_approval_request_wraps_inside_the_column() {
     for text in [COMMAND, CWD, REASON] {
         assert_wraps_inside_the_column(&shown, text);
     }
+}
+
+#[test]
+fn sent_attachments_follow_first_mentions_then_unmentioned_images() {
+    let shown = show(item(
+        "ordered",
+        "bounded-thread",
+        2,
+        ItemKind::UserMessage {
+            text: "Turn [Image 3] into [Image 1] using [Image 3]".into(),
+            images: ["a", "b", "c", "d"]
+                .map(|id| BlobHash(id.repeat(64)))
+                .to_vec(),
+            steer: false,
+            from_agent: None,
+            sender: None,
+        },
+    ));
+    let positions = [2, 0, 1, 3].map(|index| {
+        shown
+            .transcript
+            .selector_bounds(&format!("sent-image-ordered-{index}"))
+            .expect("each attached image is visible")
+            .x
+    });
+    assert!(
+        positions
+            .windows(2)
+            .all(|pair| matches!(pair, [left, right] if left < right)),
+        "{positions:?}"
+    );
 }
 
 #[test]

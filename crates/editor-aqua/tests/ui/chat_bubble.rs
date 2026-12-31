@@ -6,9 +6,8 @@ use aqua_core::{
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
     AlignItems,
-    element::{Container, Key},
+    element::Container,
     style::{Axis, Length, Style},
-    tree::hash_key,
 };
 use editor_aqua::ui::{
     chat_bubble::{ChatBubbleSegment, MessageArrival, SegmentPosition},
@@ -18,20 +17,7 @@ use editor_aqua::ui::{
 };
 use std::time::Duration;
 
-fn bounds(app: &UiApp, key: &str) -> Rect {
-    let key = hash_key(Key::from(key));
-    let node = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
-    app.tree().rect(node).unwrap()
-}
+use test_support::editor::ui::layout_bounds as bounds;
 
 #[test]
 fn outgoing_messages_keep_one_polar_face_across_paragraph_boundaries() {
@@ -319,6 +305,10 @@ fn stacked_segments_carry_one_outline_across_their_joins() {
     app.build_frame().unwrap();
     let segments = ["segment-0", "segment-1", "segment-2"].map(|key| bounds(&app, key));
     let outlines = segment_outlines(&mut app, &segments);
+    assert!(
+        outlines.iter().all(|outline| !outline.is_empty()),
+        "each stacked bubble segment must paint an outline"
+    );
     for (upper, lower) in outlines.iter().zip(&outlines[1..]) {
         assert_eq!(upper.len(), lower.len());
         for ((_, upper_bottom), (lower_top, _)) in upper.iter().zip(lower) {

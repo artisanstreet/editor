@@ -1,5 +1,6 @@
 use crate::{EngineConfig, EngineId, ProjectId, RunId, Seq, ThreadId, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use std::borrow::Cow;
 
 #[expect(
     clippy::trivially_copy_pass_by_ref,
@@ -18,6 +19,8 @@ pub struct Project {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +33,8 @@ pub struct Thread {
     pub activity_seq: Seq,
     #[serde(default)]
     pub activity_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompted_at: Option<Timestamp>,
     pub read_seq: Seq,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked_unread: bool,
@@ -48,6 +53,8 @@ pub struct Thread {
     pub parked_until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<crate::QueuedMessage>,
 }
 
 impl Thread {
@@ -55,10 +62,15 @@ impl Thread {
     pub const fn is_unread(&self) -> bool {
         self.marked_unread || self.activity_seq > self.read_seq
     }
+
+    #[must_use]
+    pub fn prompted_or_created_at(&self) -> Timestamp {
+        self.prompted_at.unwrap_or(self.created_at)
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "RunWire", into = "RunWire")]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RunWire<'static>")]
 pub struct Run {
     pub config: Option<EngineConfig>,
     pub id: RunId,
@@ -120,46 +132,29 @@ impl RunOutcome {
     }
 }
 
-impl RunState {
-    #[must_use]
-    const fn status(&self) -> RunStatus {
-        match self {
-            Self::Running => RunStatus::Running,
-            Self::Finished { outcome, .. } => outcome.status(),
-        }
-    }
-
-    #[must_use]
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Running => None,
-            Self::Finished { error, .. } => error.as_deref(),
-        }
-    }
-
-    #[must_use]
-    const fn ended_at(&self) -> Option<Timestamp> {
-        match self {
-            Self::Running => None,
-            Self::Finished { ended_at, .. } => Some(*ended_at),
-        }
-    }
-}
-
 impl Run {
     #[must_use]
     pub const fn status(&self) -> RunStatus {
-        self.state.status()
+        match &self.state {
+            RunState::Running => RunStatus::Running,
+            RunState::Finished { outcome, .. } => outcome.status(),
+        }
     }
 
     #[must_use]
     pub fn error(&self) -> Option<&str> {
-        self.state.error()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { error, .. } => error.as_deref(),
+        }
     }
 
     #[must_use]
     pub const fn ended_at(&self) -> Option<Timestamp> {
-        self.state.ended_at()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { ended_at, .. } => Some(*ended_at),
+        }
     }
 
     #[must_use]
@@ -210,22 +205,22 @@ pub enum RunWireError {
     RunningWithEnding { run: RunId },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct RunWire {
+#[derive(Serialize, Deserialize)]
+struct RunWire<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    config: Option<EngineConfig>,
-    id: RunId,
-    thread_id: ThreadId,
+    config: Option<Cow<'a, EngineConfig>>,
+    id: Cow<'a, RunId>,
+    thread_id: Cow<'a, ThreadId>,
     engine: EngineId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
+    model: Option<Cow<'a, str>>,
     input_cutoff: Seq,
     status: RunStatus,
     usage: Usage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_id: Option<String>,
+    session_id: Option<Cow<'a, str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    error: Option<Cow<'a, str>>,
     seq: Seq,
     started_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,69 +228,64 @@ struct RunWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continuation: Option<Continuation>,
     #[serde(default, skip_serializing_if = "crate::Seat::is_primary")]
-    seat: crate::Seat,
+    seat: Cow<'a, crate::Seat>,
 }
 
-impl TryFrom<RunWire> for Run {
+impl TryFrom<RunWire<'_>> for Run {
     type Error = RunWireError;
 
-    fn try_from(wire: RunWire) -> Result<Self, Self::Error> {
+    fn try_from(wire: RunWire<'_>) -> Result<Self, Self::Error> {
         let state = match RunOutcome::of(wire.status) {
             None if wire.ended_at.is_some() || wire.error.is_some() => {
-                return Err(RunWireError::RunningWithEnding { run: wire.id });
+                return Err(RunWireError::RunningWithEnding {
+                    run: wire.id.into_owned(),
+                });
             }
             None => RunState::Running,
             Some(outcome) => RunState::Finished {
                 outcome,
-                error: wire.error,
+                error: wire.error.map(Cow::into_owned),
                 ended_at: wire.ended_at.unwrap_or(wire.started_at),
             },
         };
         Ok(Self {
-            config: wire.config,
-            id: wire.id,
-            thread_id: wire.thread_id,
+            config: wire.config.map(Cow::into_owned),
+            id: wire.id.into_owned(),
+            thread_id: wire.thread_id.into_owned(),
             engine: wire.engine,
-            model: wire.model,
+            model: wire.model.map(Cow::into_owned),
             input_cutoff: wire.input_cutoff,
             state,
             usage: wire.usage,
-            session_id: wire.session_id,
+            session_id: wire.session_id.map(Cow::into_owned),
             seq: wire.seq,
             started_at: wire.started_at,
             continuation: wire.continuation,
-            seat: wire.seat,
+            seat: wire.seat.into_owned(),
         })
     }
 }
 
-impl From<Run> for RunWire {
-    fn from(run: Run) -> Self {
-        let (status, error, ended_at) = match run.state {
-            RunState::Running => (RunStatus::Running, None, None),
-            RunState::Finished {
-                outcome,
-                error,
-                ended_at,
-            } => (outcome.status(), error, Some(ended_at)),
-        };
-        Self {
-            config: run.config,
-            id: run.id,
-            thread_id: run.thread_id,
-            engine: run.engine,
-            model: run.model,
-            input_cutoff: run.input_cutoff,
-            status,
-            usage: run.usage,
-            session_id: run.session_id,
-            error,
-            seq: run.seq,
-            started_at: run.started_at,
-            ended_at,
-            continuation: run.continuation,
-            seat: run.seat,
+impl Serialize for Run {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RunWire {
+            config: self.config.as_ref().map(Cow::Borrowed),
+            id: Cow::Borrowed(&self.id),
+            thread_id: Cow::Borrowed(&self.thread_id),
+            engine: self.engine,
+            model: self.model.as_deref().map(Cow::Borrowed),
+            input_cutoff: self.input_cutoff,
+            status: self.status(),
+            usage: self.usage.clone(),
+            session_id: self.session_id.as_deref().map(Cow::Borrowed),
+            error: self.error().map(Cow::Borrowed),
+            seq: self.seq,
+            started_at: self.started_at,
+            ended_at: self.ended_at(),
+            continuation: self.continuation,
+            seat: Cow::Borrowed(&self.seat),
         }
+        .serialize(serializer)
     }
 }
 

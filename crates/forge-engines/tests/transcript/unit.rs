@@ -1,4 +1,5 @@
 use crate::{EngineEvent, LiveKind};
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn read(provider: &str, case: &str) -> String {
@@ -10,6 +11,18 @@ pub(crate) fn read(provider: &str, case: &str) -> String {
 pub(crate) fn read_path(path: &Path) -> String {
     std::fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+pub(crate) fn parse(transcript: &str) -> (Vec<&str>, Vec<Value>) {
+    let lines: Vec<&str> = transcript
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let parsed: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
+        .collect();
+    (lines, parsed)
 }
 
 pub(crate) fn merge_live(previous: &mut EngineEvent, current: &EngineEvent) -> bool {

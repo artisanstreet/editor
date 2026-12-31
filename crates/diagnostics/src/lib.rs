@@ -4,6 +4,7 @@ pub mod crash_record;
 pub mod frames;
 pub mod log_file;
 pub mod recent;
+mod recurring;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod run_marker;
 pub mod spans;
@@ -14,6 +15,7 @@ pub use crash::CrashReporter;
 pub use crash_record::CrashRecord;
 pub use log_file::{Destination, Limit, OpenLogError};
 pub use recent::RecentLines;
+pub use recurring::RecurringError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use run_marker::{EndedRun, RunMarker};
 pub use spans::Spans;

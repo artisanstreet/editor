@@ -23,7 +23,7 @@ pub use server::{AttachError, Ended, InitializeError, ReleaseError, StartError};
 pub use side::SideQueryError;
 
 use crate::{EngineEvent, Harness, Input, Outcome, RunIo, SideReply, Turn, UserInput};
-use artisan_api::{EngineConfig, ItemId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, ItemId, ThreadId};
 use decoder::Decoder;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -76,6 +76,8 @@ pub enum RunError {
     Reattach(#[source] AttachError),
     #[error("ChatGPT exited during {during}{}", if ended.is_empty() { String::new() } else { format!(": {ended}") })]
     Exited { during: &'static str, ended: String },
+    #[error("{ended}")]
+    Unresponsive { ended: String },
     #[error("decode ChatGPT output")]
     Decode(#[source] DecodeError),
     #[error("write to ChatGPT")]
@@ -103,6 +105,19 @@ pub enum RunError {
     },
     #[error("{}; requested thread unload and retired the server. Underlying work may still be running.", if *interrupt_sent { "ChatGPT did not confirm the turn stopped after an interrupt" } else { "ChatGPT did not return the started turn ID before cancellation timed out" })]
     StopTimedOut { interrupt_sent: bool },
+}
+
+impl RunError {
+    fn of_end(during: &'static str, end: server::ServerEnd) -> Self {
+        match end {
+            server::ServerEnd::Unresponsive(ended) => Self::Unresponsive { ended },
+            server::ServerEnd::Running => Self::Exited {
+                during,
+                ended: String::new(),
+            },
+            server::ServerEnd::Exited(ended) => Self::Exited { during, ended },
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -179,12 +194,16 @@ impl Harness for CodexHarness {
                 admitted: 0,
                 phase: Phase::Idle,
                 steering: HashMap::new(),
-                permissions: None,
             };
             let outcome = run.run(&turn).await.unwrap_or_else(|failure| {
                 let error: &dyn std::error::Error = &failure;
                 tracing::warn!(%thread, session = ?turn.session_id, error, "ChatGPT run failed");
-                Outcome::failed(crate::rpc::told(&failure))
+                let told = crate::rpc::told(&failure);
+                if matches!(failure, RunError::Unresponsive { .. }) {
+                    Outcome::retryable(told, crate::Retry::Overloaded)
+                } else {
+                    Outcome::failed(told)
+                }
             });
             let events = run.decoder.finish();
             run.emit(events).await;
@@ -303,6 +322,24 @@ struct Queued {
     acknowledge: bool,
 }
 
+fn take_compaction(queued: &mut Vec<Queued>) -> Option<Vec<ItemId>> {
+    let first = queued.first_mut()?;
+    let rest = crate::commands::compact_argument(&first.input.text)?;
+    if rest.is_empty() && first.input.images.is_empty() {
+        let first = queued.remove(0);
+        Some(
+            first
+                .acknowledge
+                .then_some(first.input.id)
+                .into_iter()
+                .collect(),
+        )
+    } else {
+        first.input.text = rest.to_owned();
+        Some(Vec::new())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Intake {
     Open,
@@ -310,16 +347,18 @@ enum Intake {
 }
 
 #[derive(Debug)]
-struct Starting {
-    request: u64,
-    acknowledges: Vec<ItemId>,
+enum Start {
+    Requested {
+        request: u64,
+        acknowledges: Vec<ItemId>,
+    },
+    AwaitingTurn,
 }
 
 #[derive(Debug)]
 enum Phase {
     Idle,
-    Starting(Starting),
-    Compacting(Starting),
+    Starting(Start),
     Active {
         turn: String,
     },
@@ -330,7 +369,7 @@ enum Phase {
     Stopping {
         deadline: Instant,
         interrupt_sent: bool,
-        starting: Option<Starting>,
+        starting: Option<Start>,
     },
 }
 
@@ -344,7 +383,6 @@ struct Run {
     admitted: u64,
     phase: Phase,
     steering: HashMap<u64, Queued>,
-    permissions: Option<Permissions>,
 }
 
 enum Step {
@@ -406,7 +444,7 @@ impl Run {
             };
             let Some(line) = line else {
                 return Err(RequestError::Exited {
-                    ended: self.conn.ended(),
+                    ended: self.conn.ended().to_string(),
                 });
             };
             let events = self.decoder.feed(&line).map_err(RequestError::Decode)?;
@@ -430,7 +468,6 @@ impl Run {
                 Phase::Stopping { deadline, .. } => Some(*deadline),
                 Phase::Idle
                 | Phase::Starting(_)
-                | Phase::Compacting(_)
                 | Phase::Active { .. }
                 | Phase::Finished { .. } => None,
             };
@@ -439,7 +476,7 @@ impl Run {
                 line = self.conn.next_line() => match line {
                     Some(line) => self.line(turn, &line).await?,
                     None if stopping => Step::End(Outcome::Cancelled),
-                    None => return Err(RunError::Exited { during: "the turn", ended: self.conn.ended() }),
+                    None => return Err(RunError::of_end("the turn", self.conn.ended())),
                 },
                 input = self.io.inbox.recv(), if inbox_open && !stopping => {
                     match input {
@@ -480,10 +517,10 @@ impl Run {
             if matches!(self.phase, Phase::Stopping { .. }) {
                 return Ok(Step::End(Outcome::Cancelled));
             }
-            if let Phase::Starting(starting) | Phase::Compacting(starting) =
+            if let Phase::Starting(Start::Requested { acknowledges, .. }) =
                 std::mem::replace(&mut self.phase, Phase::Idle)
             {
-                self.acknowledge(starting.acknowledges).await;
+                self.acknowledge(acknowledges).await;
             }
             let nudge = self.decoder.take_stranded();
             if nudge {
@@ -544,23 +581,13 @@ impl Run {
             return;
         };
         match &mut self.phase {
-            Phase::Idle | Phase::Finished { .. } => {
-                self.phase = Phase::Active {
-                    turn: running.to_owned(),
-                };
-            }
-            Phase::Compacting(starting)
-                if starting.acknowledges.is_empty() && starting.request == 0 =>
-            {
+            Phase::Idle | Phase::Finished { .. } | Phase::Starting(Start::AwaitingTurn) => {
                 self.phase = Phase::Active {
                     turn: running.to_owned(),
                 };
             }
             Phase::Active { turn } if turn != running => running.clone_into(turn),
-            Phase::Active { .. }
-            | Phase::Starting(_)
-            | Phase::Compacting(_)
-            | Phase::Stopping { .. } => {}
+            Phase::Active { .. } | Phase::Starting(_) | Phase::Stopping { .. } => {}
         }
     }
 
@@ -568,7 +595,7 @@ impl Run {
         let deadline = Instant::now() + INTERRUPT_GRACE;
         let interrupt_sent = self.interrupt()?;
         let starting = match std::mem::replace(&mut self.phase, Phase::Idle) {
-            Phase::Starting(starting) | Phase::Compacting(starting) => Some(starting),
+            Phase::Starting(starting) => Some(starting),
             Phase::Idle
             | Phase::Active { .. }
             | Phase::Finished { .. }
@@ -653,7 +680,6 @@ impl Run {
                 self.emit(events).await;
                 self.flush()?;
             }
-            Input::SetPermissions(permissions) => self.permissions = Some(permissions),
             Input::ClearGoal => {
                 let thread = self.decoder.thread().ok_or(RunError::NoThread)?.to_owned();
                 self.decoder
@@ -666,7 +692,7 @@ impl Run {
 
     async fn pump(&mut self, turn: &Turn) -> Result<(), RunError> {
         let nudge = match &self.phase {
-            Phase::Starting(_) | Phase::Compacting(_) | Phase::Stopping { .. } => return Ok(()),
+            Phase::Starting(_) | Phase::Stopping { .. } => return Ok(()),
             Phase::Finished { nudge, .. } => *nudge,
             Phase::Idle | Phase::Active { .. } => false,
         };
@@ -684,43 +710,16 @@ impl Run {
                 self.flush_holding(std::slice::from_ref(&queued.reserved))?;
                 self.steering.insert(id, queued);
             }
-            self.flush()
+            Ok(())
         } else if self.steering.is_empty() {
-            if let Some(rest) = self
-                .queued
-                .first()
-                .and_then(|queued| crate::commands::compact_argument(&queued.input.text))
-                .map(str::to_owned)
-            {
-                let first = self.queued.remove(0);
-                if !rest.is_empty() || !first.input.images.is_empty() {
-                    self.queued.insert(
-                        0,
-                        Queued {
-                            admission: first.admission,
-                            input: UserInput {
-                                id: first.input.id.clone(),
-                                text: rest,
-                                images: first.input.images,
-                            },
-                            image_bytes: first.image_bytes,
-                            reserved: first.reserved,
-                            acknowledge: false,
-                        },
-                    );
-                }
+            if let Some(acknowledges) = take_compaction(&mut self.queued) {
                 if let Some(event) = self.decoder.start_compaction() {
                     self.io.emit(event).await;
                 }
                 let request = self
                     .decoder
                     .request("thread/compact/start", json!({ "threadId": thread }));
-                let acknowledges = first
-                    .acknowledge
-                    .then_some(first.input.id)
-                    .into_iter()
-                    .collect();
-                self.phase = Phase::Compacting(Starting {
+                self.phase = Phase::Starting(Start::Requested {
                     request,
                     acknowledges,
                 });
@@ -732,9 +731,6 @@ impl Run {
             let input = user_input(&inputs).await?;
             let mut params = json!({ "threadId": thread, "input": input });
             turn_overrides(turn, &mut params);
-            if let Some(permissions) = self.permissions {
-                access_overrides(permissions, &mut params);
-            }
             let request = self.decoder.request("turn/start", params);
             let held: Vec<Reserved> = queued
                 .iter()
@@ -745,13 +741,13 @@ impl Run {
                 .filter(|queued| queued.acknowledge)
                 .map(|queued| queued.input.id)
                 .collect();
-            self.phase = Phase::Starting(Starting {
+            self.phase = Phase::Starting(Start::Requested {
                 request,
                 acknowledges,
             });
             self.flush_holding(&held)
         } else {
-            self.flush()
+            Ok(())
         }
     }
 
@@ -761,29 +757,33 @@ impl Run {
         }
     }
 
-    async fn compact_started(&mut self, response: decoder::Response) -> Result<(), RunError> {
-        let compacting = match &mut self.phase {
-            Phase::Compacting(starting) if starting.request == response.id => {
-                starting.request = 0;
-                Some(std::mem::take(&mut starting.acknowledges))
-            }
-            Phase::Stopping {
-                starting: starting @ Some(_),
-                ..
-            } if starting
-                .as_ref()
-                .is_some_and(|starting| starting.request == response.id) =>
-            {
-                starting.take().map(|starting| starting.acknowledges)
-            }
-            Phase::Idle
-            | Phase::Starting(_)
-            | Phase::Compacting(_)
-            | Phase::Active { .. }
-            | Phase::Finished { .. }
-            | Phase::Stopping { .. } => None,
+    fn take_start_acknowledgements(&mut self, id: u64) -> Option<Vec<ItemId>> {
+        let start = match &mut self.phase {
+            Phase::Starting(start) => start,
+            Phase::Stopping { starting, .. } => starting.as_mut()?,
+            Phase::Idle | Phase::Active { .. } | Phase::Finished { .. } => return None,
         };
-        let Some(acknowledges) = compacting else {
+        let Start::Requested {
+            request,
+            acknowledges,
+        } = start
+        else {
+            return None;
+        };
+        if *request != id {
+            return None;
+        }
+        let items = std::mem::take(acknowledges);
+        if let Phase::Stopping { starting, .. } = &mut self.phase {
+            *starting = None;
+        } else {
+            self.phase = Phase::Starting(Start::AwaitingTurn);
+        }
+        Some(items)
+    }
+
+    async fn compact_started(&mut self, response: decoder::Response) -> Result<(), RunError> {
+        let Some(acknowledges) = self.take_start_acknowledgements(response.id) else {
             return Ok(());
         };
         if let Err(source) = response.result {
@@ -792,7 +792,7 @@ impl Run {
             }
             return Err(RunError::CompactStart(source));
         }
-        if matches!(self.phase, Phase::Compacting(_))
+        if matches!(self.phase, Phase::Starting(Start::AwaitingTurn))
             && let Some(turn) = self.decoder.active_turn()
         {
             self.phase = Phase::Active {
@@ -806,27 +806,7 @@ impl Run {
     async fn responded(&mut self, response: decoder::Response) -> Result<(), RunError> {
         match response.method.as_str() {
             "turn/start" => {
-                let starting = match &mut self.phase {
-                    Phase::Starting(starting) if starting.request == response.id => {
-                        Some(std::mem::take(&mut starting.acknowledges))
-                    }
-                    Phase::Stopping {
-                        starting: starting @ Some(_),
-                        ..
-                    } if starting
-                        .as_ref()
-                        .is_some_and(|starting| starting.request == response.id) =>
-                    {
-                        starting.take().map(|starting| starting.acknowledges)
-                    }
-                    Phase::Idle
-                    | Phase::Starting(_)
-                    | Phase::Compacting(_)
-                    | Phase::Active { .. }
-                    | Phase::Finished { .. }
-                    | Phase::Stopping { .. } => None,
-                };
-                let Some(acknowledges) = starting else {
+                let Some(acknowledges) = self.take_start_acknowledgements(response.id) else {
                     return Ok(());
                 };
                 response.result.map_err(RunError::TurnStart)?;
@@ -918,18 +898,9 @@ fn thread_params(turn: &Turn) -> (&'static str, Value) {
     let mut params = json!({
         "cwd": turn.cwd,
         "config": settings,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
     });
-    match config.permissions {
-        Permissions::Auto => {
-            params["approvalPolicy"] = json!("on-request");
-            params["approvalsReviewer"] = json!("auto_review");
-            params["sandbox"] = json!("workspace-write");
-        }
-        Permissions::Full => {
-            params["approvalPolicy"] = json!("never");
-            params["sandbox"] = json!("danger-full-access");
-        }
-    }
     if let Some(model) = non_empty(config.model.as_deref()) {
         params["model"] = json!(model);
     }
@@ -956,21 +927,8 @@ fn turn_overrides(turn: &Turn, params: &mut Value) {
         params["effort"] = json!(effort);
     }
     params["serviceTierForTurn"] = json!(service_tier(config).unwrap_or("default"));
-    access_overrides(config.permissions, params);
-}
-
-fn access_overrides(permissions: Permissions, params: &mut Value) {
-    match permissions {
-        Permissions::Auto => {
-            params["approvalPolicy"] = json!("on-request");
-            params["approvalsReviewer"] = json!("auto_review");
-            params["sandboxPolicy"] = json!({ "type": "workspaceWrite" });
-        }
-        Permissions::Full => {
-            params["approvalPolicy"] = json!("never");
-            params["sandboxPolicy"] = json!({ "type": "dangerFullAccess" });
-        }
-    }
+    params["approvalPolicy"] = json!("never");
+    params["sandboxPolicy"] = json!({ "type": "dangerFullAccess" });
 }
 
 fn service_tier(config: &EngineConfig) -> Option<&str> {

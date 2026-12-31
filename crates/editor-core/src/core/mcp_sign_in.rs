@@ -364,19 +364,12 @@ pub enum Refusal {
     Unshowable,
 }
 
-const MAX_OTHER_CODE: usize = 64;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherCode(String);
 
 impl OtherCode {
     fn of(code: &str) -> Option<Self> {
-        let showable = !code.is_empty()
-            && code.len() <= MAX_OTHER_CODE
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
-        showable.then(|| Self(code.to_owned()))
+        artisan_api::is_displayable_oauth_code(code).then(|| Self(code.to_owned()))
     }
 }
 
@@ -482,8 +475,9 @@ impl Page {
 
     fn html(&self) -> String {
         format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
-             <style>body{{font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;\
+            "<!doctype html><html><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title>\
+             <style>body{{font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;overflow-wrap:anywhere;\
              color:#1b1b1b;background:#fafafa}}@media(prefers-color-scheme:dark){{body{{color:#ececec;background:#141414}}}}\
              h1{{font-size:1.4rem;font-weight:600}}p{{opacity:.75;line-height:1.5}}</style></head>\
              <body><h1>{title}</h1><p>{body}</p></body></html>",
@@ -724,22 +718,21 @@ async fn sign_in(
             Err(error) => Err(::diagnostics::chain(&error)),
         },
     );
-    let message = match finished {
-        Ok(_) => Message::Finished {
-            key: task_key.clone(),
-            id,
-        },
-        Err(error) => Message::Phase {
-            key: task_key.clone(),
-            id,
-            phase: McpSignInPhase::Failed(crate::core::Problem::caused_by(
-                "Couldn't finish signing in to this MCP server.",
-                &error,
-            )),
-        },
-    };
-    sender.offer(message).await;
-    sender.offer(Message::Cleanup { key: task_key, id }).await;
+    match finished {
+        Ok(_) => sender.offer(Message::Finished { key: task_key, id }).await,
+        Err(error) => {
+            fail(
+                &sender,
+                task_key,
+                id,
+                crate::core::Problem::caused_by(
+                    "Couldn't finish signing in to this MCP server.",
+                    &error,
+                ),
+            )
+            .await;
+        }
+    }
 }
 
 impl McpSignIns {
@@ -873,9 +866,7 @@ impl McpSignIns {
         entry.cancel.cancel();
         if let Some(state) = entry.state {
             runtime().spawn(async move {
-                if let Err(error) = client.mcp_sign_in_cancel(&state).await {
-                    tracing::debug!(error = %::diagnostics::chain(&error), "cancelling an MCP sign-in");
-                }
+                cancel_started(&client, &key, &state).await;
             });
         }
         self.events.mcp(McpEvent::Changed);

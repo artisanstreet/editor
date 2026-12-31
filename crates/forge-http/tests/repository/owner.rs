@@ -28,10 +28,6 @@ async fn native_repository_handles_unborn_detached_and_linked_worktree() {
     .await;
     let unborn = read(path).await.unwrap();
     assert_eq!(unborn.branch.as_deref(), Some("main"));
-    assert_eq!(
-        unborn.web_url.as_deref(),
-        Some("https://github.com/artisanstreet/editor")
-    );
     command(
         path,
         &[
@@ -140,6 +136,58 @@ async fn untrusted_gitlab_and_gitea_remotes_do_not_fetch_avatars() {
         };
         assert_eq!(owner_avatar(&http, &repository).await.unwrap(), None);
     }
+}
+#[tokio::test]
+async fn a_slow_avatar_leaves_branch_reads_free_and_stays_with_its_original_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    command(path, &["init", "-b", "main"]).await;
+    let repositories = Repositories::new().unwrap();
+    let entry = repositories.entry(path).await;
+    let original = entry.lock().await.refresh(path).await.unwrap();
+    let mut download = original.avatar.lock().await;
+    let mut first = std::pin::pin!(repositories.avatar(path));
+    let current = tokio::select! {
+        biased;
+        _ = &mut first => panic!("the first avatar is still downloading"),
+        read = tokio::time::timeout(test_support::wait::LIVENESS, repositories.read(path)) => read.unwrap().unwrap(),
+    };
+    assert_eq!(current.branch.as_deref(), Some("main"));
+
+    command(path, &["symbolic-ref", "HEAD", "refs/heads/topic"]).await;
+    entry.lock().await.repository.as_mut().unwrap().0 -= Duration::from_secs(2);
+    let next = repositories.read(path).await.unwrap();
+    assert_eq!(next.branch.as_deref(), Some("topic"));
+    download.remember_avatar(Some(vec![1, 2, 3])).unwrap();
+    drop(download);
+    assert_eq!(first.await.unwrap().bytes.as_ref(), &[1, 2, 3]);
+    assert!(repositories.avatar(path).await.is_none());
+}
+#[tokio::test]
+async fn cached_avatar_bytes_restore_an_evicted_project_icon() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = forge_store::Store::open(&dir.path().join("store")).unwrap();
+    let repositories = Repositories::new().unwrap();
+    let icons = Icons::default();
+    let entry = repositories.entry(dir.path()).await;
+    let image = webp::Encoder::from_rgb(&[14, 173, 217], 1, 1).encode_lossless();
+    command(dir.path(), &["init", "-b", "main"]).await;
+    let repository = entry.lock().await.refresh(dir.path()).await.unwrap();
+    let downloaded = repository
+        .avatar
+        .lock()
+        .await
+        .remember_avatar(Some(image.to_vec()))
+        .unwrap();
+    let (source, bytes) = downloaded.into_parts();
+    let blob = store.put_image(bytes.into()).await.unwrap();
+    icons.insert(source, Icon::Blob(blob.clone()));
+    let (source, bytes) = repositories.avatar(dir.path()).await.unwrap().into_parts();
+    assert!(matches!(icons.get(&source, &store), Some(Icon::Blob(hit)) if hit == blob));
+
+    std::fs::remove_file(store.blob_path(&blob.hash).unwrap()).unwrap();
+    assert!(icons.get(&source, &store).is_none());
+    assert_eq!(store.put_image(bytes.into()).await.unwrap(), blob);
 }
 #[tokio::test]
 async fn a_large_local_icon_is_fitted_before_it_is_stored() {

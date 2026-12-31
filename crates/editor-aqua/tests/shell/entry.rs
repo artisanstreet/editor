@@ -15,7 +15,6 @@ fn type_into_composer(opened: &mut ThreadShell, text: &str) {
         .unwrap()
         .controller
         .borrow_mut();
-    crate::shell::recovered(composer.session.as_ref().unwrap());
     composer.editor.borrow_mut().set_text(text);
     composer.edited();
 }
@@ -89,7 +88,6 @@ fn sign_out_and_back_in_on_the_thread(opened: &mut ThreadShell) -> String {
         .unwrap()
         .controller
         .borrow_mut();
-    crate::shell::recovered(composer.session.as_ref().unwrap());
     composer.sync(&shell.core);
     composer.editor.borrow().text().to_owned()
 }
@@ -108,7 +106,7 @@ fn signing_out_and_back_in_brings_back_a_draft_typed_while_forge_was_away() {
 #[test]
 fn a_draft_this_device_could_not_keep_at_sign_out_comes_back_and_is_kept_once_at_shutdown() {
     let mut opened = ThreadShell::open("offline-host", "held-thread", Motion::Reduced);
-    let drafts = opened.shell.core.files().dir.join("drafts");
+    let drafts = opened.shell.core.files().dir.join("kept-drafts");
     std::fs::write(&drafts, b"not a folder").unwrap();
     type_into_composer(&mut opened, "only copy of this text");
 
@@ -126,35 +124,25 @@ fn a_draft_this_device_could_not_keep_at_sign_out_comes_back_and_is_kept_once_at
     let outcome = editor_aqua::core::runtime::runtime().block_on(
         editor_aqua::composer::persistence::drain_pending(
             editor_aqua::composer::persistence::ShutdownLimits {
-                forge: std::time::Duration::from_secs(5),
+                sending: std::time::Duration::from_secs(5),
                 device: std::time::Duration::from_secs(5),
             },
         ),
     );
-    assert!(
-        matches!(
-            outcome,
-            editor_aqua::composer::persistence::ShutdownOutcome::Incomplete {
-                kept_locally: 1..,
-                ..
-            }
-        ),
-        "the draft Forge never saw is kept on this device at shutdown: {outcome:?}"
+    assert_eq!(
+        outcome,
+        editor_aqua::composer::persistence::ShutdownOutcome::Saved
     );
-    let listed = |folder: &std::path::Path| -> Vec<_> {
-        std::fs::read_dir(folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect()
-    };
-    let scopes = listed(&directory.path().join("drafts"));
-    let [scope] = &scopes[..] else {
-        panic!("one thread's draft is kept: {scopes:?}");
-    };
-    let kept = listed(scope);
+    let kept: Vec<_> = std::fs::read_dir(directory.path().join("kept-drafts"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path().join("drafts.json")).unwrap())
+        .collect();
     let [record] = &kept[..] else {
-        panic!("one draft is kept, with no copy beside it: {kept:?}");
+        panic!("one account keeps drafts here: {kept:?}");
     };
-    let record = std::fs::read_to_string(record.join("record.json")).unwrap();
-    assert!(record.contains("only copy of this text"), "{record}");
+    assert_eq!(
+        record.matches("only copy of this text").count(),
+        1,
+        "{record}"
+    );
 }

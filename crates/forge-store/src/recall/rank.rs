@@ -12,6 +12,7 @@ const LENGTH_WEIGHT: f64 = 0.75;
 const PATH_WEIGHT: f64 = 0.5;
 const CONVERSATION_WEIGHT: f64 = 3.0;
 const LEAST_RARITY: f64 = 1e-6;
+const RECENT_WORDS: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Position {
@@ -73,11 +74,22 @@ impl Statistics {
         let mut holding = conn
             .prepare_cached(include_str!("../sql/recall/rows_with_word.sql"))
             .at("recall/rows_with_word.sql")?;
-        let rows_with_word = words
-            .iter()
-            .map(|word| holding.query_row([super::phrase(word)], |row| row.get(0)))
-            .collect::<rusqlite::Result<Vec<u64>>>()
-            .at("recall/rows_with_word.sql")?;
+        let contains_nul = words.iter().any(|word| word.contains('\0'));
+        let mut rows_with_word = Vec::with_capacity(words.len());
+        for (index, word) in words.iter().enumerate() {
+            let start = index.saturating_sub(RECENT_WORDS);
+            if let Some(offset) = words[start..index].iter().rposition(|prior| prior == word) {
+                rows_with_word.push(rows_with_word[start + offset]);
+                continue;
+            }
+            let count = holding
+                .query_row([super::phrase(word)], |row| row.get::<_, u64>(0))
+                .at("recall/rows_with_word.sql")?;
+            if count == 0 && !contains_nul {
+                return Ok(None);
+            }
+            rows_with_word.push(count);
+        }
         Ok(Self::new(rows, totals.sum(), rows_with_word))
     }
 
@@ -128,14 +140,27 @@ fn varints(mut bytes: &[u8]) -> impl Iterator<Item = u64> {
     })
 }
 
-fn fold(text: &str, folded: &mut String) {
+enum Fold {
+    Ascii,
+    Unicode,
+}
+
+fn fold(text: &str, folded: &mut String) -> Fold {
     folded.clear();
     if text.is_ascii() {
         folded.push_str(text);
         folded.make_ascii_lowercase();
+        Fold::Ascii
     } else {
         let cases = CaseMapper::new();
-        folded.extend(text.chars().map(|letter| cases.simple_fold(letter)));
+        folded.extend(text.chars().map(|letter| {
+            if letter.is_ascii() {
+                letter.to_ascii_lowercase()
+            } else {
+                cases.simple_fold(letter)
+            }
+        }));
+        Fold::Unicode
     }
 }
 
@@ -200,11 +225,16 @@ impl Ranking {
     }
 
     fn position(&mut self, row: i64, candidate: &Candidate<'_>) -> Position {
-        fold(candidate.text, &mut self.text);
+        let lowercase = match fold(candidate.text, &mut self.text) {
+            Fold::Ascii => &self.text,
+            Fold::Unicode => {
+                self.lowered.clear();
+                self.lowered.push_str(candidate.text);
+                self.lowered.make_ascii_lowercase();
+                &self.lowered
+            }
+        };
         fold(candidate.paths, &mut self.paths);
-        self.lowered.clear();
-        self.lowered.push_str(candidate.text);
-        self.lowered.make_ascii_lowercase();
         let length = number(candidate.tokens) / self.average_tokens;
         let damping = SATURATION * LENGTH_WEIGHT.mul_add(length, 1.0 - LENGTH_WEIGHT);
         let relevance: f64 = self
@@ -230,7 +260,7 @@ impl Ranking {
             | RecallKind::Error => 1.0,
         };
         Position {
-            whole_query: self.lowered.contains(&self.query),
+            whole_query: lowercase.contains(&self.query),
             score: -relevance * weight,
             row,
         }

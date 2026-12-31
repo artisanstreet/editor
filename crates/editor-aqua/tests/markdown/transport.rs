@@ -237,14 +237,7 @@ fn real_forge_stored_markdown_loads_bounded_pages_and_revokes_leaf_proof() {
                 start: 0,
                 last: true,
             },
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             BodyServices {
                 glyph: &glyph,
                 invalidate: &invalidate,

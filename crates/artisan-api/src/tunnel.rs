@@ -12,9 +12,9 @@ pub struct TunnelRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TunnelBytes {
-    pub content_type: String,
-    pub b64u: String,
+pub struct TunnelBytes<T = String> {
+    pub content_type: T,
+    pub b64u: T,
 }
 
 pub const BYTES_ENVELOPE_KEY: &str = "$bytes";
@@ -26,16 +26,13 @@ pub fn request_body_bytes(
         Some(serde_json::Value::Object(map))
             if map.len() == 1 && map.contains_key(BYTES_ENVELOPE_KEY) =>
         {
-            match serde_json::from_value::<TunnelBytes>(map[BYTES_ENVELOPE_KEY].clone()) {
-                Ok(envelope) => {
-                    use base64::Engine as _;
-                    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .decode(envelope.b64u.as_bytes())
-                        .map_err(BodyDecodeError::InvalidBase64)?;
-                    Ok((envelope.content_type, raw))
-                }
-                Err(source) => Err(BodyDecodeError::MalformedEnvelope(source)),
-            }
+            use base64::Engine as _;
+            let envelope = TunnelBytes::<&str>::deserialize(&map[BYTES_ENVELOPE_KEY])
+                .map_err(BodyDecodeError::MalformedEnvelope)?;
+            let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(envelope.b64u)
+                .map_err(BodyDecodeError::InvalidBase64)?;
+            Ok((envelope.content_type.to_owned(), raw))
         }
         _ => Ok(("application/json".into(), body_json_bytes(body))),
     }
@@ -88,12 +85,31 @@ impl TunnelResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TunnelChunk {
-    pub(crate) transfer: String,
+pub struct TunnelChunk<T = String, B = T> {
+    pub(crate) transfer: T,
     pub(crate) index: u32,
     pub(crate) total: u32,
     pub(crate) total_bytes: u64,
-    pub(crate) bytes_b64u: String,
+    pub(crate) bytes_b64u: B,
+}
+
+impl TunnelChunk {
+    pub fn write_json(
+        buffer: &mut Vec<u8>,
+        transfer: &str,
+        bytes: &[u8],
+        index: usize,
+    ) -> serde_json::Result<()> {
+        buffer.clear();
+        serde_json::to_writer(
+            buffer,
+            &chunk(transfer, bytes, index, crate::wire::Base64Url),
+        )
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> serde_json::Result<TunnelChunk<impl AsRef<str> + '_>> {
+        serde_json::from_slice::<TunnelChunk<crate::wire::Text<'_>>>(bytes)
+    }
 }
 
 pub(crate) const CHUNK_RAW_BYTES: usize = 40 * 1024;
@@ -126,14 +142,25 @@ pub const fn chunk_count(bytes: usize) -> usize {
 #[must_use]
 pub fn chunk_at(transfer: &str, bytes: &[u8], index: usize) -> TunnelChunk {
     use base64::Engine as _;
+    chunk(transfer.to_owned(), bytes, index, |part| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(part)
+    })
+}
+
+fn chunk<'a, T, B>(
+    transfer: T,
+    bytes: &'a [u8],
+    index: usize,
+    encode: impl FnOnce(&'a [u8]) -> B,
+) -> TunnelChunk<T, B> {
     let start = index.saturating_mul(CHUNK_RAW_BYTES).min(bytes.len());
     let end = start.saturating_add(CHUNK_RAW_BYTES).min(bytes.len());
     TunnelChunk {
-        transfer: transfer.to_owned(),
+        transfer,
         index: u32::try_from(index).unwrap_or(u32::MAX),
         total: u32::try_from(chunk_count(bytes.len())).unwrap_or(u32::MAX),
         total_bytes: bytes.len() as u64,
-        bytes_b64u: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes[start..end]),
+        bytes_b64u: encode(&bytes[start..end]),
     }
 }
 
@@ -144,10 +171,12 @@ pub fn chunk_bytes(transfer: &str, bytes: &[u8]) -> Vec<TunnelChunk> {
         .collect()
 }
 
-pub(crate) fn decode_chunk_bytes(chunk: &TunnelChunk) -> Result<Vec<u8>, BodyDecodeError> {
+pub(crate) fn decode_chunk_bytes(
+    chunk: &TunnelChunk<impl AsRef<str>>,
+) -> Result<Vec<u8>, BodyDecodeError> {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(chunk.bytes_b64u.as_bytes())
+        .decode(chunk.bytes_b64u.as_ref())
         .map_err(BodyDecodeError::InvalidBase64)
 }
 

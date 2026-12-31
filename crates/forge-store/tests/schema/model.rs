@@ -28,14 +28,6 @@ fn remembered_model_configs_keep_full_access() {
     let config = |model: &str| {
         artisan_api::saved_model_config(&remembered, artisan_api::EngineId::Claude, model).unwrap()
     };
-    assert_eq!(
-        config("claude-opus-5-5").permissions,
-        artisan_api::Permissions::Full
-    );
-    assert_eq!(
-        config("claude-sonnet-5-5").permissions,
-        artisan_api::Permissions::Auto
-    );
     assert!(config("claude-opus-5-5").options.is_empty());
     assert_eq!(seq, 7);
 }

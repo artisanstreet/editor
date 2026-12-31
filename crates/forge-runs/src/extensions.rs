@@ -3,15 +3,15 @@ use crate::Refused;
 use crate::error::{self, ErrorClass};
 use crate::mcp_auth::ReadMcpServersError;
 use artisan_api::{
-    CatalogSkill, EngineId, GlobalPrompt, PromptCandidate, PromptEngineState, PromptEngineStatus,
-    ResolvePrompt, SavePrompt, SkillOrigin,
+    CatalogSkill, EngineId, GlobalPrompt, MEMORIES_KEY, PromptCandidate, PromptEngineState,
+    PromptEngineStatus, ResolvePrompt, SavePrompt, SkillOrigin,
 };
 use forge_engines::Engines;
 use forge_engines::{Customisation, PromptApplied};
 use forge_store::{
-    BumpRevisionError, PromptVersionError, ReadSettingError, SavePromptError, SetSettingError,
-    Store,
+    BumpRevisionError, ReadPromptError, ReadSettingError, SavePromptError, SetSettingError, Store,
 };
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub(crate) const DISABLED_SKILLS_KEY: &str = "disabled_skills";
 const GLOBAL_PROMPT_KEY: &str = "global_prompt";
 const ARTISAN_SYSTEM_PROMPT_KEY: &str = "artisan_system_prompt";
-const ARTISAN_SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
+const MEMORY_INSTRUCTIONS: &str = include_str!("system_prompt.md");
 pub(crate) const PROMPT_MAX_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -56,6 +56,8 @@ pub enum SkillCustomisationError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CustomisationError {
+    #[error("read settings for engine launch")]
+    Settings(#[source] forge_store::ReadSettingsError),
     #[error("read the global prompt engines launch with")]
     Prompt(#[source] GlobalPromptError),
     #[error("read the MCP servers engines launch with")]
@@ -389,6 +391,9 @@ impl PlacedSkills {
 
     pub async fn undo(self) -> Result<(), UndoSkillsError> {
         let Self { extensions, placed } = self;
+        if placed.is_empty() {
+            return Ok(());
+        }
         extensions
             .on_homes(move || undo_placed(placed))
             .await
@@ -500,16 +505,14 @@ pub enum MarketplaceInstallError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GlobalPromptError {
-    #[error("read Forge's {GLOBAL_PROMPT_KEY} setting")]
-    Read(#[source] ReadSettingError),
-    #[error("read Forge's {ARTISAN_SYSTEM_PROMPT_KEY} setting")]
-    ArtisanSystemPrompt(#[source] ReadSettingError),
+    #[error("read the current prompt and system instructions switch")]
+    Projection(#[source] forge_store::ReadPromptSwitchesError),
     #[error("read the engines' global prompt files")]
     Candidates(#[source] HomesError),
     #[error("take over the engines' global prompt")]
     TakeOver(#[source] SetSettingError),
-    #[error("read the global prompt's version")]
-    Version(#[source] PromptVersionError),
+    #[error("read the global prompt and its version")]
+    Snapshot(#[source] ReadPromptError),
     #[error("compare the global prompt with the engines' files")]
     Engines(#[source] HomesError),
 }
@@ -519,11 +522,9 @@ impl GlobalPromptError {
     pub fn class(&self) -> ErrorClass {
         match self {
             Self::TakeOver(source) => error::setting(&source.cause),
-            Self::Read(_)
-            | Self::ArtisanSystemPrompt(_)
-            | Self::Candidates(_)
-            | Self::Version(_)
-            | Self::Engines(_) => ErrorClass::Internal,
+            Self::Projection(_) | Self::Candidates(_) | Self::Snapshot(_) | Self::Engines(_) => {
+                ErrorClass::Internal
+            }
         }
     }
 }
@@ -610,26 +611,76 @@ pub struct Extensions {
 }
 
 impl Hub {
-    pub(crate) async fn customisation(&self) -> Result<Customisation, CustomisationError> {
-        let prompt = self
-            .extensions()
-            .launch_prompt()
+    pub(crate) async fn customisation(
+        &self,
+        engine: EngineId,
+    ) -> Result<Customisation, CustomisationError> {
+        let keys = [
+            GLOBAL_PROMPT_KEY,
+            ARTISAN_SYSTEM_PROMPT_KEY,
+            MEMORIES_KEY,
+            crate::mcp_auth::SERVERS_KEY,
+            DISABLED_SKILLS_KEY,
+        ];
+        let mut settings = self
+            .store()
+            .settings(&keys)
             .await
-            .map_err(CustomisationError::Prompt)?;
-        let mut servers = crate::mcp_auth::read_mcp_servers(self.store())
-            .await
-            .map_err(CustomisationError::McpServers)?;
+            .map_err(CustomisationError::Settings)?;
+        let prompt =
+            if let Some(serde_json::Value::String(text)) = settings.remove(GLOBAL_PROMPT_KEY) {
+                Some(text)
+            } else {
+                drop(settings);
+                let prompt = self
+                    .extensions()
+                    .reconcile_global_prompt()
+                    .await
+                    .map_err(CustomisationError::Prompt)?;
+                settings = self
+                    .store()
+                    .settings(&keys[1..])
+                    .await
+                    .map_err(CustomisationError::Settings)?;
+                prompt.candidates.is_empty().then_some(prompt.text)
+            };
+        let system = SystemPrompt::from_switches(
+            [ARTISAN_SYSTEM_PROMPT_KEY, MEMORIES_KEY]
+                .map(|key| artisan_api::switch_decl(key).switch(settings.get(key))),
+        );
+        let mut servers =
+            crate::mcp_auth::decode_mcp_servers(settings.remove(crate::mcp_auth::SERVERS_KEY))
+                .map_err(CustomisationError::McpServers)?;
         servers.retain(|server| !server.disabled);
         Ok(Customisation {
-            prompt,
+            prompt: prompt.map(|text| system.compose(engine, Cow::Owned(text))),
             mcp_servers: self.mcp().with_tokens(servers).await,
-            ..self
-                .extensions()
-                .skill_customisation()
-                .await
-                .map_err(CustomisationError::Skills)?
+            skills_dir: self.extensions().skills_dir(),
+            first_party: true,
+            disabled_skills: Extensions::decode_disabled_skills(
+                settings.remove(DISABLED_SKILLS_KEY),
+            )
+            .map_err(CustomisationError::Skills)?,
         })
     }
+}
+
+impl Hub {
+    pub async fn memories(&self) -> Result<Memories, ReadSettingError> {
+        let stored = self.store().setting(MEMORIES_KEY).await?;
+        let switch = artisan_api::switch_decl(MEMORIES_KEY).switch(stored.as_ref());
+        Ok(if switch.on() {
+            Memories::On
+        } else {
+            Memories::Off
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memories {
+    Off,
+    On,
 }
 
 impl Extensions {
@@ -687,12 +738,18 @@ impl Extensions {
     pub(crate) async fn disabled_skills(
         &self,
     ) -> Result<BTreeSet<String>, SkillCustomisationError> {
-        match self
+        let setting = self
             .store()
             .setting(DISABLED_SKILLS_KEY)
             .await
-            .map_err(SkillCustomisationError::Read)?
-        {
+            .map_err(SkillCustomisationError::Read)?;
+        Self::decode_disabled_skills(setting)
+    }
+
+    fn decode_disabled_skills(
+        setting: Option<serde_json::Value>,
+    ) -> Result<BTreeSet<String>, SkillCustomisationError> {
+        match setting {
             None => Ok(BTreeSet::new()),
             Some(value) => {
                 serde_json::from_value(value).map_err(SkillCustomisationError::DisabledSkills)
@@ -750,14 +807,23 @@ impl Extensions {
         id: &str,
         enabled: bool,
     ) -> Result<Vec<CatalogSkill>, SetSkillEnabledError> {
-        let catalog = |source| SetSkillEnabledError::Catalog {
-            skill: id.to_owned(),
-            source,
-        };
+        self.switch_skill(id, enabled).await?;
+        self.skill_catalog()
+            .await
+            .map_err(|source| SetSkillEnabledError::Catalog {
+                skill: id.to_owned(),
+                source,
+            })
+    }
+
+    pub async fn switch_skill(&self, id: &str, enabled: bool) -> Result<(), SetSkillEnabledError> {
         let known = self
             .skill_catalog()
             .await
-            .map_err(catalog)?
+            .map_err(|source| SetSkillEnabledError::Catalog {
+                skill: id.to_owned(),
+                source,
+            })?
             .into_iter()
             .any(|skill| skill.id == id && skill.origin != SkillOrigin::Discovered);
         if !known {
@@ -778,8 +844,7 @@ impl Extensions {
             .map_err(|source| SetSkillEnabledError::Reconcile {
                 skill: id.to_owned(),
                 source,
-            })?;
-        self.skill_catalog().await.map_err(catalog)
+            })
     }
 
     pub async fn adopt_skill(&self, id: &str) -> Result<Vec<CatalogSkill>, AdoptSkillError> {
@@ -1003,6 +1068,12 @@ impl Extensions {
         &self,
         folders: Vec<PathBuf>,
     ) -> Result<PlacedSkills, PlaceSkillsError> {
+        if folders.is_empty() {
+            return Ok(PlacedSkills {
+                extensions: self.clone(),
+                placed: Vec::new(),
+            });
+        }
         let customisation = self
             .skill_customisation()
             .await
@@ -1054,42 +1125,6 @@ impl Extensions {
         .map_err(ReconcileSkillsError::Homes)?
     }
 
-    async fn launch_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
-        let prompt = if let Some(text) = self.stored_prompt().await? {
-            Some(text)
-        } else {
-            let prompt = self.reconcile_global_prompt().await?;
-            prompt.candidates.is_empty().then_some(prompt.text)
-        };
-        let system = self.system_prompt().await?;
-        Ok(prompt.map(|text| system.compose(&text)))
-    }
-
-    async fn system_prompt(&self) -> Result<SystemPrompt, GlobalPromptError> {
-        let setting = self
-            .store()
-            .setting(ARTISAN_SYSTEM_PROMPT_KEY)
-            .await
-            .map_err(GlobalPromptError::ArtisanSystemPrompt)?;
-        let on = artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY)
-            .switch(setting.as_ref())
-            .on();
-        Ok(if on {
-            SystemPrompt::On(ARTISAN_SYSTEM_PROMPT)
-        } else {
-            SystemPrompt::Off
-        })
-    }
-
-    async fn stored_prompt(&self) -> Result<Option<String>, GlobalPromptError> {
-        Ok(self
-            .store()
-            .setting(GLOBAL_PROMPT_KEY)
-            .await
-            .map_err(GlobalPromptError::Read)?
-            .and_then(|value| value.as_str().map(str::to_owned)))
-    }
-
     pub async fn global_prompt(&self) -> Result<GlobalPrompt, GlobalPromptError> {
         self.prompt_projection(false, None).await
     }
@@ -1104,8 +1139,13 @@ impl Extensions {
         force: Option<EngineId>,
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
-        let system = self.system_prompt().await?;
-        if self.stored_prompt().await?.is_none() {
+        let (mut prompt, switches) = self
+            .store()
+            .prompt_with_switches([ARTISAN_SYSTEM_PROMPT_KEY, MEMORIES_KEY])
+            .await
+            .map_err(GlobalPromptError::Projection)?;
+        let system = SystemPrompt::from_switches(switches);
+        if prompt.text.is_none() {
             let found = homes.clone();
             let mut candidates = self
                 .on_homes(move || candidates(&found, system))
@@ -1124,20 +1164,28 @@ impl Extensions {
                 .set_setting_if_absent(GLOBAL_PROMPT_KEY.to_owned(), serde_json::json!(text))
                 .await
                 .map_err(GlobalPromptError::TakeOver)?;
+            prompt = self
+                .store()
+                .prompt_snapshot()
+                .await
+                .map_err(GlobalPromptError::Snapshot)?;
         }
-        let text = self.stored_prompt().await?.unwrap_or_default();
-        let version = self
-            .store()
-            .prompt_version()
-            .await
-            .map_err(GlobalPromptError::Version)?;
-        let canonical = system.compose(&text);
+        let text = prompt.text.unwrap_or_default();
+        let version = prompt.version;
+        let prompt = text.clone();
         let engines = self
             .on_homes(move || {
                 homes
                     .iter()
                     .map(|(engine, home)| {
-                        prompt_state(*engine, home.as_ref(), &canonical, system, reconcile, force)
+                        prompt_state(
+                            *engine,
+                            home.as_deref(),
+                            &system.compose(*engine, Cow::Borrowed(&prompt)),
+                            system,
+                            reconcile,
+                            force,
+                        )
                     })
                     .collect()
             })
@@ -1293,26 +1341,55 @@ async fn marketplace_staging(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemPrompt {
     Off,
-    On(&'static str),
+    WithoutMemories,
+    WithMemories,
 }
 
 impl SystemPrompt {
-    fn compose(self, prompt: &str) -> String {
-        match self {
-            Self::Off => prompt.to_owned(),
-            Self::On(system) if prompt.trim().is_empty() => system.to_owned(),
-            Self::On(system) => format!("{system}\n\n{prompt}"),
+    const fn from_switches([system, memories]: [artisan_api::Switch; 2]) -> Self {
+        match (system.on(), memories.on()) {
+            (false, _) => Self::Off,
+            (true, false) => Self::WithoutMemories,
+            (true, true) => Self::WithMemories,
         }
     }
 
-    fn strip(self, text: &str) -> String {
-        let text = forge_engines::normalize_prompt(text);
-        match self {
-            Self::Off => text,
-            Self::On(system) => text
-                .strip_prefix(&forge_engines::normalize_prompt(system))
-                .map_or_else(|| text.clone(), |rest| rest.trim_start().to_owned()),
+    const fn sections(self, engine: EngineId) -> &'static [&'static str] {
+        match (self, engine) {
+            (Self::Off, _) | (Self::WithoutMemories, EngineId::Codex) => &[],
+            (Self::WithMemories, EngineId::Codex) => &[MEMORY_INSTRUCTIONS],
+            (
+                Self::WithoutMemories,
+                EngineId::Claude | EngineId::OpenCode | EngineId::Antigravity,
+            ) => &[forge_engines::FINAL_REPLY_INSTRUCTIONS],
+            (Self::WithMemories, EngineId::Claude | EngineId::OpenCode | EngineId::Antigravity) => {
+                &[MEMORY_INSTRUCTIONS, forge_engines::FINAL_REPLY_INSTRUCTIONS]
+            }
         }
+    }
+
+    fn compose(self, engine: EngineId, prompt: Cow<'_, str>) -> String {
+        let sections = self.sections(engine);
+        if sections.is_empty() {
+            return prompt.into_owned();
+        }
+        let mut composed = sections.join("\n");
+        if !prompt.trim().is_empty() {
+            composed.push_str("\n\n");
+            composed.push_str(&prompt);
+        }
+        composed
+    }
+
+    fn strip(self, engine: EngineId, text: &str) -> String {
+        let text = forge_engines::normalize_prompt(text);
+        let mut rest = text.as_str();
+        for section in self.sections(engine) {
+            if let Some(after) = rest.strip_prefix(&forge_engines::normalize_prompt(section)) {
+                rest = after.trim_start();
+            }
+        }
+        rest.to_owned()
     }
 }
 
@@ -1324,7 +1401,7 @@ fn candidates(homes: &[(EngineId, Option<PathBuf>)], system: SystemPrompt) -> Ve
             continue;
         };
         let Ok(Some(text)) = file.text else { continue };
-        let text = system.strip(&text);
+        let text = system.strip(*engine, &text);
         if text.is_empty() {
             continue;
         }
@@ -1358,8 +1435,8 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
     homes
         .iter()
         .map(|(engine, home)| {
-            let probe = home.clone().unwrap_or_default();
-            let Some(file) = forge_engines::read_prompt_file(*engine, &probe) else {
+            let probe = home.as_deref().unwrap_or_else(|| Path::new(""));
+            let Some(display) = forge_engines::prompt_display(*engine, probe) else {
                 return unavailable(*engine);
             };
             PromptEngineState {
@@ -1369,7 +1446,7 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
                 } else {
                     PromptEngineStatus::EngineAbsent
                 },
-                file: Some(file.display),
+                file: Some(display),
                 external_text: None,
                 reason: None,
             }
@@ -1379,20 +1456,20 @@ fn awaiting(homes: &[(EngineId, Option<PathBuf>)]) -> Vec<PromptEngineState> {
 
 fn prompt_state(
     engine: EngineId,
-    home: Option<&PathBuf>,
+    home: Option<&Path>,
     canonical: &str,
     system: SystemPrompt,
     reconcile: bool,
     force: Option<EngineId>,
 ) -> PromptEngineState {
-    let probe = home.cloned().unwrap_or_default();
-    let Some(file) = forge_engines::read_prompt_file(engine, &probe) else {
+    let probe = home.unwrap_or_else(|| Path::new(""));
+    let Some(display) = forge_engines::prompt_display(engine, probe) else {
         return unavailable(engine);
     };
     let state = |status, external_text, reason| PromptEngineState {
         engine,
         status,
-        file: Some(file.display.clone()),
+        file: Some(display),
         external_text,
         reason,
     };
@@ -1406,9 +1483,11 @@ fn prompt_state(
     };
     match applied {
         Some(PromptApplied::Synced) | None => state(PromptEngineStatus::Synced, None, None),
-        Some(PromptApplied::Drifted(text)) => {
-            state(PromptEngineStatus::Drifted, Some(system.strip(&text)), None)
-        }
+        Some(PromptApplied::Drifted(text)) => state(
+            PromptEngineStatus::Drifted,
+            Some(system.strip(engine, &text)),
+            None,
+        ),
         Some(PromptApplied::Failed(reason)) => {
             state(PromptEngineStatus::Failed, None, Some(reason))
         }

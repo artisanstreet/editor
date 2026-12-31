@@ -99,6 +99,7 @@ impl MarketplaceController {
                     EditorEvent::PresentationChanged
                     | EditorEvent::SelectionChanged { .. }
                     | EditorEvent::Submitted
+                    | EditorEvent::ShiftSubmitted
                     | EditorEvent::PastedFiles { .. } => {}
                 },
             );
@@ -293,7 +294,7 @@ impl MarketplaceController {
         self.remote_search
             .spawn(&host.id, host.instance(), move |key| async move {
                 runtime::defer(deadline.saturating_duration_since(Instant::now())).await;
-                let result = Marketplace::search(&client, &request).await;
+                let result = client.marketplace_search(&request.query).await;
                 sender.offer(Completion::Search(key, request, result)).await;
             });
     }

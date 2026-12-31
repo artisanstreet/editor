@@ -1,1 +1,1 @@
-SELECT item_id, key FROM entries WHERE version<>?1 ORDER BY key
+SELECT COUNT(*) FROM entries WHERE version<>?1

@@ -170,11 +170,14 @@ impl Panel<'_> {
                 EditorEvent::Changed | EditorEvent::PresentationChanged => {
                     emit(ViewAction::Daemon(Action::Edited));
                 }
-                EditorEvent::Submitted if field.mode() == Mode::SingleLine => {
+                EditorEvent::Submitted | EditorEvent::ShiftSubmitted
+                    if field.mode() == Mode::SingleLine =>
+                {
                     emit(ViewAction::Daemon(Action::Save));
                 }
                 EditorEvent::SelectionChanged { .. }
                 | EditorEvent::Submitted
+                | EditorEvent::ShiftSubmitted
                 | EditorEvent::List(_)
                 | EditorEvent::PastedFiles { .. } => {}
             });

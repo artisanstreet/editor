@@ -46,10 +46,16 @@ impl RootViews {
             self.close_image_preview(ui, false);
         }
         self.close_stale_menu(shell, ui);
-        if let Some(entry) = shell
-            .entry
-            .view(&shell.core, &theme, &shell.titlebar, window)
-        {
+        if let Some(entry) = shell.entry.view(
+            &shell.core,
+            &theme,
+            || {
+                shell
+                    .titlebar
+                    .with_tools(&theme, window, self.header_tool(&theme))
+            },
+            window,
+        ) {
             self.release_workspace_views(ui);
             self.thread_loading.reset();
             self.lost.reset();
@@ -89,20 +95,12 @@ impl RootViews {
             self.dialogs.close_palette(ui);
             let body = view::lost_screen(
                 &theme,
-                shell.titlebar.entry(&theme, window),
+                shell
+                    .titlebar
+                    .with_tools(&theme, window, self.header_tool(&theme)),
                 self.lost.cover(&shell.core, &cover),
             );
-            return Ok(view::workspace(
-                key,
-                &theme,
-                view::WorkspaceElements {
-                    body,
-                    settings_dialog: None,
-                    palette: None,
-                    copy_menu: None,
-                    image_preview: None,
-                },
-            ));
+            return Ok(view::workspace(key, &theme, body, None));
         };
         aqua_core::checkpoint::reach();
         let frame = Frame::of(shell, ui, window);
@@ -144,17 +142,7 @@ impl RootViews {
             standing,
             || self.lost.cover(&shell.core, &cover),
         );
-        let root = view::workspace(
-            key,
-            &theme,
-            view::WorkspaceElements {
-                body,
-                settings_dialog: None,
-                palette: None,
-                copy_menu: None,
-                image_preview,
-            },
-        );
+        let root = view::workspace(key, &theme, body, image_preview);
         Ok(crate::sidebar::view::thread_drag(
             &workspace.sidebar,
             root,
@@ -172,7 +160,7 @@ impl RootViews {
         shell.core.set_sidebar_visible(visible);
     }
 
-    pub(super) fn prepare_palette(&mut self, shell: &Shell, ui: &mut UiApp) {
+    pub(super) fn prepare_palette(&mut self, shell: &mut Shell, ui: &mut UiApp) {
         let Some(palette) = shell
             .entry
             .workspace()
@@ -181,24 +169,29 @@ impl RootViews {
             self.dialogs.close_palette(ui);
             return;
         };
+        palette.load_projects(&mut shell.core);
         if self.dialogs.palette.is_none() {
             self.dialogs.palette = Some(crate::shell::palette::view::PaletteView::new(
+                palette,
                 self.palette_emit(),
             ));
         }
-        self.dialogs.palette_content = self
-            .dialogs
-            .palette
-            .as_ref()
-            .map(|view| view.content(palette, &shell.preferences.theme(), self.palette_emit()));
+        self.dialogs.palette_content = self.dialogs.palette.as_ref().map(|view| {
+            view.content(
+                palette,
+                &shell.core,
+                &shell.preferences.theme(),
+                self.palette_emit(),
+            )
+        });
     }
 
     pub(super) fn prepare_settings(&mut self, shell: &mut Shell, viewport: layout::Size) {
         self.dialogs.settings_pane_shown = self.dialogs.settings_pane.get();
-        if !matches!(shell.core.screen(), Screen::Settings(_)) {
+        let Screen::Settings(current) = shell.core.screen() else {
             self.dialogs.settings_panel = None;
             return;
-        }
+        };
         let account = self.account(shell);
         let images = shell.images().clone();
         let duo = shell.duo();
@@ -218,104 +211,103 @@ impl RootViews {
             .settings
             .prepare_browser_icons(&shell.core, &images);
         workspace.load_artwork(&images, shell.preferences.artwork);
-        self.dialogs.settings_panel = Self::settings_panel(
-            workspace,
-            &shell.core,
-            &shell.build,
-            &theme,
-            account.as_ref(),
-            &self.dialogs,
-            layout::SettingsSpace {
-                window: layout::Size {
-                    height: viewport.height - duo.map_or(0.0, crate::shell::duo::Duo::sheet_lead),
-                    ..viewport
-                },
-                rail: duo
-                    .and_then(crate::shell::duo::Duo::list_width)
-                    .unwrap_or(layout::SETTINGS_RAIL_WIDTH),
+        let space = layout::SettingsSpace {
+            window: layout::Size {
+                height: viewport.height - duo.map_or(0.0, crate::shell::duo::Duo::sheet_lead),
+                ..viewport
+            },
+            rail: duo
+                .and_then(crate::shell::duo::Duo::list_width)
+                .unwrap_or(layout::SETTINGS_RAIL_WIDTH),
+        };
+        let dialogs = &self.dialogs;
+        let facing = &dialogs.settings_pane;
+        let core = &shell.core;
+        let theme = &theme;
+        let account = account.as_ref();
+        let page = workspace.settings_view(core, theme, &shell.build, account);
+        let narrow = theme.form == crate::ui::form::Form::Narrow;
+        let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
+            (
+                workspace.settings.searching().then_some(page),
+                Container::new().build(),
+            )
+        } else {
+            (None, page)
+        };
+        let chosen = Rc::clone(facing);
+        let nav = workspace.settings_sidebar_view(
+            core,
+            theme,
+            *current,
+            crate::shell::workspace::SettingsList {
+                results,
+                chosen: Rc::new(move || chosen.set(settings_frame::Pane::Page)),
             },
         );
+        let account_name = core.account().profile().and_then(|profile| {
+            let name = profile.display_name.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        });
+        let browse = Rc::clone(facing);
+        let heading = if workspace.settings.searching() {
+            "Search"
+        } else {
+            current.label()
+        };
+        let title = if narrow {
+            settings_frame::browse_title(theme, heading, move || {
+                browse.set(settings_frame::Pane::List);
+            })
+        } else {
+            settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
+        };
+        let dismissed = Rc::clone(&dialogs.settings_dismissed);
+        let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
+        self.dialogs.settings_panel = Some(settings_frame::settings_panel_with_title(
+            theme,
+            space,
+            facing.get(),
+            nav,
+            page,
+            title,
+            &dismiss,
+        ));
     }
 
-    fn settings_panel(
-        workspace: &crate::shell::workspace::Workspace,
-        core: &crate::core::Core,
-        build: &crate::settings::about::BuildInfo,
-        theme: &crate::ui::theme::ArtisanTheme,
-        account: Option<&crate::ui::chrome::account::Account>,
-        dialogs: &super::owners::DialogHosts,
-        space: layout::SettingsSpace,
-    ) -> Option<Element> {
-        let settings_open = matches!(core.screen(), Screen::Settings(_));
-        let facing = &dialogs.settings_pane;
-        settings_open.then(|| {
-            let page = workspace.settings_view(core, theme, build, account);
-            let narrow = theme.form == crate::ui::form::Form::Narrow;
-            let (results, page) = if narrow && facing.get() == settings_frame::Pane::List {
-                (
-                    workspace.settings.searching().then_some(page),
-                    Container::new().build(),
-                )
-            } else {
-                (None, page)
-            };
-            let chosen = Rc::clone(facing);
-            let Screen::Settings(current) = core.screen() else {
-                unreachable!("invariant: settings panel requires a Settings screen");
-            };
-            let nav = workspace.settings_sidebar_view(
-                core,
-                theme,
-                *current,
-                crate::shell::workspace::SettingsList {
-                    results,
-                    chosen: Rc::new(move || chosen.set(settings_frame::Pane::Page)),
-                },
-            );
-            let account_name = core.account().profile().and_then(|profile| {
-                let name = profile.display_name.trim();
-                (!name.is_empty()).then(|| name.to_owned())
-            });
-            let browse = Rc::clone(facing);
-            let heading = if workspace.settings.searching() {
-                "Search"
-            } else {
-                current.label()
-            };
-            let title = if narrow {
-                settings_frame::browse_title(theme, heading, move || {
-                    browse.set(settings_frame::Pane::List);
-                })
-            } else {
-                settings_frame::settings_title(theme, heading, account_name.as_deref(), account)
-            };
-            let dismissed = Rc::clone(&dialogs.settings_dismissed);
-            let dismiss: Rc<dyn Fn()> = Rc::new(move || dismissed.set(true));
-            settings_frame::settings_panel_with_title(
-                theme,
-                space,
-                facing.get(),
-                nav,
-                page,
-                title,
-                &dismiss,
-            )
-        })
-    }
-
-    fn mount_browser_pairing(&mut self, shell: &Shell, ui: &mut UiApp) {
+    fn mount_settings_dialogs(
+        &mut self,
+        shell: &Shell,
+        ui: &mut UiApp,
+        ctx: &mut AppCtx<'_>,
+        window: AquaWindowId,
+    ) {
         if let Some(workspace) = shell.entry.workspace()
             && matches!(shell.core.screen(), Screen::Settings(_))
         {
-            self.dialogs.browser_pairing.mount(
+            let theme = shell.preferences.theme();
+            let emit = workspace.settings_emit();
+            self.dialogs
+                .browser_pairing
+                .mount(ui, &workspace.settings, &shell.core, &theme, &emit);
+            self.dialogs
+                .computer_rename
+                .mount(ui, &workspace.settings, &shell.core, &theme, &emit);
+            let form = self.dialogs.settings_form.mount(
                 ui,
                 &workspace.settings,
                 &shell.core,
-                &shell.preferences.theme(),
-                &workspace.settings_emit(),
+                &theme,
+                &emit,
             );
+            if form == crate::settings::form_dialog::Mounting::AwaitingSettings {
+                self.noted.note(Cause::SettingsState, true);
+                ctx.request_frame(window, aqua::prelude::FrameReason::EXPLICIT);
+            }
         } else {
             self.dialogs.browser_pairing.dispose(ui);
+            self.dialogs.computer_rename.dispose(ui);
+            self.dialogs.settings_form.dispose(ui);
         }
     }
 
@@ -337,7 +329,6 @@ impl RootViews {
             crate::conversation::scroll::enter_tail(ui);
         }
         self.sync_account_menu(shell, ui, ctx, window);
-        self.sync_sign_in(shell, ui, ctx, window);
         if self.sidebar_views.sidebar.take_search_focus() {
             ui.focus_key(crate::frame::search::QUERY);
         }
@@ -395,7 +386,7 @@ impl RootViews {
                 }
             }
         })();
-        self.mount_browser_pairing(shell, ui);
+        self.mount_settings_dialogs(shell, ui, ctx, window);
         self.mount_palette(shell, ui);
         shell.failures.mount(ui, &shell.preferences.theme());
         if self.sync_image_preview(shell, ui, ctx, window) {

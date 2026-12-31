@@ -127,7 +127,7 @@ async fn create_thread_on(forge: &Forge, host: &str) -> Value {
 async fn titles(forge: &Forge) -> Vec<String> {
     forge
         .store
-        .thread_titles()
+        .thread_titles(None)
         .await
         .expect("thread titles")
         .into_iter()

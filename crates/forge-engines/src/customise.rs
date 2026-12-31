@@ -13,7 +13,7 @@ mod skills;
 
 pub use prompt::{
     ApplyPromptError, PromptApplied, PromptFile, apply_prompt, inspect_prompt, normalize_prompt,
-    prompt_digest, read_prompt_file,
+    prompt_digest, prompt_display, read_prompt_file,
 };
 pub use skills::{
     AdoptSkillError, DiscardSkillError, FindSkillError, InstallSkillError, PackSkillError,
@@ -140,8 +140,8 @@ pub enum MaterializeError {
 pub(crate) fn materialize(
     engine: EngineId,
     home: &Path,
-    c: &Customisation,
-    offered: impl FnOnce(&[McpServer]) -> Vec<McpServer>,
+    c: Customisation,
+    offered: impl FnOnce(Vec<McpServer>) -> Vec<McpServer>,
 ) -> Result<Launch, MaterializeError> {
     if let Some(paths) = paths(engine, home) {
         if let Some(prompt) = &c.prompt {
@@ -159,7 +159,7 @@ pub(crate) fn materialize(
             }
         }
         let wanted =
-            skills::wanted(c).map_err(|source| MaterializeError::Wanted { engine, source })?;
+            skills::wanted(&c).map_err(|source| MaterializeError::Wanted { engine, source })?;
         let owned = skills::owned_roots(&c.skills_dir);
         skills::quarantine_foreign(engine, home, &c.skills_dir, &owned);
         sync_skills(engine, home, &wanted, &owned).map_err(|source| MaterializeError::Link {
@@ -168,7 +168,7 @@ pub(crate) fn materialize(
             source,
         })?;
     }
-    launch(engine, home, &offered(&c.mcp_servers))
+    launch(engine, home, offered(c.mcp_servers))
         .map_err(|source| MaterializeError::Launch { engine, source })
 }
 
@@ -185,6 +185,12 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("artisan-tmp");
     fs::write(&temp, bytes)?;
     fs::rename(&temp, path)
+}
+
+#[derive(Serialize)]
+struct ClaudeConfig {
+    #[serde(rename = "mcpServers")]
+    servers: Map<String, Value>,
 }
 
 pub(crate) struct GatewayConfig {
@@ -215,7 +221,9 @@ impl GatewayConfig {
             })
             .collect();
         Self {
-            inline: json!({ "mcpServers": config }).to_string(),
+            inline: serde_json::to_string(&ClaudeConfig { servers: config }).expect(
+                "invariant: the Claude gateway map contains only JSON values with string keys",
+            ),
             env: servers
                 .iter()
                 .map(|(name, url)| (variable(name), url.clone()))
@@ -565,21 +573,21 @@ fn without_codex_memories(config: &mut toml::Table) {
     }
 }
 
+fn string_table(fields: &BTreeMap<String, String>) -> toml::Value {
+    toml::Value::Table(
+        fields
+            .iter()
+            .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
+            .collect(),
+    )
+}
+
 fn codex_server(server: &McpServer) -> toml::Table {
     let mut entry = toml::Table::new();
     if let Some(url) = &server.url {
         entry.insert("url".into(), url.clone().into());
         if !server.headers.is_empty() {
-            entry.insert(
-                "http_headers".into(),
-                toml::Value::Table(
-                    server
-                        .headers
-                        .iter()
-                        .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                        .collect(),
-                ),
-            );
+            entry.insert("http_headers".into(), string_table(&server.headers));
         }
     } else {
         entry.insert("command".into(), server.command.clone().into());
@@ -594,25 +602,17 @@ fn codex_server(server: &McpServer) -> toml::Table {
                     .collect(),
             ),
         );
-        entry.insert(
-            "env".into(),
-            toml::Value::Table(
-                server
-                    .env
-                    .iter()
-                    .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                    .collect(),
-            ),
-        );
+        entry.insert("env".into(), string_table(&server.env));
     }
     entry
 }
 
-fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch, LaunchError> {
+fn launch(engine: EngineId, home: &Path, servers: Vec<McpServer>) -> Result<Launch, LaunchError> {
     let mut launch = Launch {
-        mcp_servers: servers.to_vec(),
+        mcp_servers: servers,
         ..Launch::default()
     };
+    let servers = &launch.mcp_servers;
     match engine {
         EngineId::Claude => {
             let (key, value) = CLAUDE_MEMORY_OFF;
@@ -623,7 +623,9 @@ fn launch(engine: EngineId, home: &Path, servers: &[McpServer]) -> Result<Launch
                 crate::home::remove_config(engine, home, Path::new(CLAUDE_MCP_CONFIG))
                     .map_err(configuring)?;
             } else {
-                let config = json!({ "mcpServers": claude_servers(servers) });
+                let config = ClaudeConfig {
+                    servers: claude_servers(servers),
+                };
                 let text = serde_json::to_string_pretty(&config).map_err(|source| {
                     LaunchError::EncodeJson {
                         path: path.clone(),
@@ -702,6 +704,16 @@ pub(crate) fn is_gateway_mcp(name: &str) -> bool {
 }
 
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
+    const TIMEOUT: &str = "MCP_TOOL_TIMEOUT";
+    if engine == EngineId::Claude
+        && !launch.env.iter().any(|(key, _)| key == TIMEOUT)
+        && std::env::var_os(TIMEOUT).is_none()
+    {
+        let longest_call = std::time::Duration::from_mins(11);
+        launch
+            .env
+            .push((TIMEOUT.into(), longest_call.as_millis().to_string()));
+    }
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),
         url: Some(url.to_owned()),
@@ -734,25 +746,50 @@ fn claude_servers(servers: &[McpServer]) -> Map<String, Value> {
         .collect()
 }
 
+#[derive(Serialize)]
+struct OpenCodeConfig {
+    mcp: OpenCodeMcp,
+}
+
+#[derive(Serialize)]
+struct OpenCodeMcp {
+    servers: Map<String, Value>,
+}
+
 fn opencode_servers(
     servers: &[McpServer],
     enabled: bool,
-    directories: &UserDirectories,
+    directories: impl FnOnce() -> UserDirectories,
 ) -> Map<String, Value> {
+    let directories = std::cell::LazyCell::new(directories);
     servers
         .iter()
         .map(|server| {
             let value = server.url.as_ref().map_or_else(
                 || {
-                    let command: Vec<&str> = std::iter::once(server.command.as_str())
-                        .chain(server.args.iter().map(String::as_str))
+                    let command = std::iter::once(&server.command)
+                        .chain(&server.args)
+                        .cloned()
+                        .map(Value::String)
                         .collect();
                     let mut environment: Map<String, Value> = directories
                         .iter()
-                        .map(|(name, value)| ((*name).to_owned(), json!(value.as_deref().unwrap_or_default())))
+                        .map(|(name, value)| {
+                            ((*name).to_owned(), json!(value.as_deref().unwrap_or("")))
+                        })
                         .collect();
-                    environment.extend(server.env.iter().map(|(name, value)| (name.clone(), json!(value))));
-                    json!({ "type": "local", "command": command, "environment": environment, "codemode": enabled })
+                    environment.extend(
+                        server
+                            .env
+                            .iter()
+                            .map(|(name, value)| (name.clone(), json!(value))),
+                    );
+                    Value::Object(Map::from_iter([
+                        ("type".into(), Value::String("local".into())),
+                        ("command".into(), Value::Array(command)),
+                        ("environment".into(), Value::Object(environment)),
+                        ("codemode".into(), Value::Bool(enabled)),
+                    ]))
                 },
                 |url| {
                     let mut value = json!({ "type": "remote", "url": url, "codemode": enabled });
@@ -772,7 +809,7 @@ impl Launch {
         &mut self,
         behaviour: EngineBehaviour,
         enabled: bool,
-        directories: &UserDirectories,
+        directories: impl FnOnce() -> UserDirectories,
     ) {
         match behaviour {
             EngineBehaviour::ClaudeCodeMode => self.env.push((
@@ -789,9 +826,13 @@ impl Launch {
             EngineBehaviour::OpenCodeCodeMode => {
                 if !self.mcp_servers.is_empty() {
                     let servers = opencode_servers(&self.mcp_servers, enabled, directories);
-                    let config = json!({ "mcp": { "servers": servers } });
+                    let config = OpenCodeConfig {
+                        mcp: OpenCodeMcp { servers },
+                    };
+                    let content = serde_json::to_string(&config)
+                        .expect("invariant: the OpenCode server map contains only JSON values with string keys");
                     self.env
-                        .push(("OPENCODE_CONFIG_CONTENT".to_owned(), config.to_string()));
+                        .push(("OPENCODE_CONFIG_CONTENT".to_owned(), content));
                 }
             }
         }

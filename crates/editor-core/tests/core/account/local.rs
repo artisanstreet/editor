@@ -65,7 +65,6 @@ fn local_reopens_only_the_same_device_and_can_back_out_of_an_upgrade() {
         core.host(&local.id).is_some()
     });
     assert_eq!(core.hosts().count(), 1);
-    assert!(core.host(&local.id).is_some());
     assert!(core.host(&other).is_none());
     assert!(core.account().profile().is_none());
     core.navigate(Screen::Computers);

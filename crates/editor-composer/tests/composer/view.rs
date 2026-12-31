@@ -170,7 +170,7 @@ fn back_returns_to_the_previous_question_with_its_choice_restored() {
         (panel.step, panel.ticked.as_slice()),
         (0, ["a-1".to_owned()].as_slice())
     );
-    let first_shown = Mounted::new(|dispatch| {
+    let mut first_shown = Mounted::new(|dispatch| {
         questionnaire(
             &ArtisanTheme::resolved(),
             &panel,
@@ -184,7 +184,7 @@ fn back_returns_to_the_previous_question_with_its_choice_restored() {
     });
     let said = first_shown.said();
     assert!(said.iter().any(|text| text == "Question a?"));
-    assert!(!said.iter().any(|text| text == "Back"));
+    assert!(!first_shown.app.focus_key("composer-question-back"));
 }
 
 #[test]
@@ -332,7 +332,11 @@ fn failed_discovery_explains_recovery_without_exposing_provider_output() {
         let message = super::model_menu::engine_reason(&failed).unwrap();
         assert!(said.contains(&message), "{discovery}: {said:?}");
         assert!(!message.contains("exited with status"));
-        assert!(message.contains("try again"));
+        assert_eq!(
+            gate(&failed),
+            Some(crate::composer::picker::Gate::DiscoveryRetrying),
+            "{discovery}"
+        );
         assert_eq!(
             mounted.press("composer-engine-gate-codex"),
             [ComposerAction::OpenEngineSettings(
@@ -469,6 +473,25 @@ fn connect_host(
 }
 
 impl ProjectsHost {
+    fn mount_project_menu(&self) -> Mounted {
+        use crate::composer::picker::{Menu, PickerState};
+        let host = self.host();
+        let mut picker = PickerState::default();
+        picker.menu = Some(Menu::Project);
+        picker.refresh(host, None);
+        Mounted::new(|dispatch| {
+            super::project_menu(
+                &ArtisanTheme::resolved(),
+                host,
+                &picker,
+                None,
+                aqua_core::Size::new(420.0, 600.0),
+                aqua_core::Point::ZERO,
+                &dispatch,
+            )
+        })
+    }
+
     fn with_projects(count: i64) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let mut core = test_support::editor::core::test_core(directory.path());
@@ -485,6 +508,7 @@ impl ProjectsHost {
                     seq: u64::try_from(index).unwrap(),
                     created_at: 1_000 - index,
                     removed: false,
+                    web_url: None,
                 },
             );
         }
@@ -503,24 +527,8 @@ impl ProjectsHost {
 
 #[test]
 fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
-    use crate::composer::picker::{Menu, PickerState};
-
     let projects = ProjectsHost::with_projects(14);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let scroller = mounted
         .app
         .tree()
@@ -588,7 +596,20 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     host.engines.insert(status.engine, status);
     picker.menu = Some(crate::composer::picker::Menu::Model);
     picker.refresh(host, Some(&config));
+    let labels = |menu: &Mounted| {
+        let tree = menu.app.tree();
+        tree.traverse()
+            .into_iter()
+            .filter_map(|node| {
+                let aqua_ui::tree::NodeKind::Text(text) = &tree.get(node)?.kind else {
+                    return None;
+                };
+                Some((text.text().to_owned(), text.text_style.hsl_color))
+            })
+            .collect::<Vec<_>>()
+    };
     let mut mounted = mount_choices(host, &picker, &config, Axis::Speed);
+    let before = labels(&mounted);
     let actions = mounted.press("composer-tuning-Speed-2");
     assert!(actions.iter().any(|action| matches!(
         action,
@@ -600,13 +621,15 @@ fn choosing_superfast_round_trips_the_codex_tier_and_selector_label() {
     )));
     let selected = &options[2].apply;
     assert_eq!(selected.speed.as_deref(), Some("ultrafast"));
-    assert_eq!(
-        super::model_details(selected, Some(&model), &[]),
-        ["Superfast"]
-    );
     let reopened = picker.axis_options(Axis::Speed, selected, Some(&model));
     assert!(reopened[2].selected);
     assert!(!reopened[0].selected);
+    let after = mount_choices(host, &picker, selected, Axis::Speed);
+    assert_eq!(
+        before,
+        labels(&after),
+        "moving the check must not dim a choice"
+    );
 }
 
 #[test]
@@ -1086,8 +1109,9 @@ fn mount_model_picker_in(
     viewport: aqua_core::Size,
 ) -> Mounted {
     Mounted::new(|dispatch| {
+        let theme = ArtisanTheme::resolved();
         super::model_menu::model_menu(
-            &ArtisanTheme::resolved(),
+            &theme,
             host,
             picker,
             Some(current),
@@ -1095,7 +1119,7 @@ fn mount_model_picker_in(
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(artisan_api::EngineId::Antigravity),
                 opened: None,
                 passing: Rc::default(),
@@ -1135,7 +1159,6 @@ fn assert_tuning_controls_and_engine_lamp(
         "a setting with one choice shows it without offering a menu"
     );
     find("composer-tuning-Thinking");
-    find("composer-tuning-Permission");
 }
 
 fn card_with(attachments: Option<Element>) -> Element {
@@ -1175,9 +1198,10 @@ fn card_typing(
                     .build()
                     .with_key("send"),
                 0.0,
-                None,
+                Vec::new(),
             ),
             dictation: None,
+            queue: None,
             questionnaires: None,
             attachments,
             mention_overlay: None,
@@ -1249,10 +1273,6 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
     use crate::composer::picker::Axis;
     use artisan_api::{EngineConfig, EngineId, Model};
     let mut projects = ProjectsHost::with_projects(0);
-    projects
-        .core
-        .set_setting("curated_models", false.into())
-        .unwrap();
     let host = projects.core.host_mut(&projects.id).unwrap();
     let mut status = antigravity_with_two_models();
     status.engine = EngineId::Codex;
@@ -1272,16 +1292,17 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
         effort: Some("max".into()),
         ..EngineConfig::new(EngineId::Codex)
     };
-    host.settings.replace(
+    let settings = |curated: bool| {
         serde_json::Map::from_iter([
+            (artisan_api::CURATED_MODELS_KEY.into(), curated.into()),
             ("default_engine_config".into(), serde_json::json!(saved)),
             (
                 artisan_api::MODEL_CONFIGS_KEY.into(),
                 serde_json::json!({"codex/gpt-5-astra":saved}),
             ),
-        ]),
-        1,
-    );
+        ])
+    };
+    host.settings.replace(settings(false), 1);
     let owner = draft_owner(&projects);
     assert_eq!(owner.effective_config(projects.host()).unwrap(), saved);
     let options =
@@ -1293,8 +1314,10 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
     owner.controller.borrow_mut().config = Some(ultra.apply);
     projects
         .core
-        .set_setting("curated_models", true.into())
-        .unwrap();
+        .host_mut(&projects.id)
+        .unwrap()
+        .settings
+        .replace(settings(true), 2);
     owner.controller.borrow_mut().sync(&projects.core);
     for draft in [&owner, &draft_owner(&projects)] {
         let config = draft.effective_config(projects.host()).unwrap();
@@ -1320,16 +1343,12 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
 }
 
 fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
-    use crate::composer::{
-        controller::ComposerTarget,
-        persistence::DraftSessions,
-        spool::{DraftSpool, LocalDisk},
-    };
+    use crate::composer::{controller::ComposerTarget, persistence::DraftSessions};
 
-    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+    let mut sessions = DraftSessions::open(
         projects.directory.path(),
-        LocalDisk::shared(),
-    ));
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     super::ComposerOwner::new(
         &projects.core,
         &mut sessions,
@@ -1342,12 +1361,11 @@ fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
 }
 
 #[test]
-fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setup() {
+fn a_new_draft_uses_the_engines_recommended_model() {
     let mut projects = ProjectsHost::with_projects(0);
     let mut status = antigravity_with_two_models();
     status.default_model = Some("gemini-4-argon".into());
-    let mut config = artisan_api::EngineConfig::new(status.engine);
-    config.permissions = artisan_api::Permissions::Full;
+    let config = artisan_api::EngineConfig::new(status.engine);
     let host = projects.core.host_mut(&projects.id).unwrap();
     host.engines.insert(status.engine, status);
     host.settings.replace(
@@ -1362,7 +1380,6 @@ fn a_new_draft_uses_the_engines_recommended_model_with_the_access_chosen_in_setu
     let host = projects.core.host(&projects.id).unwrap();
     let selected = owner.controller.borrow().effective_config(host).unwrap();
     assert_eq!(selected.model.as_deref(), Some("gemini-4-argon"));
-    assert_eq!(selected.permissions, artisan_api::Permissions::Full);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1577,12 +1594,7 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
 
 #[test]
 fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
-    use crate::composer::{
-        controller::ComposerTarget,
-        persistence::DraftSessions,
-        picker::Menu,
-        spool::{DraftSpool, LocalDisk},
-    };
+    use crate::composer::{controller::ComposerTarget, persistence::DraftSessions, picker::Menu};
     use editor_ui::scroll_edge::{Edge, Hidden, keyed};
     use editor_ui::theme::ThemeMode;
     use std::time::Instant;
@@ -1590,10 +1602,10 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
     let projects = ProjectsHost::with_projects(14);
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         let theme = ArtisanTheme::for_mode(mode);
-        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        let mut sessions = DraftSessions::open(
             projects.directory.path(),
-            LocalDisk::shared(),
-        ));
+            crate::composer::shelf::DraftKeeper::ThisComputer,
+        );
         let owner = super::ComposerOwner::new(
             &projects.core,
             &mut sessions,
@@ -1776,24 +1788,9 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
 
 #[test]
 fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
-    use crate::composer::picker::{Menu, PickerState};
     use editor_ui::scroll_edge::keyed;
     let projects = ProjectsHost::with_projects(3);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let app = &mut mounted.app;
     let rect = |key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
     let actions = rect(super::PROJECT_ACTIONS);
@@ -1815,11 +1812,7 @@ fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
 #[test]
 fn choosing_another_host_moves_the_new_thread_there() {
     use crate::composer::{
-        controller::ComposerTarget,
-        hosts::host_choices,
-        persistence::DraftSessions,
-        picker::Menu,
-        spool::{DraftSpool, LocalDisk},
+        controller::ComposerTarget, hosts::host_choices, persistence::DraftSessions, picker::Menu,
     };
     use editor_core::Screen;
 
@@ -1831,8 +1824,10 @@ fn choosing_another_host_moves_the_new_thread_there() {
         host: wsl.clone(),
         project: None,
     });
-    let mut sessions =
-        DraftSessions::with_spool(DraftSpool::new(directory.path(), LocalDisk::shared()));
+    let mut sessions = DraftSessions::open(
+        directory.path(),
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     let owner = super::ComposerOwner::new(
         &core,
         &mut sessions,
@@ -1855,6 +1850,7 @@ fn choosing_another_host_moves_the_new_thread_there() {
             &choices,
             &wsl,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
@@ -1883,15 +1879,14 @@ fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
         controller::{Composer, ComposerTarget},
         persistence::DraftSessions,
         picker::PickerState,
-        spool::{DraftSpool, LocalDisk},
     };
     use artisan_api::{EngineId, SignInState};
 
     let mut fixture = ProjectsHost::with_projects(0);
-    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+    let mut sessions = DraftSessions::open(
         fixture.directory.path(),
-        LocalDisk::shared(),
-    ));
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     let mut composer = Composer::new(
         &fixture.core,
         &mut sessions,
@@ -1995,7 +1990,6 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
         picker::{Menu, PickerState},
     };
     use artisan_api::{EngineConfig, EngineId, Model};
-    use editor_ui::tab_card::TAB_CARD_PADDING_PX;
 
     let mut fixture = ProjectsHost::with_projects(2);
     let machines = host_choices(&fixture.core);
@@ -2023,21 +2017,15 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
     };
     let theme = ArtisanTheme::resolved();
     let viewport = aqua_core::Size::new(420.0, 600.0);
+    let origin = aqua_core::Point::ZERO;
     let projects = picker_for(Menu::Project);
     let models = picker_for(Menu::Model);
     let project_menu = Mounted::new(|dispatch| {
-        super::project_menu(
-            &theme,
-            host,
-            &projects,
-            None,
-            viewport,
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
+        super::project_menu(&theme, host, &projects, None, viewport, origin, &dispatch)
     });
-    let machine_menu =
-        Mounted::new(|dispatch| super::host_menu(&theme, &machines, &machine, viewport, &dispatch));
+    let machine_menu = Mounted::new(|dispatch| {
+        super::host_menu(&theme, &machines, &machine, viewport, origin, &dispatch)
+    });
     let model_menu = Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &theme,
@@ -2048,7 +2036,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(EngineId::Codex),
                 opened: None,
                 passing: Rc::default(),
@@ -2063,7 +2051,6 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
         "composer-host-menu",
         &format!("composer-host-{machine}"),
     );
-    assert!((machine_row.0 - TAB_CARD_PADDING_PX).abs() < 0.01);
     for (name, mounted, menu, row) in [
         (
             "New project",
@@ -2108,19 +2095,18 @@ fn argon() -> crate::composer::model_hover::ModelTarget {
 
 impl OpenModelMenu {
     fn new() -> Self {
-        use crate::composer::{
-            controller::ComposerTarget,
-            persistence::DraftSessions,
-            spool::{DraftSpool, LocalDisk},
-        };
+        Self::with_engine(antigravity_with_two_models())
+    }
+
+    fn with_engine(status: artisan_api::EngineStatus) -> Self {
+        use crate::composer::{controller::ComposerTarget, persistence::DraftSessions};
         let mut fixture = ProjectsHost::with_projects(0);
-        let status = antigravity_with_two_models();
         let host = fixture.core.host_mut(&fixture.id).unwrap();
         host.engines.insert(status.engine, status);
-        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        let mut sessions = DraftSessions::open(
             fixture.directory.path(),
-            LocalDisk::shared(),
-        ));
+            crate::composer::shelf::DraftKeeper::ThisComputer,
+        );
         let sent = Rc::new(RefCell::new(Vec::new()));
         let outbox = Rc::clone(&sent);
         let mut owner = super::ComposerOwner::new(
@@ -2158,18 +2144,15 @@ impl OpenModelMenu {
         app.set_viewport(900.0, 700.0, 1.0);
         app.build_frame().unwrap();
         let anchor = editor_ui::scroll_edge::keyed(&app, "composer-model").unwrap();
-        let menu = owner
-            .model_menu(
-                &ArtisanTheme::resolved(),
-                fixture.core.host(&fixture.id).unwrap(),
-                app.viewport(),
-                0.0,
-                &aqua::images::ImageAssets::default(),
-                web_time::Instant::now(),
-            )
-            .unwrap();
+        let menu = owner.model_menu(
+            &ArtisanTheme::resolved(),
+            fixture.core.host(&fixture.id).unwrap(),
+            app.viewport(),
+            0.0,
+            web_time::Instant::now(),
+        );
         owner
-            .open_popup_content(&mut app, anchor, super::PopupKind::Model, menu, 0.0)
+            .open_popup_content(&mut app, anchor, super::PopupKind::Model.above(), menu, 0.0)
             .unwrap();
         owner.advance_popups(&mut app, 1.0).unwrap();
         app.build_frame().unwrap();
@@ -2416,10 +2399,15 @@ fn a_setting_menu_closes_alone_and_leaves_the_model_options_open() {
 fn a_setting_menu_opened_from_the_keyboard_starts_at_the_current_choice() {
     use crate::composer::picker::Axis;
     let mut open = OpenModelMenu::new();
+    open.act(ComposerAction::ChooseAxis {
+        target: argon(),
+        axis: Axis::Thinking,
+        index: 2,
+    });
     open.show_argon_options();
-    let selector = open.node("composer-tuning-Permission");
+    let selector = open.node("composer-tuning-Thinking");
     open.app.tree_mut().set_focused(selector);
-    open.act(ComposerAction::SelectPane(Some(Axis::Permission)));
+    open.act(ComposerAction::SelectPane(Some(Axis::Thinking)));
     let focused = open.app.tree().focused().unwrap();
     let record = open.app.tree().get(focused).unwrap();
     assert_eq!(record.semantics.role, aqua_core::Role::RadioButton);
@@ -2454,4 +2442,164 @@ fn the_x_on_the_model_switch_warning_cancels_the_switch() {
         open.sent.borrow().as_slice(),
         [ComposerAction::ResolveSwitch(SwitchChoice::Cancel)]
     );
+}
+
+#[test]
+fn scrolling_the_model_out_of_view_dismisses_its_options() {
+    let mut status = antigravity_with_two_models();
+    let mut models = status.models.to_vec();
+    let argon_model = models.pop().unwrap();
+    models.extend((1..=14).map(|index| artisan_api::Model {
+        id: format!("gemini-{index}"),
+        name: format!("Gemini {index}"),
+        ..argon_model.clone()
+    }));
+    models.push(argon_model);
+    status.models = models.into();
+    let mut open = OpenModelMenu::with_engine(status);
+    let list = open.node(editor_ui::scroll::MODEL_MENU).unwrap();
+    let bottom = open.app.tree().scroll_limit(list);
+    assert!(open.app.tree_mut().scroll_to(list, bottom));
+    open.app.build_frame().unwrap();
+    open.show_argon_options();
+    open.drawn_card(1.0);
+    let scroll = |open: &mut OpenModelMenu, y| {
+        assert!(
+            open.app
+                .tree_mut()
+                .scroll_to(list, aqua_core::Point::new(0.0, y))
+        );
+        if open
+            .owner
+            .advance_model_menu(&mut open.app, web_time::Instant::now())
+            == super::ModelUpdate::Rebuild
+        {
+            open.owner
+                .sync_model_options(
+                    &mut open.app,
+                    &ArtisanTheme::resolved(),
+                    open.fixture.host(),
+                    2.0,
+                )
+                .unwrap();
+        }
+        open.app.build_frame().unwrap();
+    };
+    scroll(&mut open, bottom.y - 4.0);
+    assert!(open.node("composer-model-tuning").is_some());
+    scroll(&mut open, 0.0);
+    assert!(open.node("composer-model-tuning").is_none());
+    assert!(open.node("composer-model-menu").is_some());
+
+    let first = crate::composer::model_hover::ModelTarget {
+        id: "gpt-oss-120b-medium".into(),
+        ..argon()
+    };
+    open.act(ComposerAction::ShowModelOptions(first.clone()));
+    open.drawn_card(1.0);
+    open.act(ComposerAction::SelectPane(Some(
+        crate::composer::picker::Axis::Thinking,
+    )));
+    assert!(open.node("composer-tuning-choices").is_some());
+    let behind_bar =
+        open.rect(&first.row_key()).bottom() - open.rect("composer-engine-antigravity").bottom();
+    scroll(&mut open, behind_bar);
+    assert!(open.node("composer-model-tuning").is_none());
+    assert!(open.node("composer-tuning-choices").is_none());
+    assert!(open.owner.controller.borrow().picker.axis.is_none());
+}
+
+#[test]
+fn a_new_threads_draft_follows_the_user_to_another_computer_and_project() {
+    use crate::composer::{
+        controller::{ComposerTarget, SendRefusal},
+        draft_body::DraftPath,
+        persistence::DraftSessions,
+        shelf::DraftKeeper,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (wsl, _wsl_forge) = connect_host(&mut core, "wsl", "WSL");
+    let (mac, _mac_forge) = connect_host(&mut core, "mac", "Mac mini");
+    let target = |host: &editor_core::HostId, project: Option<&str>| ComposerTarget::NewThread {
+        host: host.clone(),
+        project: project.map(artisan_api::ProjectId::from),
+    };
+    let mut sessions = DraftSessions::open(directory.path(), DraftKeeper::ThisComputer);
+    let owner =
+        super::ComposerOwner::new(&core, &mut sessions, target(&wsl, None), Rc::new(|_| {}));
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.editor.borrow_mut().set_text("carry me over");
+        composer.editor.borrow_mut().set_selection(5..5, false);
+        composer.link_path(
+            wsl.clone(),
+            DraftPath::try_from(std::path::PathBuf::from("/home/me/notes.md")).unwrap(),
+            false,
+        );
+        composer.config = Some(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
+        composer.edited();
+    }
+
+    owner.set_target(&core, &mut sessions, target(&wsl, Some("other-project")));
+    assert_eq!(
+        owner.controller.borrow().editor.borrow().text(),
+        "carry me over"
+    );
+    owner.set_target(&core, &mut sessions, target(&mac, None));
+    {
+        let mut composer = owner.controller.borrow_mut();
+        assert_eq!(composer.editor.borrow().text(), "carry me over");
+        assert_eq!(composer.editor.borrow().selection(), 5..5);
+        assert_eq!(
+            composer.send(core.host(&mac).unwrap()).map(drop),
+            Err(SendRefusal::FileElsewhere),
+            "a file on the first computer is never sent as if it were on the second"
+        );
+    }
+    assert!(
+        sessions
+            .unfinished(owner.controller.borrow().draft())
+            .is_empty()
+    );
+}
+
+#[test]
+fn stashing_empties_the_composer_and_lists_the_draft() {
+    use crate::composer::{
+        controller::ComposerTarget, persistence::DraftSessions, shelf::DraftKeeper,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (wsl, _forge) = connect_host(&mut core, "wsl", "WSL");
+    let mut sessions = DraftSessions::open(directory.path(), DraftKeeper::ThisComputer);
+    let mut owner = super::ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: wsl,
+            project: None,
+        },
+        Rc::new(|_| {}),
+    );
+    assert!(!owner.stash(&core, &mut sessions), "nothing to stash yet");
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.editor.borrow_mut().set_text("for later");
+        composer.edited();
+    }
+    let assets = aqua::images::ImageAssets::default();
+    owner.drain_async(&mut core, &assets);
+    assert!(owner.stash(&core, &mut sessions));
+    assert!(
+        owner.drain_async(&mut core, &assets).changed,
+        "the emptied composer is drawn again"
+    );
+    let composer = owner.controller.borrow();
+    assert_eq!(composer.editor.borrow().text(), "");
+    let listed = sessions.unfinished(composer.draft());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].summary, "for later");
 }

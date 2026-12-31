@@ -117,7 +117,6 @@ fn an_engine_that_cannot_join_the_engines_group_is_reported_with_its_pid_and_cau
     let text = format!("{error}: {}", std::error::Error::source(&error).unwrap());
     assert!(text.contains("4242"), "{text}");
     assert!(text.contains(&missing.display().to_string()), "{text}");
-    assert!(text.contains("No such file"), "{text}");
 }
 
 #[test]

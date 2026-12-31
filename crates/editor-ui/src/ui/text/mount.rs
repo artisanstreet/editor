@@ -26,6 +26,7 @@ pub enum EditorEvent {
         caret: Option<usize>,
     },
     Submitted,
+    ShiftSubmitted,
     List(super::editor::ListKey),
     PastedFiles {
         images: Vec<aqua_ui::input::PasteImage>,
@@ -178,12 +179,7 @@ impl EditorController {
             return false;
         }
         let state = self.state.borrow();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let style = tree.get(node).and_then(|record| match &record.kind {
             aqua_ui::tree::NodeKind::Text(text) => Some(text.effective_text_style()),
             aqua_ui::tree::NodeKind::Box(_)
@@ -237,12 +233,7 @@ impl EditorController {
             let mut state = self.state.borrow_mut();
             let changed = state.is_disabled() != disabled;
             state.set_disabled(disabled);
-            let range = state.selection();
-            let selection = if state.selection_reversed() {
-                aqua_text::Selection::new(range.end, range.start)
-            } else {
-                aqua_text::Selection::new(range.start, range.end)
-            };
+            let selection = TextInputService::selection(&*state);
             (
                 state.text().to_owned(),
                 selection,
@@ -347,7 +338,13 @@ impl EditorController {
                 let command = key.modifiers.contains(Modifiers::CONTROL)
                     || key.modifiers.contains(Modifiers::LOGO);
                 match key.key {
-                    Key::Named(NamedKey::Enter) => Some(state.enter(shift)),
+                    Key::Named(NamedKey::Enter) => Some(state.enter(if shift {
+                        super::editor::Enter::Shift
+                    } else if key.modifiers.contains(Modifiers::ALT) {
+                        super::editor::Enter::Alt
+                    } else {
+                        super::editor::Enter::Plain
+                    })),
                     Key::Named(NamedKey::Tab) if !shift => Some(state.tab()),
                     Key::Named(NamedKey::Escape) => Some(state.dismiss()),
                     Key::Named(NamedKey::Left | NamedKey::Right)
@@ -482,6 +479,7 @@ impl EditorController {
             pending_event = match outcome {
                 CommandOutcome::Edit(EditOutcome::Changed) => Some(EditorEvent::Changed),
                 CommandOutcome::Submitted => Some(EditorEvent::Submitted),
+                CommandOutcome::ShiftSubmitted => Some(EditorEvent::ShiftSubmitted),
                 CommandOutcome::List(key) => Some(EditorEvent::List(key)),
                 CommandOutcome::Edit(_) | CommandOutcome::Propagate | CommandOutcome::Ignored => {
                     None
@@ -505,12 +503,7 @@ impl EditorController {
             });
         }
         let state = self.state.borrow();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let text = state.text().to_owned();
         let marked = state.marked_range();
         let presentation = token_presentation(&state, theme, text_style);
@@ -546,6 +539,15 @@ impl EditorController {
         }
     }
 
+    fn native_model(&self) -> NativeEditorModel {
+        NativeEditorModel {
+            state: Rc::downgrade(&self.state),
+            event: Rc::clone(&self.event),
+            clipboard_text: Rc::clone(&self.clipboard_text),
+            follow_caret: Rc::clone(&self.native_follow_caret),
+        }
+    }
+
     pub fn element(&self, mode: Mode, theme: &ArtisanTheme, placeholder: &str) -> Element {
         wrap_prompt_scroll(
             self.element_with_chrome(mode, theme, placeholder, false, false),
@@ -553,7 +555,7 @@ impl EditorController {
             theme,
             false,
             false,
-            self.state.borrow().shown_suggestion().map(str::to_owned),
+            self,
             None,
         )
     }
@@ -615,13 +617,7 @@ impl EditorController {
         let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
-                leaf,
-                mode,
-                theme,
-                bare,
-                inset,
-                self.state.borrow().shown_suggestion().map(str::to_owned),
-                scroll_key,
+                leaf, mode, theme, bare, inset, self, scroll_key,
             ));
         if show_notice {
             root = root.child(
@@ -669,12 +665,7 @@ impl EditorController {
         *self.theme.borrow_mut() = Some(*theme);
         let state = self.state.borrow();
         let text = state.text().to_owned();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let marked = state.marked_range();
         let disabled = state.is_disabled();
         let has_suggestion = state.shown_suggestion().is_some();
@@ -751,12 +742,7 @@ impl EditorController {
                 Mode::Code | Mode::Source | Mode::SingleLine => self.purpose,
             })
             .external_text_input(true)
-            .native_text_model(Rc::new(NativeEditorModel {
-                state: Rc::downgrade(&self.state),
-                event: Rc::clone(&self.event),
-                clipboard_text: Rc::clone(&self.clipboard_text),
-                follow_caret: Rc::clone(&self.native_follow_caret),
-            }))
+            .native_text_model(Rc::new(self.native_model()))
             .initial_external_selection(selection, marked)
             .multiline(mode != Mode::SingleLine)
             .text_style(metrics.text_style.clone())
@@ -876,13 +862,36 @@ fn token_presentation(
     Some((compiled.spans, glyphs))
 }
 
+fn suggestion_button(model: NativeEditorModel, suggestion: String, keycap: Element) -> Element {
+    crate::ui::kit::bare_button()
+        .style(
+            Style::new()
+                .min_height(px(44.0))
+                .flex_shrink(0.0)
+                .align(aqua_ui::AlignItems::CENTER)
+                .justify(aqua_ui::JustifyContent::CENTER),
+        )
+        .child(keycap)
+        .on_activate(move || {
+            model.edit(|editor| {
+                if editor.shown_suggestion() != Some(suggestion.as_str()) {
+                    return EditOutcome::Unchanged;
+                }
+                editor.replace_input(None, &suggestion, None)
+            });
+        })
+        .build()
+        .with_key("accept-suggestion")
+        .aria_label("Use suggested message")
+}
+
 fn wrap_prompt_scroll(
     leaf: Element,
     mode: Mode,
     theme: &ArtisanTheme,
     bare: bool,
     inset: bool,
-    suggestion: Option<String>,
+    controller: &EditorController,
     scroll_key: Option<&'static str>,
 ) -> Element {
     if mode != Mode::Prompt {
@@ -910,32 +919,51 @@ fn wrap_prompt_scroll(
             .width(pct(100.0))
             .min_width(px(0.0)),
     );
-    let mut hint = Container::new().style(
+    let hint = Container::row().style(
         Style::new()
             .absolute(aqua_ui::style::Absolute {
                 left: aqua_ui::style::Offset::Px(metrics.padding_x),
-                top: aqua_ui::style::Offset::Px(metrics.padding_y),
+                top: aqua_ui::style::Offset::Px(
+                    metrics.line_height.mul_add(0.5, metrics.padding_y),
+                ),
                 right: aqua_ui::style::Offset::Px(metrics.padding_x),
                 bottom: aqua_ui::style::Offset::Auto,
             })
-            .height(px(metrics.line_height))
+            .height(px(0.0))
             .align(aqua_ui::AlignItems::CENTER)
             .gap(8.0),
     );
-    if let Some(suggestion) = suggestion {
-        hint = hint
-            .child(
-                Text::new(suggestion)
-                    .text_style(metrics.text_style.clone())
-                    .color(metrics.placeholder)
-                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                    .build(),
-            )
-            .child(
-                crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab")
-                    .aria_label("Tab"),
-            );
+    let Some(suggestion) = controller
+        .state
+        .borrow()
+        .shown_suggestion()
+        .map(str::to_owned)
+    else {
+        return if theme.form.phone() {
+            wrapper.child(scroll).build()
+        } else {
+            wrapper.child(hint.build()).child(scroll).build()
+        };
+    };
+    let text = Text::new(suggestion.clone())
+        .text_style(metrics.text_style.clone())
+        .color(metrics.placeholder)
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+        .build()
+        .exclude_from_hit_testing();
+    let keycap = crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab");
+    let hint = hint.child(text);
+    if theme.form.phone() {
+        let button = suggestion_button(controller.native_model(), suggestion, keycap);
+        wrapper
+            .child(scroll)
+            .child(hint.child(button).build())
+            .build()
+    } else {
+        wrapper
+            .child(hint.child(keycap.aria_label("Tab")).build())
+            .child(scroll)
+            .build()
     }
-    wrapper.child(hint.build()).child(scroll).build()
 }

@@ -9,8 +9,8 @@ use artisan_api::{ConfigBinding, ModelSpecification, OptionOrigin};
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
-        Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Inset, KeySize, Lead,
-        Space, Spaced, TextRole, Trigger, TriggerSize,
+        Button, ButtonTone, Divider, Finish, IconButton, IconButtonSize, IconSize, Inset, KeySize,
+        Lead, Space, Spaced, TextRole, Trigger, TriggerSize,
     },
     theme::ArtisanTheme,
 };
@@ -26,6 +26,7 @@ pub use motion::ModelUpdate;
 mod popups;
 mod project;
 mod questionnaire;
+mod queue;
 mod surface;
 mod switch_dialog;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,10 +40,11 @@ use self::model_menu::{
 pub use self::project::project_menu;
 pub(crate) use self::project::project_tab;
 pub use self::questionnaire::questionnaire;
+pub use self::queue::{EDITOR as QUEUED_EDITOR, by_touch};
 
 const MODEL_TRIGGER_WIDTH: f32 = 360.0;
 const MENTION_DETAIL_WIDTH: f32 = 180.0;
-const MENTION_ROWS_SHOWN: f32 = 9.5;
+const MENTION_ROWS_SHOWN: f32 = 9.0;
 const PROJECT_MENU_WIDTH: f32 = 320.0;
 const PROJECT_TAB_WIDTH: f32 = 240.0;
 const PROJECT_ROWS_SHOWN: usize = 8;
@@ -83,6 +85,15 @@ pub enum ComposerAction {
         hovered: bool,
     },
     Send,
+    Stash,
+    Queue,
+    RemoveQueued(artisan_api::ItemId),
+    EditQueued(artisan_api::ItemId),
+    SaveQueued(artisan_api::ItemId, super::queue::Focus),
+    DiscardQueued(artisan_api::ItemId),
+    QueueLifted,
+    PlaceQueued(super::queue::Placement),
+    NudgeQueued(artisan_api::ItemId, super::queue::Direction),
     Stop,
     Continue,
     ToggleModel,
@@ -132,8 +143,6 @@ pub enum ComposerAction {
     RemoveFile(u64),
     RemoveUpload(u64),
     RetryDraft,
-    KeepDraft,
-    LoadOtherDraft,
     RetryModelChoice,
     RetryThreadSettings,
     DismissNotice,
@@ -189,7 +198,7 @@ pub(crate) fn primary(
     now: web_time::Instant,
     disabled: bool,
     dispatch: Dispatch,
-    voice: Option<Element>,
+    beside: Vec<Element>,
 ) -> Element {
     let (label, id, action) = match face {
         Primary::Stop => ("Stop", "composer-stop", Some(ComposerAction::Stop)),
@@ -214,11 +223,20 @@ pub(crate) fn primary(
         label,
         IconButtonSize::Md,
         Finish::Plain,
-    );
+    )
+    .still();
     let button = match action {
         Some(action) => key
             .disabled(disabled)
-            .on_activate(move |_| dispatch(action.clone()))
+            .on_activate(move |event| {
+                dispatch(
+                    if action == ComposerAction::Send && queue::shifted(&event) {
+                        ComposerAction::Queue
+                    } else {
+                        action.clone()
+                    },
+                );
+            })
             .build_with_glyph(content),
         None => key
             .build_with_glyph(content)
@@ -229,7 +247,7 @@ pub(crate) fn primary(
         theme,
         button.debug_selector(id),
         swap.solar_level(now),
-        voice,
+        beside,
     )
 }
 
@@ -253,6 +271,22 @@ fn frame(
             .build(theme, vec![content, top, bottom])
             .style(Style::new().width(Length::Pct(100.0)))
     }
+}
+
+fn place_tab(size: TriggerSize, width: f32, shrink: f32, control: Element) -> Element {
+    let minimum = match size {
+        TriggerSize::Compact => Length::Px(74.0),
+        TriggerSize::Sm | TriggerSize::Md => Length::Pct(0.0),
+    };
+    Container::new()
+        .style(
+            Style::new()
+                .min_width(minimum)
+                .max_width(Length::Px(width))
+                .flex_shrink(shrink),
+        )
+        .child(control)
+        .build()
 }
 
 pub(crate) fn model_trigger(
@@ -441,6 +475,25 @@ fn attach_button(theme: &ArtisanTheme, disabled: bool, open: impl Fn() + 'static
     .build()
 }
 
+fn stash_button(theme: &ArtisanTheme, solar: f32, disabled: bool, dispatch: Dispatch) -> Element {
+    IconButton::new(
+        "composer-stash",
+        *theme,
+        AssetId::TABLER_ARCHIVE,
+        "Stash draft",
+        IconButtonSize::Md,
+        Finish::Plain,
+    )
+    .still()
+    .disabled(disabled)
+    .on_activate(move |_| dispatch(ComposerAction::Stash))
+    .build_with_glyph(super::swap::tool_glyph(
+        super::swap::Faces::at(solar),
+        AssetId::TABLER_ARCHIVE,
+    ))
+    .debug_selector("composer-stash")
+}
+
 fn controls(primary: Element) -> Element {
     Container::new()
         .spaced(Space::S8)
@@ -465,6 +518,7 @@ pub(crate) struct CardParts {
     attach: Option<Element>,
     primary: Element,
     dictation: Option<Element>,
+    queue: Option<Element>,
     questionnaires: Option<Element>,
     attachments: Option<Element>,
     mention_overlay: Option<Element>,
@@ -481,10 +535,18 @@ const PROMPT_GUTTER: f32 = TEXT_INSET - editor_ui::tab_card::TAB_CARD_PADDING_PX
     reason = "the extras inset only the sides and top, and the prompt gutter only the sides; the kit pads all four sides alike"
 )]
 pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts) -> Element {
+    let inset = if nested { Inset::Frame.px() } else { 0.0 };
+    let questionnaires = parts.questionnaires.map(|questionnaires| {
+        Container::column()
+            .width(Length::Pct(100.0))
+            .child(questionnaires)
+            .child(Divider::Rule.build(theme, inset))
+            .build()
+    });
     let extras: Vec<Element> = [
         parts.thread_error,
         parts.draft_error,
-        parts.questionnaires,
+        questionnaires,
         parts.attachments,
         parts.dictation,
     ]
@@ -492,7 +554,6 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
     .flatten()
     .collect();
     let extras = (!extras.is_empty()).then(|| {
-        let inset = if nested { Inset::Frame.px() } else { 0.0 };
         Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(aqua_core::Insets {
@@ -563,6 +624,7 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
         .with_key("composer-entry");
     let card = Container::column()
         .width(Length::Pct(100.0))
+        .children(parts.queue)
         .children(extras)
         .child(entry)
         .children(parts.mention_overlay)
@@ -572,16 +634,9 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ComposerFailure<'a> {
-    Draft {
-        error: &'a editor_core::Problem,
-        conflict: bool,
-    },
-    ModelChoice {
-        error: &'a editor_core::Problem,
-    },
-    Notice {
-        message: &'a editor_core::Problem,
-    },
+    Draft { error: &'a editor_core::Problem },
+    ModelChoice { error: &'a editor_core::Problem },
+    Notice { message: &'a editor_core::Problem },
 }
 
 pub(crate) fn draft_error(
@@ -596,28 +651,7 @@ pub(crate) fn draft_error(
             .build()
     };
     let (problem, actions) = match failure {
-        ComposerFailure::Draft {
-            error,
-            conflict: true,
-        } => (
-            error,
-            vec![
-                choice(
-                    "draft-keep-local",
-                    "Keep my draft",
-                    ComposerAction::KeepDraft,
-                ),
-                choice(
-                    "draft-use-remote",
-                    "Load other draft",
-                    ComposerAction::LoadOtherDraft,
-                ),
-            ],
-        ),
-        ComposerFailure::Draft {
-            error,
-            conflict: false,
-        } => (
+        ComposerFailure::Draft { error } => (
             error,
             vec![choice(
                 "draft-retry",
@@ -825,6 +859,7 @@ pub struct ComposerOwner {
     host_popup: Option<editor_ui::popover::AnimatedPickerHost>,
     tab_geometry: Rc<std::cell::RefCell<editor_ui::tab_card::GeometryCache>>,
     strip_moving: std::cell::Cell<bool>,
+    queue_landed: std::cell::Cell<bool>,
     note_ticker: std::cell::RefCell<editor_ui::marquee::Marquee>,
     primary_swap: std::cell::Cell<super::swap::PrimarySwap>,
     feedback_thread: std::cell::RefCell<Option<artisan_api::ThreadId>>,
@@ -853,6 +888,7 @@ struct AnswerCompletion {
     host: editor_core::HostId,
     instance: editor_core::HostInstance,
     generation: u64,
+    attempt: u64,
     item: artisan_api::ItemId,
     result: Result<(), editor_core::client::CallError>,
 }
@@ -867,7 +903,9 @@ pub enum ComposerEffect {
         replaced: Vec<artisan_api::ThreadId>,
     },
     EditorChanged,
+    Stash,
     FocusEditor,
+    FocusQueued,
     NewProject,
     OpenImage(u64),
     OpenQuestionSource(artisan_api::ContentRef),
@@ -946,7 +984,8 @@ struct ComposerRest {
     file_shake: Option<(u64, web_time::Instant)>,
     notice: Option<editor_core::Problem>,
     refused: Option<super::controller::SendRefusal>,
-    session: Option<(bool, bool, Option<editor_core::Problem>, bool)>,
+    queue: super::queue::QueueVisible,
+    session: Option<(Option<editor_core::Problem>, bool)>,
     cancelling: bool,
     continuing: bool,
 }
@@ -1064,23 +1103,19 @@ impl ComposerRest {
                 .map(|file| (file.key, file.path.as_path().to_path_buf(), file.folder))
                 .collect(),
             uploads: composer
-                .uploads
-                .shown(&composer.target)
+                .draft()
+                .into_iter()
+                .flat_map(|draft| composer.uploads.shown(draft))
                 .map(|upload| (upload.key, upload.problem().cloned()))
                 .collect(),
             file_shake: composer.file_shake,
             notice: composer.notice.clone(),
             refused: composer.refused,
-            session: composer.session.as_ref().map(|session| {
-                session.read(|state| {
-                    (
-                        state.is_loaded(),
-                        state.conflict(),
-                        state.error(),
-                        state.sending(),
-                    )
-                })
-            }),
+            queue: composer.queue.visible(),
+            session: composer
+                .session
+                .as_ref()
+                .map(|session| session.read(|state| (state.error(), state.sending()))),
             cancelling: composer.cancelling,
             continuing: composer.continuing,
         }
@@ -1134,6 +1169,7 @@ impl ComposerOwner {
                 editor_ui::tab_card::GeometryCache::default(),
             )),
             strip_moving: std::cell::Cell::new(false),
+            queue_landed: std::cell::Cell::new(false),
             note_ticker: std::cell::RefCell::new(editor_ui::marquee::Marquee::new(
                 "composer-note-ticker",
                 "",
@@ -1165,6 +1201,7 @@ impl ComposerOwner {
                     != controller.host_instance()
         };
         if changed {
+            self.controller.borrow_mut().save_open_queued(core);
             #[cfg(not(target_arch = "wasm32"))]
             self.voice.replace(voice::Dictation::for_core(core));
             let follows_send = matches!(
@@ -1189,6 +1226,22 @@ impl ComposerOwner {
             .borrow_mut()
             .set_target(core, sessions, target);
         *self.last_visible.borrow_mut() = ComposerVisible::capture(&self.controller.borrow());
+    }
+
+    pub fn stash(
+        &self,
+        core: &editor_core::Core,
+        sessions: &mut super::persistence::DraftSessions,
+    ) -> bool {
+        self.controller.borrow_mut().stash(core, sessions)
+    }
+
+    pub fn reopen(
+        &self,
+        core: &editor_core::Core,
+        sessions: &mut super::persistence::DraftSessions,
+    ) {
+        self.controller.borrow_mut().reopen(core, sessions);
     }
 
     pub fn refresh_mentions(&self, host: &editor_core::HostData, theme: &ArtisanTheme) {
@@ -1283,6 +1336,55 @@ fn upload_tile(
     .build()
 }
 
+fn image_tile(
+    theme: &ArtisanTheme,
+    images: &super::attachment::Attachments,
+    image: &super::attachment::Attachment,
+    editable: bool,
+    now: web_time::Instant,
+    reduced_motion: bool,
+    dispatch: &Dispatch,
+) -> Element {
+    use editor_ui::attachment_tile::{AttachmentTile, Readiness};
+    let key = image.key;
+    let remove = Rc::clone(dispatch);
+    let open = Rc::clone(dispatch);
+    let mut tile = AttachmentTile::new(
+        format!("composer-attachment-{key}"),
+        *theme,
+        image.name.clone(),
+    )
+    .preview(
+        image.preview.clone(),
+        image
+            .revealed
+            .map(|instant| now.saturating_duration_since(instant)),
+    )
+    .readiness(if image.waiting(now) {
+        Readiness::Waiting
+    } else if image.preparing() {
+        Readiness::Preparing
+    } else {
+        Readiness::Ready
+    })
+    .error(attachment_problem(image))
+    .shaking(
+        images
+            .shake
+            .filter(|(shaken, _)| *shaken == key)
+            .map(|(_, instant)| now.saturating_duration_since(instant)),
+    )
+    .reduced_motion(reduced_motion)
+    .removable(editable)
+    .on_remove(move || remove(ComposerAction::RemoveImage(key)))
+    .on_activate(move || open(ComposerAction::OpenImage(key)));
+    if image.preview_error.is_some() {
+        let retry = Rc::clone(dispatch);
+        tile = tile.on_retry(move || retry(ComposerAction::RetryImage(key)));
+    }
+    tile.build()
+}
+
 pub fn attachments(
     theme: &ArtisanTheme,
     controller: &super::controller::Composer,
@@ -1290,7 +1392,7 @@ pub fn attachments(
     reduced_motion: bool,
     dispatch: &Dispatch,
 ) -> Option<Element> {
-    use editor_ui::attachment_tile::{AttachmentTile, Readiness};
+    use editor_ui::attachment_tile::AttachmentTile;
     if controller.questionnaire.writing_answer() {
         return None;
     }
@@ -1310,43 +1412,15 @@ pub fn attachments(
         .style(Style::new().align(AlignItems::CENTER));
     if let Some(images) = images {
         for image in images.items.iter().filter(|image| image.shown) {
-            let key = image.key;
-            let remove = Rc::clone(dispatch);
-            let open = Rc::clone(dispatch);
-            let mut tile = AttachmentTile::new(
-                format!("composer-attachment-{key}"),
-                *theme,
-                image.name.clone(),
-            )
-            .preview(
-                image.preview.clone(),
-                image
-                    .revealed
-                    .map(|instant| now.saturating_duration_since(instant)),
-            )
-            .readiness(if image.waiting(now) {
-                Readiness::Waiting
-            } else if image.preparing() {
-                Readiness::Preparing
-            } else {
-                Readiness::Ready
-            })
-            .error(attachment_problem(image))
-            .shaking(
-                images
-                    .shake
-                    .filter(|(shaken, _)| *shaken == key)
-                    .map(|(_, instant)| now.saturating_duration_since(instant)),
-            )
-            .reduced_motion(reduced_motion)
-            .removable(editable)
-            .on_remove(move || remove(ComposerAction::RemoveImage(key)))
-            .on_activate(move || open(ComposerAction::OpenImage(key)));
-            if image.preview_error.is_some() {
-                let retry = Rc::clone(dispatch);
-                tile = tile.on_retry(move || retry(ComposerAction::RetryImage(key)));
-            }
-            row = row.child(tile.build());
+            row = row.child(image_tile(
+                theme,
+                images,
+                image,
+                editable,
+                now,
+                reduced_motion,
+                dispatch,
+            ));
         }
     }
     for file in &controller.files {
@@ -1373,7 +1447,11 @@ pub fn attachments(
                 .build(),
         );
     }
-    for upload in controller.uploads.shown(&controller.target) {
+    for upload in controller
+        .draft()
+        .into_iter()
+        .flat_map(|draft| controller.uploads.shown(draft))
+    {
         row = row.child(upload_tile(
             theme,
             upload,
@@ -1393,6 +1471,13 @@ pub fn attachments(
 
 pub const PROJECT_ACTIONS: &str = "composer-project-actions";
 pub const PROJECT_SCROLL: &str = "composer-project-scroll";
+pub const HOST_SCROLL: &str = "composer-host-scroll";
+
+fn visible_rows(theme: &ArtisanTheme, available: f32) -> f32 {
+    let row = editor_ui::kit::Row::MenuItem.height(theme);
+    (available / row).floor().max(1.0) * row
+}
+
 const PROMPT_SCROLL: &str = "composer-prompt-scroll";
 const PROMPT_EDGE_TOP: &str = "composer-prompt-edge-top";
 const PROMPT_EDGE_BOTTOM: &str = "composer-prompt-edge-bottom";
@@ -1406,18 +1491,52 @@ pub enum PopupKind {
     Host,
     Mentions,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct PopupLayout {
+    kind: PopupKind,
+    placement: aqua_ui::overlay::Placement,
+}
+
 impl PopupKind {
-    const fn gap(self) -> f32 {
-        match self {
-            Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
+    #[must_use]
+    pub fn above(self) -> PopupLayout {
+        PopupLayout {
+            kind: self,
+            placement: editor_ui::popover::above(Space::S8.px()),
         }
+    }
+
+    #[must_use]
+    pub fn fit(
+        self,
+        theme: &ArtisanTheme,
+        area: aqua_core::Rect,
+        anchor: aqua_core::Rect,
+    ) -> (PopupLayout, aqua_core::Size) {
+        let mut layout = self.above();
+        let minimum = match self {
+            Self::Model => model_menu::preferred_minimum(theme),
+            Self::Project => project::minimum_height(theme),
+            Self::Host => host::minimum_height(theme),
+            Self::Mentions => mentions::minimum_height(theme),
+        };
+        let reserved = layout.placement.margin + layout.placement.gap;
+        let above = (anchor.y - area.y - reserved).max(0.0);
+        let below = (area.bottom() - anchor.bottom() - reserved).max(0.0);
+        let height = if above < minimum && below > above {
+            layout.placement.preferred = aqua_ui::overlay::Side::Below;
+            below
+        } else {
+            above
+        };
+        (layout, aqua_core::Size::new(area.w, height))
     }
 }
 
 pub(crate) struct ModelMenuFrame {
     alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
-    shortfall: f32,
+    list_height: f32,
     spied: Option<artisan_api::EngineId>,
     opened: Option<super::model_hover::ModelTarget>,
     passing: Rc<std::cell::Cell<bool>>,

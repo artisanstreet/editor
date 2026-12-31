@@ -1,8 +1,13 @@
-use super::forecast::{HISTORY_WEEKS, HOUR, HourlyActivity, Reading};
+use super::forecast::{self, HISTORY_WEEKS, HOUR, HourlyActivity, Reading};
 use artisan_api::{EngineId, Timestamp, UsageCadence, UsageWindow};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+#[cfg(test)]
+#[path = "../../tests/usage/history.rs"]
+mod tests;
 
 const RETENTION: i64 = (HISTORY_WEEKS + 1) * 168 * HOUR;
 
@@ -39,6 +44,31 @@ pub(crate) struct KeyedReading {
     pub(crate) reading: Reading,
 }
 
+pub(super) struct ScannedLog {
+    pub(super) path: PathBuf,
+    pub(super) offset: u64,
+    pub(super) activity: Vec<Activity>,
+    pub(super) readings: Vec<KeyedReading>,
+}
+
+impl ScannedLog {
+    pub(super) fn can_batch(&self) -> bool {
+        self.activity.len() + self.readings.len() <= 4
+            && self.path.as_os_str().len()
+                + self
+                    .activity
+                    .iter()
+                    .map(|turn| turn.id.len() + turn.model.len())
+                    .sum::<usize>()
+                + self
+                    .readings
+                    .iter()
+                    .map(|entry| entry.key.0.len())
+                    .sum::<usize>()
+                <= 4096
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenHistoryError {
     #[error("open the usage history at {}", path.display())]
@@ -70,9 +100,10 @@ pub(crate) enum HistoryError {
         #[source]
         source: rusqlite::Error,
     },
-    #[error("read where the scan of {} stopped", path.display())]
-    ScannedOffset {
-        path: PathBuf,
+    #[error("read scan positions for {files} {engine} logs")]
+    ScannedOffsets {
+        engine: EngineId,
+        files: usize,
         #[source]
         source: rusqlite::Error,
     },
@@ -99,6 +130,24 @@ pub(crate) enum HistoryError {
 #[derive(Debug)]
 pub(crate) struct History {
     connection: Mutex<Connection>,
+}
+
+fn insert_readings(
+    transaction: &rusqlite::Transaction<'_>,
+    engine: EngineId,
+    readings: &[KeyedReading],
+) -> rusqlite::Result<()> {
+    let mut insert = transaction.prepare_cached(include_str!("sql/insert_reading.sql"))?;
+    for KeyedReading { key, reading } in readings {
+        insert.execute(params![
+            engine.as_str(),
+            key.0,
+            reading.at,
+            reading.used_percent,
+            reading.resets_at
+        ])?;
+    }
+    Ok(())
 }
 
 impl History {
@@ -132,59 +181,72 @@ impl History {
         let record = |source| HistoryError::RecordReadings { engine, source };
         let mut connection = self.connection();
         let transaction = connection.transaction().map_err(record)?;
-        {
-            let mut insert = transaction
-                .prepare_cached(include_str!("sql/insert_reading.sql"))
-                .map_err(record)?;
-            for KeyedReading { key, reading } in readings {
-                insert
-                    .execute(params![
-                        engine.as_str(),
-                        key.0,
-                        reading.at,
-                        reading.used_percent,
-                        reading.resets_at
-                    ])
-                    .map_err(record)?;
-            }
-        }
+        insert_readings(&transaction, engine, readings).map_err(record)?;
         transaction.commit().map_err(record)
     }
 
-    pub(crate) fn scanned_offset(&self, path: &Path) -> Result<u64, HistoryError> {
-        let offset: Option<i64> = self
-            .connection()
-            .prepare_cached(include_str!("sql/scanned_offset.sql"))
-            .and_then(|mut query| {
-                query
-                    .query_row(params![path.to_string_lossy()], |row| row.get(0))
-                    .optional()
-            })
-            .map_err(|source| HistoryError::ScannedOffset {
-                path: path.to_owned(),
-                source,
-            })?;
-        Ok(offset.map_or(0, |offset| {
-            u64::try_from(offset).expect("invariant: scan offsets are stored from u64 file lengths")
-        }))
-    }
-
-    pub(crate) fn record_scan(
+    pub(crate) fn scanned_offsets<'a>(
         &self,
         engine: EngineId,
-        path: &Path,
-        offset: u64,
-        activity: &[Activity],
-        readings: &[KeyedReading],
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Result<Vec<u64>, HistoryError> {
+        let paths = paths.map(Path::to_string_lossy).collect::<Vec<_>>();
+        let (sql, arg) = match paths.as_slice() {
+            [path] => (
+                include_str!("sql/scanned_offset.sql"),
+                Cow::Borrowed(path.as_ref()),
+            ),
+            _ => (
+                include_str!("sql/scanned_offsets.sql"),
+                Cow::Owned(
+                    serde_json::to_string(&paths)
+                        .expect("invariant: a list of log path strings serializes to JSON"),
+                ),
+            ),
+        };
+        let read = |source| HistoryError::ScannedOffsets {
+            engine,
+            files: paths.len(),
+            source,
+        };
+        let connection = self.connection();
+        let mut query = connection.prepare_cached(sql).map_err(read)?;
+        let mut rows = query.query([arg]).map_err(read)?;
+        let mut offsets = vec![0; paths.len()];
+        while let Some(row) = rows.next().map_err(read)? {
+            let index: usize = row.get(0).map_err(read)?;
+            let offset: i64 = row.get(1).map_err(read)?;
+            offsets[index] = u64::try_from(offset)
+                .expect("invariant: scan offsets are stored from u64 file lengths");
+        }
+        Ok(offsets)
+    }
+
+    pub(super) fn record_scans(
+        &self,
+        engine: EngineId,
+        logs: &[ScannedLog],
     ) -> Result<(), HistoryError> {
-        let record = |source| HistoryError::RecordActivity {
+        let Some(first) = logs.first() else {
+            return Ok(());
+        };
+        let failed = |path: &Path, source| HistoryError::RecordActivity {
             engine,
             path: path.to_owned(),
             source,
         };
         let mut connection = self.connection();
-        let transaction = connection.transaction().map_err(record)?;
+        let transaction = connection
+            .transaction()
+            .map_err(|source| failed(&first.path, source))?;
+        for ScannedLog {
+            path,
+            offset,
+            activity,
+            readings,
+        } in logs
         {
+            let record = |source| failed(path, source);
             let mut insert = transaction
                 .prepare_cached(include_str!("sql/insert_activity.sql"))
                 .map_err(record)?;
@@ -199,46 +261,37 @@ impl History {
                     ])
                     .map_err(record)?;
             }
-            let mut insert = transaction
-                .prepare_cached(include_str!("sql/insert_reading.sql"))
-                .map_err(record)?;
-            for KeyedReading { key, reading } in readings {
-                insert
-                    .execute(params![
-                        engine.as_str(),
-                        key.0,
-                        reading.at,
-                        reading.used_percent,
-                        reading.resets_at
-                    ])
-                    .map_err(record)?;
-            }
+            insert_readings(&transaction, engine, readings).map_err(record)?;
             transaction
                 .prepare_cached(include_str!("sql/set_scanned_offset.sql"))
                 .and_then(|mut update| {
                     update.execute(params![
                         path.to_string_lossy(),
-                        i64::try_from(offset)
+                        i64::try_from(*offset)
                             .expect("invariant: log files are smaller than i64::MAX bytes")
                     ])
                 })
                 .map_err(record)?;
         }
-        transaction.commit().map_err(record)
+        transaction
+            .commit()
+            .map_err(|source| failed(&first.path, source))
     }
 
-    pub(crate) fn readings(
+    pub(super) fn forecast_input(
         &self,
         engine: EngineId,
         key: &WindowKey,
+        window: forecast::Window,
         since: Timestamp,
-    ) -> Result<Vec<Reading>, HistoryError> {
+        now: Timestamp,
+    ) -> Result<forecast::Input, HistoryError> {
         let load = |source| HistoryError::LoadReadings { engine, source };
         let connection = self.connection();
         let mut query = connection
             .prepare_cached(include_str!("sql/readings.sql"))
             .map_err(load)?;
-        query
+        let newest = query
             .query_map(params![engine.as_str(), key.0, since], |row| {
                 Ok(Reading {
                     at: row.get(0)?,
@@ -246,8 +299,8 @@ impl History {
                     resets_at: row.get(2)?,
                 })
             })
-            .and_then(Iterator::collect)
-            .map_err(load)
+            .map_err(load)?;
+        forecast::input(window, newest, now).map_err(load)
     }
 
     pub(crate) fn hourly_activity(

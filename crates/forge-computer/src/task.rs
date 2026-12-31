@@ -382,7 +382,7 @@ fn order(system: System, target: Target, ground: Ground, act: &Act) -> (&'static
         Act::Click {
             aim,
             button: Button::Right,
-            ..
+            count: 1,
         } => {
             aimed(&mut arguments, aim);
             "right_click"

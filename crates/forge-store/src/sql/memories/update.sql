@@ -1,4 +1,4 @@
 UPDATE memories
 SET description = ?3, body = ?4, updated_at = ?5
-WHERE project_id IS ?1 AND name = ?2
+WHERE name = ?2 AND (project_id = ?1 OR (?1 IS NULL AND project_id IS NULL))
 RETURNING kind

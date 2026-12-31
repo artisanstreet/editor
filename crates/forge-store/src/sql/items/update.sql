@@ -1,1 +1,1 @@
-UPDATE items SET seq=?2, body=?3 WHERE id=?1
+UPDATE items SET seq=?2, body=?3 WHERE rowid=?1

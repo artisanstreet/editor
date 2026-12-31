@@ -20,10 +20,13 @@ base64 = { workspace = true, features = ["std"] }
 sha2.workspace = true
 zeroize.workspace = true
 hex.workspace = true
+icu_casemap = { workspace = true, optional = true }
+icu_normalizer = { workspace = true, optional = true }
+memchr = { version = "2.8.3", optional = true }
 web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.6", path = "../workspace-hack" }
 rcgen = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 
@@ -36,6 +39,7 @@ tokio-rustls.workspace = true
 test-support = { workspace = true, features = ["logs"] }
 
 [features]
+folded = ["dep:icu_casemap", "dep:icu_normalizer", "dep:memchr"]
 tls = ["dep:rcgen", "dep:rustls", "rustls/aws_lc_rs"]
 
 [[test]]

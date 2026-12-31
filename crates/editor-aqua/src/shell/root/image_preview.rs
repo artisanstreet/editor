@@ -34,29 +34,14 @@ impl RootViews {
     }
 
     pub(super) fn open_composer_image(&mut self, shell: &mut Shell, ui: &mut UiApp) -> bool {
-        use crate::composer::view::ComposerEffect;
         let Some(workspace) = shell.entry.workspace_mut() else {
             return false;
         };
         let opened = workspace
-            .take_composer_effects()
+            .take_composer_images()
             .into_iter()
-            .filter_map(|effect| match effect {
-                ComposerEffect::OpenImage(key) => workspace.composer_image(key),
-                ComposerEffect::EditorChanged
-                | ComposerEffect::Stopping(..)
-                | ComposerEffect::StopFailed(..)
-                | ComposerEffect::OpenSent { .. }
-                | ComposerEffect::FocusEditor
-                | ComposerEffect::NewProject
-                | ComposerEffect::OpenQuestionSource(_)
-                | ComposerEffect::RetryQuestionPage
-                | ComposerEffect::CloseNote
-                | ComposerEffect::RetryThreadSettings => None,
-                #[cfg(not(target_arch = "wasm32"))]
-                ComposerEffect::ChooseFiles { .. } => None,
-            })
-            .last();
+            .rev()
+            .find_map(|key| workspace.composer_image(key));
         let Some((host, instance, image, opener_key)) = opened else {
             return false;
         };

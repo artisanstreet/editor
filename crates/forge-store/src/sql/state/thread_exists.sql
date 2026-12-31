@@ -1,1 +1,4 @@
-SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)
+SELECT n.no
+FROM threads t
+LEFT JOIN thread_numbers n ON n.thread_id = t.id
+WHERE t.id = ?1

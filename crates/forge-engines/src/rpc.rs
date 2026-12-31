@@ -253,15 +253,9 @@ impl State {
         fields.insert("method".to_owned(), method.into());
         fields.insert("params".to_owned(), params);
         let message = Value::Object(fields);
-        self.sent(&message);
+        self.requests.insert(id, method.to_owned());
         self.outbox.push(message);
         id
-    }
-    fn sent(&mut self, message: &Value) {
-        if let (Some(id), Some(method)) = (message["id"].as_u64(), message["method"].as_str()) {
-            self.next_id = self.next_id.max(id);
-            self.requests.insert(id, method.to_owned());
-        }
     }
     pub(crate) fn reply(&mut self, rpc: Value, result: Value) {
         self.answer(rpc, "result", result);

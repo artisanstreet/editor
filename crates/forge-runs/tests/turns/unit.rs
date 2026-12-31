@@ -14,10 +14,8 @@ fn live(id: &RunId, retries: u32) -> LiveRun {
         inbox,
         cancel: CancellationToken::new(),
         engine: None,
-        launched: None,
         live: std::collections::BTreeMap::new(),
         foreground_bytes: 0,
-        terminal_bytes: 0,
         phase: Phase::Working,
         stop: StopSignal::default(),
         retries,
@@ -173,14 +171,13 @@ async fn a_run_whose_end_could_not_be_saved_holds_its_thread_until_it_is() {
     assert_eq!(
         turns
             .unsettled()
-            .iter()
             .map(|settlement| settlement.run.id.clone())
             .collect::<Vec<_>>(),
         [run]
     );
     turns.settled(&thread());
     assert!(!turns.holds(&thread()));
-    assert!(turns.unsettled().is_empty());
+    assert!(turns.unsettled().next().is_none());
 }
 
 #[tokio::test]
@@ -283,7 +280,6 @@ fn a_stop_on_an_unsaved_failed_run_drops_its_automatic_retry() {
     assert_eq!(
         turns
             .unsettled()
-            .iter()
             .map(|settlement| settlement.park)
             .collect::<Vec<_>>(),
         [None],

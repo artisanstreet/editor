@@ -1,12 +1,16 @@
 use super::forecast::Reading;
-use super::history::{Activity, History, HistoryError, KeyedReading, WindowKey};
+use super::history::{Activity, History, HistoryError, KeyedReading, ScannedLog, WindowKey};
 use artisan_api::{EngineId, Timestamp, UsageCadence};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod fields;
+
 const MILLION: f64 = 1_000_000.0;
+const SCAN_BATCH: usize = 64;
+const CHECKPOINT_BATCH: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LogLine {
@@ -70,6 +74,7 @@ pub(crate) fn backfill(
     on_error: &mut dyn FnMut(ScanLogError),
 ) -> Result<Backfilled, BackfillError> {
     let mut done = Backfilled::default();
+    let mut files = Vec::new();
     for root in roots(engine, home).into_iter().filter(|root| root.is_dir()) {
         for entry in walkdir::WalkDir::new(&root) {
             let entry = match entry {
@@ -87,10 +92,10 @@ pub(crate) fn backfill(
             if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "jsonl") {
                 continue;
             }
-            match entry.metadata().map(|meta| meta.modified()) {
-                Ok(Ok(modified)) if modified < changed_since => continue,
-                Ok(Ok(_)) => {}
-                Ok(Err(source)) => {
+            let length = match entry.metadata().map(|meta| (meta.modified(), meta.len())) {
+                Ok((Ok(modified), _)) if modified < changed_since => continue,
+                Ok((Ok(_), length)) => length,
+                Ok((Err(source), _)) => {
                     on_error(ScanLogError::Read {
                         engine,
                         path: path.to_owned(),
@@ -106,45 +111,83 @@ pub(crate) fn backfill(
                     });
                     continue;
                 }
+            };
+            let lossy = path.to_str().is_none();
+            if lossy {
+                scan_files(history, engine, &mut files, &mut done, on_error)?;
             }
-            match scan_file(history, engine, path) {
-                Ok(Some(turns)) => {
-                    done.files += 1;
-                    done.turns += turns;
-                }
-                Ok(None) => {}
-                Err(ScanFileError::Log(error)) => on_error(error),
-                Err(ScanFileError::Store(source)) => {
-                    return Err(BackfillError::Store { engine, source });
-                }
+            files.push((entry.into_path(), length));
+            if files.len() == SCAN_BATCH || lossy {
+                scan_files(history, engine, &mut files, &mut done, on_error)?;
             }
         }
     }
+    scan_files(history, engine, &mut files, &mut done, on_error)?;
     Ok(done)
 }
 
-enum ScanFileError {
-    Log(ScanLogError),
-    Store(HistoryError),
+fn scan_files(
+    history: &History,
+    engine: EngineId,
+    files: &mut Vec<(PathBuf, u64)>,
+    done: &mut Backfilled,
+    on_error: &mut dyn FnMut(ScanLogError),
+) -> Result<(), BackfillError> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let offsets = history
+        .scanned_offsets(engine, files.iter().map(|(path, _)| path.as_path()))
+        .map_err(|source| BackfillError::Store { engine, source })?;
+    let save = |logs: &[ScannedLog]| {
+        history
+            .record_scans(engine, logs)
+            .map_err(|source| BackfillError::Store { engine, source })
+    };
+    let mut pending = Vec::new();
+    for ((path, length), stored) in files.drain(..).zip(offsets) {
+        let log = match scan_file(engine, path, length, stored) {
+            Ok(Some(log)) => log,
+            Ok(None) => continue,
+            Err(error) => {
+                on_error(error);
+                continue;
+            }
+        };
+        done.files += 1;
+        done.turns += log.activity.len();
+        let small = log.can_batch();
+        if !small || pending.len() == CHECKPOINT_BATCH {
+            save(&pending)?;
+            pending.clear();
+        }
+        if small {
+            pending.push(log);
+        } else {
+            save(std::slice::from_ref(&log))?;
+        }
+    }
+    save(&pending)
 }
 
 fn scan_file(
-    history: &History,
     engine: EngineId,
-    path: &Path,
-) -> Result<Option<usize>, ScanFileError> {
-    let read = |source| {
-        ScanFileError::Log(ScanLogError::Read {
-            engine,
-            path: path.to_owned(),
-            source,
-        })
+    path: PathBuf,
+    observed_len: u64,
+    stored: u64,
+) -> Result<Option<ScannedLog>, ScanLogError> {
+    if cfg!(unix) && stored == observed_len {
+        return Ok(None);
+    }
+    let read = |source| ScanLogError::Read {
+        engine,
+        path: path.clone(),
+        source,
     };
-    let mut file = std::fs::File::open(path).map_err(read)?;
+    let mut file = std::fs::File::open(&path).map_err(read)?;
     let length = file.metadata().map_err(read)?.len();
-    let stored = history.scanned_offset(path).map_err(ScanFileError::Store)?;
     let start = if stored > length { 0 } else { stored };
-    if start == length {
+    if stored == length {
         return Ok(None);
     }
     file.seek(SeekFrom::Start(start)).map_err(read)?;
@@ -174,29 +217,40 @@ fn scan_file(
             readings.extend(seen);
         }
     }
-    release_cache(reader.get_ref(), path);
-    history
-        .record_scan(engine, path, offset, &activity, &readings)
-        .map_err(ScanFileError::Store)?;
-    Ok(Some(activity.len()))
+    release_cache(reader.get_ref(), &path, start, length);
+    if offset == start && start == stored {
+        return Ok(None);
+    }
+    Ok(Some(ScannedLog {
+        path,
+        offset,
+        activity,
+        readings,
+    }))
 }
 
 #[cfg(target_os = "linux")]
-fn release_cache(file: &std::fs::File, path: &Path) {
-    if let Err(error) = rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::DontNeed) {
+fn release_cache(file: &std::fs::File, path: &Path, start: u64, end: u64) {
+    let page_size =
+        u64::try_from(rustix::param::page_size()).expect("invariant: Linux page sizes fit u64");
+    let page_start = start - start % page_size;
+    if let Some(len) = std::num::NonZeroU64::new(end - page_start)
+        && let Err(error) =
+            rustix::fs::fadvise(file, page_start, Some(len), rustix::fs::Advice::DontNeed)
+    {
         tracing::debug!(path = %path.display(), %error, "dropping a scanned log from the page cache");
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-const fn release_cache(_file: &std::fs::File, _path: &Path) {}
+const fn release_cache(_file: &std::fs::File, _path: &Path, _start: u64, _end: u64) {}
 
 #[must_use]
 pub(crate) fn claude_line(line: &str) -> LogLine {
     if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
         return LogLine::Other;
     }
-    let Ok(json) = serde_json::from_str::<Value>(line) else {
+    let Ok(json) = fields::claude(line) else {
         return LogLine::Other;
     };
     let message = &json["message"];
@@ -263,7 +317,7 @@ pub(crate) fn codex_line(line: &str) -> LogLine {
     if !line.contains("\"token_count\"") {
         return LogLine::Other;
     }
-    let Ok(json) = serde_json::from_str::<Value>(line) else {
+    let Ok(json) = fields::codex(line) else {
         return LogLine::Other;
     };
     let payload = &json["payload"];

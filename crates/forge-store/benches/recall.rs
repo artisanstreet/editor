@@ -123,9 +123,8 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
             .upsert_item(plan(&thread, "first proposal"))
             .await
             .expect("bench: plan");
-        let mut plan = plan(&thread, "first proposal");
+        let mut plan=item(&thread,stored.kind);
         plan.id = stored.id;
-        plan.kind = stored.kind;
         plan
     });
     Fixture {

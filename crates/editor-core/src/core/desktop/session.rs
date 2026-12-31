@@ -14,8 +14,8 @@ use artisan_api::desktop::{
     Quality,
     shared::{
         ClipboardCommand, ClipboardContent, ClipboardFailure, ClipboardText, Command, CursorShape,
-        DisplayId, Displays, Envelope, IMAGE_LIMIT, Notice, PROTOCOL, Picture, PictureId, Refusal,
-        Reply, Request, SessionToken, Update, Version, Watch,
+        DisplayId, Displays, EncodeError, Envelope, IMAGE_LIMIT, Notice, PROTOCOL, Picture,
+        PictureId, Refusal, Reply, Request, SessionToken, Update, Version, Watch,
     },
 };
 use flight::{Flights, Landing, Trouble};
@@ -308,15 +308,29 @@ impl Visit<'_> {
         let sequence = self.sequence;
         self.sequence += 1;
         let session = self.session.clone();
-        let bytes = envelope
-            .map(|commands| Request::Exchange {
-                session,
-                sequence,
-                commands,
-                watch,
+        let mut exchange = envelope.map(|commands| Request::Exchange {
+            session,
+            sequence,
+            commands,
+            watch,
+        });
+        let mut encoded = exchange.encode();
+        if matches!(encoded, Err(EncodeError::MessageLength { .. }))
+            && let Request::Exchange { commands, .. } = &mut exchange.message
+            && let Some(index) = commands.iter().position(|command| {
+                matches!(
+                    command,
+                    Command::Clipboard(ClipboardCommand::Write(ClipboardContent::Text(_)))
+                )
             })
-            .encode()
-            .map_err(ProtocolError::from)?;
+        {
+            commands.remove(index);
+            self.publisher.publish(News::Notices(vec![Notice::Clipboard(
+                ClipboardFailure::TooLarge,
+            )]));
+            encoded = exchange.encode();
+        }
+        let bytes = encoded.map_err(ProtocolError::from)?;
         Ok((sequence, bytes))
     }
 
@@ -422,11 +436,8 @@ impl Visit<'_> {
         if !watched {
             self.round_trip = (self.round_trip * 3 + elapsed) / 4;
         }
-        let mut arrived = None;
-        let attached = answer.map(|reply| {
-            arrived = Some(reply);
-        });
-        match arrived.expect("invariant: an answer always carries a reply") {
+        let (reply, attached) = answer.split();
+        match reply {
             Reply::AwaitingApproval { seconds_left, .. } => {
                 self.publisher.publish(News::AwaitingApproval {
                     seconds_left: Some(seconds_left),

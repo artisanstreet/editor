@@ -4,54 +4,55 @@ use crate::entries::{Lane, NumberedThread, POSITION_MASK};
 use crate::error::AtStep as _;
 use crate::work_spans;
 use artisan_api::{Item, ItemsPage, ItemsQuery, Run, RunId, Seq, ThreadId, WorkSpan};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, btree_map::Entry};
 
-pub(super) enum PageRun {
-    Expanded(Run),
-    Collapsed(Run),
+pub(super) struct PageRun {
+    run: Run,
+    answered: Option<bool>,
 }
 
 impl PageRun {
-    fn load(conn: &Connection, run: Run) -> Result<Self> {
-        if !run.expands_transcript_work() {
-            return Ok(Self::Collapsed(run));
+    const fn new(run: Run) -> Self {
+        Self {
+            run,
+            answered: None,
         }
-        if run.is_live() {
-            return Ok(Self::Expanded(run));
+    }
+
+    pub(super) fn expands(&mut self, conn: &Connection) -> Result<bool> {
+        if !self.run.expands_transcript_work() {
+            return Ok(false);
+        }
+        if self.run.is_live() {
+            return Ok(true);
+        }
+        if let Some(answered) = self.answered {
+            return Ok(!answered);
         }
         let step = "transcript/answered_continuation.sql";
         let answered = conn
             .prepare_cached(include_str!("../sql/transcript/answered_continuation.sql"))
             .at(step)?
-            .query_row(params![run.thread_id.as_str(), run.id.as_str()], |row| {
-                row.get::<_, bool>(0)
-            })
+            .query_row(
+                params![self.run.thread_id.as_str(), self.run.id.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
             .at(step)?;
-        Ok(if answered {
-            Self::Collapsed(run)
-        } else {
-            Self::Expanded(run)
-        })
-    }
-
-    fn into_run(self) -> Run {
-        match self {
-            Self::Expanded(run) | Self::Collapsed(run) => run,
-        }
+        self.answered = Some(answered);
+        Ok(!answered)
     }
 }
 
 fn run_in_thread(conn: &Connection, thread: &ThreadId, id: &RunId) -> Result<Option<Run>> {
-    let step = "runs/in_thread.sql";
-    let body: Option<String> = conn
-        .prepare_cached(include_str!("../sql/runs/in_thread.sql"))
-        .at(step)?
-        .query_row([thread.as_str(), id.as_str()], |row| row.get(0))
-        .optional()
-        .at(step)?;
-    match body {
-        Some(body) => super::from_body(&body).map(Some),
+    let found = super::one(
+        conn,
+        "runs/in_thread.sql",
+        include_str!("../sql/runs/in_thread.sql"),
+        [thread.as_str(), id.as_str()],
+    )?;
+    match found {
+        Some(found) => Ok(Some(found)),
         None => run(conn, id),
     }
 }
@@ -63,8 +64,7 @@ impl PageRuns {
     pub(super) fn with_latest(conn: &Connection, thread: &ThreadId) -> Result<Self> {
         let mut runs = Self::default();
         if let Some(latest) = latest_run(conn, thread)? {
-            runs.0
-                .insert(latest.id.clone(), Some(PageRun::load(conn, latest)?));
+            runs.0.insert(latest.id.clone(), Some(PageRun::new(latest)));
         }
         Ok(runs)
     }
@@ -74,24 +74,69 @@ impl PageRuns {
         conn: &Connection,
         thread: &ThreadId,
         id: Option<&RunId>,
-    ) -> Result<Option<&PageRun>> {
+    ) -> Result<Option<&mut PageRun>> {
         let Some(id) = id else { return Ok(None) };
         let record = match self.0.entry(id.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(
-                run_in_thread(conn, thread, id)?
-                    .map(|run| PageRun::load(conn, run))
-                    .transpose()?,
-            ),
+            Entry::Vacant(entry) => {
+                entry.insert(run_in_thread(conn, thread, id)?.map(PageRun::new))
+            }
         };
-        Ok(record.as_ref())
+        Ok(record.as_mut())
+    }
+
+    pub(super) fn finish<'a>(
+        self,
+        conn: &Connection,
+        thread: &ThreadId,
+        ids: impl Iterator<Item = &'a RunId>,
+    ) -> Result<Vec<Run>> {
+        let mut needed = Vec::new();
+        for id in ids {
+            if needed.last() != Some(&id) && !self.0.contains_key(id) {
+                needed.push(id);
+            }
+        }
+        if needed.is_empty() {
+            return Ok(self.into_runs());
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        let mut runs = Vec::with_capacity(self.0.len() + needed.len());
+        runs.extend(self.0.into_values().flatten().map(|record| record.run));
+        if needed.len() < 8 {
+            for id in needed {
+                runs.extend(run_in_thread(conn, thread, id)?);
+            }
+        } else {
+            let step = "runs/page.sql";
+            let mut query = conn
+                .prepare_cached(include_str!("../sql/runs/page.sql"))
+                .at(step)?;
+            let mut rows = query
+                .query(params![thread.as_str(), super::to_body(&needed)?])
+                .at(step)?;
+            while let Some(row) = rows.next().at(step)? {
+                if let Some(body) = row.get::<_, Option<super::JsonBody<Run>>>(1).at(step)? {
+                    runs.push(body.decode()?);
+                } else {
+                    let index: usize = row.get(0).at(step)?;
+                    let id = needed
+                        .get(index)
+                        .expect("invariant: json_each indexes the supplied run ids");
+                    runs.extend(run(conn, id)?);
+                }
+            }
+        }
+        runs.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        Ok(runs)
     }
 
     pub(super) fn into_runs(self) -> Vec<Run> {
         self.0
             .into_values()
             .flatten()
-            .map(PageRun::into_run)
+            .map(|record| record.run)
             .collect()
     }
 }
@@ -148,9 +193,10 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn add_work(&mut self, span: WorkSpan, low: u64, high: u64) -> Result<bool> {
-        if let Some(PageRun::Expanded(_)) =
-            self.runs
-                .add(self.conn, self.thread.id, span.run_id.as_ref())?
+        if let Some(run) = self
+            .runs
+            .add(self.conn, self.thread.id, span.run_id.as_ref())?
+            && run.expands(self.conn)?
         {
             let (items, more) = work_bodies(
                 self.conn,
@@ -185,8 +231,6 @@ impl Page<'_> {
                     if !self.budget.admit(bytes) {
                         return Ok(true);
                     }
-                    self.runs
-                        .add(self.conn, self.thread.id, item.run_id.as_ref())?;
                     self.items.push(item);
                 }
                 Slot::Span(span) => {
@@ -270,10 +314,15 @@ pub(crate) fn transcript_page(
         page.items.reverse();
         page.work.reverse();
     }
+    let runs = page.runs.finish(
+        conn,
+        thread.id,
+        page.items.iter().filter_map(|item| item.run_id.as_ref()),
+    )?;
     snapshot.commit().at("finish a transcript read snapshot")?;
     Ok(ItemsPage {
         items: page.items,
-        runs: page.runs.into_runs(),
+        runs,
         more,
         work: page.work,
     })

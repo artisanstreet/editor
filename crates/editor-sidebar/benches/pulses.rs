@@ -50,6 +50,7 @@ fn computer(threads: usize) -> Computer {
             seq: 0,
             created_at: 0,
             removed: false,
+            web_url: None,
         })
         .collect();
     Computer {
@@ -64,6 +65,7 @@ fn computer(threads: usize) -> Computer {
                     config: EngineConfig::new(EngineId::Claude),
                     activity_seq: seq,
                     activity_at: NOW,
+                    prompted_at: Some(NOW),
                     read_seq: seq,
                     marked_unread: false,
                     settled_seq: 0,
@@ -75,6 +77,7 @@ fn computer(threads: usize) -> Computer {
                     spawned_by: None,
                     parked_until: None,
                     background_work: false,
+                    queued: Vec::new(),
                 }
             })
             .map(|thread| (thread.id.clone(), thread))

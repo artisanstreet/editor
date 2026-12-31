@@ -62,6 +62,7 @@ fn project(computer: &str, index: usize) -> Project {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn thread(id: String, project: &ProjectId, seq: u64) -> Thread {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: seq,
         activity_at: NOW - HOUR,
+        prompted_at: Some(NOW - DAY + i64::try_from(seq).expect("a small sequence fits in i64")),
         read_seq: seq,
         marked_unread: false,
         settled_seq: 0,
@@ -84,6 +86,7 @@ fn thread(id: String, project: &ProjectId, seq: u64) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 
@@ -207,11 +210,11 @@ fn grouped_and_sorted_from_scratch(
     };
     let mut recent = BTreeMap::new();
     for (computer, thread) in &listed {
-        let activity = (thread.activity_at, thread.activity_seq);
+        let prompted = thread.prompted_or_created_at();
         let latest = recent
             .entry(group(computer, thread).key.clone())
-            .or_insert(activity);
-        *latest = (*latest).max(activity);
+            .or_insert(prompted);
+        *latest = (*latest).max(prompted);
     }
     let mut rows: Vec<_> = listed
         .into_iter()
@@ -220,7 +223,7 @@ fn grouped_and_sorted_from_scratch(
     rows.sort_by_key(|(computer, thread)| {
         (
             Reverse(recent[&group(computer, thread).key]),
-            Reverse((thread.activity_at, thread.activity_seq)),
+            Reverse(thread.prompted_or_created_at()),
             Reverse(thread.id.clone()),
             computer.id.clone(),
         )
@@ -304,6 +307,7 @@ fn change(computers: &mut [Computer], random: &mut Random, seq: &mut u64, now: &
     if computer.threads.is_empty() || random.below(12) == 0 {
         let mut thread = thread(format!("new-{seq}"), &project, *seq);
         thread.activity_at = *now;
+        thread.prompted_at = Some(*now);
         let id = thread.id.clone();
         computer.threads.insert(id.clone(), thread);
         return Told::Thread(computer.id.clone(), id);
@@ -320,10 +324,15 @@ fn change(computers: &mut [Computer], random: &mut Random, seq: &mut u64, now: &
         .threads
         .get_mut(&id)
         .expect("the picked thread exists");
-    match random.below(16) {
+    match random.below(17) {
         0 => {
             thread.activity_seq = *seq;
             thread.activity_at = *now;
+        }
+        16 => {
+            thread.activity_seq = *seq;
+            thread.activity_at = *now;
+            thread.prompted_at = Some(*now);
         }
         1 => {
             computer.working.insert(id.clone());
@@ -555,8 +564,7 @@ fn a_status_change_rebuilds_one_row_and_leaves_every_other_row_in_place() {
     }
     assert_eq!(before, rows(&lists));
 
-    desk.threads.get_mut(&id).unwrap().activity_seq = 10_000;
-    desk.threads.get_mut(&id).unwrap().read_seq = 10_000;
+    desk.threads.get_mut(&id).unwrap().prompted_at = Some(NOW);
     assert!(lists.reconcile(&[&desk], scene(NOW)));
     assert_eq!(
         changed_rows(&before, &rows(&lists)),
@@ -571,6 +579,43 @@ fn a_status_change_rebuilds_one_row_and_leaves_every_other_row_in_place() {
         !lists.reconcile(&[&desk], scene(NOW)),
         "activity that moves nothing and draws nothing is not a change"
     );
+}
+
+#[test]
+fn only_a_message_from_the_user_moves_a_thread_or_its_project() {
+    let mut desk = computer("desk", 3, 12);
+    let mut lists = Lists::of(&[&desk], scene(NOW));
+    let order = |lists: &Lists, desk: &Computer| {
+        shown(&lists.entries(desk, Face::Working))
+            .into_iter()
+            .map(|group| {
+                let threads: Vec<_> = group.threads.into_iter().map(|row| row.1).collect();
+                (group.label, threads)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = order(&lists, &desk);
+    let id = before.last().unwrap().1.last().unwrap().clone();
+    let told = BTreeSet::from([(desk.id.clone(), id.clone())]);
+
+    desk.working.insert(id.clone());
+    let thread = desk.threads.get_mut(&id).unwrap();
+    (thread.activity_seq, thread.activity_at) = (1_000, NOW);
+    lists.update(&[&desk], &told, scene(NOW));
+    assert_eq!(order(&lists, &desk), before, "the agent started");
+
+    desk.working.remove(&id);
+    let thread = desk.threads.get_mut(&id).unwrap();
+    (thread.activity_seq, thread.activity_at) = (1_001, NOW + 1);
+    lists.update(&[&desk], &told, scene(NOW + 1));
+    assert_eq!(lists.row(&desk.id, &id).unwrap().state, RowState::Unread);
+    assert_eq!(order(&lists, &desk), before, "the agent finished");
+
+    desk.threads.get_mut(&id).unwrap().prompted_at = Some(NOW + 2);
+    lists.update(&[&desk], &told, scene(NOW + 2));
+    let after = order(&lists, &desk);
+    assert_eq!(after[0].0, before.last().unwrap().0);
+    assert_eq!(after[0].1[0], id);
 }
 
 #[test]
@@ -605,29 +650,20 @@ fn a_thread_that_moves_to_the_top_leaves_the_rest_of_a_long_list_alone() {
     let before = lists.entries(&desk, Face::Working);
     let id = ThreadId::from("thread-02500");
     let moved = desk.threads.get_mut(&id).unwrap();
-    (moved.activity_seq, moved.read_seq) = (10_000, 10_000);
+    moved.prompted_at = Some(NOW);
     assert!(lists.update(
         &[&desk],
         &BTreeSet::from([(desk.id.clone(), id)]),
         scene(NOW)
     ));
     let after = lists.entries(&desk, Face::Working);
-    assert_eq!(
-        after.changes_since(&before, std::iter::empty()),
-        [
-            Change::Splice {
-                at: 1,
-                removed: 0,
-                inserted: 1
-            },
-            Change::Update { rows: 2..3 },
-            Change::Splice {
-                at: 2_501,
-                removed: 1,
-                inserted: 0
-            },
-        ]
-    );
+    assert_changes_cover(&before, &after, "move to the top");
+    let invalidated: Vec<_> = replayed(&before, &after)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, key)| key.is_none().then_some(index))
+        .collect();
+    assert_eq!(invalidated, [1, 2]);
 }
 
 #[test]
@@ -641,7 +677,7 @@ fn updating_one_thread_does_not_copy_the_other_five_thousand() {
         desk.working.insert(id.clone());
         let status = bytes_allocated(|| assert!(lists.update(&[&desk], &told, scene(NOW))));
         let moved = desk.threads.get_mut(&id).unwrap();
-        moved.activity_seq = 1_000_000;
+        moved.prompted_at = Some(NOW);
         let drawn = (drawn, lists.entries(&desk, Face::Working));
         let order = bytes_allocated(|| assert!(lists.update(&[&desk], &told, scene(NOW))));
         assert_eq!(drawn.0.len(), drawn.1.len());

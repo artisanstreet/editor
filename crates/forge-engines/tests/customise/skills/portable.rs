@@ -23,8 +23,11 @@ fn a_skill_keeps_its_files_and_runnable_scripts_on_another_computer() {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let mut packed = pack_skills(first.path()).unwrap().0;
     let portable = packed.remove("deploy").unwrap().unwrap();
+    let payload = serde_json::Value::from(portable.clone());
+    assert_eq!(payload, serde_json::to_value(&portable).unwrap());
+    let received: PortableSkill = serde_json::from_value(payload).unwrap();
     let second = tempfile::tempdir().unwrap();
-    portable
+    received
         .unpack("deploy", &second.path().join("deploy"))
         .unwrap();
     let mut copied = pack_skills(second.path()).unwrap().0;
@@ -34,6 +37,20 @@ fn a_skill_keeps_its_files_and_runnable_scripts_on_another_computer() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o111, 0o111);
+}
+
+#[test]
+fn packing_rejects_a_renamed_skill_even_with_a_matching_nested_file() {
+    let source = tempfile::tempdir().unwrap();
+    let skill = source.path().join("deploy");
+    fs::create_dir_all(skill.join("examples")).unwrap();
+    fs::write(skill.join("SKILL.md"), "---\nname: publish\n---\n").unwrap();
+    fs::write(skill.join("examples/SKILL.md"), "---\nname: deploy\n---\n").unwrap();
+    let mut packed = pack_skills(source.path()).unwrap().0;
+    assert!(matches!(
+        packed.remove("deploy").unwrap(),
+        Err(PackSkillError::Renamed { folder }) if folder == "deploy"
+    ));
 }
 
 #[test]

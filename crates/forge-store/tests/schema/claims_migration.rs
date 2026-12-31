@@ -52,6 +52,7 @@ fn upgrading_cancels_only_queued_coordination_and_preserves_user_input() {
     }
     let mut queued = conn
         .prepare(concat!(
+            include_str!("../../src/sql/pending/by_position.sql"),
             include_str!("../../src/sql/pending/ready_inputs.sql"),
             include_str!("../../src/sql/pending/running_inputs.sql")
         ))

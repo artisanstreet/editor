@@ -5,6 +5,7 @@ use artisan_api::{CatalogSkill, EngineId, SkillEngineState, SkillEngineStatus, S
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,7 @@ pub use portable::{
 };
 
 const MAX_CATALOG_RECORDS: usize = 4096;
+const MAX_CACHED_SKILLS: usize = 128;
 const MAX_CATALOG_METADATA_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 struct CatalogBudget {
@@ -427,11 +429,55 @@ fn place_first_party(
     })
 }
 
-fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
+struct ParsedHeader {
+    text: Box<str>,
+    fallback: Option<String>,
+    fields: (String, String),
+}
+
+fn catalog_fields(folder: &Path, text: String, fallback: Option<&str>) -> Option<(String, String)> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, ParsedHeader>>> =
+        std::sync::OnceLock::new();
+    const MAX_BYTES: usize = 8192;
+    let inputs = folder.as_os_str().len() + text.len() + fallback.map_or(0, str::len);
+    if inputs > MAX_BYTES {
+        return skill_metadata_in(&text, fallback);
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    {
+        let cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cached.get(folder)
+            && entry.text.as_ref() == text
+            && entry.fallback.as_deref() == fallback
+        {
+            return Some(entry.fields.clone());
+        }
+    }
+    let fields = skill_metadata_in(&text, fallback)?;
+    if inputs + fields.0.len() + fields.1.len() <= MAX_BYTES {
+        let mut cached = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache_skill(
+            &mut cached,
+            folder,
+            ParsedHeader {
+                text: text.into_boxed_str(),
+                fallback: fallback.map(str::to_owned),
+                fields: fields.clone(),
+            },
+        );
+    }
+    Some(fields)
+}
+
+fn managed(c: &Customisation, materialize: bool) -> Result<Vec<Managed>, ReadSkillsError> {
     let mut skills = Vec::new();
     let mut budget = CatalogBudget::default();
     if c.first_party {
-        let placed = place_first_party(&c.skills_dir, false)?;
+        let placed = place_first_party(&c.skills_dir, materialize)?;
         for (folder_name, folder) in placed {
             let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
@@ -450,10 +496,11 @@ fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
                     });
                 }
             };
-            let (name, description) =
-                skill_metadata(&text).ok_or_else(|| ReadSkillsError::FirstPartyMetadata {
+            let (name, description) = catalog_fields(&folder, text, None).ok_or_else(|| {
+                ReadSkillsError::FirstPartyMetadata {
                     folder: folder_name.clone(),
-                })?;
+                }
+            })?;
             budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = first_party_id(&folder_name);
             skills.push(Managed {
@@ -481,28 +528,33 @@ fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
         for entry in entries {
             let entry = entry.map_err(read_managed)?;
             let folder_name = entry.file_name().to_string_lossy().into_owned();
-            if folder_name.starts_with('.') || !entry.path().is_dir() {
+            if folder_name.starts_with('.') {
                 continue;
             }
-            let text = match read_skill_header(&entry.path().join("SKILL.md")) {
+            let folder = entry.path();
+            if !folder.is_dir() {
+                continue;
+            }
+            let text = match read_skill_header(&folder.join("SKILL.md")) {
                 Ok(text) => text,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    tracing::warn!(folder = %entry.path().display(), %error, "skipped a skill whose SKILL.md can't be read");
+                    tracing::warn!(folder = %folder.display(), %error, "skipped a skill whose SKILL.md can't be read");
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&text, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&folder, text, Some(&folder_name))
+            else {
                 continue;
             };
-            budget.admit(name.len() + description.len() + entry.path().as_os_str().len())?;
+            budget.admit(name.len() + description.len() + folder.as_os_str().len())?;
             let id = user_id(&folder_name);
             users.push(Managed {
                 id: id.clone(),
                 name,
                 description,
                 origin: SkillOrigin::User,
-                folder: entry.path(),
+                folder,
                 enabled: !c.disabled_skills.contains(&id),
                 shadowed: skills
                     .iter()
@@ -517,10 +569,7 @@ fn managed(c: &Customisation) -> Result<Vec<Managed>, ReadSkillsError> {
 
 pub(super) fn wanted(c: &Customisation) -> Result<BTreeMap<String, PathBuf>, ReadSkillsError> {
     recover_replacements(&c.skills_dir).map_err(ReadSkillsError::Recover)?;
-    if c.first_party {
-        place_first_party(&c.skills_dir, true)?;
-    }
-    Ok(managed(c)?
+    Ok(managed(c, true)?
         .into_iter()
         .filter(|skill| skill.enabled && !skill.shadowed)
         .filter_map(|skill| {
@@ -531,7 +580,7 @@ pub(super) fn wanted(c: &Customisation) -> Result<BTreeMap<String, PathBuf>, Rea
 }
 
 pub fn enabled_skills(c: &Customisation) -> Result<Vec<artisan_api::Skill>, ReadSkillsError> {
-    let mut skills: Vec<artisan_api::Skill> = managed(c)?
+    let mut skills: Vec<artisan_api::Skill> = managed(c, false)?
         .into_iter()
         .filter(|skill| skill.enabled && !skill.shadowed)
         .map(|skill| artisan_api::Skill {
@@ -607,7 +656,8 @@ fn discovered(
                     continue;
                 }
             };
-            let Some((name, description)) = skill_metadata_in(&header, Some(&folder_name)) else {
+            let Some((name, description)) = catalog_fields(&path, header, Some(&folder_name))
+            else {
                 tracing::warn!(folder = %path.display(), "invalid native skill metadata");
                 continue;
             };
@@ -637,13 +687,22 @@ fn discovered(
 }
 
 pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
+    let mut entries = Vec::new();
+    visit_entries(folder, |entry, _| entries.push(entry))?;
+    Ok(entries)
+}
+
+fn visit_entries(
+    folder: &Path,
+    mut visit: impl FnMut(walkdir::DirEntry, &fs::Metadata),
+) -> io::Result<()> {
     if fs::symlink_metadata(folder)?.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "linked skill roots are unsupported",
         ));
     }
-    let mut entries = Vec::new();
+    let mut visited = 0;
     let mut bytes = 0u64;
     for entry in walkdir::WalkDir::new(folder)
         .min_depth(1)
@@ -656,35 +715,35 @@ pub(super) fn entries(folder: &Path) -> io::Result<Vec<walkdir::DirEntry>> {
         if entry.file_name() == COPY_MARKER {
             continue;
         }
-        if entry.depth() > 64 || entry.file_type().is_symlink() || entries.len() >= 10000 {
+        if entry.depth() > 64 || entry.file_type().is_symlink() || visited >= 10000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill contains links or exceeds depth/file bounds",
             ));
         }
-        bytes = bytes.saturating_add(entry.metadata().map_err(io::Error::other)?.len());
+        visited += 1;
+        let metadata = entry.metadata().map_err(io::Error::other)?;
+        bytes = bytes.saturating_add(metadata.len());
         if bytes > 128 * 1024 * 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "skill exceeds 128 MiB",
             ));
         }
-        entries.push(entry);
+        visit(entry, &metadata);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn counts(folder: &Path) -> io::Result<(u32, u64)> {
-    let entries = entries(folder)?;
     let mut count = 0;
     let mut bytes = 0;
-    for entry in entries
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-    {
-        count += 1;
-        bytes += entry.metadata().map_err(io::Error::other)?.len();
-    }
+    visit_entries(folder, |entry, metadata| {
+        if entry.file_type().is_file() {
+            count += 1;
+            bytes += metadata.len();
+        }
+    })?;
     Ok((count, bytes))
 }
 
@@ -702,40 +761,55 @@ struct CachedMeasure {
     value: (String, u32, u64),
 }
 
+fn cache_skill<T>(cached: &mut BTreeMap<PathBuf, T>, folder: &Path, value: T) {
+    if cached.len() >= MAX_CACHED_SKILLS && !cached.contains_key(folder) {
+        let sample = RandomState::new().hash_one(folder);
+        let slot = usize::try_from(sample % MAX_CACHED_SKILLS as u64)
+            .expect("invariant: the sampled slot fits the skill cache");
+        let victim = cached
+            .keys()
+            .nth(slot)
+            .expect("invariant: a full skill cache contains the sampled slot")
+            .clone();
+        cached.remove(&victim);
+    }
+    cached.insert(folder.to_owned(), value);
+}
+
 fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedMeasure>>> =
         std::sync::OnceLock::new();
     use std::io::Read;
     let cache = CACHE.get_or_init(Default::default);
 
-    let mut files = entries(folder)?
-        .into_iter()
-        .filter(|entry| entry.file_type().is_file())
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| left.path().cmp(right.path()));
-    let generation = if cached {
-        files
-            .iter()
-            .map(|entry| {
-                let metadata = entry.metadata().map_err(io::Error::other)?;
-                Ok((
-                    entry.path().to_owned(),
-                    metadata.len(),
-                    metadata.modified()?,
-                ))
-            })
-            .collect::<io::Result<Vec<_>>>()
-            .ok()
-            .filter(|generation| {
-                generation
-                    .iter()
-                    .map(|(path, _, _)| path.as_os_str().len() + 48)
-                    .sum::<usize>()
-                    <= 64 * 1024
-            })
-    } else {
-        None
-    };
+    let mut files = Vec::new();
+    let mut generation = cached.then(Vec::new);
+    let mut generation_bytes = 0;
+    visit_entries(folder, |entry, metadata| {
+        if !entry.file_type().is_file() {
+            return;
+        }
+        if let Some(stamps) = &mut generation {
+            generation_bytes += entry.path().as_os_str().len() + 48;
+            if generation_bytes > 64 * 1024 {
+                generation = None;
+            } else {
+                match metadata.modified() {
+                    Ok(modified) => {
+                        stamps.push((entry.path().to_owned(), metadata.len(), modified));
+                    }
+                    Err(error) => {
+                        tracing::debug!(path = %entry.path().display(), %error, "measuring skill without a cached timestamp");
+                        generation = None;
+                    }
+                }
+            }
+        }
+        files.push(entry);
+    })?;
+    if let Some(stamps) = &mut generation {
+        stamps.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    }
     if let Some(generation) = &generation {
         let cached = cache
             .lock()
@@ -747,6 +821,7 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
             return Ok(entry.value.clone());
         }
     }
+    files.sort_by(|left, right| left.path().cmp(right.path()));
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = [0u8; 8192];
@@ -786,11 +861,9 @@ fn measure_inner(folder: &Path, cached: bool) -> io::Result<(String, u32, u64)> 
         let mut cached = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cached.len() >= 128 && !cached.contains_key(folder) {
-            cached.clear();
-        }
-        cached.insert(
-            folder.to_owned(),
+        cache_skill(
+            &mut cached,
+            folder,
             CachedMeasure {
                 generation,
                 value: value.clone(),
@@ -804,10 +877,10 @@ pub fn skill_catalog(
     homes: &[(EngineId, Option<PathBuf>)],
     c: &Customisation,
 ) -> Result<Vec<CatalogSkill>, ReadSkillsError> {
-    let managed = managed(c)?;
+    let managed = managed(c, false)?;
     let owned = owned_roots(&c.skills_dir);
     let mut catalog: Vec<CatalogSkill> = managed
-        .iter()
+        .into_iter()
         .map(|skill| -> Result<CatalogSkill, ReadSkillsError> {
             let (file_count, byte_count) = if skill.origin == SkillOrigin::FirstParty
                 && fs::symlink_metadata(&skill.folder)
@@ -841,18 +914,19 @@ pub fn skill_catalog(
                     source,
                 })?
             };
+            let engines = homes
+                .iter()
+                .map(|(engine, home)| managed_state(&skill, *engine, home.as_deref(), &owned))
+                .collect();
             Ok(CatalogSkill {
-                id: skill.id.clone(),
-                name: skill.name.clone(),
-                description: skill.description.clone(),
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
                 origin: skill.origin,
                 enabled: skill.enabled,
                 file_count,
                 byte_count,
-                engines: homes
-                    .iter()
-                    .map(|(engine, home)| managed_state(skill, *engine, home.as_deref(), &owned))
-                    .collect(),
+                engines,
             })
         })
         .collect::<Result<_, _>>()?;

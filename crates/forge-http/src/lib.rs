@@ -15,7 +15,9 @@ mod forwarded;
 mod gateway;
 mod generation;
 mod handshakes;
+mod json;
 mod memories;
+mod outside;
 mod punch;
 mod push;
 mod query;
@@ -116,24 +118,27 @@ async fn admit(
         Origin::Direct => connected,
         Origin::Gateway => forwarded::read_peer(&mut socket).await?,
     };
+    admit_peer(socket, peer, handshakes)
+}
+
+fn admit_peer(
+    socket: tokio::net::TcpStream,
+    peer: SocketAddr,
+    handshakes: &handshakes::Handshakes,
+) -> Result<Admitted, Unadmitted> {
+    let handshake = handshakes.admit(peer.ip())?;
+    enable_nodelay(&socket, peer);
     Ok(Admitted {
         socket,
         peer,
-        handshake: handshakes.admit(peer.ip())?,
+        handshake,
     })
 }
 
-#[cfg(not(unix))]
-fn admit(
-    socket: tokio::net::TcpStream,
-    connected: SocketAddr,
-    handshakes: &handshakes::Handshakes,
-) -> Result<Admitted, Unadmitted> {
-    Ok(Admitted {
-        socket,
-        peer: connected,
-        handshake: handshakes.admit(connected.ip())?,
-    })
+fn enable_nodelay(socket: &tokio::net::TcpStream, peer: SocketAddr) {
+    if let Err(error) = socket.set_nodelay(true) {
+        tracing::warn!(%peer, "enable TCP_NODELAY: {error}");
+    }
 }
 
 enum Standing {
@@ -336,7 +341,7 @@ async fn start_mode(
         tls::server_config(&identity).map_err(|error| StartError::Tls(Box::new(error)))?,
     ));
     let shutdown = CancellationToken::new();
-    let drain = CancellationToken::new();
+    let drain = shutdown.child_token();
     let tasks = TaskTracker::new();
     let engines = Engines::new(&config.data_dir);
     let bind = || TcpListener::from_std(config.listen.bind()?).map_err(StartError::Listener);
@@ -487,7 +492,7 @@ async fn start_services(
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<axum::Router, StartError> {
-    let machines = account_service::machines(data_dir);
+    let machines = account_service::start_machine_services(data_dir, hub.store(), shutdown, tasks);
     let desktop = Arc::new(desktop::place::Desktop::start());
     let computers = desktop::computer::computers(
         &desktop,
@@ -508,6 +513,7 @@ async fn start_services(
         settled: Arc::default(),
         desktop,
         computers: computers.clone(),
+        machines: machines.clone(),
     };
     tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;
@@ -542,6 +548,8 @@ async fn start_services(
             }
         }
     });
+    let learning = routes_app.clone();
+    tasks.spawn(async move { learning.learn_repositories().await });
     generation::start(data_dir.to_path_buf(), routes_app, control, drain);
     let watching = hub.mcp().watch_server_changes();
     let stop = shutdown.clone();
@@ -672,7 +680,7 @@ impl Server {
                 #[cfg(unix)]
                 let admitted = admit(socket, connected, origin, &handshakes).await;
                 #[cfg(not(unix))]
-                let admitted = admit(socket, connected, &handshakes);
+                let admitted = admit_peer(socket, connected, &handshakes);
                 match admitted {
                     Ok(Admitted {
                         socket,
@@ -820,12 +828,17 @@ async fn collect_blobs(store: &Store) {
 
 async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationToken) {
     loop {
-        if let Err(error) = hub.remove_inactive_threads().await {
-            tracing::warn!(
-                error = diagnostics::chain(&error),
-                "remove inactive threads"
-            );
-        }
+        let collected = match hub.remove_inactive_threads().await {
+            Ok(Some(forge_store::BlobCollection::Removed(_))) => true,
+            Ok(None | Some(forge_store::BlobCollection::Awaits { .. })) => false,
+            Err(error) => {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "remove inactive threads"
+                );
+                false
+            }
+        };
         if let Err(error) = store.gc_content().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),
@@ -841,7 +854,9 @@ async fn remove_inactive_threads(hub: Hub, store: Store, shutdown: CancellationT
                 );
             }
         }
-        collect_blobs(&store).await;
+        if !collected {
+            collect_blobs(&store).await;
+        }
         if let Err(error) = store.gc_resource_snapshots().await {
             tracing::warn!(
                 error = diagnostics::chain(&error),

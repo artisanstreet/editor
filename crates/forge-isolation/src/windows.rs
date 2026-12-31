@@ -29,7 +29,7 @@ fn byte_length<T>() -> u32 {
     u32::try_from(size_of::<T>()).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn protect_forge() -> Vec<Outcome> {
+pub fn protect_forge() -> Vec<Outcome> {
     let forge = unsafe { GetCurrentProcess() };
     vec![
         Outcome::of("Forge is scheduled ahead of engines", unsafe {

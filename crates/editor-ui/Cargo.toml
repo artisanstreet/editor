@@ -23,7 +23,7 @@ aqua-ui = { workspace = true }
 aqua-reactive = { workspace = true }
 aqua-runtime = { workspace = true }
 aqua-media = { workspace = true }
-artisan-api = { workspace = true, features = ["tls"] }
+artisan-api = { workspace = true, features = ["folded", "tls"] }
 artisan-mentions.workspace = true
 artisan-markdown-index.workspace = true
 diagnostics.workspace = true
@@ -92,7 +92,7 @@ tree-sitter-lua.workspace = true
 tree-sitter-powershell.workspace = true
 tree-sitter-sequel.workspace = true
 tree-sitter-swift.workspace = true
-workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.6", path = "../workspace-hack" }
 ufbx.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "process", "net", "fs"] }
 

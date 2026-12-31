@@ -280,6 +280,7 @@ pub(super) enum Item {
     ImageGeneration {
         id: String,
         saved_path: Option<String>,
+        failure: Option<ImageFailure>,
     },
     ContextCompaction {
         id: String,
@@ -291,6 +292,14 @@ pub(super) enum Item {
         id: String,
         duration_ms: Option<u64>,
     },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(super) enum ImageFailure {
+    UsageLimitExceeded,
     #[serde(other)]
     Unknown,
 }
@@ -641,6 +650,8 @@ const fn blocking() -> bool {
 
 #[derive(Deserialize)]
 pub(super) struct UserQuestion {
+    #[serde(default, rename = "isSecret")]
+    pub is_secret: bool,
     pub id: Option<String>,
     pub header: Option<String>,
     pub question: Option<String>,

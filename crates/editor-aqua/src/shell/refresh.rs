@@ -154,6 +154,7 @@ const WINDOW: &[Section] = &[Section::Workspace];
 const TRANSCRIPT: &[Section] = &[Section::Transcript];
 const THREAD: &[Section] = &[Section::Page, Section::Header];
 const PROJECT_MARKS: &[Section] = &[
+    Section::Palette,
     Section::Sidebar,
     Section::Header,
     Section::Page,
@@ -217,6 +218,7 @@ pub enum Cause {
     RevealActed,
     SidePanel,
     CacheExpiry,
+    SidebarNotices,
     PageState,
     PageActions,
     UsageClock,
@@ -274,9 +276,10 @@ const fn open_thread(change: ThreadChange) -> &'static [Section] {
         ],
         ThreadChange::Config => &[Section::Composer, Section::SidePanel, Section::Sidebar],
         ThreadChange::Usage => &[Section::SidePanel],
-        ThreadChange::Tools | ThreadChange::Suggestion | ThreadChange::Editing => {
-            &[Section::Composer]
-        }
+        ThreadChange::Tools
+        | ThreadChange::Suggestion
+        | ThreadChange::Editing
+        | ThreadChange::Queued => &[Section::Composer],
         ThreadChange::Sending => &[Section::Transcript, Section::Composer],
     }
 }
@@ -383,6 +386,7 @@ impl Cause {
             Self::RevealActed => "anim_reveal",
             Self::SidePanel => "side_panel",
             Self::CacheExpiry => "cache_expiry",
+            Self::SidebarNotices => "sidebar_notices",
             Self::PageState => "page_state",
             Self::PageActions => "page_actions",
             Self::UsageClock => "usage_clock",
@@ -513,7 +517,7 @@ impl Cause {
             Self::Titlebar => &[Section::Header],
             Self::TitleReveal => &[Section::Sidebar, Section::Title],
             Self::TitleRevealed => &[Section::Sidebar, Section::Header],
-            Self::SidebarState | Self::SidebarTick => &[Section::Sidebar],
+            Self::SidebarState | Self::SidebarTick | Self::SidebarNotices => &[Section::Sidebar],
             Self::SidebarMotion | Self::SidebarAnimation | Self::SidebarResize => {
                 &[Section::SidebarFrame]
             }

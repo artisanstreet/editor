@@ -46,18 +46,10 @@ fn streaming_text_is_announced_a_whole_paragraph_at_a_time() {
 }
 
 #[test]
-fn completion_and_stopping_are_announced_and_end_the_busy_state() {
-    assert_eq!(
-        announcement(&Turn::Finished {
-            text: String::new()
-        }),
-        Announcement {
-            text: "Reply finished".to_owned(),
-            busy: false,
-        }
-    );
-    assert_eq!(announcement(&Turn::Stopped).text, "Reply stopped");
-    assert_eq!(announcement(&Turn::Idle).text, "");
+fn stopping_is_announced_and_ends_the_busy_state() {
+    let stopped = announcement(&Turn::Stopped);
+    assert_eq!(stopped.text, "Reply stopped");
+    assert!(!stopped.busy);
 }
 
 #[test]
@@ -149,19 +141,6 @@ fn nothing_is_read_out_while_no_turn_is_running() {
 
 #[test]
 fn the_last_paragraph_is_read_out_when_the_reply_finishes() {
-    let reply = "The bug is in the parser.\n\nThe fix keeps the last line.";
-    assert_eq!(
-        announcement(&replying(reply)).text,
-        "The bug is in the parser."
-    );
-    assert_eq!(
-        announcement(&Turn::Finished {
-            text: reply.to_owned()
-        })
-        .text,
-        "The fix keeps the last line.\n\nReply finished",
-        "the paragraph streaming never completed is read with the end of the reply"
-    );
     assert_eq!(
         announcement(&Turn::Finished {
             text: "A single paragraph".to_owned()

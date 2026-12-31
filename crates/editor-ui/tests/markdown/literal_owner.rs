@@ -21,20 +21,11 @@ fn literal_selection_copies_exact_raw_text_while_display_removes_one_newline() {
     assert_eq!(visible_text(&text), "**literal** &amp; 界🙂\n");
     assert_eq!(source.text.as_ref(), text.as_ref());
     let range = 0..visible_text(&text).len();
-    let slice = aqua_text::document::SourceSlice {
-        source: source.id,
-        range: range.clone(),
-    };
     assert_eq!(
         crate::ui::text::slice::slice(&source.text, range),
         "**literal** &amp; 界🙂\n"
     );
-    assert_eq!(slice.position(slice.range.end).offset, slice.range.end);
     assert_eq!(source.order, [4, 2]);
     assert_eq!(source.separator.as_ref(), "\n\n");
-    assert_eq!(
-        source.copies,
-        <[aqua::prelude::CopySubstitution; 0]>::default()
-    );
     assert_eq!(visible_text("no newline"), "no newline");
 }

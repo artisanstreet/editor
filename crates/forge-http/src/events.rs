@@ -6,6 +6,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::sse::{Event as SseEvent, Sse};
 use axum::response::{IntoResponse as _, Response};
+use forge_runs::LivePreviews;
 use forge_store::{Change, Follower, Published};
 use futures::{Stream, StreamExt as _};
 use serde::Deserialize;
@@ -23,7 +24,8 @@ const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const HEARTBEAT_READ: Duration = Duration::from_secs(8);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
 pub(crate) enum Outgoing {
     Shared(Arc<Published>),
     Own(Box<Envelope>),
@@ -156,7 +158,7 @@ pub(crate) enum ForwardError {
     #[error(transparent)]
     CatchUp(#[from] forge_store::ChangesPageError),
     #[error(transparent)]
-    Seed(#[from] forge_store::StreamSeedError),
+    Replay(#[from] forge_store::StreamReplayError),
     #[error(transparent)]
     Snapshot(#[from] forge_runs::runtime::SnapshotError),
     #[error(transparent)]
@@ -219,6 +221,16 @@ impl Since {
         })
     }
 
+    fn live_previews(&self) -> LivePreviews<'_> {
+        if self.summary {
+            self.thread
+                .as_ref()
+                .map_or(LivePreviews::None, LivePreviews::Conversation)
+        } else {
+            LivePreviews::All
+        }
+    }
+
     fn sends(&self, event: &Event) -> bool {
         let in_view = match self.view {
             View::Activity => activity_effect(event) != ActivityEffect::Nothing,
@@ -240,11 +252,7 @@ impl Since {
                 Event::Browsers { .. } => self.browsers,
                 Event::Live {
                     thread_id, target, ..
-                } => {
-                    !self.summary
-                        || (self.thread.as_ref() == Some(thread_id)
-                            && drawn_in_a_conversation(target))
-                }
+                } => self.live_previews().includes(thread_id, target),
                 Event::Hello { .. }
                 | Event::Project { .. }
                 | Event::Thread { .. }
@@ -687,17 +695,20 @@ pub(crate) async fn forward(
     if scope.view == View::Activity {
         return activity(store, &changes, sender).await;
     }
-    let mut filter = if scope.deltas {
-        StreamFilter::seed(store.stream_seed().await?, since)
+    let (mut filter, backlog) = if scope.deltas {
+        let (seed, backlog) = store
+            .stream_replay(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
+            .await?;
+        (StreamFilter::seed(seed, since), backlog)
     } else {
-        StreamFilter::empty()
+        let backlog = store
+            .changes_since_scoped(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
+            .await?;
+        (StreamFilter::empty(), backlog)
     };
     let mut last = since;
     let (mut completed_items, mut completed_runs) = (HashSet::new(), HashSet::new());
-    if let Some(backlog) = store
-        .changes_since_scoped(since, BACKLOG_LIMIT, scope.summary, scope.thread.clone())
-        .await?
-    {
+    if let Some(backlog) = backlog {
         for envelope in backlog {
             record_completed(&envelope.event, &mut completed_items, &mut completed_runs);
             last = last.max(envelope.seq.unwrap_or(last));
@@ -778,13 +789,43 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
     async fn catch_up(&mut self, through: Seq) -> Result<(), ForwardError> {
         let mut after = self.cursor.last;
         while after < through {
-            let page = self.app.hub.store().changes_between(after, through).await?;
+            let page = self
+                .app
+                .hub
+                .store()
+                .changes_between_scoped(
+                    after,
+                    through,
+                    self.scope.summary,
+                    self.scope.thread.clone(),
+                )
+                .await?;
             for change in page.changes {
                 self.deliver(change.into()).await?;
             }
             after = page.reached;
         }
         Ok(())
+    }
+
+    fn needs_settled_count(&self, envelope: &Envelope) -> bool {
+        let Some((_, count)) = &self.settled else {
+            return false;
+        };
+        if envelope.seq.is_some() {
+            if let Event::Thread { thread } = &envelope.event {
+                return thread.parent_thread_id.is_none()
+                    && (*count > 0
+                        || (!thread.archived
+                            && thread.settled_seq > 0
+                            && thread.settled_seq >= thread.activity_seq));
+            }
+            return *count > 0 && matches!(envelope.event, Event::ThreadRemoved { .. });
+        }
+        matches!(
+            envelope.event,
+            Event::Thread { .. } | Event::ThreadRemoved { .. }
+        )
     }
 
     async fn deliver(&mut self, envelope: Outgoing) -> Result<Flow, ForwardError> {
@@ -803,11 +844,7 @@ impl<S: EnvelopeSink> Forwarding<'_, S> {
         } else {
             Flow::Open
         };
-        let recount = matches!(
-            envelope.event,
-            Event::Thread { .. } | Event::ThreadRemoved { .. }
-        )
-        .then_some(envelope.seq);
+        let recount = self.needs_settled_count(&envelope).then_some(envelope.seq);
         if let Some(envelope) = self.filter.apply(envelope, self.scope, true) {
             self.sender.send(envelope).await.map_err(sent("change"))?;
         }
@@ -840,6 +877,7 @@ const fn activity_effect(event: &Event) -> ActivityEffect {
     match event {
         Event::EditorCall { .. } => ActivityEffect::Forward,
         Event::Reset => ActivityEffect::End,
+        Event::Thread { thread } if thread.parent_thread_id.is_some() => ActivityEffect::Nothing,
         Event::Thread { .. }
         | Event::ThreadRemoved { .. }
         | Event::Run { .. }
@@ -977,7 +1015,10 @@ async fn send_live_snapshot(
     completed_items: &HashSet<artisan_api::ItemId>,
     completed_runs: &HashSet<artisan_api::RunId>,
 ) -> Result<Cursor, ForwardError> {
-    let (live_revision, snapshot) = app.hub.distributed_live_snapshot().await?;
+    let (live_revision, snapshot) = app
+        .hub
+        .distributed_live_snapshot_for(scope.live_previews())
+        .await?;
     let cursor = Cursor::after_snapshot(last, live_revision, &snapshot);
     for event in snapshot {
         if let Event::Live { target, .. } = &event {
@@ -1014,7 +1055,6 @@ fn refreshed_live_event(app: &App, scope: &Since, event: &Event) -> Option<Event
     };
     match event {
         Event::Engine { status, .. } => {
-            let revision = engines.revision();
             let current = engines.status(status.engine);
             Some(Event::Engine {
                 status: if scope.deltas {
@@ -1022,43 +1062,37 @@ fn refreshed_live_event(app: &App, scope: &Since, event: &Event) -> Option<Event
                 } else {
                     current
                 },
-                revision: scope.deltas.then_some(revision),
+                revision: None,
             })
         }
-        Event::EngineInstall { engine, .. } => {
-            let revision = engines.revision();
-            Some(Event::EngineInstall {
-                engine: *engine,
-                install: engines.install_state(*engine),
-                revision: scope.deltas.then_some(revision),
-            })
-        }
+        Event::EngineInstall { engine, .. } => Some(Event::EngineInstall {
+            engine: *engine,
+            install: engines.install_state(*engine),
+            revision: None,
+        }),
         Event::EngineUsage { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineUsage {
                 engine: *engine,
                 usage: engines.usage_limits(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
         }),
         Event::EngineDiscovery { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineDiscovery {
                 engine: *engine,
                 discovery: engines.discovery_state(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
         }),
         Event::EngineSignIn { engine, .. } => Some(if scope.deltas {
-            let revision = engines.revision();
             Event::EngineSignIn {
                 engine: *engine,
                 sign_in: engines.sign_in_state(*engine),
-                revision: Some(revision),
+                revision: None,
             }
         } else {
             whole_status(*engine)
@@ -1095,8 +1129,9 @@ async fn send_engine_statuses(
 ) -> Result<(), SinkError> {
     let engines_rev = app.hub.engines().revision();
     if scope.engines_revision != Some(engines_rev) {
-        let revision = scope.deltas.then_some(engines_rev);
-        for engine in artisan_api::EngineId::ALL {
+        let mut remaining = artisan_api::EngineId::ALL.into_iter().peekable();
+        while let Some(engine) = remaining.next() {
+            let revision = (scope.deltas && remaining.peek().is_none()).then_some(engines_rev);
             let status = app.hub.engines().status(engine);
             let status = if scope.deltas {
                 crate::routes::compact_engine_status(status, None, false)
@@ -1507,13 +1542,6 @@ fn scoped(envelope: Outgoing, scope: &Since) -> Option<Outgoing> {
         | Event::EditorCall { .. }
         | Event::Reset => envelope,
     })
-}
-
-const fn drawn_in_a_conversation(target: &LiveTarget) -> bool {
-    match target {
-        LiveTarget::Text { .. } | LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => true,
-        LiveTarget::Shell { .. } | LiveTarget::Progress { .. } => false,
-    }
 }
 
 async fn send(sender: &impl EnvelopeSink, seq: Option<Seq>, event: Event) -> Result<(), SinkError> {

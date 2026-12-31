@@ -51,6 +51,22 @@ fn claude_turns_weigh_tokens_by_model_price() {
 }
 
 #[test]
+fn claude_usage_ignores_nested_tool_fields_but_still_validates_the_entire_log_line() {
+    let line = SONNET_TURN.replace(
+        r#""id":"msg_1""#,
+        r#""id":"old","id":"msg_1","content":[{"type":"tool_use","input":{"id":"nested","model":"opus","usage":{"input_tokens":42},"args":[true,null,-3,0.25,"a\nb"]}}]"#,
+    );
+    assert_eq!(claude_line(&line), claude_line(SONNET_TURN));
+    for invalid in [
+        line.replace("0.25", "1e99999"),
+        line.replace(r"a\nb", r"\ud800"),
+        format!("{line}{{}}"),
+    ] {
+        assert_eq!(claude_line(&invalid), LogLine::Other);
+    }
+}
+
+#[test]
 fn codex_token_counts_carry_real_usage_readings() {
     let line = r#"{"timestamp":"2026-12-07T04:12:53.502Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":23654},"last_token_usage":{"input_tokens":23468,"cached_input_tokens":7296,"output_tokens":186}},"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1796624362},"secondary":{"used_percent":79.0,"window_minutes":10080,"resets_at":1796951615}}}}"#;
     let LogLine::Turn { activity, readings } = codex_line(line) else {
@@ -91,6 +107,106 @@ fn codex_token_counts_carry_real_usage_readings() {
 }
 
 #[test]
+fn codex_uses_the_latest_usage_for_weight_and_cumulative_totals_for_identity() {
+    let line = serde_json::json!({
+        "timestamp": "2026-12-07T04:12:53.502Z",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": {"total_tokens": 2000, "input_tokens": 1900},
+                "last_token_usage": {"input_tokens": 9, "cached_input_tokens": 5, "output_tokens": 1, "total_tokens": 10}
+            },
+            "rate_limits": {
+                "limit_name": "agent",
+                "secondary": {"used_percent": 37.0, "window_minutes": 10080},
+                "credits": {"primary": {"used_percent": 10.0}}
+            }
+        }
+    }).to_string();
+    let LogLine::Turn { activity, readings } = codex_line(&line) else {
+        panic!("a scoped usage reading is a turn");
+    };
+    assert_eq!(activity.id, "2026-12-07T04:12:53.502Z:2000");
+    assert!((activity.weight - 0.000_012_5).abs() < 1e-12);
+    assert_eq!(readings.len(), 1);
+    assert_eq!(
+        readings[0].key,
+        WindowKey::new(UsageCadence::Week, Some("agent"))
+    );
+    assert!((readings[0].reading.used_percent - 37.0).abs() < 1e-9);
+}
+
+#[test]
+fn each_log_resumes_at_its_own_line_among_new_and_unchanged_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).unwrap();
+    let history = History::open(&home.path().join("history.sqlite3")).unwrap();
+    let scan = || {
+        backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("{error}"),
+        )
+        .unwrap()
+    };
+    let path = |i| projects.join(format!("session {i} λ.jsonl"));
+    let line = |i| SONNET_TURN.replace("msg_1", &format!("msg_{i}"));
+    for i in 0..100 {
+        std::fs::write(path(i), format!("{}{}\n", " ".repeat(i), line(i))).unwrap();
+    }
+    assert_eq!(scan().turns, 100);
+    for i in (0..100).step_by(2) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path(i))
+            .unwrap();
+        writeln!(file, "{}", line(i + 100)).unwrap();
+    }
+    for i in 200..230 {
+        std::fs::write(path(i), format!("{}\n", line(i))).unwrap();
+    }
+    let resumed = scan();
+    assert_eq!((resumed.files, resumed.turns), (80, 80));
+    assert_eq!(scan().files, 0);
+    let activity = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    assert!((activity.values().sum::<f64>() - 540.0).abs() < 1e-9);
+}
+
+#[test]
+fn an_emptied_session_can_regrow_to_the_same_size_with_a_new_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).unwrap();
+    let path = projects.join("session.jsonl");
+    let history = History::open(&home.path().join("history.sqlite3")).unwrap();
+    let scan = || {
+        backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("{error}"),
+        )
+        .unwrap()
+    };
+    let line = format!("{SONNET_TURN}\n");
+    std::fs::write(&path, &line).unwrap();
+    scan();
+    let original = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    std::fs::write(&path, "").unwrap();
+    scan();
+    std::fs::write(&path, line.replace("msg_1", "msg_2")).unwrap();
+    scan();
+    scan();
+    let after = history.hourly_activity(EngineId::Claude, None, 0).unwrap();
+    let turns = after.values().sum::<f64>() / original.values().sum::<f64>();
+    assert!((turns - 2.0).abs() < 1e-9);
+}
+
+#[test]
 fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
     let home = tempfile::tempdir().expect("temp home");
     let projects = home.path().join(".claude").join("projects").join("repo");
@@ -125,6 +241,7 @@ fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
         "the half-written line waits for its newline"
     );
 
+    assert_eq!(run(&history).files, 0, "the partial line did not advance");
     file.write_all(&second.as_bytes()[40..])
         .expect("finish the line");
     writeln!(file).expect("end the line");
@@ -163,4 +280,33 @@ fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
         "a Sonnet-only limit ignores Opus turns"
     );
     assert!(errors.is_empty(), "no log was unreadable: {errors:?}");
+}
+
+#[test]
+fn a_truncate_to_zero_resets_the_cursor_before_the_next_same_size_turn() {
+    let home = tempfile::tempdir().expect("create a home");
+    let history = History::open(&home.path().join("history.sqlite3")).expect("open history");
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).expect("make the project");
+    let session = projects.join("session.jsonl");
+    let scan = || {
+        let batch = backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("scan failed: {error}"),
+        )
+        .expect("store the batch");
+        (batch.files, batch.turns)
+    };
+    for id in ["msg_a", "msg_b"] {
+        let turn = claude_turn(id, "claude-opus-5-5", "2026-12-10T10:10:00Z");
+        std::fs::write(&session, format!("{turn}\n")).expect("write turn");
+        assert_eq!(scan(), (1, 1));
+        assert_eq!(scan(), (0, 0));
+        std::fs::write(&session, []).expect("truncate the log");
+        assert_eq!(scan(), (1, 0));
+        assert_eq!(scan(), (0, 0));
+    }
 }

@@ -3,7 +3,10 @@ use editor_aqua::frame::menu::{Effect, Event, Menu, Spot};
 #[test]
 fn theme_flips_without_closing_the_menu() {
     let mut menu = Menu::default();
-    menu.apply(Event::Pick(Spot::Trigger));
+    assert_eq!(
+        menu.apply(Event::Pick(Spot::Trigger)),
+        Some(Effect::ReadUsage)
+    );
     assert!(menu.open());
     assert_eq!(
         menu.apply(Event::Pick(Spot::Theme)),
@@ -15,7 +18,6 @@ fn theme_flips_without_closing_the_menu() {
 #[test]
 fn leaving_actions_close_the_menu_and_report_their_effect() {
     for (spot, effect) in [
-        (Spot::Commands, Some(Effect::OpenPalette)),
         (Spot::Settings, Some(Effect::OpenSettings)),
         (Spot::SignOut, Some(Effect::SignOut)),
         (Spot::Identity, Some(Effect::OpenAccount)),

@@ -8,29 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use test_support::editor::forge::TlsServer;
-use test_support::wait::wait_until;
+use test_support::wait::{wait_for, wait_until};
 
 const SET_ASIDE: &str = "/data/forge.sqlite3.rolled-back-from-32-0";
 const SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
 fn state() -> State {
     State {
-        head: 0,
-        forge_version: "test".into(),
-        desktop: artisan_api::desktop::Support::Unreported,
-        desktop_place: artisan_api::desktop::shared::Place::Unreported,
-        platform: artisan_api::platform::Platform::Unreported,
-        protocol: artisan_api::PROTOCOL_VERSION,
-        projects: Vec::new(),
-        threads: Vec::new(),
-        threads_next: None,
-        runs: Vec::new(),
-        settings: serde_json::Map::new(),
-        engines: Vec::new(),
-        engines_revision: None,
-        waiting: Vec::new(),
-        turn_holders: Vec::new(),
-        account: None,
+        queues_messages: true,
         database_rollback: Some(DatabaseRollback {
             found: 32,
             restored: 31,
@@ -40,7 +25,7 @@ fn state() -> State {
         browsers: Some(artisan_api::Browsers::Starting {
             address: "127.0.0.1:47901".into(),
         }),
-        browsers_revision: None,
+        ..test_support::editor::forge::empty_state()
     }
 }
 
@@ -109,12 +94,9 @@ impl Forge {
     }
 
     fn shown(&mut self) -> editor_core::Problem {
-        let mut shown = None;
-        wait_until("the rollback notice shows", SETTLED_WITHIN, || {
-            shown = self.notice();
-            shown.is_some()
-        });
-        shown.expect("the notice showed")
+        wait_for("the rollback notice shows", SETTLED_WITHIN, || {
+            self.notice()
+        })
     }
 
     fn dismiss(&mut self) {
@@ -154,12 +136,7 @@ fn a_dismissal_forge_refuses_brings_the_notice_back_with_the_reason() {
     forge.shown();
 
     forge.dismiss();
-    let mut returned = None;
-    wait_until("the notice returns", SETTLED_WITHIN, || {
-        returned = forge.notice();
-        returned.is_some()
-    });
-    let returned = returned.expect("the notice returned");
+    let returned = wait_for("the notice returns", SETTLED_WITHIN, || forge.notice());
     assert!(returned.headline().contains(SET_ASIDE), "{returned}");
     assert!(
         returned

@@ -34,6 +34,7 @@ pub struct Refused(pub String);
 const fn send_rejected(rejected: &SendRejected) -> ErrorClass {
     match rejected {
         SendRejected::ThreadNotFound(_) => ErrorClass::NotFound,
+        SendRejected::NotQueued(_) => ErrorClass::Conflict,
         SendRejected::IdConflict(_)
         | SendRejected::TextTooLarge { .. }
         | SendRejected::TooManyImages { .. }
@@ -144,6 +145,7 @@ pub(crate) const fn create_thread(error: &CreateThreadError) -> ErrorClass {
         | CreateThreadError::InvalidConfig { .. }
         | CreateThreadError::ConfigTooLarge { .. }
         | CreateThreadError::TitleTooLong { .. } => ErrorClass::BadRequest,
+        CreateThreadError::LastProject { source, .. } => write(source),
         CreateThreadError::Storage { .. } => ErrorClass::Internal,
     }
 }

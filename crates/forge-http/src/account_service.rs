@@ -46,20 +46,22 @@ fn relay_url() -> Option<String> {
     )
 }
 
-pub(crate) fn machines(data_dir: &std::path::Path) -> forge_mcp::machines::Machines {
+pub(crate) fn start_machine_services(
+    data_dir: &std::path::Path,
+    store: &forge_store::Store,
+    shutdown: &tokio_util::sync::CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) -> forge_mcp::machines::Machines {
     let identity = match crate::sync::load_machine_identity(data_dir) {
         Ok(Some(identity)) => identity,
         Ok(None) => return forge_mcp::machines::Machines::Unenrolled,
         Err(error) => {
             tracing::warn!(
                 error = diagnostics::chain(&error),
-                "agents can reach only this machine"
+                "device notifications are off and agents can reach only this machine"
             );
             return forge_mcp::machines::Machines::Unenrolled;
         }
-    };
-    let Some(relay) = relay_url() else {
-        return forge_mcp::machines::Machines::Unenrolled;
     };
     let machine = identity.machine_id.clone();
     match artisan_account::CoreMachineClient::new(
@@ -70,12 +72,18 @@ pub(crate) fn machines(data_dir: &std::path::Path) -> forge_mcp::machines::Machi
             identity.secret,
         ),
     ) {
-        Ok(core) => forge_mcp::machines::Machines::enrolled(core, relay),
+        Ok(core) => {
+            crate::push::start(store, core.clone(), shutdown, tasks);
+            match relay_url() {
+                Some(relay) => forge_mcp::machines::Machines::enrolled(core, relay),
+                None => forge_mcp::machines::Machines::Unenrolled,
+            }
+        }
         Err(error) => {
             tracing::warn!(
                 machine = %machine,
                 error = diagnostics::chain(&error),
-                "agents can reach only this machine"
+                "device notifications are off and agents can reach only this machine"
             );
             forge_mcp::machines::Machines::Unenrolled
         }
@@ -113,11 +121,6 @@ pub(crate) async fn run(
         identity.clone(),
         shutdown.clone(),
         CONFIG_SYNC_INTERVAL,
-    ));
-    tasks.spawn(crate::push::run(
-        identity.clone(),
-        app.hub.store().clone(),
-        shutdown.clone(),
     ));
     tasks.spawn(crate::settings::run(
         identity.clone(),
@@ -240,24 +243,6 @@ async fn spawn_direct(
             return;
         }
     };
-    let DirectListener {
-        listener,
-        stack,
-        selection,
-    } = direct;
-    let port = selection.number();
-    direct_port.send_modify(|active| *active = Some(selection));
-    tracing::info!(machine = %identity.machine_id, port, ?stack, "listening for direct connections");
-    tasks.spawn(
-        crate::endpoints::Publisher {
-            core: core.clone(),
-            machine: identity.machine_id.clone(),
-            secret: identity.secret,
-            stack,
-            port,
-        }
-        .run(shutdown.clone()),
-    );
     let peer = crate::relay::Peer {
         machine_secret: identity.secret,
         account: identity.account_id.clone(),
@@ -266,14 +251,44 @@ async fn spawn_direct(
         app: app.clone(),
         stun_server: artisan_account::stun::CLOUDFLARE_STUN.to_owned(),
     };
-    let machine = identity.machine_id.clone();
-    let shutdown = shutdown.clone();
-    tasks.spawn(async move {
-        if let Err(error) = crate::relay::serve_direct(listener, peer, shutdown).await {
-            tracing::warn!(%machine, error = diagnostics::chain(&error), "direct connections stopped");
-        }
-        direct_port.send_modify(|active| *active = None);
-    });
+    direct.start(peer, shutdown, tasks, direct_port);
+}
+
+impl DirectListener {
+    fn start(
+        self,
+        peer: crate::relay::Peer,
+        shutdown: &tokio_util::sync::CancellationToken,
+        tasks: &tokio_util::task::TaskTracker,
+        direct_port: tokio::sync::watch::Sender<Option<DirectPort>>,
+    ) {
+        let Self {
+            listener,
+            stack,
+            selection,
+        } = self;
+        let port = selection.number();
+        direct_port.send_modify(|active| *active = Some(selection));
+        tracing::info!(machine = %peer.machine, port, ?stack, "listening for direct connections");
+        let publisher = crate::endpoints::Publisher {
+            core: peer.core.clone(),
+            machine: peer.machine.clone(),
+            secret: peer.machine_secret,
+            stack,
+            port,
+        };
+        let shutdown = shutdown.clone();
+        tasks.spawn(async move {
+            let result = tokio::select! {
+                result = crate::relay::serve_direct(listener, peer, shutdown) => result,
+                never = publisher.run() => never,
+            };
+            if let Err(error) = result {
+                tracing::warn!(machine = %publisher.machine, error = diagnostics::chain(&error), "direct connections stopped");
+            }
+            direct_port.send_modify(|active| *active = None);
+        });
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -308,7 +323,6 @@ impl RelayTurnError {
                 | crate::core::CoreCallError::Proof { .. }
                 | crate::core::CoreCallError::Encode { .. }
                 | crate::core::CoreCallError::Reach { .. }
-                | crate::core::CoreCallError::ReadRefusal { .. }
                 | crate::core::CoreCallError::Decode { .. } => None,
             },
         }

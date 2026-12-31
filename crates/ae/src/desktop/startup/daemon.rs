@@ -9,11 +9,12 @@ fn text(value: &str) -> String {
 }
 
 pub(super) fn plist(service: &Path, keep: &Keep) -> String {
-    let arguments: String = std::iter::once(service.display().to_string())
-        .chain(keep.arguments())
-        .map(|argument| format!("\t\t{}\n", text(&argument)))
-        .collect::<Vec<_>>()
-        .concat();
+    use std::fmt::Write as _;
+    let mut arguments = String::new();
+    for argument in std::iter::once(service.display().to_string()).chain(keep.arguments()) {
+        writeln!(arguments, "\t\t{}", text(&argument))
+            .expect("invariant: formatting a launch argument into a String cannot fail");
+    }
     let search_path = keep
         .search_path
         .as_deref()

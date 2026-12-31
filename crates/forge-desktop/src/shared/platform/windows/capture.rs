@@ -10,6 +10,7 @@ use crate::{
     shared::platform::{Capture, Image},
 };
 use artisan_api::desktop::shared::{CaptureFailure, DisplayId};
+use diagnostics::RecurringError;
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -27,6 +28,8 @@ enum Method {
 
 struct View {
     method: Method,
+    duplication_errors: RecurringError,
+    copy_errors: RecurringError,
     last: Option<Arc<Surface>>,
 }
 
@@ -34,6 +37,8 @@ impl View {
     const fn new() -> Self {
         Self {
             method: Method::Untried,
+            duplication_errors: RecurringError::new(),
+            copy_errors: RecurringError::new(),
             last: None,
         }
     }
@@ -52,9 +57,16 @@ impl View {
 
     fn copy(&mut self, screen: &Screen) -> Result<Arc<Surface>, CaptureFailure> {
         match screenshot::take(screen) {
-            Ok(surface) => Ok(self.keep(surface)),
+            Ok(surface) => {
+                self.copy_errors.clear();
+                Ok(self.keep(surface))
+            }
             Err(error) => {
-                tracing::warn!(display = %screen.display.id, error = %diagnostics::chain(&error), "copy the screen");
+                if tracing::enabled!(tracing::Level::WARN)
+                    && let Some((error, skipped)) = self.copy_errors.report(Instant::now(), &error)
+                {
+                    tracing::warn!(display = %screen.display.id, %error, skipped, "copy the screen");
+                }
                 Err(CaptureFailure::Failed)
             }
         }
@@ -65,10 +77,13 @@ impl View {
         screen: &Screen,
         error: &DuplicationError,
     ) -> Result<Arc<Surface>, CaptureFailure> {
-        tracing::info!(display = %screen.display.id, error = %diagnostics::chain(error), "copy the screen without duplication");
-        self.method = Method::Copying {
-            since: Instant::now(),
-        };
+        let since = Instant::now();
+        if tracing::enabled!(tracing::Level::INFO)
+            && let Some((error, skipped)) = self.duplication_errors.report(since, error)
+        {
+            tracing::info!(display = %screen.display.id, %error, skipped, "copy the screen without duplication");
+        }
+        self.method = Method::Copying { since };
         self.copy(screen)
     }
 
@@ -77,16 +92,18 @@ impl View {
             Ok(duplication) => duplication,
             Err(error) => return self.fall_back(screen, &error),
         };
-        match duplication.first() {
-            Ok(Seen::New(surface)) => {
-                self.method = Method::Duplicating(Box::new(duplication));
+        let first = match duplication.first() {
+            Ok(first) => first,
+            Err(error) => return self.fall_back(screen, &error),
+        };
+        self.duplication_errors.clear();
+        self.method = Method::Duplicating(Box::new(duplication));
+        match first {
+            Seen::New(surface) => {
+                self.copy_errors.clear();
                 Ok(self.keep(surface))
             }
-            Ok(Seen::Same) => {
-                self.method = Method::Duplicating(Box::new(duplication));
-                self.copy(screen)
-            }
-            Err(error) => self.fall_back(screen, &error),
+            Seen::Same => self.copy(screen),
         }
     }
 
@@ -96,6 +113,7 @@ impl View {
             Method::Untried | Method::Copying { .. } => self.duplicate(screen),
             Method::Duplicating(duplication) => match duplication.next() {
                 Ok(Seen::New(surface)) => {
+                    self.copy_errors.clear();
                     let surface = Arc::new(surface);
                     self.last = Some(Arc::clone(&surface));
                     Ok(surface)

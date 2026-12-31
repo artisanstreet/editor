@@ -3,15 +3,15 @@ use crate::launch::LaunchSession;
 use crate::turns::{AfterStop, Phase};
 use artisan_api::{
     Answer, Decision, EngineConfig, EngineId, ItemId, ItemKind, LiveTarget, ModelSwitch,
-    NamedModel, Permissions, Run, RunId, RunOutcome, RunState, RunStatus, Status, ThreadId,
-    ToolKind, UpdateThread, Usage,
+    NamedModel, Run, RunId, RunOutcome, RunState, RunStatus, Status, ThreadId, ToolKind,
+    UpdateThread, Usage,
 };
 use forge_engines::{EngineEvent, Input, LiveKind, Outcome, RunIo, Turn, UserInput};
-use forge_store::NewItem;
+use forge_store::{LaunchInputs, LaunchInputsError, LaunchRun, NewItem};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -71,6 +71,12 @@ pub enum PrepareError {
     },
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
+    #[error("read the launch settings for {engine}")]
+    LaunchSettings {
+        engine: EngineId,
+        #[source]
+        source: forge_store::ReadSettingsError,
+    },
     #[error("read the model customizations for {engine}")]
     Customizations {
         engine: EngineId,
@@ -84,7 +90,6 @@ pub(crate) enum Inbound {
     Steer(crate::images::Message, artisan_api::Steer),
     Answer { key: String, answer: Answer },
     ClearGoal,
-    SetPermissions(Permissions),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,40 +97,29 @@ pub(crate) enum DriveError {
     #[error(transparent)]
     Route(#[from] crate::daemon::RouteError),
     #[error(transparent)]
-    Continuation(#[from] forge_store::ReadContinueError),
-    #[error(transparent)]
-    PendingInputs(#[from] forge_store::PendingInputsError),
-    #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    PendingTurn(#[from] forge_store::PendingTurnError),
     #[error("thread {thread} was removed before its run started")]
     ThreadGone { thread: ThreadId },
     #[error(transparent)]
-    LatestRun(#[from] forge_store::LatestRunError),
+    Launch(#[from] LaunchInputsError),
     #[error(transparent)]
     CancelledItems(#[from] forge_store::CancelledItemsError),
     #[error(transparent)]
     Begin(#[from] forge_store::BeginRunError),
     #[error(transparent)]
     DropWake(#[from] forge_store::TakeContinueError),
-    #[error(transparent)]
-    Restore(#[from] forge_store::RestoreInputsError),
-    #[error(transparent)]
-    Carried(#[from] forge_store::CarriedItemsError),
 }
 
 impl DriveError {
     pub(crate) const fn retry_later(&self) -> bool {
         match self {
-            Self::Continuation(_)
-            | Self::PendingInputs(_)
-            | Self::ReadThread(_)
-            | Self::Restore(_)
-            | Self::Carried(_)
+            Self::PendingTurn(_)
+            | Self::Launch(LaunchInputsError::Carried(_))
             | Self::Begin(_)
             | Self::DropWake(_) => true,
             Self::Route(_)
             | Self::ThreadGone { .. }
-            | Self::LatestRun(_)
+            | Self::Launch(LaunchInputsError::Previous(_) | LaunchInputsError::Child(_))
             | Self::CancelledItems(_) => false,
         }
     }
@@ -188,13 +182,13 @@ impl Ending {
         }
     }
 
-    fn error(&self) -> Option<&str> {
+    fn into_error(self) -> Option<String> {
         match self {
-            Self::DiskFull(message) => Some(message),
-            Self::Finished(outcome) => outcome.error(),
-            Self::Stopped(Cleanup::Confirmed) => None,
-            Self::Stopped(Cleanup::Failed(error)) => Some(error),
-            Self::Stopped(Cleanup::Unconfirmed) => Some(STOP_UNCONFIRMED),
+            Self::DiskFull(message) | Self::Stopped(Cleanup::Failed(message)) => Some(message),
+            Self::Finished(Outcome::Failed(failure)) => Some(failure.message),
+            Self::Stopped(Cleanup::Unconfirmed) => Some(STOP_UNCONFIRMED.to_owned()),
+            Self::Stopped(Cleanup::Confirmed)
+            | Self::Finished(Outcome::Done | Outcome::Cancelled | Outcome::Refused) => None,
         }
     }
 
@@ -259,9 +253,15 @@ enum ApplyError {
     #[error(transparent)]
     Address(#[from] forge_store::AgentByAddressError),
     #[error(transparent)]
+    Targets(#[from] forge_store::AgentTargetsError),
+    #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
+    #[error(transparent)]
+    CheckNotice(#[from] forge_store::NeedsRootNoticeError),
+    #[error(transparent)]
+    AgentLabels(#[from] forge_store::AgentLabelsError),
     #[error(transparent)]
     ByNative(#[from] forge_store::ItemByNativeError),
     #[error(transparent)]
@@ -306,9 +306,25 @@ fn carried_usage(carried: Option<&Run>, config: &EngineConfig) -> Usage {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Attention {
+    ThreadOnly,
+    #[default]
+    CheckAgent,
+}
+
+impl Attention {
+    pub(crate) async fn changed(self, hub: &Hub, thread: &ThreadId) {
+        match self {
+            Self::ThreadOnly => hub.agent_thread_moved(thread),
+            Self::CheckAgent => hub.agent_attention(thread).await,
+        }
+    }
+}
+
 pub(crate) enum Drove {
     Nothing,
-    Concluded(RunStatus),
+    Concluded(RunStatus, Attention),
 }
 
 #[expect(
@@ -324,26 +340,24 @@ pub(crate) async fn drive(
     stop: crate::turns::StopSignal,
 ) -> Result<Drove, DriveError> {
     let store = hub.store();
-    let continuation = store.continue_request(thread_id).await?;
-    if continuation == Some(artisan_api::Continuation::Requested) {
-        store.restore_undelivered_inputs(thread_id.clone()).await?;
-    }
-    let observed = store.pending_inputs(thread_id).await?;
-    let pending = observed.items;
-    let continuation = continuation.filter(|_| pending.is_empty());
-    if pending.is_empty() && continuation.is_none() {
-        return Ok(Drove::Nothing);
-    }
-    let mut thread = store
-        .thread(thread_id)
-        .await?
-        .ok_or_else(|| DriveError::ThreadGone {
-            thread: thread_id.clone(),
-        })?;
+    let (mut thread, pending, cutoff, continuation) = match store.pending_turn(thread_id).await? {
+        forge_store::PendingTurn::Idle => return Ok(Drove::Nothing),
+        forge_store::PendingTurn::ThreadGone => {
+            return Err(DriveError::ThreadGone {
+                thread: thread_id.clone(),
+            });
+        }
+        forge_store::PendingTurn::Messages { thread, inputs } => {
+            (thread, inputs.items, inputs.cutoff, None)
+        }
+        forge_store::PendingTurn::Continue { thread, reason } => {
+            (thread, Vec::new(), 0, Some(reason))
+        }
+    };
     let route = match hub.conversation_route(&thread, &run_id, &pending).await {
         Ok(route) => route,
         Err(error) => {
-            let run = unstarted(&thread, run_id, observed.cutoff, continuation, store.now());
+            let run = unstarted(&thread, run_id, cutoff, continuation, store.now());
             return Box::pin(fail_unstarted(hub, run, &pending, &error.into())).await;
         }
     };
@@ -361,36 +375,52 @@ pub(crate) async fn drive(
     if let Some(live) = hub.lock().get_mut(thread_id) {
         live.engine = Some(engine);
     }
-    let carried = hub.store().carried_items(thread_id).await?;
-    let unstarted = unstarted(
-        &thread,
-        run_id.clone(),
-        observed.cutoff,
-        continuation,
-        hub.store().now(),
-    );
+    let prepare = || unstarted(&thread, run_id.clone(), cutoff, continuation, store.now());
+    let LaunchInputs { carried, history } = match store
+        .launch_inputs(thread_id, thread.parent_thread_id.as_ref())
+        .await
+    {
+        Ok(inputs) => inputs,
+        Err(error @ LaunchInputsError::Carried(_)) => return Err(error.into()),
+        Err(error) => {
+            return Box::pin(fail_unstarted(hub, prepare(), &pending, &error.into())).await;
+        }
+    };
+    let unstarted = prepare();
     let Started {
         mut run,
         previous,
         carry_on,
         launch,
-        first_run,
-    } = match Box::pin(start(hub, &thread, unstarted.clone(), route.as_ref())).await {
+    } = match Box::pin(start(
+        hub,
+        &thread,
+        unstarted.clone(),
+        history,
+        route.as_ref(),
+    ))
+    .await
+    {
         Ok(Some(started)) => started,
         Ok(None) => return Ok(Drove::Nothing),
         Err(error) => return Box::pin(fail_unstarted(hub, unstarted, &pending, &error)).await,
     };
-    hub.agent_attention(thread_id).await;
+    let attention = if thread.spawned_by.is_some() {
+        Attention::CheckAgent
+    } else {
+        Attention::ThreadOnly
+    };
+    attention.changed(hub, thread_id).await;
 
-    let mut items = Work::new(hub, &thread, first_run, &pending);
+    let mut items = Work::new(hub, &thread, previous.is_none(), &pending, attention);
+    items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
-    }
-    items.carry(carried);
-    if route.is_none() {
+    } else if thread.spawned_by.is_none() {
         hub.inner
             .side
-            .open_suggestion(thread_id, &run_id, hub.inner.shutdown.child_token());
+            .open_suggestion(thread_id, &run_id, engine, &hub.inner.shutdown);
+        items.weighed = Some(crate::side::Work::default());
     }
     let adapter_cancel = cancel.child_token();
     items.binary = hub.engines().lease(engine);
@@ -418,12 +448,12 @@ pub(crate) async fn drive(
         Err(error) => Ending::Finished(Outcome::failed(diagnostics::chain(&error))),
     };
     adapter_cancel.cancel();
-    if route.is_none() {
-        hub.inner.side.weigh(thread_id, &items.weighed);
+    if let Some(weighed) = &items.weighed {
+        hub.inner.side.weigh(thread_id, weighed);
     }
     let attempted = pending.iter().map(|item| item.id.clone()).collect();
     let status = conclude(hub, &mut run, &items, ending, attempted).await;
-    Ok(Drove::Concluded(status))
+    Ok(Drove::Concluded(status, attention))
 }
 
 fn unstarted(
@@ -455,21 +485,20 @@ struct Started {
     previous: Option<Run>,
     carry_on: Option<String>,
     launch: LaunchSession,
-    first_run: bool,
 }
 
 async fn start(
     hub: &Hub,
     thread: &artisan_api::Thread,
     mut run: Run,
+    history: Option<LaunchRun>,
     route: Option<&crate::daemon::Route>,
 ) -> Result<Option<Started>, DriveError> {
     let store = hub.store();
-    let previous = store.latest_run(&thread.id).await?;
-    let first_run = previous.is_none();
-    let inherited = match (&previous, &thread.parent_thread_id) {
-        (None, Some(parent)) => store.latest_run(parent).await?,
-        (Some(_) | None, _) => None,
+    let (previous, inherited) = match history {
+        Some(LaunchRun::Previous(run)) => (Some(run), None),
+        Some(LaunchRun::Parent(run)) => (None, Some(run)),
+        None => (None, None),
     };
     let woken = run.continuation == Some(artisan_api::Continuation::Background);
     run.seat = match route {
@@ -500,22 +529,7 @@ async fn start(
     let carried = launch.resume().and(previous.as_ref());
     run.usage = carried_usage(carried, &thread.config);
     run.session_id = launch.resume().map(|session| session.as_str().to_owned());
-    let status = hub.engines().status(run.engine);
-    let identity = match &run.seat {
-        artisan_api::Seat::Primary => Some(&status.sign_in),
-        artisan_api::Seat::Pooled { account } => status
-            .accounts
-            .iter()
-            .find(|seat| &seat.id == account)
-            .map(|seat| &seat.sign_in),
-    };
-    let account = identity.and_then(|state| {
-        if let artisan_api::SignInState::SignedIn { account, .. } = state {
-            account.clone()
-        } else {
-            None
-        }
-    });
+    let account = hub.engines().seat_account(run.engine, &run.seat);
     let Some(run) = store.claim_run(run, account).await? else {
         return Ok(None);
     };
@@ -530,7 +544,6 @@ async fn start(
         previous,
         carry_on,
         launch,
-        first_run,
     }))
 }
 
@@ -554,6 +567,7 @@ async fn fail_unstarted(
             attempted,
         )
         .await,
+        Attention::CheckAgent,
     ))
 }
 
@@ -652,8 +666,8 @@ async fn continue_prompt(
             anything that may already have finished."
             .to_owned(),
 
-        artisan_api::Continuation::Overloaded => "The provider was overloaded and this turn \
-            failed. It is available again: continue from where you left off; check the \
+        artisan_api::Continuation::Overloaded => "The provider was overloaded or stopped answering, \
+            so this turn failed. It is available again: continue from where you left off; check the \
             current state before repeating anything that may already have finished."
             .to_owned(),
         artisan_api::Continuation::UsageLimit if moved => "The usage limit stopped this turn, \
@@ -672,7 +686,7 @@ async fn continue_prompt(
         return Ok(text);
     };
     let mut ended = Vec::new();
-    for item in hub.store().cancelled_items(&previous.id).await? {
+    for kind in hub.store().cancelled_work_kinds(&previous.id).await? {
         let summary = |shown: Option<&str>| {
             shown
                 .map(|text| {
@@ -685,7 +699,7 @@ async fn continue_prompt(
                 })
                 .filter(|text| !text.trim().is_empty())
         };
-        match &item.kind {
+        match &kind {
             ItemKind::Agent {
                 engine: None,
                 description,
@@ -826,7 +840,10 @@ async fn execute(
     let preparing = async {
         let mut input = UserInput::default();
         for item in pending {
-            let next = images.deliver(&hub.user_input(item, engine).await?).await;
+            let message = hub
+                .user_input(item, engine, thread.parent_thread_id.as_ref())
+                .await?;
+            let next = images.deliver(message).await;
             if !input.text.is_empty() && !next.text.is_empty() {
                 input.text.push_str("\n\n");
             }
@@ -842,22 +859,30 @@ async fn execute(
                 )
                 .expect("invariant: a String accepts text");
             }
-            input.text.push_str(&next.text);
-            input.images.extend(next.images);
-            input.id = next.id;
+            if input.text.is_empty() && input.images.is_empty() {
+                input = next;
+            } else {
+                input.text.push_str(&next.text);
+                input.images.extend(next.images);
+                input.id = next.id;
+            }
         }
         if let Some(prompt) = carry_on {
             input.id = ItemId::new();
             input.text = prompt;
         }
-        if let Some(context) = &handoff {
-            input.text = format!("{context}\n\n{}", input.text);
+        if let Some(mut context) = handoff {
+            context.reserve_exact(input.text.len() + 2);
+            context.push_str("\n\n");
+            context.push_str(&input.text);
+            input.text = context;
         }
         let initial_ids: Vec<_> = pending.iter().map(|item| item.id.clone()).collect();
         let initial_ack = input.id.clone();
         let prepared = prepare(
             hub,
             thread,
+            Purpose::Turn,
             &launch,
             input,
             items
@@ -886,18 +911,10 @@ async fn execute(
     items.mcp_issues = mcp_issues;
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
-    if let Some(live) = hub.lock().get_mut(&run.thread_id)
-        && live.id == run.id
-    {
-        live.launched = Some(turn.config.permissions);
-    }
     let mut delivered: HashSet<_> = initial_ids.iter().cloned().collect();
     let (forward, adapter_inbox) = mpsc::channel(64);
-    let approvals = Arc::new(Mutex::new(Approvals {
-        full: thread.config.permissions == Permissions::Full,
-        waiting: HashSet::new(),
-    }));
-    let auto_answers = forward.clone();
+    let allowances = forward.clone();
+    let mut allowing = VecDeque::new();
     let (events, mut reports) = mpsc::channel(256);
     let harness = (hub.inner.harness_for)(engine);
     let mut disk = crate::disk::Watch::new(
@@ -937,7 +954,7 @@ async fn execute(
                             continue;
                         }
                         delivered.insert(message.id().clone());
-                        let input = images.deliver(&message).await;
+                        let input = images.deliver(message).await;
                         match steer {
                             artisan_api::Steer::Queue => Input::Steer(input),
                             artisan_api::Steer::Interrupt => Input::InterruptSteer(input),
@@ -945,24 +962,9 @@ async fn execute(
                     }
                     Inbound::Answer { key, answer } => Input::Answer { key, answer },
                     Inbound::ClearGoal => Input::ClearGoal,
-                    Inbound::SetPermissions(permissions) => Input::SetPermissions(permissions),
-                };
-                let waiting = match &input {
-                    Input::SetPermissions(permissions) => {
-                        approvals_lock(&approvals).set(*permissions)
-                    }
-                    Input::Steer(_)
-                    | Input::InterruptSteer(_)
-                    | Input::Answer { .. }
-                    | Input::ClearGoal => Vec::new(),
                 };
                 if forward.send(input).await.is_err() {
                     break;
-                }
-                for key in waiting {
-                    if forward.send(allow_once(key)).await.is_err() {
-                        break;
-                    }
                 }
             }
         };
@@ -972,13 +974,19 @@ async fn execute(
                 biased;
                 () = cancel.cancelled() => break Ending::Stopped(Cleanup::Confirmed),
                 () = hub.inner.shutdown.cancelled() => { cancel.cancel(); break Ending::Stopped(Cleanup::Confirmed); },
-                Some(event) = reports.recv() => {
-                    if let Some(key) = approvals_lock(&approvals).observe(&event)
-                        && auto_answers.try_send(allow_once(key.clone())).is_err()
-                    {
-                        tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
-                        approvals_lock(&approvals).waiting.insert(key);
+                room = allowances.reserve(), if !allowing.is_empty() => match room {
+                    Ok(room) => room.send(
+                        allowing
+                            .pop_front()
+                            .expect("invariant: this branch runs only while an approval waits"),
+                    ),
+                    Err(closed) => {
+                        tracing::debug!(thread = %run.thread_id, run = %run.id, error = %closed, "the engine stopped before its approval was allowed");
+                        allowing.clear();
                     }
+                },
+                Some(event) = reports.recv() => {
+                    let allowed = allowance(&event);
                     let downgraded = hands_to_weaker_model(&event);
                     if let Err(error) = apply(hub, run, items, event).await {
                         cancel.cancel();
@@ -988,6 +996,7 @@ async fn execute(
                         items.halted = true;
                         break Ending::Finished(Outcome::Refused);
                     }
+                    allowing.extend(allowed);
                 },
                 () = &mut forwarding, if !forwarding_done => { forwarding_done = true; },
                 outcome = &mut adapter_outcome => {
@@ -1060,13 +1069,6 @@ async fn execute(
     if let Some(lodging) = items.lodging {
         hub.park_gateway(&run.thread_id, lodging, gateway);
     }
-    if let Some(config) = &mut run.config {
-        config.permissions = if approvals_lock(&approvals).full {
-            Permissions::Full
-        } else {
-            Permissions::Auto
-        };
-    }
     Ok(ending)
 }
 
@@ -1106,71 +1108,37 @@ fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
     }
 }
 
-struct Approvals {
-    full: bool,
-    waiting: HashSet<String>,
-}
-
-impl Approvals {
-    fn set(&mut self, permissions: Permissions) -> Vec<String> {
-        self.full = permissions == Permissions::Full;
-        if self.full {
-            self.waiting.drain().collect()
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn observe(&mut self, event: &EngineEvent) -> Option<String> {
-        let (key, asks) = match event {
-            EngineEvent::Item {
-                key, status, kind, ..
-            } => (
-                key,
-                *status == Status::AwaitingUser
-                    && matches!(kind, ItemKind::Tool { approval: Some(approval), .. }
-                        if approval.decision.is_none()
-                            && approval.options.contains(&Decision::AllowOnce)),
-            ),
-            EngineEvent::Status { key, status } if *status != Status::AwaitingUser => (key, false),
-            EngineEvent::Status { .. }
-            | EngineEvent::Session { .. }
-            | EngineEvent::SessionGone
-            | EngineEvent::Model { .. }
-            | EngineEvent::Title { .. }
-            | EngineEvent::Image { .. }
-            | EngineEvent::Live { .. }
-            | EngineEvent::Usage(..)
-            | EngineEvent::Commands(..)
-            | EngineEvent::McpServers(..)
-            | EngineEvent::InputAccepted { .. }
-            | EngineEvent::Parked { .. } => return None,
-        };
-        if !asks {
-            self.waiting.remove(key);
-            return None;
-        }
-        if self.full {
-            self.waiting.remove(key);
-            return Some(key.clone());
-        }
-        self.waiting.insert(key.clone());
-        None
-    }
-}
-
-fn approvals_lock(approvals: &Mutex<Approvals>) -> std::sync::MutexGuard<'_, Approvals> {
-    approvals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-const fn allow_once(key: String) -> Input {
-    Input::Answer {
-        key,
-        answer: Answer::Approval {
-            decision: Decision::AllowOnce,
-        },
+fn allowance(event: &EngineEvent) -> Option<Input> {
+    match event {
+        EngineEvent::Item {
+            key,
+            status: Status::AwaitingUser,
+            kind:
+                ItemKind::Tool {
+                    approval: Some(approval),
+                    ..
+                },
+            ..
+        } if approval.decision.is_none() => [Decision::AllowOnce, Decision::AllowAlways]
+            .into_iter()
+            .find(|decision| approval.options.contains(decision))
+            .map(|decision| Input::Answer {
+                key: key.clone(),
+                answer: Answer::Approval { decision },
+            }),
+        EngineEvent::Item { .. }
+        | EngineEvent::Status { .. }
+        | EngineEvent::Session { .. }
+        | EngineEvent::SessionGone
+        | EngineEvent::Model { .. }
+        | EngineEvent::Title { .. }
+        | EngineEvent::Image { .. }
+        | EngineEvent::Live { .. }
+        | EngineEvent::Usage(..)
+        | EngineEvent::Commands(..)
+        | EngineEvent::McpServers(..)
+        | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Parked { .. } => None,
     }
 }
 
@@ -1261,16 +1229,11 @@ async fn show_mcp_issues(
     servers: Vec<artisan_api::McpServerIssue>,
 ) -> Result<(), ApplyError> {
     let store = hub.store();
-    if servers.is_empty()
-        || store
-            .thread(&run.thread_id)
-            .await?
-            .is_none_or(|thread| thread.parent_thread_id.is_some())
-    {
+    if servers.is_empty() {
         return Ok(());
     }
     let id = crate::mcp_issues::notice_id(&run.thread_id, &servers);
-    if store.item(&id).await?.is_some() {
+    if !store.needs_root_notice(&run.thread_id, &id).await? {
         return Ok(());
     }
     let mut kind = ItemKind::Notice {
@@ -1292,22 +1255,43 @@ async fn show_mcp_issues(
     Ok(())
 }
 
+pub(crate) enum Purpose {
+    Turn,
+    Auxiliary,
+}
+
+impl Purpose {
+    fn options(self, thread: &artisan_api::Thread) -> (crate::images::FolderMode, bool) {
+        match self {
+            Self::Turn => (
+                crate::images::FolderMode::Create,
+                thread.parent_thread_id.is_none(),
+            ),
+            Self::Auxiliary => (crate::images::FolderMode::Existing, false),
+        }
+    }
+}
+
 pub(crate) struct Prepared {
     pub(crate) turn: Turn,
     pub(crate) gateway: crate::gateway::GatewayPass,
-    pub(crate) mcp_issues: Vec<artisan_api::McpServerIssue>,
+    pub(crate) mcp_issues: Option<Vec<artisan_api::McpServerIssue>>,
 }
 
-async fn image_folder(hub: &Hub, thread: &ThreadId) -> Result<Option<PathBuf>, PrepareError> {
+async fn image_folder(
+    hub: &Hub,
+    thread: &ThreadId,
+    mode: crate::images::FolderMode,
+) -> Result<Option<PathBuf>, PrepareError> {
     use crate::images::{FolderError, RootError};
-    let checked = crate::images::grantable_folder(hub.cache_dir(), thread)
+    let checked = crate::images::grantable_folder(hub.cache_dir(), thread, mode)
         .await
         .map_err(|source| PrepareError::ImageFolderTask {
             thread: thread.clone(),
             source,
         })?;
     match checked {
-        Ok(images) => Ok(Some(images)),
+        Ok(images) => Ok(images),
         Err(
             error @ (FolderError::NotAFolder { .. }
             | FolderError::Root(RootError::NotAFolder { .. })),
@@ -1352,7 +1336,14 @@ async fn materialize(
     thread: &ThreadId,
     engine: EngineId,
     mut customisation: forge_engines::Customisation,
-) -> Result<(forge_engines::Launch, Vec<artisan_api::McpServerIssue>), PrepareError> {
+    report_issues: bool,
+) -> Result<
+    (
+        forge_engines::Launch,
+        Option<Vec<artisan_api::McpServerIssue>>,
+    ),
+    PrepareError,
+> {
     let checks = hub
         .mcp()
         .reachability()
@@ -1360,9 +1351,8 @@ async fn materialize(
         .await;
     let owner = hub.clone();
     let checked_for = thread.clone();
-    let configured = customisation.mcp_servers.clone();
     let runtime = tokio::runtime::Handle::current();
-    let (launch, answering) = tokio::task::spawn_blocking(move || {
+    let (launch, configured) = tokio::task::spawn_blocking(move || {
         let _homes = owner.extensions().homes_lock()?;
         customisation.disabled_skills = runtime
             .block_on(owner.extensions().disabled_skills())
@@ -1371,27 +1361,110 @@ async fn materialize(
                 source: Box::new(crate::extensions::CustomisationError::Skills(source)),
             })?;
         let reachability = owner.mcp().reachability();
-        let mut answering = Vec::new();
+        let configured = report_issues.then(|| {
+            customisation
+                .mcp_servers
+                .iter()
+                .map(|server| server.name.clone())
+                .collect()
+        });
         let launch = owner
             .engines()
-            .materialize(engine, &customisation, |servers| {
-                answering = reachability.answering(servers, &checks, &checked_for);
-                answering.clone()
+            .materialize(engine, customisation, |servers| {
+                reachability.answering(servers, &checks, &checked_for)
             })
             .map_err(|source| PrepareError::Materialize {
                 engine,
                 source: Box::new(source),
             })?;
-        Ok::<_, PrepareError>((launch, answering))
+        Ok::<_, PrepareError>((launch, configured))
     })
     .await
     .map_err(|source| PrepareError::HomeTask { engine, source })??;
-    Ok((launch, hub.mcp().issues(&configured, &answering).await))
+    let issues = if let Some(configured) = configured {
+        let answering = launch
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect();
+        Some(hub.mcp().issues(configured, answering).await)
+    } else {
+        None
+    };
+    Ok((launch, issues))
+}
+
+async fn apply_launch_settings(
+    store: &forge_store::Store,
+    engine: EngineId,
+    launch: Option<&mut forge_engines::Launch>,
+    model: Option<&artisan_api::Model>,
+) -> Result<Vec<artisan_api::ModelCustomization>, PrepareError> {
+    let behaviours = engine.behaviours();
+    let rules = artisan_api::MODEL_CUSTOMIZATIONS_KEY;
+    let value = match launch {
+        Some(launch) if !behaviours.is_empty() => {
+            let limit = artisan_api::SUBAGENT_LIMIT_KEY;
+            let keys: Vec<_> = behaviours
+                .iter()
+                .map(|behaviour| behaviour.declaration().key)
+                .chain([limit])
+                .chain(model.map(|_| rules))
+                .collect();
+            let mut settings = store
+                .settings(&keys)
+                .await
+                .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+            launch.subagent_limit = settings
+                .remove(limit)
+                .map(serde_json::from_value::<artisan_api::SubagentLimit>)
+                .transpose()
+                .map_err(|source| PrepareError::LaunchSettings {
+                    engine,
+                    source: forge_store::ReadSettingsError::Decode {
+                        key: limit.to_owned(),
+                        source,
+                    },
+                })?
+                .flatten();
+            for &behaviour in behaviours {
+                let setting = behaviour.declaration();
+                let enabled = setting.switch(settings.get(setting.key)).on();
+                launch.apply_behaviour(behaviour, enabled, forge_engines::user_directories);
+            }
+
+            settings.remove(rules)
+        }
+        Some(launch) if model.is_some() => {
+            let (limit, value) = store
+                .setting_pair([artisan_api::SUBAGENT_LIMIT_KEY, rules])
+                .await
+                .map_err(|source| PrepareError::LaunchSettings { engine, source })?;
+            launch.subagent_limit = limit.flatten();
+            value
+        }
+        isolated_or_plain => {
+            if let Some(launch) = isolated_or_plain {
+                launch.subagent_limit = store.subagent_limit().await?;
+            }
+            if model.is_some() {
+                store.setting(rules).await?
+            } else {
+                None
+            }
+        }
+    };
+    match value {
+        Some(value) => artisan_api::model_customizations(&value)
+            .map_err(|source| PrepareError::Customizations { engine, source }),
+        None => Ok(Vec::new()),
+    }
 }
 
 pub(crate) async fn prepare(
     hub: &Hub,
     thread: &artisan_api::Thread,
+    purpose: Purpose,
     session: &LaunchSession,
     input: UserInput,
     binary: Option<PathBuf>,
@@ -1407,24 +1480,27 @@ pub(crate) async fn prepare(
             source,
         })?;
     let cwd = working_folder(hub, thread, &input.text).await?;
-    let (mut launch, mcp_issues, gateway) = if thread.is_automatic_repair() {
+    let (folder, report_issues) = purpose.options(thread);
+    let isolated = thread.is_automatic_repair();
+    let (mut launch, mcp_issues, gateway) = if isolated {
         (
             forge_engines::Launch {
                 env: forge_engines::Engines::launch_env(engine, &binary, &home),
                 ..forge_engines::Launch::default()
             },
-            Vec::new(),
+            report_issues.then(Vec::new),
             crate::gateway::GatewayPass::isolated(hub.clone()),
         )
     } else {
         let customisation =
-            hub.customisation()
+            hub.customisation(engine)
                 .await
                 .map_err(|source| PrepareError::Customisation {
                     engine,
                     source: Box::new(source),
                 })?;
-        let (mut launch, mcp_issues) = materialize(hub, &thread.id, engine, customisation).await?;
+        let (mut launch, mcp_issues) =
+            materialize(hub, &thread.id, engine, customisation, report_issues).await?;
         launch.env.splice(
             0..0,
             forge_engines::Engines::launch_env(engine, &binary, &home),
@@ -1435,20 +1511,31 @@ pub(crate) async fn prepare(
         for (name, url) in gateway.servers() {
             forge_engines::with_gateway_mcp(engine, &mut launch, name, url);
         }
-        let directories = forge_engines::user_directories();
-        for &behaviour in engine.behaviours() {
-            let setting = behaviour.declaration();
-            let stored = hub.store().setting(setting.key).await?;
-            launch.apply_behaviour(
-                behaviour,
-                setting.switch(stored.as_ref()).on(),
-                &directories,
-            );
-        }
-        launch.subagent_limit = hub.store().subagent_limit().await?;
-        launch.readable.extend(image_folder(hub, &thread.id).await?);
         (launch, mcp_issues, gateway)
     };
+    let listing = thread
+        .config
+        .model
+        .as_ref()
+        .map(|_| engines.cached_listing(engine));
+    let model = thread
+        .config
+        .model
+        .as_ref()
+        .zip(listing.as_ref())
+        .and_then(|(id, listing)| listing.models.iter().find(|model| &model.id == id));
+    let customizations = apply_launch_settings(
+        hub.store(),
+        engine,
+        (!isolated).then_some(&mut launch),
+        model,
+    )
+    .await?;
+    if !isolated {
+        launch
+            .readable
+            .extend(image_folder(hub, &thread.id, folder).await?);
+    }
     launch.session_title = thread.daemon_role().map(|_| {
         thread
             .title
@@ -1457,24 +1544,12 @@ pub(crate) async fn prepare(
     });
     let mut config = thread.config.clone();
     config.options.remove("transport");
-    if let Some(id) = config.model.as_deref() {
-        let status = engines.status(engine);
-        if let Some(model) = status.models.iter().find(|model| model.id == id) {
-            let customizations = hub
-                .store()
-                .setting(artisan_api::MODEL_CUSTOMIZATIONS_KEY)
-                .await?
-                .as_ref()
-                .map(artisan_api::model_customizations)
-                .transpose()
-                .map_err(|source| PrepareError::Customizations { engine, source })?
-                .unwrap_or_default();
-            let resolution = model.resolve_config(&config, &customizations);
-            for change in &resolution.changes {
-                tracing::warn!(model = %model.id, requested = %change.requested, reason = %change.reason, "model configuration resolved");
-            }
-            config = resolution.effective;
+    if let Some(model) = model {
+        let resolution = model.resolve_config(&config, &customizations);
+        for change in &resolution.changes {
+            tracing::warn!(model = %model.id, requested = %change.requested, reason = %change.reason, "model configuration resolved");
         }
+        config = resolution.effective;
     }
     Ok(Prepared {
         turn: Turn {
@@ -1538,6 +1613,7 @@ impl<V> Recent<V> {
 
 #[derive(Default)]
 struct Work {
+    attention: Attention,
     recovery: crate::daemon::Recovery,
     binary: Option<forge_engines::BinaryLease>,
     by_key: HashMap<String, Tracked>,
@@ -1546,12 +1622,12 @@ struct Work {
     lodging: Option<forge_engines::Lodging>,
     settled: Recent<Tracked>,
     initial: Option<(ItemId, Vec<ItemId>)>,
-    weighed: crate::side::Work,
+    weighed: Option<crate::side::Work>,
     hidden: Recent<()>,
     errored: bool,
     halted: bool,
-    early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::Item>)>>,
-    mcp_issues: Vec<artisan_api::McpServerIssue>,
+    early_title: Option<Box<(artisan_api::Thread, Vec<artisan_api::TextContent>)>>,
+    mcp_issues: Option<Vec<artisan_api::McpServerIssue>>,
 }
 
 impl Work {
@@ -1566,13 +1642,26 @@ impl Work {
         thread: &artisan_api::Thread,
         first: bool,
         messages: &[artisan_api::Item],
+        attention: Attention,
     ) -> Self {
-        let early_title =
-            (first && !thread.is_daemon() && thread.spawned_by.is_none()).then(|| {
-                hub.inner.side.untitled(&thread.id);
-                Box::new((thread.clone(), messages.to_vec()))
-            });
+        let early_title = if first && !thread.is_daemon() && thread.spawned_by.is_none() {
+            hub.inner.side.untitled(&thread.id);
+            forge_engines::capabilities(thread.config.engine)
+                .early_title_on_session
+                .then(|| {
+                    let mut texts = Vec::with_capacity(messages.len());
+                    for message in messages {
+                        if let ItemKind::UserMessage { text, .. } = &message.kind {
+                            texts.push(text.clone());
+                        }
+                    }
+                    Box::new((thread.clone(), texts))
+                })
+        } else {
+            None
+        };
         Self {
+            attention,
             early_title,
             ..Self::default()
         }
@@ -1598,24 +1687,25 @@ async fn artisan_title(
                 .unwrap_or_else(|| "an untitled thread".to_owned())
         }));
     }
-    let agents: Vec<&str> = match (input.get("agent"), input.get("agents")) {
-        (Some(serde_json::Value::String(agent)), _) => vec![agent.as_str()],
+    let agents: Vec<ItemId> = match (input.get("agent"), input.get("agents")) {
+        (Some(serde_json::Value::String(agent)), _) => vec![ItemId::from(agent.as_str())],
         (_, Some(serde_json::Value::Array(agents))) => agents
             .iter()
             .filter_map(serde_json::Value::as_str)
+            .map(ItemId::from)
             .collect(),
         _ => return Ok(None),
     };
-    let mut names = Vec::new();
-    for agent in agents {
-        if let Some(name) = store
-            .item(&ItemId::from(agent))
-            .await?
-            .and_then(|item| item.agent_label())
-        {
-            names.push(name);
-        }
+    match agents.as_slice() {
+        [] => return Ok(None),
+        [agent] => return Ok(store.item(agent).await?.and_then(|item| item.agent_label())),
+        [_, _, ..] => {}
     }
+    let labels = store.agent_labels(&agents).await?;
+    let names: Vec<_> = agents
+        .iter()
+        .filter_map(|id| labels.get(id).map(String::as_str))
+        .collect();
     Ok((!names.is_empty()).then(|| names.join(", ")))
 }
 
@@ -1674,11 +1764,11 @@ pub(crate) struct Compaction<'a> {
 }
 
 fn named_model(hub: &Hub, engine: EngineId, model: Option<&str>) -> NamedModel {
-    let status = hub.engines().status(engine);
-    let name = model.or(status.default_model.as_deref()).map_or_else(
+    let listing = hub.engines().cached_listing(engine);
+    let name = model.or(listing.default.as_deref()).map_or_else(
         || engine.display_name().to_owned(),
         |id| {
-            status
+            listing
                 .models
                 .iter()
                 .find(|model| model.id == id)
@@ -1830,14 +1920,14 @@ async fn apply(
                 run.session_id = Some(id);
                 *run = store.upsert_run(run.clone()).await?;
             }
-            if let Some(title) = items.early_title.take()
-                && forge_engines::capabilities(run.engine).early_title_on_session
-            {
+            if let Some(title) = items.early_title.take() {
                 let (thread, messages) = *title;
                 hub.start_title(thread, messages);
             }
-            if !forge_engines::capabilities(run.engine).reports_mcp_servers {
-                show_mcp_issues(hub, run, items.mcp_issues.clone()).await?;
+            if !forge_engines::capabilities(run.engine).reports_mcp_servers
+                && let Some(issues) = &items.mcp_issues
+            {
+                show_mcp_issues(hub, run, issues.clone()).await?;
             }
         }
         EngineEvent::SessionGone => {
@@ -1930,9 +2020,9 @@ async fn apply(
                     != (item.status == Status::AwaitingUser);
                 *tracked_status = item.status;
                 if asked {
-                    hub.agent_attention(&thread_id).await;
+                    items.attention.changed(hub, &thread_id).await;
                 }
-                if item.status.is_terminal() && !matches!(item.kind, ItemKind::Agent { .. }) {
+                if item.status.is_terminal() && !item.is_agent {
                     items.settle(&key);
                 }
             }
@@ -1969,8 +2059,10 @@ async fn apply(
             hub.publish_live(&thread_id, target, text, append);
         }
         EngineEvent::McpServers(reported) => {
-            let issues = crate::mcp_issues::merged(reported, &items.mcp_issues);
-            show_mcp_issues(hub, run, issues).await?;
+            if let Some(configured) = &items.mcp_issues {
+                let issues = crate::mcp_issues::merged(reported, configured);
+                show_mcp_issues(hub, run, issues).await?;
+            }
         }
         EngineEvent::Commands(commands) => hub.engines().set_commands(run.engine, commands),
         EngineEvent::Usage(usage) => {
@@ -2102,10 +2194,10 @@ async fn apply_item(
     } = &mut kind
         && targets.is_empty()
     {
-        for address in addresses.iter() {
-            if let Some(agent) = store.agent_by_address(&thread_id, address).await? {
-                targets.push(agent);
-            }
+        if let [address] = addresses.as_slice() {
+            targets.extend(store.agent_by_address(&thread_id, address).await?);
+        } else {
+            *targets = store.agent_targets(&thread_id, addresses).await?;
         }
     }
     if let ItemKind::Tool {
@@ -2177,12 +2269,15 @@ async fn apply_item(
         Vec::new()
     };
     let shell_done = status.is_terminal() && matches!(kind, ItemKind::Tool { .. });
-    if status.is_terminal() && !before.is_some_and(Status::is_terminal) {
-        items.weighed.finished(&kind, status);
+    if let Some(weighed) = &mut items.weighed
+        && status.is_terminal()
+        && !before.is_some_and(Status::is_terminal)
+    {
+        weighed.finished(&kind, status);
     }
     hub.snapshot_resources(&thread_id, &id, shown).await;
     let saved = store
-        .upsert_item(new_item(
+        .record_engine_item(new_item(
             id.clone(),
             &thread_id,
             Some(&owner),
@@ -2194,11 +2289,11 @@ async fn apply_item(
         .await?;
     let asked = (before == Some(Status::AwaitingUser)) != (saved.status == Status::AwaitingUser);
     tracked.store(parent_id, saved.status);
-    if saved.status.is_terminal() && !matches!(saved.kind, ItemKind::Agent { .. }) {
+    if saved.status.is_terminal() && !saved.is_agent {
         items.settle(&key);
     }
     if asked {
-        hub.agent_attention(&thread_id).await;
+        items.attention.changed(hub, &thread_id).await;
     }
     if finished_text {
         hub.forget_live(
@@ -2272,11 +2367,13 @@ async fn finish(
     park: Option<forge_store::Park>,
 ) -> crate::turns::Ended {
     let open = open_items(items);
-    if let Some(error) = ending.error() {
+    let disk_full = matches!(ending, Ending::DiskFull(_));
+    let error = ending.into_error();
+    if let Some(error) = &error {
         tracing::warn!(thread = %run.thread_id, run = %run.id, outcome = ?ended, failure_bytes = error.len(), "the run ended with a failure, shown in the thread");
     }
-    let note = match ending.error() {
-        Some(error) if !items.errored || matches!(ending, Ending::DiskFull(_)) => Some(new_item(
+    let note = match error.as_deref() {
+        Some(error) if !items.errored || disk_full => Some(new_item(
             ItemId::new(),
             &run.thread_id,
             Some(&run.id),
@@ -2284,7 +2381,7 @@ async fn finish(
             None,
             Status::Done,
             ItemKind::Error {
-                kind: if matches!(ending, Ending::DiskFull(_)) {
+                kind: if disk_full {
                     artisan_api::ErrorKind::DiskFull
                 } else {
                     artisan_api::ErrorKind::Execution
@@ -2295,18 +2392,16 @@ async fn finish(
         )),
         Some(_) | None => None,
     };
-    let error = ending.error().map(str::to_owned);
-    match run.finish(ended, error.clone(), hub.store().now()) {
-        Ok(()) => {}
-        Err(announced) if announced.ended == ended => {
-            if let RunState::Finished {
-                error: recorded, ..
-            } = &mut run.state
-            {
-                *recorded = error;
-            }
-        }
-        Err(announced) => unreachable!("invariant: {announced}"),
+    if let RunState::Finished {
+        outcome,
+        error: recorded,
+        ..
+    } = &mut run.state
+        && *outcome == ended
+    {
+        *recorded = error;
+    } else if let Err(announced) = run.finish(ended, error, hub.store().now()) {
+        unreachable!("invariant: {announced}");
     }
     let settlement = forge_store::Settlement {
         run: run.clone(),
@@ -2357,5 +2452,13 @@ fn new_item(
 }
 
 #[cfg(test)]
+#[path = "../tests/run/launch.rs"]
+mod launch_tests;
+
+#[cfg(test)]
 #[path = "../tests/run/ending.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/run/artisan_title.rs"]
+mod artisan_title_tests;

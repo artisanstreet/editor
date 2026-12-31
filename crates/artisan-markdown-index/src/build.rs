@@ -80,11 +80,6 @@ impl ContextPool {
     }
 }
 
-pub(crate) fn build(source: &str) -> Result<Parsed, BuildIndexError> {
-    Ok(build_from(Window::whole(source), Resume::Start, &[])?
-        .expect("invariant: a build from the start resumes no container"))
-}
-
 pub(crate) fn build_from(
     window: Window<'_>,
     resume: Resume,

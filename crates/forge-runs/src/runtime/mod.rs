@@ -28,6 +28,10 @@ pub enum Command {
         message: Box<SendMessage>,
         acceptance: Box<Acceptance>,
     },
+    Queue {
+        thread: ThreadId,
+        message: Box<SendMessage>,
+    },
     Answer {
         item: ItemId,
         answer: Answer,
@@ -62,6 +66,7 @@ impl Command {
             Self::Retire => "retire",
             Self::Stop => "stop",
             Self::Accept { .. } => "accept",
+            Self::Queue { .. } => "queue",
             Self::Answer { .. } => "answer",
             Self::Cancel { .. } => "cancel",
             Self::Continue { .. } => "continue",
@@ -229,22 +234,8 @@ enum Drained {
 }
 
 async fn drain_peer(member: &Member) -> Result<Drained, PeerError> {
-    Ok(match request(member, &Command::Drain).await? {
-        Value::Null => Drained::Unreported,
-        threads @ (Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => {
-            Drained::Reported(serde_json::from_value(threads).map_err(|source| {
-                PeerError::Decode {
-                    generation: member.id.clone(),
-                    command: "drain",
-                    source,
-                }
-            })?)
-        }
-    })
+    let report = request_as::<Option<BTreeSet<ThreadId>>>(member, &Command::Drain).await?;
+    Ok(report.map_or(Drained::Unreported, Drained::Reported))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -378,6 +369,12 @@ impl crate::Hub {
                     .await
                     .map_err(|error| ControlError::Accept(Box::new(error)))?,
             ),
+            Command::Queue { thread, message } => encode(
+                name,
+                self.queue_here(&thread, *message)
+                    .await
+                    .map_err(|error| ControlError::Accept(Box::new(error)))?,
+            ),
             Command::Answer { item, answer } => {
                 self.answer_here(&item, answer)
                     .await
@@ -454,7 +451,7 @@ impl crate::Hub {
             })
             .flatten()
             .collect();
-        let local: BTreeSet<ThreadId> = self.owned_thread_ids().into_iter().collect();
+        let local = self.owned_thread_ids();
         let unclaimed: BTreeSet<ThreadId> = self
             .store()
             .running_threads()
@@ -485,7 +482,7 @@ impl crate::Hub {
     async fn drain(&self) -> Result<Vec<ThreadId>, ControlError> {
         self.generation().ok_or(ControlError::Unmanaged)?.drained();
         let _admission = self.inner.admission.lock().await;
-        Ok(self.owned_thread_ids())
+        Ok(self.owned_thread_ids().into_iter().collect())
     }
 
     #[must_use]
@@ -497,7 +494,7 @@ impl crate::Hub {
     pub fn draining_holds(&self) -> Option<BTreeSet<ThreadId>> {
         self.generation()
             .filter(|generation| generation.draining())
-            .map(|_| self.owned_thread_ids().into_iter().collect())
+            .map(|_| self.owned_thread_ids())
     }
 
     pub fn peer_holds(&self, generation: &str, threads: BTreeSet<ThreadId>) {
@@ -506,14 +503,11 @@ impl crate::Hub {
         }
     }
 
-    pub async fn follow_peers(&self) -> Result<(), FollowPeersError> {
+    pub async fn follow_peers(&self) -> Result<Vec<Member>, FollowPeersError> {
         let Some(generation) = self.generation() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let tracked = generation.peers();
-        if tracked.is_empty() {
-            return Ok(());
-        }
         let alive = generation
             .registry()
             .list_peers()
@@ -539,7 +533,7 @@ impl crate::Hub {
                 }
             }
         }
-        Ok(())
+        Ok(alive)
     }
 
     pub async fn answer_distributed_editor_call(
@@ -597,7 +591,15 @@ impl crate::Hub {
     pub async fn distributed_live_snapshot(
         &self,
     ) -> Result<(u64, Vec<artisan_api::Event>), SnapshotError> {
-        let (revision, mut events) = self.live_snapshot();
+        self.distributed_live_snapshot_for(crate::LivePreviews::All)
+            .await
+    }
+
+    pub async fn distributed_live_snapshot_for(
+        &self,
+        scope: crate::LivePreviews<'_>,
+    ) -> Result<(u64, Vec<artisan_api::Event>), SnapshotError> {
+        let (revision, mut events) = self.collect_live_snapshot(scope);
         if let Some(generation) = self
             .generation()
             .filter(|generation| generation.overlapping())
@@ -611,7 +613,16 @@ impl crate::Hub {
                     continue;
                 }
                 match request_as::<Vec<artisan_api::Event>>(&member, &Command::Snapshot).await {
-                    Ok(peer) => events.extend(peer),
+                    Ok(peer) => events.extend(peer.into_iter().filter(|event| {
+                        if let artisan_api::Event::Live {
+                            thread_id, target, ..
+                        } = event
+                        {
+                            scope.includes(thread_id, target)
+                        } else {
+                            true
+                        }
+                    })),
                     Err(error) => {
                         tracing::debug!(generation = %member.id, "snapshot from a retiring generation: {}", diagnostics::chain(&error));
                     }

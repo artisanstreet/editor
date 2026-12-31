@@ -243,8 +243,7 @@ fn the_person_at_the_computer_answers_before_anything_is_shown() {
     }
 }
 
-#[test]
-fn control_scenes_clipboard_and_secure_attention_reach_the_other_side() {
+fn controlled() -> Session {
     let mut session = open(&Age::Current);
     session.painted(DisplayId::stable("Main"), 10);
     session.remote.send(Order::Control(ControlCommand::Take));
@@ -255,6 +254,46 @@ fn control_scenes_clipboard_and_secure_attention_reach_the_other_side() {
             None
         }
     });
+    session
+}
+
+#[test]
+fn clipboard_escaping_can_exceed_the_wire_budget_without_closing_the_desktop() {
+    use artisan_api::desktop::shared::{ClipboardFailure, Notice, TEXT_LIMIT};
+    let mut session = controlled();
+    let escaped = "\u{b}".repeat(700_000);
+    assert!(escaped.len() < TEXT_LIMIT);
+    let too_large = |news: &News| {
+        matches!(news,News::Notices(notices) if notices.contains(&Notice::Clipboard(ClipboardFailure::TooLarge))).then_some(())
+    };
+    session
+        .remote
+        .send(Order::WriteClipboard(Clip::Text(escaped.clone())));
+    session.hear("local refusal of the escaped clipboard write", too_large);
+    assert_eq!(session.computer.clipboard(), None);
+    session.computer.copy(ClipboardItem::Text(
+        ClipboardText::try_from(escaped).expect("raw text within the clipboard limit"),
+    ));
+    session.remote.send(Order::ReadClipboard);
+    session.hear("remote refusal of the escaped clipboard read", too_large);
+    let ordinary = "a".repeat(TEXT_LIMIT);
+    session
+        .remote
+        .send(Order::WriteClipboard(Clip::Text(ordinary.clone())));
+    session.remote.send(Order::ReadClipboard);
+    session.hear(
+        "a full, unescaped clipboard transfer in the same session",
+        |news| matches!(news,News::Clipboard(Clip::Text(text)) if text==&ordinary).then_some(()),
+    );
+    session.remote.send(Order::Input(Event::SecureAttention));
+    wait_until("input still reaches the same computer", LIVENESS, || {
+        session.computer.secure_attentions() == 1
+    });
+}
+
+#[test]
+fn control_scenes_clipboard_and_secure_attention_reach_the_other_side() {
+    let mut session = controlled();
     let text = |text: &str| {
         ClipboardItem::Text(ClipboardText::try_from(text.to_owned()).expect("short text"))
     };

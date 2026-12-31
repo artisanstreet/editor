@@ -105,12 +105,6 @@ fn failures(contrast: Contrast, text_floor: f64, ring_floor: f64) -> Vec<String>
                 "destructive",
                 colors.destructive,
             ),
-            (
-                "destructive_contrast",
-                colors.destructive_contrast,
-                "destructive_hover",
-                colors.destructive_hover,
-            ),
         ];
         for (ink_name, ink, ground_name, ground) in pairs {
             let measured = ratio(ink, ground);

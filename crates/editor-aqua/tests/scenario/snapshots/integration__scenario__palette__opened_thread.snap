@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/palette.rs
-expression: "editor.settle(\"the chosen thread to open\", |view|\n{\n    view.find(Role::Dialog, \"Search threads and commands\").is_none() &&\n    view.shows(\"In the parser module.\")\n})"
+expression: "editor.settle(\"the chosen thread to open\", |view|\n{\n    view.find(Role::Dialog, \"Command Palette\").is_none() &&\n    view.shows(\"In the parser module.\")\n})"
 ---
 Group "Artisan Editor" [focused]
   Button "Hide sidebar"
@@ -47,4 +47,5 @@ Group "Artisan Editor" [focused]
   ScrollView
     MultilineTextInput "Message"
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Send message" [disabled]

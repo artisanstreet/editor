@@ -62,11 +62,20 @@ pub enum ReadMcpServersError {
     Decode(#[source] serde_json::Error),
 }
 
+pub(crate) const SERVERS_KEY: &str = "mcp_servers";
+
 pub(crate) async fn read_mcp_servers(store: &Store) -> Result<Vec<McpServer>, ReadMcpServersError> {
-    store
-        .setting("mcp_servers")
+    let setting = store
+        .setting(SERVERS_KEY)
         .await
-        .map_err(ReadMcpServersError::Read)?
+        .map_err(ReadMcpServersError::Read)?;
+    decode_mcp_servers(setting)
+}
+
+pub(crate) fn decode_mcp_servers(
+    setting: Option<serde_json::Value>,
+) -> Result<Vec<McpServer>, ReadMcpServersError> {
+    setting
         .map(serde_json::from_value)
         .transpose()
         .map_err(ReadMcpServersError::Decode)
@@ -79,6 +88,16 @@ pub enum McpAuthError {
     Read(#[source] ReadSettingError),
     #[error("decode Forge's {MCP_AUTH_KEY} setting")]
     Decode(#[source] serde_json::Error),
+}
+
+fn decode_auth(
+    setting: Option<serde_json::Value>,
+) -> Result<BTreeMap<String, McpAuthStatus>, McpAuthError> {
+    setting
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(McpAuthError::Decode)
+        .map(Option::unwrap_or_default)
 }
 
 impl McpAuthError {
@@ -102,6 +121,8 @@ pub enum SetAuthError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpStoreError {
+    #[error("read the MCP servers and sign-in states after checking availability")]
+    Snapshot(#[source] forge_store::ReadSettingsError),
     #[error("read the MCP servers")]
     Servers(#[source] ReadMcpServersError),
     #[error("read the MCP sign-in states")]
@@ -259,13 +280,6 @@ fn http_url(server: &McpServer) -> Option<&str> {
     server.url.as_deref().filter(|url| !url.trim().is_empty())
 }
 
-fn chain(error: &(dyn std::error::Error + 'static)) -> String {
-    std::iter::successors(Some(error), |error| error.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
 #[derive(Debug)]
 pub struct Mcp {
     store: Store,
@@ -294,12 +308,8 @@ impl Mcp {
         Arc::clone(&self.reachability).watch(crate::mcp_reach::StoredServers::new(&self.store))
     }
 
-    fn store(&self) -> &Store {
-        &self.store
-    }
-
     async fn servers(&self) -> Result<Vec<McpServer>, McpStoreError> {
-        read_mcp_servers(self.store())
+        read_mcp_servers(&self.store)
             .await
             .map_err(McpStoreError::Servers)
     }
@@ -417,7 +427,7 @@ impl Mcp {
         redirect_uri: &str,
     ) -> Result<Client, McpSignInStartError> {
         let cached = self
-            .store()
+            .store
             .secret(&McpSecret::Client.key(name))
             .await
             .map_err(read_secret_error(name, "reading Artisan's registration"))?;
@@ -441,7 +451,7 @@ impl Mcp {
                 source,
             })?;
         let kept = self
-            .store()
+            .store
             .set_mcp_secret(
                 name.to_owned(),
                 url.to_owned(),
@@ -525,7 +535,7 @@ impl Mcp {
     }
 
     pub async fn mutate(&self, mutation: McpMutation) -> Result<Vec<McpServer>, MutateMcpError> {
-        let McpChange { servers, forgotten } = self.store().mutate_mcp(mutation).await?;
+        let McpChange { servers, forgotten } = self.store.mutate_mcp(mutation).await?;
         self.forget_flows(forgotten).await;
         Ok(servers)
     }
@@ -549,7 +559,7 @@ impl Mcp {
     }
 
     async fn forget_tokens(&self, name: &str) -> Result<(), McpStoreError> {
-        self.store()
+        self.store
             .set_secret(&McpSecret::Tokens.key(name), None)
             .await
             .map_err(forget_secret_error(name, "forgetting the tokens"))?;
@@ -558,7 +568,7 @@ impl Mcp {
     }
 
     async fn keep_tokens(&self, name: &str, saved: &Saved) -> Result<bool, McpStoreError> {
-        self.store()
+        self.store
             .set_mcp_secret(
                 name.to_owned(),
                 saved.url.clone(),
@@ -572,7 +582,7 @@ impl Mcp {
 
     pub async fn check_auth(&self) {
         if let Err(error) = self.check_auth_inner().await {
-            tracing::warn!("checking MCP sign-ins: {}", chain(&error));
+            tracing::warn!("checking MCP sign-ins: {}", diagnostics::chain(&error));
         }
     }
 
@@ -592,13 +602,21 @@ impl Mcp {
             match mcp_oauth::probe(&self.http, &server.name, &url, &headers).await {
                 Ok(probed) => observed.push((server.name, url, probed)),
                 Err(error) => {
-                    tracing::debug!(server = %server.name, "probing for sign-in: {}", chain(&error));
+                    tracing::debug!(server = %server.name, "probing for sign-in: {}", diagnostics::chain(&error));
                 }
             }
         }
         let _writes = self.writes.lock().await;
-        let servers = self.servers().await?;
-        let recorded = self.auth().await.map_err(McpStoreError::ReadStatuses)?;
+        let mut settings = self
+            .store
+            .settings(&[SERVERS_KEY, MCP_AUTH_KEY])
+            .await
+            .map_err(McpStoreError::Snapshot)?;
+        let servers =
+            decode_mcp_servers(settings.remove(SERVERS_KEY)).map_err(McpStoreError::Servers)?;
+        let recorded =
+            decode_auth(settings.remove(MCP_AUTH_KEY)).map_err(McpStoreError::ReadStatuses)?;
+        drop(settings);
         let mut statuses = recorded.clone();
         statuses.retain(|name, _| servers.iter().any(|server| &server.name == name));
         for server in &servers {
@@ -636,7 +654,7 @@ impl Mcp {
         if statuses == recorded {
             return Ok(());
         }
-        self.store()
+        self.store
             .set_setting(
                 MCP_AUTH_KEY.to_owned(),
                 serde_json::to_value(&statuses).map_err(McpStoreError::EncodeStatuses)?,
@@ -650,32 +668,36 @@ impl Mcp {
         match self.saved(name, url).await {
             Ok(saved) => saved.is_some(),
             Err(error) => {
-                tracing::warn!(server = %name, "reading saved MCP tokens: {}", chain(&error));
+                tracing::warn!(server = %name, "reading saved MCP tokens: {}", diagnostics::chain(&error));
                 false
             }
         }
     }
 
     pub async fn auth(&self) -> Result<BTreeMap<String, McpAuthStatus>, McpAuthError> {
-        self.store()
+        let setting = self
+            .store
             .setting(MCP_AUTH_KEY)
             .await
-            .map_err(McpAuthError::Read)?
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(McpAuthError::Decode)
-            .map(Option::unwrap_or_default)
+            .map_err(McpAuthError::Read)?;
+        decode_auth(setting)
     }
 
     pub(crate) async fn issues(
         &self,
-        configured: &[McpServer],
-        answering: &[McpServer],
+        configured: Vec<String>,
+        answering: Vec<&str>,
     ) -> Vec<artisan_api::McpServerIssue> {
+        if configured.is_empty() {
+            return Vec::new();
+        }
         let statuses = match self.auth().await {
             Ok(statuses) => statuses,
             Err(error) => {
-                tracing::warn!("reading MCP sign-ins for the turn: {}", chain(&error));
+                tracing::warn!(
+                    "reading MCP sign-ins for the turn: {}",
+                    diagnostics::chain(&error)
+                );
                 BTreeMap::new()
             }
         };
@@ -706,7 +728,7 @@ impl Mcp {
             Some(status) => statuses.insert(name.to_owned(), status),
             None => statuses.remove(name),
         };
-        self.store()
+        self.store
             .set_setting(
                 MCP_AUTH_KEY.to_owned(),
                 serde_json::to_value(&statuses).map_err(SetAuthError::Encode)?,
@@ -718,7 +740,7 @@ impl Mcp {
 
     async fn saved(&self, name: &str, url: &str) -> Result<Option<Saved>, McpStoreError> {
         let Some(text) = self
-            .store()
+            .store
             .secret(&McpSecret::Tokens.key(name))
             .await
             .map_err(read_secret_error(name, "reading the tokens"))?
@@ -746,7 +768,7 @@ impl Mcp {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(server = %server.name, "MCP token: {}", chain(&error));
+                    tracing::warn!(server = %server.name, "MCP token: {}", diagnostics::chain(&error));
                 }
             }
         }
@@ -796,7 +818,7 @@ impl Mcp {
                     revocation,
                     Revocation::InvalidClient | Revocation::UnauthorizedClient
                 ) {
-                    self.store()
+                    self.store
                         .set_secret(&McpSecret::Client.key(name), None)
                         .await
                         .map_err(forget_secret_error(
@@ -808,7 +830,7 @@ impl Mcp {
                 None
             }
             Err(error) => {
-                tracing::warn!(server = %name, "refreshing an MCP token: {}", chain(&error));
+                tracing::warn!(server = %name, "refreshing an MCP token: {}", diagnostics::chain(&error));
                 Some(saved.tokens.access_token().expose().to_owned())
             }
         };

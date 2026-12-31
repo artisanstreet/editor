@@ -307,20 +307,13 @@ fn room(folder: &Path, before: Room) -> Room {
     }
 }
 
-fn stopped(stop: &std::sync::mpsc::Receiver<()>, wait: Duration) -> bool {
-    match stop.recv_timeout(wait) {
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
-        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
-    }
-}
-
 fn run(jobs: &mpsc::Sender<Job>, stop: &std::sync::mpsc::Receiver<()>, folder: &Path) {
     let mut stage = Stage::Begin;
     let mut disk = Room::Enough;
     loop {
         disk = room(folder, disk);
         if disk == Room::Short {
-            if stopped(stop, ROOM_RETRY) {
+            if crate::stopped(stop, ROOM_RETRY) {
                 return;
             }
             continue;
@@ -354,7 +347,7 @@ fn run(jobs: &mpsc::Sender<Job>, stop: &std::sync::mpsc::Receiver<()>, folder: &
                 return;
             }
         };
-        if stopped(stop, wait) {
+        if crate::stopped(stop, wait) {
             return;
         }
     }

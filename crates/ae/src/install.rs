@@ -165,8 +165,6 @@ pub(crate) enum HandOverError {
 pub(crate) enum RememberedFeedError {
     #[error(transparent)]
     Locate(#[from] LocateError),
-    #[error(transparent)]
-    Installed(#[from] InstalledError),
     #[error("{} should name a release feed URL or `local` but holds {text:?}", path.display())]
     Unparseable { path: PathBuf, text: String },
     #[error("read {}", path.display())]
@@ -565,8 +563,6 @@ pub(crate) enum UpdateError {
     Installed(#[from] InstalledError),
     #[error(transparent)]
     Feed(#[from] RememberedFeedError),
-    #[error(transparent)]
-    Source(#[from] SourceError),
     #[error("start the async runtime")]
     Runtime(#[source] io::Error),
     #[error(transparent)]
@@ -1021,13 +1017,9 @@ enum ForgeUpgrade {
 }
 
 #[cfg(unix)]
-fn forge_upgrade(
-    hands_over: bool,
-    database: Option<StorageVersion>,
-    incoming: StorageVersion,
-) -> ForgeUpgrade {
+fn forge_upgrade(database: Option<StorageVersion>, incoming: StorageVersion) -> ForgeUpgrade {
     match database {
-        Some(database) if hands_over && database == incoming => ForgeUpgrade::Online,
+        Some(database) if database == incoming => ForgeUpgrade::Online,
         Some(_) | None => ForgeUpgrade::Restart,
     }
 }
@@ -1562,7 +1554,7 @@ fn hand_over(
         .map_or_default(|url| vec!["--feed", url]);
     let mut editor = editor.clone();
     if editor == EditorPlace::Windows {
-        let (staging, windows_folder) = windows_temp()?;
+        let staging = windows_temp()?;
         let carrier = runtime.block_on(feed.fetch_carrier("windows", staging.path()))?;
         ui::step("Installing the Editor on Windows");
         let status = std::process::Command::new(&carrier)
@@ -1571,7 +1563,7 @@ fn hand_over(
             .current_dir("/mnt/c")
             .status()
             .map_err(|source| HandOverError::Run {
-                program: PathBuf::from(windows_folder),
+                program: carrier,
                 source,
             })?;
         if !status.success() {
@@ -1628,7 +1620,7 @@ fn editor_goes_here(editor: &EditorPlace) -> Result<bool, InstalledError> {
     })
 }
 
-fn windows_temp() -> Result<(tempfile::TempDir, String), WindowsTempError> {
+fn windows_temp() -> Result<tempfile::TempDir, WindowsTempError> {
     let temp = std::process::Command::new("cmd.exe")
         .args(["/d", "/c", "echo %TEMP%"])
         .current_dir("/mnt/c")
@@ -1640,18 +1632,13 @@ fn windows_temp() -> Result<(tempfile::TempDir, String), WindowsTempError> {
             .map_err(WindowsTempError::Convert)?
             .trim(),
     );
-    let staging = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix("artisan-install-")
         .tempdir_in(&folder)
         .map_err(|source| WindowsTempError::Temp {
-            path: folder.clone(),
+            path: folder,
             source,
-        })?;
-    let windows_folder = sys::output("wslpath", &["-a", "-w", &staging.path().to_string_lossy()])
-        .map_err(WindowsTempError::Convert)?
-        .trim()
-        .to_owned();
-    Ok((staging, windows_folder))
+        })
 }
 
 fn origin_file() -> Result<PathBuf, LocateError> {
@@ -1869,7 +1856,7 @@ fn upgrade_forge_online(
         return Ok(false);
     }
     let forge = incoming.join(App::Forge.binary_name());
-    match forge_upgrade(hands_over, database, incoming_schema(&forge)?) {
+    match forge_upgrade(database, incoming_schema(&forge)?) {
         ForgeUpgrade::Online => {
             progress.message("Checking replacement Forge and handing over new work");
             tokio::runtime::Runtime::new()
@@ -2382,11 +2369,7 @@ fn replaces_foreign_ae_in(distro: &str, yes: bool) -> Result<bool, InstallInWslE
             let question = format!(
                 "~/.local/bin/ae in {distro} (WSL) is a file that isn't Artisan's. Replace it with Artisan's `ae`?"
             );
-            if cliclack::confirm(question)
-                .initial_value(true)
-                .interact()
-                .map_err(ui::prompt_error)?
-            {
+            if confirmed(&question)? {
                 Ok(true)
             } else {
                 Err(InstallInWslError::ForeignAeKept {
@@ -2481,7 +2464,7 @@ fn install_in_windows(release: &Release, source: &Source) -> Result<(), InstallI
     let Source::Dir(dir) = source else {
         return Err(InstallInWindowsError::NotCarried);
     };
-    let (stage, _) = windows_temp()?;
+    let stage = windows_temp()?;
     release.unpack(App::Ae, "windows", stage.path())?;
     let from = sys::output("wslpath", &["-a", "-w", &dir.to_string_lossy()])
         .map_err(|source| InstallInWindowsError::Convert {
@@ -2510,7 +2493,7 @@ pub(crate) fn update(yes: bool) -> Result<(), UpdateError> {
     if !installed(App::Ae)?.is_present() {
         return Err(UpdateError::NothingInstalled);
     }
-    let source = Source::new(Some(&remembered_feed()?), None, false)?;
+    let source = Source::Url(remembered_feed()?);
     let runtime = tokio::runtime::Runtime::new().map_err(UpdateError::Runtime)?;
     let Release::Feed(feed) = resolve(&runtime, &source, Carried::default())? else {
         return Err(RememberedFeedError::Local.into());
@@ -2544,10 +2527,7 @@ pub(crate) fn update(yes: bool) -> Result<(), UpdateError> {
         return Ok(());
     }
     if !yes && ui::interactive() {
-        let go = cliclack::confirm(format!("Update to {version}?"))
-            .initial_value(true)
-            .interact()
-            .map_err(ui::prompt_error)?;
+        let go = confirmed(&format!("Update to {version}?"))?;
         if !go {
             ui::outro("Nothing was updated.");
             return Ok(());
@@ -2730,10 +2710,7 @@ pub(crate) fn uninstall(apps: &[App], purge: bool, yes: bool) -> Result<(), Unin
     }
     if !yes {
         let names: Vec<&str> = chosen.iter().map(|app| app.display_name()).collect();
-        let go = cliclack::confirm(format!("Uninstall {}?", names.join(", ")))
-            .initial_value(true)
-            .interact()
-            .map_err(ui::prompt_error)?;
+        let go = confirmed(&format!("Uninstall {}?", names.join(", ")))?;
         if !go {
             ui::outro("Nothing was uninstalled.");
             return Ok(());

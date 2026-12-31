@@ -189,7 +189,7 @@ pub(super) fn compute_gantt_layout(graph: &Graph, theme: &Theme, config: &Layout
     let has_dates = origin.is_some();
 
     let mut timing: HashMap<String, (f32, f32)> = HashMap::new();
-    let mut cursor = 0.0_f32;
+    let mut cursor = origin.unwrap_or(0.0);
     let mut time_start = f32::MAX;
     let mut time_end = f32::MIN;
 
@@ -214,11 +214,10 @@ pub(super) fn compute_gantt_layout(graph: &Graph, theme: &Theme, config: &Layout
         {
             start = Some(*end);
         }
-        let fallback_base = origin.unwrap_or(0.0);
-        let start = start.unwrap_or(fallback_base + cursor);
+        let start = start.unwrap_or(cursor);
         let end = start + duration;
         timing.insert(task.id.clone(), (start, end));
-        cursor = cursor.max(end + 0.5);
+        cursor = end;
         time_start = time_start.min(start);
         time_end = time_end.max(end);
         computed.push((

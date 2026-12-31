@@ -53,16 +53,20 @@ pub(crate) fn validate(
     }
     validate_bounds(schema, value, path)?;
     if let Some(object) = value.as_object() {
-        for required in schema
+        let missing = schema
             .get("required")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-        {
-            if !object.contains_key(required) {
-                return Err(format!("{path}.{required}: required value is missing"));
-            }
+            .filter(|key| !object.contains_key(*key))
+            .map(|key| format!("{path}.{key}"))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Include the required fields {}.",
+                missing.join(", ")
+            ));
         }
         for (key, value) in object {
             match schema.get("properties").and_then(|props| props.get(key)) {
@@ -96,21 +100,46 @@ fn validate_bounds(schema: &Value, value: &Value, path: &str) -> Result<(), Stri
             return Err(format!("{path}: violates {property} {bound}"));
         }
     }
-    for (property, actual, lower) in [
-        ("minLength", value.as_str().map(|s| s.chars().count()), true),
-        (
-            "maxLength",
-            value.as_str().map(|s| s.chars().count()),
-            false,
-        ),
-        ("minItems", value.as_array().map(Vec::len), true),
-        ("maxItems", value.as_array().map(Vec::len), false),
-    ] {
-        if let (Some(bound), Some(actual)) = (schema.get(property).and_then(Value::as_u64), actual)
-            && ((lower && (actual as u64) < bound) || (!lower && (actual as u64) > bound))
-        {
-            return Err(format!("{path}: violates {property} {bound}"));
-        }
+    match value {
+        Value::String(text) => validate_size(schema, path, "minLength", "maxLength", || {
+            text.chars().count()
+        }),
+        Value::Array(items) => validate_size(schema, path, "minItems", "maxItems", || items.len()),
+        Value::Null | Value::Number(_) | Value::Bool(_) | Value::Object(_) => Ok(()),
+    }
+}
+
+fn size_violation(schema: &Value, path: &str, actual: u64, limit: &str, bound: u64) -> String {
+    let mut message = format!("{path} has length {actual}. The {limit} is {bound}.");
+    if let Some(hint) = schema.get("description").and_then(Value::as_str) {
+        message.push(' ');
+        message.push_str(hint);
+    }
+    message
+}
+
+fn validate_size(
+    schema: &Value,
+    path: &str,
+    minimum: &str,
+    maximum: &str,
+    length: impl FnOnce() -> usize,
+) -> Result<(), String> {
+    let lower = schema.get(minimum).and_then(Value::as_u64);
+    let upper = schema.get(maximum).and_then(Value::as_u64);
+    if lower.is_none() && upper.is_none() {
+        return Ok(());
+    }
+    let actual = length() as u64;
+    if let Some(bound) = lower
+        && actual < bound
+    {
+        return Err(size_violation(schema, path, actual, minimum, bound));
+    }
+    if let Some(bound) = upper
+        && actual > bound
+    {
+        return Err(size_violation(schema, path, actual, maximum, bound));
     }
     Ok(())
 }

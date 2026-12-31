@@ -39,6 +39,7 @@ fn seeded_workspace(
                 seq: 1,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
         for i in 0..thread_count {
@@ -54,6 +55,7 @@ fn seeded_workspace(
                     config: EngineConfig::new(EngineId::Claude),
                     activity_seq: seq,
                     activity_at: 1_000_000_000 - offset,
+                    prompted_at: Some(1_000_000_000 - offset),
                     read_seq: seq,
                     marked_unread: false,
                     settled_seq: 0,
@@ -65,6 +67,7 @@ fn seeded_workspace(
                     spawned_by: None,
                     parked_until: None,
                     background_work: false,
+                    queued: Vec::new(),
                 },
             );
         }
@@ -75,7 +78,15 @@ fn seeded_workspace(
     });
     core.set_sidebar_visible(true);
     let resources = ShellResources::new(1.0).unwrap();
-    let (workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
+    let (workspace, _) = Workspace::new(
+        &core,
+        None,
+        SelectionAllocator::default().workspace(),
+        editor_aqua::composer::persistence::DraftSessions::open(
+            &core.files().dir,
+            editor_aqua::composer::shelf::DraftKeeper::ThisComputer,
+        ),
+    );
     (
         dir,
         core,
@@ -222,13 +233,7 @@ fn benchmark_burst_256_events_500_threads() {
     workspace.drain_domains(&mut core, &images);
 
     let events: Vec<CoreEvent> = (0..256)
-        .map(|i| CoreEvent::Host {
-            host: host_id.clone(),
-            event: HostEvent::ThreadChanged {
-                thread_id: ThreadId::from(format!("thread-{i:04}")),
-                change: ThreadChange::Title,
-            },
-        })
+        .map(|i| renamed(&host_id, &format!("thread-{i:04}")))
         .collect();
 
     let run_burst = |workspace: &mut Workspace, core: &mut Core, ui: &mut aqua::UiApp| {

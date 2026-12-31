@@ -10,13 +10,14 @@ mod entries;
 mod frozen;
 mod space;
 
+pub(crate) use crate::admin::RolledBack as Rollback;
 #[cfg(test)]
 pub(crate) use backup::safeguarded::{migrate, migrate_to};
 pub use backup::{
     BackupError, CopiedAhead, CopyAheadError, CopyError, Delay, FinishUpgradeError, HeldCopy,
     RollbackError, Shape,
 };
-pub(crate) use backup::{Cleared, Rollback, Upgrading, copy_ahead};
+pub(crate) use backup::{Upgrading, clear, copy_ahead, roll_back as roll_back_to};
 pub use space::SpaceError;
 pub(crate) use space::available;
 
@@ -216,6 +217,8 @@ const MIGRATIONS: &[&[Step]] = &[
         Step::Rust(entries::place),
         sql!("migrations/v45_b.sql"),
     ],
+    &[sql!("migrations/v46.sql")],
+    &[sql!("migrations/v47.sql")],
 ];
 
 pub(crate) const fn version() -> usize {
@@ -372,10 +375,17 @@ fn migrate_approvals(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn has_data_to_upgrade(database: &Path) -> Result<bool, SchemaError> {
-    backup::stored_version(database)
-        .map(|version| (1..MIGRATIONS.len()).contains(&version))
-        .map_err(SchemaError::Version)
+pub(crate) enum Preparation {
+    Ready(Upgrading<'static>),
+    Backup { version: usize },
+}
+
+pub(crate) fn preparation(database: &Path, target: usize) -> Result<Preparation, SchemaError> {
+    match backup::stored_version(database).map_err(SchemaError::Version)? {
+        0 => begin_empty(database).map(Preparation::Ready),
+        version if version < target => Ok(Preparation::Backup { version }),
+        _current_or_newer => Ok(Preparation::Ready(Upgrading::Unneeded)),
+    }
 }
 
 pub(crate) fn begin_empty(database: &Path) -> Result<Upgrading<'static>, SchemaError> {
@@ -404,16 +414,15 @@ fn safeguard_to<'lock>(
     target: usize,
     pace: &crate::progress::Progress,
 ) -> Result<Upgrading<'lock>, SchemaError> {
-    let version = backup::stored_version(database).map_err(SchemaError::Version)?;
-    if version == 0 || version >= target {
-        return begin_empty(database);
+    match preparation(database, target)? {
+        Preparation::Ready(upgrading) => Ok(upgrading),
+        Preparation::Backup { version } => backup::safeguard(lock, database, version, pace)
+            .map(Upgrading::Allowed)
+            .map_err(|source| SchemaError::Backup {
+                version,
+                source: Box::new(source),
+            }),
     }
-    backup::safeguard(lock, database, version, pace)
-        .map(Upgrading::Allowed)
-        .map_err(|source| SchemaError::Backup {
-            version,
-            source: Box::new(source),
-        })
 }
 
 pub(crate) fn upgrade(
@@ -430,23 +439,6 @@ pub(crate) fn roll_back(
     pace: &crate::progress::Progress,
 ) -> Result<Rollback, RollbackError> {
     backup::roll_back(database, MIGRATIONS.len(), at, pace)
-}
-
-pub(crate) fn roll_back_to(
-    database: &Path,
-    supported: usize,
-    at: artisan_api::Timestamp,
-    pace: &crate::progress::Progress,
-) -> Result<Rollback, RollbackError> {
-    backup::roll_back(database, supported, at, pace)
-}
-
-pub(crate) fn clear(
-    database: &Path,
-    at: artisan_api::Timestamp,
-    pace: &crate::progress::Progress,
-) -> Result<Cleared, RollbackError> {
-    backup::clear(database, at, pace)
 }
 
 fn upgrade_to(
@@ -608,15 +600,14 @@ fn canonical_config(config: &mut serde_json::Value) {
     let engine = config
         .get("engine")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
     let has = |value: &Value, key: &str| {
         value
             .get(key)
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
     };
-    match engine.as_str() {
+    match engine {
         "codex" => {
             let old = config
                 .get_mut("options")
@@ -782,6 +773,10 @@ fn migrate_payloads(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 #[path = "../tests/schema/canonical_migration.rs"]
 mod canonical_migration_tests;
+
+#[cfg(test)]
+#[path = "../tests/schema/prompted_time_migration.rs"]
+mod prompted_time_migration_tests;
 
 #[cfg(test)]
 #[path = "../tests/schema/activity_time_migration.rs"]

@@ -1,7 +1,7 @@
 use aqua::prelude::{
     Application as _, AquaWindowId, InputEvent, ObservedWindowState, WindowOptions,
 };
-use aqua::{AppCtx, Aqua, AquaConfig, UiApp};
+use aqua::{AppCtx, UiApp};
 use aqua_core::{EditMenu, EditingConventions, Key, KeyEvent, Modifiers};
 use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
@@ -67,13 +67,8 @@ fn the_platforms_select_all_shortcut_reaches_the_focused_field() {
     };
     let mut app = ShellApplication::new(files, ShellResources::new(1.0).unwrap(), Draft::default());
     app.on_editing_conventions(EditingConventions::Mac);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
     let id = AquaWindowId::new(1).unwrap();
-    aqua.add_headless_window(ObservedWindowState::new(
+    let mut aqua = test_support::editor::shell::headless(ObservedWindowState::new(
         id,
         "shortcuts".into(),
         WindowOptions::default().inner_size,

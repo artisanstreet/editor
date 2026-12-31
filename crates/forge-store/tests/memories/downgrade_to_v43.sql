@@ -1,3 +1,4 @@
+DROP TABLE queued_messages;
 DROP TABLE entries;
 DROP TABLE thread_numbers;
 DROP TABLE entries_projection;

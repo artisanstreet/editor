@@ -1,10 +1,17 @@
 use crate::Hub;
 use artisan_api::{Continuation, Run, Timestamp, UsageLimits};
+use forge_engines::credentials::Stored;
 use forge_engines::pool::schedule::{Activity, Binding, Decision, decide};
 use forge_engines::{Outcome, Retry};
 use forge_store::{CONTINUE_AFTER_USAGE_LIMIT_KEY, Park, RETRY_WHEN_OVERLOADED_KEY};
 use std::time::Duration;
 
+const SIGN_IN_RETRIES: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+    Duration::from_secs(120),
+];
 const FIRST_RETRY: Duration = Duration::from_secs(15);
 const LONGEST_RETRY: Duration = FIRST_RETRY.saturating_mul(20);
 const UNKNOWN_RESET: Duration = FIRST_RETRY.saturating_mul(60);
@@ -31,6 +38,28 @@ pub(crate) async fn plan(hub: &Hub, run: &Run, outcome: &Outcome) -> Option<Park
             Some(Park {
                 continuation: Continuation::Overloaded,
                 due_at: now + millis(delay),
+            })
+        }
+        Retry::SignedOut => {
+            if !signed_in_before(hub, run).await {
+                return None;
+            }
+            let tries = match hub
+                .store()
+                .continuation_chain(run.thread_id.clone(), Continuation::Overloaded, 16)
+                .await
+            {
+                Ok(tries) => tries,
+                Err(error) => {
+                    tracing::warn!(thread = %run.thread_id, run = %run.id, "count the sign-in retries: {}", diagnostics::chain(&error));
+                    return None;
+                }
+            };
+            let delay = SIGN_IN_RETRIES.get(tries)?;
+            tracing::info!(thread = %run.thread_id, run = %run.id, engine = %run.engine, seat = ?run.seat, tries, "the provider refused a saved login; the turn waits for a renewed one");
+            Some(Park {
+                continuation: Continuation::Overloaded,
+                due_at: now + millis(*delay),
             })
         }
         Retry::UsageLimit { resets_at } => {
@@ -63,6 +92,17 @@ pub(crate) async fn plan(hub: &Hub, run: &Run, outcome: &Outcome) -> Option<Park
                 continuation: Continuation::UsageLimit,
                 due_at: if elsewhere { now } else { resets },
             })
+        }
+    }
+}
+
+async fn signed_in_before(hub: &Hub, run: &Run) -> bool {
+    match hub.engines().seat_credential(run.engine, &run.seat).await {
+        Ok(Stored::Present(_) | Stored::Revoked) => true,
+        Ok(Stored::Absent) => false,
+        Err(error) => {
+            tracing::warn!(thread = %run.thread_id, run = %run.id, "look for the login the provider refused: {}", diagnostics::chain(&error));
+            false
         }
     }
 }
@@ -117,18 +157,28 @@ fn wake(parked: Parked, now: Timestamp, unclaimed_at: Option<Timestamp>) -> Wake
     }
 }
 
-pub(crate) async fn until_next(
-    hub: &Hub,
-    unclaimed_at: Option<Timestamp>,
-) -> (impl Future<Output = ()> + use<>, bool) {
-    let parked = match hub.store().next_parked().await {
+async fn next_parked(hub: &Hub) -> Parked {
+    if hub
+        .generation()
+        .is_some_and(|generation| !generation.accepting())
+    {
+        return Parked::Nothing;
+    }
+    match hub.store().next_parked().await {
         Ok(Some(due_at)) => Parked::Due(due_at),
         Ok(None) => Parked::Nothing,
         Err(error) => {
             tracing::error!("read the next parked turn: {}", diagnostics::chain(&error));
             Parked::Unreadable
         }
-    };
+    }
+}
+
+pub(crate) async fn until_next(
+    hub: &Hub,
+    unclaimed_at: Option<Timestamp>,
+) -> (impl Future<Output = ()> + use<>, bool) {
+    let parked = next_parked(hub).await;
     let wake = wake(parked, hub.store().now(), unclaimed_at);
     let waiting = async move {
         match wake {

@@ -20,7 +20,7 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    kit::{Divider, Hover, IconSize, bare_button, live},
+    kit::{Divider, IconSize, bare_button, live},
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
@@ -39,11 +39,10 @@ const TEXT_LINE: f32 = 20.0;
 const NOTE: f32 = 11.5;
 const NOTE_LINE: f32 = 15.0;
 
-pub(super) const TUNING_AXES: [Axis; 7] = [
+pub(super) const TUNING_AXES: [Axis; 6] = [
     Axis::Thinking,
     Axis::Context,
     Axis::Speed,
-    Axis::Permission,
     Axis::Variant,
     Axis::Activation,
     Axis::Compaction,
@@ -65,6 +64,19 @@ pub(super) struct Tuning {
 impl Tuning {
     pub(super) fn row_key(axis: Axis) -> String {
         format!("composer-tuning-{axis:?}")
+    }
+
+    fn choice_key(axis: Axis, index: usize) -> String {
+        format!("composer-tuning-{axis:?}-{index}")
+    }
+
+    pub(super) fn current_choice_key(&self) -> String {
+        let current = self
+            .options
+            .iter()
+            .position(|option| option.selected)
+            .unwrap_or(0);
+        Self::choice_key(self.axis, current)
     }
 
     pub(super) fn choosable(&self) -> bool {
@@ -157,7 +169,7 @@ fn selector(
     live::track(
         bare_button()
             .style(row_style())
-            .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, open))
+            .child(live::layer(theme, ROW_RADIUS, open))
             .child(name)
             .child(value(palette.ink))
             .child(IconSize::Sm.glyph(AssetId::TABLER_CHEVRON_DOWN, to_hsla(palette.ink_faint)))
@@ -276,19 +288,14 @@ pub(super) fn choices(
                     .exclude_from_hit_testing(),
             );
         }
-        let color = if option.selected {
-            palette.ink
-        } else {
-            palette.ink_dim
-        };
         let action = Rc::clone(dispatch);
         let chosen = target.clone();
         rows.push(live::track(
             bare_button()
                 .style(row_style())
-                .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, false))
+                .child(live::layer(theme, ROW_RADIUS, false))
                 .child(
-                    fading_text(theme, option.label.clone(), color)
+                    fading_text(theme, option.label.clone(), palette.ink)
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .build(),
                 )
@@ -305,7 +312,7 @@ pub(super) fn choices(
                     });
                 })
                 .build()
-                .with_key(format!("composer-tuning-{axis:?}-{index}"))
+                .with_key(Tuning::choice_key(axis, index))
                 .role(Role::RadioButton)
                 .aria_label(option.label.clone())
                 .aria_checked(option.selected)

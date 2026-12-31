@@ -63,6 +63,39 @@ operation_error!(
     entry: String
 );
 
+operation_error!(
+    SetMapEntriesError(WriteFailure),
+    "change {count} entries of setting {key}",
+    key: String,
+    count: usize
+);
+
+type MapChange = (String, Option<serde_json::Value>);
+
+fn edit_map(
+    tx: &mut Tx<'_>,
+    key: &str,
+    changes: impl AsRef<[MapChange]> + IntoIterator<Item = MapChange>,
+) -> Result<(), WriteFailure> {
+    let old = read::setting(tx, key)?;
+    if let Some(serde_json::Value::Object(map)) = &old
+        && changes
+            .as_ref()
+            .iter()
+            .all(|(entry, value)| map.get(entry) == value.as_ref())
+    {
+        return Ok(());
+    }
+    tx.edit_object_setting_over(key, old, |map| {
+        for (entry, value) in changes {
+            match value {
+                Some(value) => map.insert(entry, value),
+                None => map.remove(&entry),
+            };
+        }
+    })
+}
+
 fn cursor(conn: &Connection) -> Result<Option<(String, Option<u32>)>, StorageError> {
     conn.query_row(include_str!("sql/account_settings/cursor.sql"), [], |row| {
         Ok((row.get(0)?, row.get(1)?))
@@ -71,19 +104,31 @@ fn cursor(conn: &Connection) -> Result<Option<(String, Option<u32>)>, StorageErr
     .at("account_settings/cursor.sql")
 }
 
-fn held(conn: &Connection) -> Result<BTreeMap<String, HeldSetting>, StorageError> {
-    conn.prepare_cached(include_str!("sql/account_settings/held.sql"))
-        .at("account_settings/held.sql")?
-        .query_map([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
-        })
-        .at("account_settings/held.sql")?
-        .map(|row| {
-            let (key, revision, standing) = row.at("account_settings/held.sql")?;
-            let standing = read::from_body(&standing)?;
-            Ok((key, HeldSetting { revision, standing }))
-        })
-        .collect()
+fn snapshot(conn: &Connection, account: &str) -> Result<AccountSettings, StorageError> {
+    let step = "account_settings/held.sql";
+    let mut statement = conn
+        .prepare_cached(include_str!("sql/account_settings/held.sql"))
+        .at(step)?;
+    let mut rows = statement.query([account]).at(step)?;
+    let mut settings = AccountSettings::default();
+    while let Some(row) = rows.next().at(step)? {
+        match row.get(0).at(step)? {
+            Some(key) => {
+                let standing = read::json_column(row, 2)
+                    .at(step)?
+                    .map_err(StorageError::decode::<Standing>)?;
+                settings.held.insert(
+                    key,
+                    HeldSetting {
+                        revision: row.get(1).at(step)?,
+                        standing,
+                    },
+                );
+            }
+            None => settings.cursor = row.get(1).at(step)?,
+        }
+    }
+    Ok(settings)
 }
 
 fn hold(
@@ -92,25 +137,31 @@ fn hold(
     changes: &BTreeMap<String, HeldSetting>,
     reached: Option<u32>,
 ) -> Result<(), StorageError> {
-    let known = match cursor(tx)? {
-        Some((holder, known)) if holder == account => known,
+    let advance = match cursor(tx)? {
+        Some((holder, known)) if holder == account => reached > known,
         Some(_) | None => {
             tx.execute(include_str!("sql/account_settings/clear.sql"), [])
                 .at("account_settings/clear.sql")?;
-            None
+            true
         }
     };
-    for (key, HeldSetting { revision, standing }) in changes {
-        tx.prepare_cached(include_str!("sql/account_settings/hold.sql"))
-            .at("account_settings/hold.sql")?
-            .execute(params![key, revision, read::to_body(standing)?])
-            .at("account_settings/hold.sql")?;
+    if !changes.is_empty() {
+        let step = "account_settings/hold.sql";
+        let mut hold = tx
+            .prepare_cached(include_str!("sql/account_settings/hold.sql"))
+            .at(step)?;
+        for (key, HeldSetting { revision, standing }) in changes {
+            hold.execute(params![key, revision, read::to_body(standing)?])
+                .at(step)?;
+        }
     }
-    tx.execute(
-        include_str!("sql/account_settings/advance.sql"),
-        params![account, reached.max(known)],
-    )
-    .at("account_settings/advance.sql")?;
+    if advance {
+        tx.execute(
+            include_str!("sql/account_settings/advance.sql"),
+            params![account, reached],
+        )
+        .at("account_settings/advance.sql")?;
+    }
     Ok(())
 }
 
@@ -120,18 +171,12 @@ impl Store {
         account: &str,
     ) -> Result<AccountSettings, ReadAccountSettingsError> {
         let wanted = account.to_owned();
-        self.read(move |conn| match cursor(conn)? {
-            Some((holder, cursor)) if holder == wanted => Ok(AccountSettings {
-                cursor,
-                held: held(conn)?,
-            }),
-            Some(_) | None => Ok(AccountSettings::default()),
-        })
-        .await
-        .map_err(|cause| ReadAccountSettingsError {
-            account: account.to_owned(),
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| snapshot(conn, &wanted))
+            .await
+            .map_err(|cause| ReadAccountSettingsError {
+                account: account.to_owned(),
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn hold_account_settings(
@@ -156,20 +201,31 @@ impl Store {
         value: Option<serde_json::Value>,
     ) -> Result<(), SetMapEntryError> {
         let changed = entry.clone();
-        self.write(move |tx| {
-            let mut map = tx.object_setting(key)?;
-            match value {
-                Some(value) => map.insert(entry, value),
-                None => map.remove(&entry),
-            };
-            tx.save_setting(key.to_owned(), serde_json::Value::Object(map))
-                .map(drop)
-        })
-        .await
-        .map_err(|cause| SetMapEntryError {
-            key: key.to_owned(),
-            entry: changed,
-            cause: Box::new(cause),
-        })
+        self.write(move |tx| edit_map(tx, key, [(entry, value)]))
+            .await
+            .map_err(|cause| SetMapEntryError {
+                key: key.to_owned(),
+                entry: changed,
+                cause: Box::new(cause),
+            })
+    }
+
+    pub async fn set_map_entries(
+        &self,
+        key: &'static str,
+        changes: Vec<MapChange>,
+    ) -> Result<(), SetMapEntriesError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let count = changes.len();
+        let bytes = crate::encoded::len(&changes);
+        self.write_carrying(bytes, move |tx| edit_map(tx, key, changes))
+            .await
+            .map_err(|cause| SetMapEntriesError {
+                key: key.to_owned(),
+                count,
+                cause: Box::new(cause),
+            })
     }
 }

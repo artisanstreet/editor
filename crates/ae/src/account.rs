@@ -227,8 +227,6 @@ pub(crate) enum AccountMismatch {
     Blank,
     #[error("account mismatch: expected {expected}, found {actual}; refusing to confirm")]
     Other { expected: String, actual: String },
-    #[error("account mismatch: expected {expected}, found none; refusing to confirm")]
-    Missing { expected: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -363,17 +361,6 @@ pub(crate) fn run(args: &AccountArgs, json: bool) -> Result<crate::report::Reply
     Ok(Reply::Complete)
 }
 
-fn keyed(path: &Path, account: Account) -> Result<(Account, MachineKeypair), EnrollError> {
-    if let Some(key) = account.key() {
-        let key = key.clone();
-        return Ok((account, key));
-    }
-    let key = MachineKeypair::generate().map_err(EnrollError::Key)?;
-    let account = Account::Keyed { key: key.clone() };
-    save_account(path, &account)?;
-    Ok((account, key))
-}
-
 fn label_default(label: Option<&str>) -> String {
     label
         .map_or_else(
@@ -398,7 +385,7 @@ fn enroll(
     json: bool,
     replace: bool,
 ) -> Result<(), EnrollError> {
-    let (_key, created) = start_enrollment(core, label, replace)?;
+    let created = start_enrollment(core, label, replace)?;
     if json {
         crate::ui::print(format_args!("{}", enroll_report(&created)));
         return Ok(());
@@ -414,7 +401,7 @@ fn start_enrollment(
     core: Option<&str>,
     label: Option<&str>,
     replace: bool,
-) -> Result<(MachineKeypair, forge_http::core::EnrollmentCreated), EnrollError> {
+) -> Result<forge_http::core::EnrollmentCreated, EnrollError> {
     let binary = paths::binary(App::Forge)?;
     if !binary.is_file() {
         return Err(EnrollError::NoForge { binary });
@@ -429,8 +416,12 @@ fn start_enrollment(
         replace && enrolled && crate::service::is_running().map_err(EnrollError::Running)?;
     let key = if replace {
         MachineKeypair::generate().map_err(EnrollError::Key)?
+    } else if let Some(key) = account.key() {
+        key.clone()
     } else {
-        keyed(&path, account)?.1
+        let key = MachineKeypair::generate().map_err(EnrollError::Key)?;
+        save_account(&path, &Account::Keyed { key: key.clone() })?;
+        key
     };
     let label = label_default(label);
     if label.is_empty() {
@@ -447,14 +438,14 @@ fn start_enrollment(
     save_account(
         &path,
         &Account::Pending {
-            key: key.clone(),
+            key,
             enrollment_id: created.enrollment_id.clone(),
         },
     )?;
     if restart {
         crate::service::restart().map_err(EnrollError::Restart)?;
     }
-    Ok((key, created))
+    Ok(created)
 }
 
 fn enroll_report(created: &forge_http::core::EnrollmentCreated) -> serde_json::Value {
@@ -538,7 +529,7 @@ fn confirm(
             account_id,
             ..
         } => {
-            check_expected_account(expected_account, Some(&account_id))?;
+            check_expected_account(expected_account, &account_id)?;
             if json {
                 crate::report::write(&enrolled_report(&machine_id, Some(&account_id)));
             } else {
@@ -558,7 +549,7 @@ fn confirm(
             source,
         })?;
     let account_id = status.account_id.clone().ok_or(ConfirmError::Unclaimed)?;
-    check_expected_account(expected_account, Some(&account_id))?;
+    check_expected_account(expected_account, &account_id)?;
     if !json {
         crate::ui::print(format_args!("Enrollment claimed by account: {account_id}"));
         if let Some(email) = status.email.as_deref() {
@@ -632,10 +623,7 @@ fn finish_confirm(
     Ok(machine_id)
 }
 
-fn check_expected_account(
-    expected: Option<&str>,
-    actual: Option<&str>,
-) -> Result<(), AccountMismatch> {
+fn check_expected_account(expected: Option<&str>, actual: &str) -> Result<(), AccountMismatch> {
     let Some(expected) = expected else {
         return Ok(());
     };
@@ -643,16 +631,13 @@ fn check_expected_account(
     if expected.is_empty() {
         return Err(AccountMismatch::Blank);
     }
-    match actual {
-        Some(actual) if actual == expected => Ok(()),
-        Some(actual) => Err(AccountMismatch::Other {
+    if actual != expected {
+        return Err(AccountMismatch::Other {
             expected: expected.to_owned(),
             actual: actual.to_owned(),
-        }),
-        None => Err(AccountMismatch::Missing {
-            expected: expected.to_owned(),
-        }),
+        });
     }
+    Ok(())
 }
 
 fn no_enrollment_report() -> serde_json::Value {

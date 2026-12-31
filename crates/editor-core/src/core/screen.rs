@@ -351,9 +351,6 @@ impl Screen {
             link: link.to_owned(),
             reason,
         };
-        if url.scheme() != "artisan" {
-            return Err(DeepLinkError::NotALink);
-        }
         if url.query().is_some() || url.fragment().is_some() {
             return Err(refused("it carries a query or fragment"));
         }
@@ -384,11 +381,6 @@ impl Screen {
                 ))
             }
         };
-        let settings = |name: &str| {
-            SettingsPage::from_name(name)
-                .map(Self::Settings)
-                .ok_or_else(|| refused("there is no such settings page"))
-        };
         match (kind, parts.as_slice()) {
             ("thread", [host, thread]) => Ok(Self::Thread {
                 host: HostId(id(host)?),
@@ -403,7 +395,9 @@ impl Screen {
                 project: Some(ProjectId(id(project)?)),
             }),
             ("settings", []) => Ok(Self::Settings(SettingsPage::General)),
-            ("settings", rest) => settings(&rest.join("/")),
+            ("settings", _) => SettingsPage::from_name(path)
+                .map(Self::Settings)
+                .ok_or_else(|| refused("there is no such settings page")),
             ("marketplace", []) => Ok(Self::Marketplace),
             ("computers", []) => Ok(Self::Computers),
             ("usage", []) => Ok(Self::Usage),

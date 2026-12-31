@@ -26,10 +26,35 @@ pub(crate) fn numbered<'t>(
         .map(|number| NumberedThread::new(thread, number)))
 }
 
-pub(crate) fn number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {
-    if let Some(known) = numbered(conn, thread)? {
-        return Ok(known);
+pub(crate) fn number<'t>(
+    conn: &Connection,
+    thread: &'t ThreadId,
+    known: Option<i64>,
+) -> Result<NumberedThread<'t>> {
+    match known {
+        Some(number) => Ok(NumberedThread::new(thread, number)),
+        None => assign_number(conn, thread),
     }
+}
+
+pub(crate) fn number_for_insert<'t>(
+    conn: &Connection,
+    thread: &'t ThreadId,
+) -> Result<NumberedThread<'t>, crate::WriteFailure> {
+    let step = "state/thread_exists.sql";
+    let known: Option<i64> = conn
+        .prepare_cached(include_str!("sql/state/thread_exists.sql"))
+        .at(step)?
+        .query_row([thread.as_str()], |row| row.get(0))
+        .optional()
+        .at(step)?
+        .ok_or_else(|| crate::WriteFailure::ThreadNotFound {
+            thread: thread.clone(),
+        })?;
+    number(conn, thread, known).map_err(Into::into)
+}
+
+fn assign_number<'t>(conn: &Connection, thread: &'t ThreadId) -> Result<NumberedThread<'t>> {
     conn.prepare_cached(include_str!("sql/entries/add_number.sql"))
         .at("entries/add_number.sql")?
         .query_row([thread.as_str()], |row| row.get(0))
@@ -51,21 +76,28 @@ pub(crate) fn save(
     previous: Option<&Previous<'_>>,
 ) -> Result<()> {
     let key = thread.key(lane, item.position);
-    let shown = drawn(conn, item)?;
+    let projection = || Projection::of(item, &drawn(conn, item)?.kind);
     if let Some(previous) = previous {
         if previous.lane == lane {
             if !previous.moved
-                && previous.item.kind == item.kind
-                && previous.item.for_transcript().kind == item.for_transcript().kind
+                && item.can_reuse_transcript_kind(previous.item)
                 && touch(conn, key, item)?
             {
                 return Ok(());
             }
-            return update(conn, key, item, &Projection::of(item, &shown.kind)?);
+            if previous.moved
+                && item.parent_id.is_none()
+                && matches!(item.kind, ItemKind::UserMessage { .. })
+                && item.kind == previous.item.kind
+                && assign_run(conn, key, item, previous.item.seq)?
+            {
+                return Ok(());
+            }
+            return update(conn, key, item, &projection()?);
         }
         delete(conn, thread.key(previous.lane, item.position), &item.id)?;
     }
-    insert(conn, key, item, &Projection::of(item, &shown.kind)?)
+    insert(conn, key, item, &projection()?)
 }
 
 fn touch(conn: &Connection, key: EntryKey, item: &Item) -> Result<bool> {
@@ -80,6 +112,28 @@ fn touch(conn: &Connection, key: EntryKey, item: &Item) -> Result<bool> {
         ])
         .at("entries/touch.sql")
         .map(|touched| touched == 1)
+}
+
+fn assign_run(
+    conn: &Connection,
+    key: EntryKey,
+    item: &Item,
+    previous: artisan_api::Seq,
+) -> Result<bool> {
+    conn.prepare_cached(include_str!("sql/entries/assign_run.sql"))
+        .at("entries/assign_run.sql")?
+        .execute(params![
+            key.value(),
+            VERSION,
+            item.id.as_str(),
+            previous,
+            item.run_id.as_ref().map(RunId::as_str),
+            item.seq,
+            tag(&item.status),
+            item.updated_at,
+        ])
+        .at("entries/assign_run.sql")
+        .map(|updated| updated == 1)
 }
 
 fn message_target(kind: &ItemKind) -> Option<&str> {

@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use aqua_core::{CursorIcon, Role, Transform2D};
-use aqua_ui::element::{Button as UiButton, Container, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{Length, Style};
 use aqua_ui::{AlignItems, JustifyContent};
 use web_time::Instant;
@@ -11,7 +11,7 @@ use super::face::{Face, outline_layer};
 use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_SM, tokens};
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
-use crate::ui::kit::control::pressable;
+use crate::ui::kit::control::{bare_button, pressable};
 use crate::ui::theme::ArtisanTheme;
 
 const SWAP: Transition = Transition {
@@ -188,7 +188,7 @@ pub fn download_button(
         Stage::Kept { used: false, .. } => carve.ink_faint,
         Stage::Offered | Stage::Arriving(_) | Stage::Kept { used: true, .. } => carve.ink,
     };
-    let mut button = UiButton::builder()
+    let mut button = bare_button()
         .style(
             Style::new()
                 .width(Length::Px(HEIGHT))

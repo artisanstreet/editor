@@ -27,12 +27,57 @@ pub(crate) struct Window {
     pub(crate) span: i64,
 }
 
+impl Window {
+    fn supports_pattern(self) -> bool {
+        self.span >= WEEK_HOURS * HOUR
+    }
+
+    pub(crate) fn spent_or_past(self, now: Timestamp) -> bool {
+        self.resets_at <= now || self.used_percent >= 100.0
+    }
+}
+
 pub(crate) type HourlyActivity = BTreeMap<i64, f64>;
 
 #[derive(Clone, Copy, Debug)]
 struct Pace {
     lookback: i64,
     shortest: i64,
+}
+
+const SESSION_PACE: Pace = Pace {
+    lookback: HOUR,
+    shortest: HOUR / 3,
+};
+
+pub(super) enum Input {
+    Predicted(UsageForecast),
+    History(Vec<Reading>),
+}
+
+pub(super) fn input<E>(
+    window: Window,
+    mut newest: impl Iterator<Item = Result<Reading, E>>,
+    now: Timestamp,
+) -> Result<Input, E> {
+    let mut readings = Vec::new();
+    if !window.supports_pattern() {
+        for row in newest.by_ref() {
+            let reading = row?;
+            readings.push(reading);
+            if reading.at <= now - SESSION_PACE.lookback {
+                break;
+            }
+        }
+        if let Some(rate) = reading_rate(window, readings.iter().rev(), SESSION_PACE, now) {
+            return Ok(Input::Predicted(project_pace(window, rate, now)));
+        }
+    }
+    for row in newest {
+        readings.push(row?);
+    }
+    readings.reverse();
+    Ok(Input::History(readings))
 }
 
 #[must_use]
@@ -42,17 +87,18 @@ pub(crate) fn forecast(
     activity: &HourlyActivity,
     now: Timestamp,
 ) -> Option<UsageForecast> {
-    if window.resets_at <= now || window.used_percent >= 100.0 {
+    if window.spent_or_past(now) {
         return None;
     }
     let remaining = 100.0 - window.used_percent;
     let series = Series::build(window, readings, activity, now);
-    let pattern = (window.span >= WEEK_HOURS * HOUR)
+    let pattern = window
+        .supports_pattern()
         .then(|| series.profile())
         .flatten();
     match pattern {
         Some(profile) => Some(by_pattern(window, &series, &profile, remaining, now)),
-        None => by_pace(window, readings, &series, remaining, now),
+        None => by_pace(window, readings, &series, now),
     }
 }
 
@@ -89,26 +135,27 @@ fn by_pace(
     window: Window,
     readings: &[Reading],
     series: &Series,
-    remaining: f64,
     now: Timestamp,
 ) -> Option<UsageForecast> {
-    let pace = if window.span >= WEEK_HOURS * HOUR {
+    let pace = if window.supports_pattern() {
         Pace {
             lookback: 6 * HOUR,
             shortest: HOUR,
         }
     } else {
-        Pace {
-            lookback: HOUR,
-            shortest: HOUR / 3,
-        }
+        SESSION_PACE
     };
-    let per_ms =
-        reading_rate(window, readings, pace, now).or_else(|| series.recent_rate(pace.lookback))?;
+    let per_ms = reading_rate(window, readings.iter(), pace, now)
+        .or_else(|| series.recent_rate(pace.lookback))?;
+    Some(project_pace(window, per_ms, now))
+}
+
+fn project_pace(window: Window, per_ms: f64, now: Timestamp) -> UsageForecast {
+    let remaining = 100.0 - window.used_percent;
     let runs_out = (per_ms > 0.0)
         .then(|| now + to_ms(remaining / per_ms))
         .filter(|at| *at < window.resets_at);
-    Some(match runs_out {
+    match runs_out {
         Some(at) => UsageForecast::RunsOut {
             basis: ForecastBasis::Pace,
             likely: at,
@@ -118,21 +165,24 @@ fn by_pace(
         None => UsageForecast::Lasts {
             basis: ForecastBasis::Pace,
         },
-    })
+    }
 }
 
-fn reading_rate(window: Window, readings: &[Reading], pace: Pace, now: Timestamp) -> Option<f64> {
-    let current: Vec<&Reading> = readings
-        .iter()
+fn reading_rate<'a>(
+    window: Window,
+    readings: impl DoubleEndedIterator<Item = &'a Reading>,
+    pace: Pace,
+    now: Timestamp,
+) -> Option<f64> {
+    let mut current = readings
         .filter(|reading| reading.at >= now - pace.lookback && reading.at <= now)
         .filter(|reading| {
             reading
                 .resets_at
                 .is_some_and(|reset| reset.abs_diff(window.resets_at) < HOUR.unsigned_abs())
-        })
-        .collect();
-    let first = current.first()?;
-    let last = current.last()?;
+        });
+    let first = current.next()?;
+    let last = current.next_back()?;
     let elapsed = last.at - first.at;
     (elapsed >= pace.shortest)
         .then(|| (last.used_percent - first.used_percent).max(0.0) / to_f64(elapsed))
@@ -159,6 +209,7 @@ impl Series {
         let mut exhausted = vec![false; length];
         let mut measured_percent = 0.0;
         let mut measured_activity = 0.0;
+        let mut shares = Vec::new();
         for interval in intervals(readings) {
             let (from, until, used) = match interval {
                 Interval::Used { from, until, used } => (from, until, used),
@@ -171,14 +222,15 @@ impl Series {
                     continue;
                 }
             };
-            let shares = shares(from, until, activity);
+            shares.clear();
+            shares.extend(hourly_shares(from, until, activity));
             let active: f64 = shares.iter().map(|(_, _, weight)| weight).sum();
             if active > 0.0 {
                 measured_percent += used;
                 measured_activity += active;
             }
             let overlap: i64 = shares.iter().map(|(_, ms, _)| ms).sum();
-            for (hour, ms, weight) in shares {
+            for &(hour, ms, weight) in &shares {
                 let share = if active > 0.0 {
                     weight / active
                 } else {
@@ -312,54 +364,47 @@ enum Interval {
     },
 }
 
-fn intervals(readings: &[Reading]) -> Vec<Interval> {
-    readings
-        .windows(2)
-        .filter_map(|pair| {
-            let (before, after) = (pair[0], pair[1]);
-            if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
-                return None;
+fn intervals(readings: &[Reading]) -> impl Iterator<Item = Interval> {
+    readings.windows(2).filter_map(|pair| {
+        let (before, after) = (pair[0], pair[1]);
+        if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
+            return None;
+        }
+        if let (Some(reset), Some(next)) = (before.resets_at, after.resets_at)
+            && next > reset.saturating_add(HOUR)
+            && reset < after.at
+        {
+            return Some(Interval::Used {
+                from: reset.max(before.at),
+                until: after.at,
+                used: after.used_percent,
+            });
+        }
+        Some(if before.used_percent >= 100.0 {
+            Interval::Exhausted {
+                from: before.at,
+                until: after.at,
             }
-            let reset_between = match (before.resets_at, after.resets_at) {
-                (Some(old), Some(new)) => new > old + HOUR && old < after.at,
-                (None | Some(_), None) | (None, Some(_)) => false,
-            };
-            if reset_between {
-                let reset = before
-                    .resets_at
-                    .expect("invariant: a reset between readings has an old reset time");
-                let from = reset.max(before.at);
-                return (from < after.at).then_some(Interval::Used {
-                    from,
-                    until: after.at,
-                    used: after.used_percent,
-                });
+        } else {
+            Interval::Used {
+                from: before.at,
+                until: after.at,
+                used: (after.used_percent - before.used_percent).max(0.0),
             }
-            Some(if before.used_percent >= 100.0 {
-                Interval::Exhausted {
-                    from: before.at,
-                    until: after.at,
-                }
-            } else {
-                Interval::Used {
-                    from: before.at,
-                    until: after.at,
-                    used: (after.used_percent - before.used_percent).max(0.0),
-                }
-            })
         })
-        .collect()
+    })
 }
 
-fn shares(from: Timestamp, until: Timestamp, activity: &HourlyActivity) -> Vec<(i64, i64, f64)> {
-    (from.div_euclid(HOUR)..=(until - 1).div_euclid(HOUR))
-        .map(|hour| {
-            let overlap = until.min((hour + 1) * HOUR) - from.max(hour * HOUR);
-            let weight =
-                activity.get(&hour).copied().unwrap_or(0.0) * to_f64(overlap) / to_f64(HOUR);
-            (hour, overlap, weight)
-        })
-        .collect()
+fn hourly_shares(
+    from: Timestamp,
+    until: Timestamp,
+    activity: &HourlyActivity,
+) -> impl Iterator<Item = (i64, i64, f64)> {
+    (from.div_euclid(HOUR)..=(until - 1).div_euclid(HOUR)).map(move |hour| {
+        let overlap = until.min((hour + 1) * HOUR) - from.max(hour * HOUR);
+        let weight = activity.get(&hour).copied().unwrap_or(0.0) * to_f64(overlap) / to_f64(HOUR);
+        (hour, overlap, weight)
+    })
 }
 
 fn calibration(percent: f64, activity: f64) -> Option<f64> {

@@ -166,7 +166,7 @@ impl NativeNotifications {
         shell: &mut Shell,
         ctx: &mut AppCtx<'_>,
         window: AquaWindowId,
-    ) -> Result<bool, ActivateError> {
+    ) -> Result<(), ActivateError> {
         self.wake.drain();
         #[cfg(target_arch = "wasm32")]
         self.center.want(
@@ -181,7 +181,6 @@ impl NativeNotifications {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let changed = !responses.is_empty();
         for response in responses {
             if let Some(screen) = activation(shell, &response.tag) {
                 shell.navigate(screen);
@@ -189,7 +188,7 @@ impl NativeNotifications {
             ctx.request_window(WindowRequest::Activate(window))
                 .map_err(ActivateError)?;
         }
-        Ok(changed)
+        Ok(())
     }
 }
 

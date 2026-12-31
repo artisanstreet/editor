@@ -31,3 +31,42 @@ fn a_chrome_binary_is_named_for_the_browser_that_ships_it() {
     );
     assert_eq!(product(Path::new("/opt/helium/update")), None);
 }
+
+#[tokio::test]
+#[ignore = "requires WSL with a Windows interop registration and Windows PowerShell"]
+async fn a_windows_only_connection_is_identified_on_the_windows_host() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+    use tokio::time::{Duration, timeout};
+
+    let mut host = crate::presentation::windows::powershell()
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+            $ErrorActionPreference = "Stop"
+            $server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $server.Start()
+            $client = [Net.Sockets.TcpClient]::new("127.0.0.1", $server.LocalEndpoint.Port)
+            $peer = $server.AcceptTcpClient()
+            ConvertTo-Json -Compress -InputObject @($client.Client.LocalEndPoint.Port, $server.LocalEndpoint.Port, $env:COMPUTERNAME)
+            [Console]::ReadLine()
+        "#])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(host.stdout.take().unwrap()).lines();
+    let line = timeout(Duration::from_secs(10), output.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let (client, server, computer): (u16, u16, String) = serde_json::from_str(&line).unwrap();
+    let lookup = crate::presentation::identify(Connection { client, server }).await;
+    drop(host.stdin.take());
+    let exit = timeout(Duration::from_secs(10), host.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(exit.success());
+    assert!(lookup.unwrap().name.ends_with(&format!(" on {computer}")));
+}

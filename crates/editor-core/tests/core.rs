@@ -12,6 +12,8 @@ mod client;
 mod client_error;
 #[path = "core/connection.rs"]
 mod connection;
+#[path = "core/host/curation.rs"]
+mod curation;
 #[path = "core/host/database_rollback.rs"]
 mod database_rollback;
 #[path = "core/delivery.rs"]

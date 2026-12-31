@@ -285,9 +285,6 @@ impl Entry {
             .map(|config| config.engine)
             .filter(|engine| self.setup.selected.contains(engine))
             .or_else(|| self.setup.selected.first().copied());
-        if let Some(config) = prior {
-            self.setup.permissions = config.permissions;
-        }
         if let Some(prompt) = &host.global_prompt {
             self.setup.instructions.borrow_mut().set_text(&prompt.text);
         }

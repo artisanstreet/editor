@@ -41,16 +41,9 @@ async fn checks_inside_wsl_cannot_reach_the_server_that_starts_windows_programs(
 }
 
 #[tokio::test]
-async fn checks_outside_wsl_keep_their_environment() {
-    let windows = WindowsPrograms::for_checks_on(Host::Native);
-    assert_eq!(
-        interop_server_seen_by_a_child(windows).await,
-        INHERITED_SERVER
-    );
-}
-
-#[tokio::test]
-async fn turns_keep_starting_windows_programs() {
+async fn native_checks_and_turns_keep_starting_windows_programs() {
+    let native = WindowsPrograms::for_checks_on(Host::Native);
+    assert_eq!(native, WindowsPrograms::Reachable);
     assert_eq!(
         interop_server_seen_by_a_child(WindowsPrograms::Reachable).await,
         INHERITED_SERVER

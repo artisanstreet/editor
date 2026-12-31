@@ -1,10 +1,6 @@
 use super::StepClock;
-use crate::error::AtStep as _;
-use crate::{DataLock, Environment, Pacing, RecallIndex, RetryPace, Store};
-use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
-    Status, ThreadId,
-};
+use crate::tests::{assert_rebuilt, count, ledger_to_rebuild};
+use crate::{DataLock, Environment, Pacing, RetryPace, Store};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -14,71 +10,10 @@ const BACKLOG: usize = 200;
 const READS_BEFORE_ROWS: usize = 2;
 const HELD_AFTER_ROWS: usize = 8;
 
-async fn backlog(dir: &std::path::Path) {
-    let store = Store::open(dir).expect("open the store");
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .expect("create a project");
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: Some("Ledger".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .expect("create a thread")
-        .id;
-    for number in 0..BACKLOG {
-        store
-            .upsert_item(crate::NewItem {
-                id: ItemId::new(),
-                thread_id: thread.clone(),
-                run_id: None,
-                parent_id: None,
-                native_id: None,
-                status: Status::Done,
-                kind: ItemKind::AssistantMessage {
-                    text: format!("ledger entry {number}").into(),
-                    phase: Phase::Final,
-                },
-            })
-            .await
-            .expect("save a ledger entry");
-    }
-    drop(store);
-    rusqlite::Connection::open(dir.join("forge.sqlite3"))
-        .expect("open the database beside the store")
-        .execute_batch(include_str!("../forget_index.sql"))
-        .expect("make the next start rebuild the recall index");
-}
-
-fn indexed_items(store: &Store) -> impl Future<Output = i64> + use<> {
-    let store = store.clone();
-    async move {
-        store
-            .write(|tx| {
-                tx.query_row(include_str!("../../lib/indexed_items.sql"), [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .at("count the indexed items")
-            })
-            .await
-            .expect("count the indexed items")
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_arrives_during_a_rebuild_step_waits_for_one_row_and_not_for_the_step() {
     let dir = tempfile::tempdir().expect("create the data folder");
-    backlog(dir.path()).await;
+    ledger_to_rebuild(dir.path(), BACKLOG).await;
     let (reached, reaching) = std::sync::mpsc::channel();
     let (open, opening) = std::sync::mpsc::channel::<()>();
     let gate = Mutex::new((reached, opening));
@@ -115,7 +50,8 @@ async fn a_write_that_arrives_during_a_rebuild_step_waits_for_one_row_and_not_fo
         .expect("wait for the held row")
         .expect("the first step reaches the held row");
 
-    let indexed_when_written = tokio::spawn(indexed_items(&store));
+    let indexed_when_written =
+        tokio::spawn(count(&store, include_str!("../../lib/indexed_items.sql")));
     wait_until("the write to queue behind the held row", LIVENESS, || {
         store.inner.jobs.capacity() < store.inner.jobs.max_capacity()
     });
@@ -126,17 +62,9 @@ async fn a_write_that_arrives_during_a_rebuild_step_waits_for_one_row_and_not_fo
         i64::try_from(HELD_AFTER_ROWS + 1).expect("a small count"),
         "the step ends after the row it had begun, although its time never runs out"
     );
-    let mut index = store.recall_index();
-    let ended = *tokio::time::timeout(
-        LIVENESS,
-        index.wait_for(|index| *index != RecallIndex::Building),
-    )
-    .await
-    .expect("the rebuild ends in time")
-    .expect("the rebuild reports how it ended");
-    assert_eq!(ended, RecallIndex::Built);
+    assert_rebuilt(&store).await;
     assert_eq!(
-        indexed_items(&store).await,
+        count(&store, include_str!("../../lib/indexed_items.sql")).await,
         i64::try_from(BACKLOG).expect("a small backlog")
     );
 }

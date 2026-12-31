@@ -10,10 +10,10 @@ use super::{
 };
 use crate::frame::{CaptureError, Encoder};
 use artisan_api::desktop::shared::{
-    Blob, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardFailure, Content, CopyRows,
-    Cursor, CursorShape, DecodeError, DisplayId, Displays, EntryFailure, Envelope, Extent,
-    InputFailure, KeyChange, Notice, ParticipantId, Phase, Picture, PictureId, Tile, VideoCodec,
-    Watch,
+    Blob, ButtonChange, CaptureFailure, ClipboardCommand, ClipboardContent, ClipboardFailure,
+    Content, CopyRows, Cursor, CursorShape, DecodeError, DisplayId, Displays, EncodeError,
+    EntryFailure, Envelope, Extent, InputFailure, KeyChange, Notice, ParticipantId, Phase, Picture,
+    PictureId, Tile, VideoCodec, Watch,
 };
 use desktop_service::{
     ipc::{
@@ -342,13 +342,34 @@ impl Painting {
     }
 }
 
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+struct Viewers<T> {
+    canvases: BTreeMap<ParticipantId, Slot<T>>,
+    count: watch::Sender<usize>,
+}
+
+impl<T> Viewers<T> {
+    fn reserve(&mut self, viewer: ParticipantId) -> Slot<T> {
+        let slot = self.canvases.entry(viewer).or_insert_with(|| {
+            self.count.send_modify(|count| *count += 1);
+            Slot::default()
+        });
+        Arc::clone(slot)
+    }
+
+    fn forget(&mut self, viewer: ParticipantId) {
+        if self.canvases.remove(&viewer).is_some() {
+            self.count.send_replace(self.canvases.len());
+        }
+    }
+}
+
 struct Studio<D: Desktop> {
     capture: Mutex<D::Capture>,
     clipboard: Mutex<D::Clipboard>,
-    canvases: Mutex<BTreeMap<ParticipantId, Canvas<D::Video>>>,
     pictures: std::sync::atomic::AtomicU64,
     shape: watch::Receiver<Option<Arc<Shape>>>,
-    viewers: watch::Sender<usize>,
 }
 
 fn paint<V: Video>(
@@ -400,7 +421,7 @@ fn paint<V: Video>(
 impl<D: Desktop> Studio<D> {
     async fn picture(
         &self,
-        viewer: ParticipantId,
+        slot: Option<Slot<Canvas<D::Video>>>,
         watch: Watch,
     ) -> Result<Option<Painting>, CaptureFailure> {
         let Watch::Display {
@@ -414,11 +435,12 @@ impl<D: Desktop> Studio<D> {
             return Ok(None);
         };
         let until = Instant::now() + VIEW_WAIT;
-        let mut canvas = self
-            .canvases
-            .lock()
-            .await
-            .remove(&viewer)
+        let mut reserved = slot
+            .expect("invariant: every display request reserves its viewer before dispatch")
+            .lock_owned()
+            .await;
+        let mut canvas = reserved
+            .take()
             .filter(|canvas| {
                 canvas.display == display && canvas.last.as_ref().map(|(id, _)| *id) == shown
             })
@@ -477,16 +499,7 @@ impl<D: Desktop> Studio<D> {
                 }
             }
         };
-        let canvases = {
-            let mut canvases = self.canvases.lock().await;
-            canvases.insert(viewer, canvas);
-            canvases.len()
-        };
-        self.viewers.send_if_modified(|count| {
-            let changed = *count != canvases;
-            *count = canvases;
-            changed
-        });
+        *reserved = Some(canvas);
         result
     }
 
@@ -498,9 +511,9 @@ impl<D: Desktop> Studio<D> {
         }
     }
 
-    async fn view(&self, view: View) -> Envelope<Answer> {
+    async fn view(&self, view: View, slot: Option<Slot<Canvas<D::Video>>>) -> Envelope<Answer> {
         let mut notices = Vec::new();
-        let picture = match self.picture(view.viewer, view.watch).await {
+        let picture = match self.picture(slot, view.watch).await {
             Ok(picture) => picture,
             Err(failure) => {
                 notices.push(Notice::Capture(failure));
@@ -527,20 +540,16 @@ impl<D: Desktop> Studio<D> {
             }))
         })
     }
-
-    async fn forget(&self, viewer: ParticipantId) {
-        let count = {
-            let mut canvases = self.canvases.lock().await;
-            canvases.remove(&viewer);
-            canvases.len()
-        };
-        self.viewers.send_replace(count);
-    }
 }
+
+#[cfg(test)]
+#[path = "../../tests/shared/helper.rs"]
+mod tests;
 
 async fn serve<D: Desktop>(
     mut reader: impl tokio::io::AsyncRead + Unpin + Send,
     studio: Arc<Studio<D>>,
+    mut viewers: Viewers<Canvas<D::Video>>,
     acts: mpsc::Sender<(u64, Vec<Action>)>,
     prompts: mpsc::Sender<ConsentQuestion>,
     outgoing: Outgoing,
@@ -592,9 +601,11 @@ async fn serve<D: Desktop>(
                 });
             }
             Ask::View(view) => {
+                let slot = matches!(view.watch, Watch::Display { .. })
+                    .then(|| viewers.reserve(view.viewer));
                 let (studio, outgoing) = (Arc::clone(&studio), outgoing.clone());
                 views.spawn(async move {
-                    let viewed = studio.view(view).await;
+                    let viewed = studio.view(view, slot).await;
                     answer(&outgoing, id, viewed).await;
                 });
             }
@@ -620,7 +631,7 @@ async fn serve<D: Desktop>(
                 }
             }
             Ask::Forget { viewer } => {
-                studio.forget(viewer).await;
+                viewers.forget(viewer);
                 answer(&outgoing, id, Envelope::new(Answer::Forgotten)).await;
             }
         }
@@ -658,7 +669,20 @@ async fn write(
     mut messages: mpsc::Receiver<Envelope<FromHelper>>,
 ) -> HelperError {
     while let Some(message) = messages.recv().await {
-        match message.encode() {
+        let mut encoded = message.encode();
+        if matches!(encoded, Err(EncodeError::MessageLength { .. }))
+            && let FromHelper::Answer {
+                id,
+                answer: Answer::Clipped(Ok(Some(ClipboardContent::Text(_)))),
+            } = message.message
+        {
+            encoded = Envelope::new(FromHelper::Answer {
+                id,
+                answer: Answer::Clipped(Err(ClipboardFailure::TooLarge)),
+            })
+            .encode();
+        }
+        match encoded {
             Ok(bytes) => {
                 if let Err(error) = send_bytes(&mut stream, &bytes, PICTURE_LIMIT).await {
                     return HelperError::Send(error);
@@ -753,11 +777,13 @@ pub async fn run<P: Platform, D: Desktop>() -> Result<(), HelperError> {
     let studio = Arc::new(Studio::<D> {
         capture: Mutex::new(capture),
         clipboard: Mutex::new(clipboard),
-        canvases: Mutex::default(),
         pictures: std::sync::atomic::AtomicU64::new(1),
         shape: seen_shape,
-        viewers,
     });
+    let viewers = Viewers {
+        canvases: BTreeMap::new(),
+        count: viewers,
+    };
     let input = tokio::spawn(control(input, batches, seen_displays, outgoing.clone()));
     let orders = async {
         loop {
@@ -772,7 +798,7 @@ pub async fn run<P: Platform, D: Desktop>() -> Result<(), HelperError> {
     };
     let ended = tokio::select! {
         ended = orders => ended,
-        error = serve(reader, studio, acts, prompts, outgoing.clone()) => Err(error),
+        error = serve(reader, studio, viewers, acts, prompts, outgoing.clone()) => Err(error),
         error = write(writer, messages) => Err(error),
         () = observe(observer, displays, shape, outgoing.clone()) => Err(EntryFailure::HelperFailed.into()),
         () = consent(asking, questions, seen_viewers, outgoing) => Err(EntryFailure::HelperFailed.into()),

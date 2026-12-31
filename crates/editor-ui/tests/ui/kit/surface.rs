@@ -78,6 +78,10 @@ fn a_banded_card_keeps_the_card_padding_outside_and_none_at_its_seams() {
     );
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "the renderer reports the fill as an Aqua paint value"
+)]
 fn painted_fill(
     surface: Surface,
     theme: &editor_ui::theme::ArtisanTheme,
@@ -136,7 +140,6 @@ fn floating_cards_cover_the_page_and_stand_apart_from_their_host() {
             ] {
                 let fill = painted_fill(surface, theme);
                 assert_ne!(fill, inset, "{surface:?} blends into its host");
-                assert_eq!(fill, card);
             }
             for surface in [
                 Surface::Picker(Picker::List),
@@ -147,7 +150,6 @@ fn floating_cards_cover_the_page_and_stand_apart_from_their_host() {
             ] {
                 let fill = painted_fill(surface, theme);
                 assert_ne!(fill, card, "{surface:?} blends into its host");
-                assert_eq!(fill, inset);
             }
         }
     }

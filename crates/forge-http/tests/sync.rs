@@ -6,6 +6,81 @@ fn statuses(stub: &tests::Stub) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn a_prompt_only_bundle_is_independent_of_damaged_skill_preferences() {
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": MANIFEST_FORMAT,
+        "global_prompt": "Use the local guide."
+    }))
+    .unwrap();
+    let (base, stub, _server) = stub_server(false, Some(manifest)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let invalid = serde_json::json!({"local.review":true});
+    hub.store()
+        .set_setting("disabled_skills".into(), invalid.clone())
+        .await
+        .unwrap();
+    let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ConfigOutcome::Updated { .. }));
+    assert_eq!(
+        hub.store().prompt_snapshot().await.unwrap().text.as_deref(),
+        Some("Use the local guide.")
+    );
+    assert_eq!(
+        hub.store().setting("disabled_skills").await.unwrap(),
+        Some(invalid)
+    );
+    assert_eq!(statuses(&stub), [serde_json::json!("applied")]);
+}
+
+#[tokio::test]
+async fn a_bundle_cannot_overwrite_an_edit_made_after_comparing_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let store = hub.store();
+    let base = store
+        .save_prompt_version(0, "Installed".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        plan_prompt(store, Some("Installed"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let before = store.read_count();
+    let prompt = plan_prompt(store, Some("From the bundle"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.read_count() - before, 1);
+    let edit = store
+        .save_prompt_version(base, "Edited here".into())
+        .await
+        .unwrap()
+        .unwrap();
+    let result = store
+        .apply_config_bundle(forge_store::ConfigBundle {
+            enable_skills: Vec::new(),
+            prompt: Some(prompt),
+            mcp: Vec::new(),
+            record: serde_json::json!({}),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(result, forge_store::BundleCommit::PromptChanged { latest } if latest == edit)
+    );
+    assert_eq!(
+        store.prompt_snapshot().await.unwrap().text.as_deref(),
+        Some("Edited here")
+    );
+}
+
+#[tokio::test]
 async fn an_applied_bundle_whose_report_failed_is_reported_on_the_next_sync() {
     let (base, stub, _server) = stub_server(false, None).await;
     stub.refuse_reports(1);
@@ -33,6 +108,32 @@ async fn an_applied_bundle_whose_report_failed_is_reported_on_the_next_sync() {
         1,
         "a delivered report is not repeated"
     );
+}
+
+#[tokio::test]
+async fn an_empty_server_list_only_plans_removals_for_previously_managed_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path());
+    let store = hub.store();
+    store
+        .set_setting(
+            "mcp_servers".into(),
+            serde_json::json!([
+                {"name":"docs","command":"private"},
+                {"name":"mail","command":"inbox"}
+            ]),
+        )
+        .await
+        .unwrap();
+    let before = store.read_count();
+    let local = plan_mcp(store, Vec::new(), &[]).await.unwrap();
+    assert!(local.mutations.is_empty());
+    assert_eq!(store.read_count(), before);
+    let managed = plan_mcp(store, Vec::new(), &["mail".into()]).await.unwrap();
+    assert!(matches!(
+        managed.mutations.as_slice(),
+        [artisan_api::McpMutation::Remove { previous }] if previous.name == "mail"
+    ));
 }
 
 #[tokio::test]

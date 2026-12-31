@@ -76,6 +76,7 @@ pub(super) struct Position {
     end: usize,
     structure: u64,
     lines: Vec<Line>,
+    input_delta: f32,
 }
 
 impl Position {
@@ -116,6 +117,7 @@ impl Position {
             end: viewport.visible.end,
             structure: app.tree().structure_epoch(),
             lines,
+            input_delta: 0.0,
         })
     }
 
@@ -156,15 +158,7 @@ impl Position {
         Some((Line { key: row.key(), y }, index))
     }
 
-    pub(super) fn restore(
-        &self,
-        conversation: &Conversation,
-        app: &mut UiApp,
-        previous: Option<f32>,
-    ) -> Option<f32> {
-        let delta = previous
-            .zip(viewport(app))
-            .map_or(0.0, |(start, (_, offset))| offset.y - start);
+    pub(super) fn restore(&self, conversation: &Conversation, app: &mut UiApp) -> Option<f32> {
         let (line, index) = self.anchor(conversation)?;
         if let Err(error) = app.layout() {
             tracing::warn!(%error, index, key = ?line.key, "could not measure the transcript after reflow");
@@ -180,9 +174,10 @@ impl Position {
         let bounds = content(app, &line.key)?;
         let (clip, offset) = viewport(app)?;
         let origin = offset.y + (bounds.y - clip.y - line.y);
-        if (origin + delta - offset.y).abs() > f32::EPSILON {
+        let target = origin + self.input_delta;
+        if (target - offset.y).abs() > f32::EPSILON {
             scroll::leave_tail(app);
-            app.scroll_collection_to(LIST, Point::new(offset.x, origin + delta));
+            app.scroll_collection_to(LIST, Point::new(offset.x, target));
         }
         Some(origin)
     }
@@ -223,6 +218,12 @@ impl super::ObservationState {
 }
 
 impl TranscriptObservations {
+    pub fn record_scroll_input(&self, distance: f32) {
+        if let Some(position) = &mut self.0.borrow_mut().reading {
+            position.input_delta += distance;
+        }
+    }
+
     fn measured(&self) -> Option<CollectionViewport> {
         let state = self.0.borrow();
         state

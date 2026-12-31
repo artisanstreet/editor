@@ -235,6 +235,25 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
     let first = Store::open(directory.path()).unwrap();
     let abandoned = running(&first).await;
     let healthy = running(&first).await;
+    let reply = async |run: &Run| {
+        first
+            .upsert_item(forge_store::NewItem {
+                id: artisan_api::ItemId::new(),
+                thread_id: run.thread_id.clone(),
+                run_id: Some(run.id.clone()),
+                parent_id: None,
+                native_id: None,
+                status: artisan_api::Status::Running,
+                kind: artisan_api::ItemKind::AssistantMessage {
+                    text: "working".into(),
+                    phase: artisan_api::Phase::Final,
+                },
+            })
+            .await
+            .unwrap()
+    };
+    let unfinished = reply(&abandoned).await;
+    let active = reply(&healthy).await;
     let replacement = Store::join(directory.path()).unwrap();
     replacement
         .recover_thread(abandoned.thread_id.clone())
@@ -252,6 +271,78 @@ async fn abandoned_run_recovery_cannot_interrupt_another_generations_run() {
     assert_eq!(
         first.latest_run(&healthy.thread_id).await.unwrap().unwrap(),
         healthy
+    );
+    let cancelled = first.item(&unfinished.id).await.unwrap().unwrap();
+    assert_eq!(cancelled.status, artisan_api::Status::Cancelled);
+    assert_eq!(first.item(&active.id).await.unwrap().unwrap(), active);
+}
+
+#[tokio::test]
+async fn recovery_cannot_overwrite_a_peer_when_a_stored_run_names_the_wrong_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let abandoned = running(&store).await;
+    let healthy = running(&store).await;
+    let other = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    other
+        .execute(
+            include_str!("handoff/run_identity.sql"),
+            (abandoned.id.as_str(), healthy.id.as_str()),
+        )
+        .unwrap();
+
+    let error = store.recover_thread(abandoned.thread_id).await.unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        forge_store::WriteFailure::RunMoved(_)
+    ));
+    assert_eq!(store.run(&healthy.id).await.unwrap().unwrap(), healthy);
+}
+
+#[tokio::test]
+async fn recovering_one_thread_preserves_peer_background_work_until_a_full_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let abandoned = running(&store).await;
+    let healthy = running(&store).await;
+    let first = abandoned.thread_id.clone();
+    let second = healthy.thread_id.clone();
+    for mut run in [abandoned, healthy] {
+        run.finish(artisan_api::RunOutcome::Done, None, now())
+            .unwrap();
+        store
+            .settle_run(forge_store::Settlement {
+                run,
+                open: Vec::new(),
+                attempted: Vec::new(),
+                park: None,
+                note: None,
+                background_work: true,
+            })
+            .await
+            .unwrap();
+    }
+    assert!(store.thread(&first).await.unwrap().unwrap().background_work);
+    store.recover_thread(first.clone()).await.unwrap();
+    assert!(!store.thread(&first).await.unwrap().unwrap().background_work);
+    assert!(
+        store
+            .thread(&second)
+            .await
+            .unwrap()
+            .unwrap()
+            .background_work
+    );
+    drop(store);
+
+    let reopened = Store::open(directory.path()).unwrap();
+    assert!(
+        !reopened
+            .thread(&second)
+            .await
+            .unwrap()
+            .unwrap()
+            .background_work
     );
 }
 

@@ -656,12 +656,10 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
     let (user_ids, allocate) = source_ids(100);
     let blob_events = Rc::new(RefCell::new(Vec::new()));
     let emitted = Rc::clone(&blob_events);
-    let images = core.host(&scope.host).unwrap().blob_images();
     let user_factory = Rc::new(row_factory(
         RowServices::new(
             &scope,
             RowServiceParts {
-                images,
                 on_blob: Rc::new(move |item, seq, action| {
                     emitted.borrow_mut().push((item, seq, action));
                 }),
@@ -718,7 +716,6 @@ fn realized_factory_rows_share_registered_sources_and_stale_factory_is_rejected(
         RowServices::new(
             &scope,
             RowServiceParts {
-                images: core.host(&scope.host).unwrap().blob_images(),
                 on_blob: Rc::new(move |id, seq, action| {
                     emitted.borrow_mut().push((id, seq, action));
                 }),
@@ -827,12 +824,6 @@ fn agent_tasks_and_reports_read_as_markdown() {
     assert!(
         painted.iter().any(|text| text == "Scope"),
         "the heading is typeset without its marker: {painted:?}"
-    );
-    assert!(
-        painted
-            .iter()
-            .any(|text| text.contains("cargo test") && !text.contains('`')),
-        "inline code is typeset without its backticks: {painted:?}"
     );
     assert!(
         painted.iter().any(|text| text == "Findings"),
@@ -1059,58 +1050,69 @@ fn replacing_a_body_releases_only_its_obsolete_selection_sources() {
     owners.rebind(&mut app, None);
 }
 
-#[test]
-fn running_inline_reply_without_live_stream_realizes_from_its_text() {
-    use artisan_api::{Event, Item, Status};
+fn published_reply(
+    item: artisan_api::Item,
+) -> (
+    StubbedHost,
+    Conversation,
+    editor_aqua::conversation::adapter::RowModel,
+    PresentationScope,
+) {
+    use artisan_api::Event;
     use editor_aqua::conversation::adapter::row_model;
-    use editor_aqua::conversation::fold::{Row, RowKey};
-    use editor_aqua::conversation::view::reveal::MountedReveals;
+    use editor_aqua::conversation::fold::Row;
     use editor_aqua::core::{CoreEvent, HostEvent, Screen};
-    use std::cell::RefCell;
     use std::time::Duration;
 
-    let StubbedHost {
-        mut core,
-        forge,
-        host,
-        directory: _directory,
-    } = StubbedHost::start(empty_state(), axum::Router::new());
-    let config = stub_host(&host.0, "Stub", &forge);
-    let thread = ThreadId("inline-thread".into());
-    let id = ItemId("inline-reply".into());
-    core.navigate(Screen::Thread {
-        host: config.id.clone(),
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let id = item.id.clone();
+    let thread = item.thread_id.clone();
+    stub.core.navigate(Screen::Thread {
+        host: stub.host.clone(),
         thread: thread.clone(),
     });
-    let mut conversation = Conversation::new(&core);
-    conversation.open_thread(&mut core, config.id, thread.clone());
-    forge.publish(Event::Item {
-        item: Item {
-            status: Status::Running,
-            ..items::item(
-                id.clone(),
-                thread,
-                1,
-                assistant_reply("streamed words so far"),
-            )
-        },
-    });
+    let mut conversation = Conversation::new(&stub.core);
+    conversation.open_thread(&mut stub.core, stub.host.clone(), thread);
+    stub.forge.publish(Event::Item { item });
     wait_until("the item event", Duration::from_secs(15), || {
         let mut delivered = false;
-        core.drain_with(|core, event| {
+        stub.core.drain_with(|core, event| {
             delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
             conversation.core_event(core, &event, false);
         });
-        conversation.finish_events(&core);
+        conversation.finish_events(&stub.core);
         delivered
     });
     let index = conversation
         .rows
         .iter()
         .position(|(row, _)| matches!(row, Row::Text { id: row_id, slot: Slot::Prose, .. } if row_id == &id))
-        .unwrap();
-    let model = row_model(&conversation, index, None).unwrap();
-    let scope = PresentationScope::capture(&conversation, &core).unwrap();
+        .expect("the prose row was delivered");
+    let model = row_model(&conversation, index, None).expect("build the reply row");
+    let scope = PresentationScope::capture(&conversation, &stub.core)
+        .expect("capture the active reply scope");
+    (stub, conversation, model, scope)
+}
+
+#[test]
+fn running_inline_reply_without_live_stream_realizes_from_its_text() {
+    use artisan_api::{Item, Status};
+    use editor_aqua::conversation::fold::RowKey;
+    use editor_aqua::conversation::view::reveal::MountedReveals;
+    use std::cell::RefCell;
+
+    let thread = ThreadId("inline-thread".into());
+    let id = ItemId("inline-reply".into());
+    let (stub, mut conversation, model, scope) = published_reply(Item {
+        status: Status::Running,
+        ..items::item(
+            id.clone(),
+            thread,
+            1,
+            assistant_reply("streamed words so far."),
+        )
+    });
+    let core = stub.core;
     let mut app = ui_app(800.0, 600.0);
     let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(805))));
     markdown.borrow_mut().rebind(&mut app, Some(scope.clone()));
@@ -1129,81 +1131,47 @@ fn running_inline_reply_without_live_stream_realizes_from_its_text() {
     .with_row_cache(row_cache)
     .with_reveals(&conversation, &core, owners, false)
     .unwrap();
-    factory.realize(0, &RowKey::Item(id)).unwrap();
+    let factory = Rc::new(factory);
+    mount(
+        &mut app,
+        row_list(&factory, listed([RowKey::Item(id)]), 30.0, 300.0),
+    );
+    app.build_frame().expect("paint the running reply");
+    let sync = factory.sync_reveals(&mut app, &mut conversation, &core);
+    assert!(!sync.pending);
+    let labels = painted_texts(&app);
+    assert_eq!(labels.join(""), "streamed words so far.");
 }
 
 #[test]
 fn stored_reply_that_is_still_loading_does_not_request_reveal_frames() {
-    use artisan_api::{ContentRef, Event, Item, ItemKind, Phase, Status, TextContent};
-    use editor_aqua::conversation::adapter::row_model;
-    use editor_aqua::conversation::fold::{Row, RowKey};
-    use editor_aqua::conversation::stored::StoredConversation;
+    use artisan_api::{ContentRef, Item, ItemKind, Phase, Status, TextContent};
+    use editor_aqua::conversation::fold::RowKey;
     use editor_aqua::conversation::view::reveal::MountedReveals;
-    use editor_aqua::core::{CoreEvent, HostEvent, Screen};
     use std::cell::RefCell;
-    use std::time::Duration;
 
-    let StubbedHost {
-        mut core,
-        forge,
-        host,
-        directory: _directory,
-    } = StubbedHost::start(empty_state(), axum::Router::new());
-    let config = stub_host(&host.0, "Stub", &forge);
     let thread = ThreadId("stored-thread".into());
     let id = ItemId("stored-reply".into());
-    core.navigate(Screen::Thread {
-        host: config.id.clone(),
-        thread: thread.clone(),
+    let (stub, mut conversation, model, scope) = published_reply(Item {
+        status: Status::Done,
+        ..items::item(
+            id.clone(),
+            thread,
+            1,
+            ItemKind::AssistantMessage {
+                text: TextContent::Stored(ContentRef::from_text("a stored reply")),
+                phase: Phase::Final,
+            },
+        )
     });
-    let mut conversation = Conversation::new(&core);
-    conversation.open_thread(&mut core, config.id, thread.clone());
-    forge.publish(Event::Item {
-        item: Item {
-            status: Status::Done,
-            ..items::item(
-                id.clone(),
-                thread,
-                1,
-                ItemKind::AssistantMessage {
-                    text: TextContent::Stored(ContentRef::from_text("a stored reply")),
-                    phase: Phase::Final,
-                },
-            )
-        },
-    });
-    wait_until("the item event", Duration::from_secs(15), || {
-        let mut delivered = false;
-        core.drain_with(|core, event| {
-            delivered |= matches!(&event, CoreEvent::Host { event: HostEvent::Item(item), .. } if item.id == id);
-            conversation.core_event(core, &event, false);
-        });
-        conversation.finish_events(&core);
-        delivered
-    });
-    let index = conversation
-        .rows
-        .iter()
-        .position(|(row, _)| matches!(row, Row::Text { id: row_id, slot: Slot::Prose, .. } if row_id == &id))
-        .unwrap();
-    let model = row_model(&conversation, index, None).unwrap();
-    let scope = PresentationScope::capture(&conversation, &core).unwrap();
-    let provider = core.source_provider(&scope.host, scope.instance).unwrap();
+    let core = stub.core;
     let mut app = ui_app(800.0, 600.0);
     let markdown = Rc::new(RefCell::new(MarkdownOwners::new(SelectionDocumentId(806))));
     markdown.borrow_mut().rebind(&mut app, Some(scope.clone()));
     let owners = Rc::new(RefCell::new(MountedReveals::default()));
     let factory = Rc::new(
         row_factory(
-            RowServices::new(
-                &scope,
-                RowServiceParts {
-                    stored: Rc::new(RefCell::new(StoredConversation::default())),
-                    provider,
-                    ..service_parts(&core, &scope)
-                },
-            )
-            .unwrap(),
+            services(&core, &scope),
             vec![realized(model)],
             scope,
             markdown,

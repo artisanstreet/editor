@@ -83,7 +83,7 @@ struct Shape {
     rows: usize,
 }
 
-struct Transform {
+struct DecodeSession {
     transform: IMFTransform,
     extent: Extent,
     shape: Shape,
@@ -91,7 +91,7 @@ struct Transform {
     _platform: Platform,
 }
 
-pub(super) struct Decoder(Worker);
+pub(super) type Decoder = Worker;
 
 pub(super) async fn available() -> bool {
     let probe = crate::core::runtime::spawn_blocking(|| {
@@ -116,11 +116,7 @@ fn create() -> Result<IMFTransform, DecodeError> {
 
 impl Decoder {
     pub(super) fn start(extent: Extent) -> Result<Self, DecodeError> {
-        Worker::start(move || Transform::open(extent)).map(Self)
-    }
-
-    pub(super) async fn decode(&self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
-        self.0.decode(access_unit).await
+        Self::spawn(move || DecodeSession::open(extent))
     }
 }
 
@@ -167,7 +163,7 @@ fn choose_output(transform: &IMFTransform) -> Result<Shape, DecodeError> {
     Err(DecodeError::Format)
 }
 
-impl Transform {
+impl DecodeSession {
     fn open(extent: Extent) -> Result<Self, DecodeError> {
         let platform = Platform::enter()?;
         let transform = create()?;
@@ -267,7 +263,7 @@ impl Transform {
     }
 }
 
-impl Machine for Transform {
+impl Machine for DecodeSession {
     fn decode(&mut self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
         let failed = at("send video to the decoder");
         let sample = self.sample(access_unit).map_err(&failed)?;

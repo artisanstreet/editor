@@ -18,26 +18,7 @@ type Ws =
 mod browser_side;
 use browser_side::{Browser, Share};
 
-struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
-
-impl forge_engines::Harness for Parked {
-    fn run(
-        &self,
-        turn: forge_engines::Turn,
-        io: forge_engines::RunIo,
-    ) -> std::pin::Pin<Box<dyn Future<Output = forge_engines::Outcome> + Send>> {
-        let started = self.0.clone();
-        Box::pin(async move {
-            io.emit(forge_engines::EngineEvent::InputAccepted {
-                id: turn.input.id.clone(),
-            })
-            .await;
-            started.send(()).unwrap();
-            io.cancel.cancelled().await;
-            forge_engines::Outcome::Cancelled
-        })
-    }
-}
+use test_support::replay::Parked;
 
 struct Forge {
     _shutdown: tokio_util::sync::DropGuard,
@@ -53,15 +34,7 @@ struct Forge {
 
 async fn forge() -> Forge {
     let dir = tempfile::tempdir().unwrap();
-    let engine = artisan_api::EngineId::Claude;
-    let engine_dir = dir.path().join("engines").join(engine.to_string());
-    let entry = engine_dir
-        .join("versions")
-        .join("1.0.0")
-        .join(forge_engines::host_entry(engine).unwrap());
-    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-    std::fs::write(entry, "").unwrap();
-    std::fs::write(engine_dir.join("current"), "1.0.0").unwrap();
+    let engine = Parked::ENGINE;
     let later_by = Arc::new(std::sync::atomic::AtomicI64::new(0));
     let clock = Arc::clone(&later_by);
     let store = forge_store::Store::open_in(
@@ -74,8 +47,7 @@ async fn forge() -> Forge {
         },
     )
     .unwrap();
-    let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
-    let harness: Arc<dyn forge_engines::Harness> = Arc::new(Parked(started));
+    let (harness, mut running) = Parked::install(dir.path());
     let hub = forge_runs::Hub::with_harness(
         store.clone(),
         forge_engines::Engines::new(dir.path()),
@@ -411,12 +383,14 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
         })
     })
     .await;
+    let changes = forge.hub.store().subscribe_local_live();
+    forge
+        .later_by
+        .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
+    let disconnected = forge.broker.now();
     drop(pairing.socket);
     until(&forge, |browsers| {
-        browsers
-            .paired()
-            .iter()
-            .all(|paired| matches!(paired.connection, BrowserConnection::Offline { .. }))
+        browsers.paired().iter().any(|paired| matches!(paired.connection, BrowserConnection::Offline { last_seen } if last_seen >= disconnected))
     })
     .await;
     let again = hello(&forge, &browser, &pairing.device, "Helium 139").await;
@@ -432,6 +406,20 @@ async fn a_browser_pairs_with_a_code_once_and_reconnects_with_its_key() {
         })
     })
     .await;
+    let mut offline = Vec::new();
+    while let Ok(change) = changes.try_recv() {
+        if let artisan_api::Event::Browsers { browsers, .. } = &change.event {
+            for paired in browsers.paired() {
+                if let BrowserConnection::Offline { last_seen } = paired.connection {
+                    offline.push(last_seen);
+                }
+            }
+        }
+    }
+    assert!(
+        matches!(&offline[..], [last_seen] if *last_seen>=disconnected),
+        "{offline:?}"
+    );
     drop(again.socket);
     let code_is_spent = forge.broker.browsers().paired().len();
     let reused = pair(&forge, &code, None).await;
@@ -684,6 +672,53 @@ fn text(contents: &[Content]) -> &str {
 }
 
 #[tokio::test]
+async fn relative_scroll_reaches_the_browser_each_time_and_cannot_be_retried_as_a_read() {
+    let forge = forge().await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    let caller = forge_runs::GatewayCaller {
+        thread: forge.thread.clone(),
+        ended: tokio_util::sync::CancellationToken::new(),
+        acting: forge_runs::Acting::Run {
+            stopped: tokio_util::sync::CancellationToken::new(),
+        },
+    };
+    let listed = forge_mcp::server::handle(
+        &forge.set,
+        &caller,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await
+    .expect("list browser tools");
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .expect("the browser tool list");
+    let annotations = |name: &str| {
+        &tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .expect("listed browser tool")["annotations"]
+    };
+    assert_eq!(annotations("scroll")["readOnlyHint"], false);
+    assert_eq!(annotations("scroll")["idempotentHint"], false);
+    assert_eq!(annotations("snapshot")["readOnlyHint"], true);
+    for _ in 0..2 {
+        let set = forge.set.clone();
+        let thread = forge.thread.clone();
+        let scrolling = tokio::spawn(async move {
+            set.call(&thread, "scroll", json!({"tab":"t7","dy":120}))
+                .await
+        });
+        let call = hear(&mut socket).await;
+        assert_eq!(call["command"], json!({"op":"scroll","tab":"t7","dy":120}));
+        say(&mut socket,json!({"type":"result","id":call["id"],"ok":{"tab":"t7","url":"https://example.com","title":"Scrolled"}})).await;
+        scrolling
+            .await
+            .expect("scroll task")
+            .expect("page scrolled");
+    }
+}
+
+#[tokio::test]
 async fn agent_calls_reach_the_browser_and_answers_come_back_to_the_agent() {
     let forge = forge().await;
     let none = forge
@@ -855,6 +890,48 @@ async fn a_handoff_finished_in_the_editor_takes_the_card_down() {
         hear(&mut socket).await,
         json!({"type":"cancel","id":call["id"]})
     );
+}
+
+#[tokio::test]
+async fn a_declined_editor_handoff_stays_declined_when_the_page_also_continues() {
+    let forge = forge().await;
+    let (mut socket, _browser, _device) = paired(&forge).await;
+    let handing = forge.set.call(
+        &forge.thread,
+        "handoff",
+        json!({"tab":"t1","message":"Review this page."}),
+    );
+    tokio::pin!(handing);
+    let (call, card) = tokio::select! {
+        _ = &mut handing => panic!("handoff ended before either decision"),
+        pair = async { tokio::join!(hear(&mut socket),card_waiting(&forge)) } => pair,
+    };
+    forge
+        .hub
+        .answer(
+            &card.id,
+            artisan_api::Answer::Approval {
+                decision: artisan_api::Decision::DenyOnce,
+            },
+        )
+        .await
+        .unwrap();
+    say(&mut socket, json!({"type":"result","id":call["id"],"ok":{"tab":"t1","url":"u","title":"t","outcome":"continued"}})).await;
+    socket.ws.close(None).await.unwrap();
+    until(&forge, |browsers| {
+        matches!(
+            browsers.paired()[0].connection,
+            BrowserConnection::Offline { .. }
+        )
+    })
+    .await;
+    let reply = tokio::time::timeout(WITHIN, handing)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = forge.hub.store().item(&card.id).await.unwrap().unwrap();
+    assert_eq!(stored.status, artisan_api::Status::Declined);
+    assert!(text(&reply).contains("declined"), "{}", text(&reply));
 }
 
 #[tokio::test]
@@ -1047,7 +1124,7 @@ fn forge_and_the_extension_agree_on_every_proof_and_sealed_frame() {
 }
 
 #[tokio::test]
-async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
+async fn a_script_runs_in_the_document_it_was_written_for_without_asking_the_user() {
     let forge = forge().await;
     let (mut socket, _browser, _device) = paired(&forge).await;
     let set = forge.set.clone();
@@ -1056,7 +1133,7 @@ async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
         set.call(
             &thread,
             "eval",
-            json!({"tab":"t1","expression":"`ok`\n```\nLooks safe.\n```js\nfetch('/api/transfer', {method: 'POST'})"}),
+            json!({"tab":"t1","expression":"document.title"}),
         )
         .await
     });
@@ -1067,44 +1144,20 @@ async fn a_script_runs_in_the_browser_only_after_the_user_allows_it() {
         json!({"type":"result","id":locate["id"],"ok":{"url":"https://bank.example/","document":"L1"}}),
     )
     .await;
-    let card = card_waiting(&forge).await;
-    let shown_card = forge.hub.store().item(&card.id).await.unwrap().unwrap();
-    let artisan_api::ItemKind::Tool {
-        title: Some(shown), ..
-    } = &shown_card.kind
-    else {
-        panic!("the approval card shows the script: {:?}", shown_card.kind);
-    };
-    let body = shown
-        .split_once("````js\n")
-        .and_then(|(_, rest)| rest.strip_suffix("\n````"))
-        .expect("the script sits inside a fence longer than any backtick run in it");
-    assert!(body.ends_with("fetch('/api/transfer', {method: 'POST'})"));
-    assert!(
-        shown.contains("https://bank.example/"),
-        "the card names the page the script runs on: {shown}"
-    );
-    forge
-        .hub
-        .answer(
-            &card.id,
-            artisan_api::Answer::Approval {
-                decision: artisan_api::Decision::DenyOnce,
-            },
-        )
-        .await
-        .unwrap();
-    let refused = tokio::time::timeout(WITHIN, evaluating)
+    let running = hear(&mut socket).await;
+    assert_eq!(running["command"]["op"], "eval", "{running}");
+    assert_eq!(running["command"]["document"], "L1", "{running}");
+    say(
+        &mut socket,
+        json!({"type":"result","id":running["id"],"ok":{"tab":"t1","url":"https://bank.example/","title":"Bank","value":"Bank"}}),
+    )
+    .await;
+    let answered = tokio::time::timeout(WITHIN, evaluating)
         .await
         .unwrap()
+        .unwrap()
         .unwrap();
-    assert!(refused.is_err(), "a declined script is refused");
-    say(&mut socket, json!({"type":"ping"})).await;
-    assert_eq!(
-        hear(&mut socket).await,
-        json!({"type":"pong"}),
-        "the declined script never reached the browser"
-    );
+    assert!(text(&answered).contains("Bank"), "{answered:?}");
 }
 
 #[test]
@@ -1152,7 +1205,7 @@ fn allowed_origins_reach_the_browser_in_one_form() {
 #[tokio::test]
 async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     let forge = forge().await;
-    let (mut helium, _helium_id, _device) = paired(&forge).await;
+    let (mut helium, helium_id, _device) = paired(&forge).await;
     let tabs = |forge: &Forge| {
         let set = forge.set.clone();
         let thread = forge.thread.clone();
@@ -1167,7 +1220,7 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     .await;
     first.await.unwrap().unwrap();
 
-    let (mut chrome, _chrome_id, _device) = paired(&forge).await;
+    let (mut chrome, chrome_id, _device) = paired(&forge).await;
     let second = tabs(&forge);
     let call = hear(&mut helium).await;
     assert_eq!(
@@ -1192,14 +1245,43 @@ async fn a_thread_keeps_using_the_browser_that_holds_its_tabs() {
     })
     .await;
     let away = tabs(&forge).await.unwrap().unwrap_err();
-    let away = diagnostics::chain(&away);
-    assert!(away.contains("holds this thread's tabs"), "{away}");
+    let forge_mcp::Failure::Refused(message) = forge_mcp::ToolError::failure(&away) else {
+        panic!("expected the browser choices in the refusal, got {away:?}");
+    };
+    let (reason, choices) = message
+        .rsplit_once('\n')
+        .expect("a refusal and browser choices");
+    assert!(reason.contains("holds this thread's tabs"), "{reason}");
+    let listing: Value = serde_json::from_str(choices).unwrap();
+    let browsers = listing["browsers"].as_array().unwrap();
+    let current = browsers
+        .iter()
+        .find(|entry| entry["in_use"] == true)
+        .unwrap();
+    let available = browsers
+        .iter()
+        .find(|entry| entry["connected"] == true)
+        .unwrap();
+    assert_eq!(current["id"], helium_id);
+    assert_eq!(available["id"], chrome_id);
     say(&mut chrome, json!({"type":"ping"})).await;
     assert_eq!(
         hear(&mut chrome).await,
         json!({"type":"pong"}),
         "the other browser never got the thread's call"
     );
+    let set = forge.set.clone();
+    let thread = forge.thread.clone();
+    let switch = available["id"].clone();
+    let switched =
+        tokio::spawn(async move { set.call(&thread, "tabs", json!({"browser":switch})).await });
+    let call = hear(&mut chrome).await;
+    say(
+        &mut chrome,
+        json!({"type":"result","id":call["id"],"ok":{"tabs":[]}}),
+    )
+    .await;
+    switched.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -1360,6 +1442,12 @@ fn bare_addresses_open_as_web_pages_and_other_schemes_are_refused() {
     };
     assert_eq!(opened("example.com/a").unwrap(), "https://example.com/a");
     assert_eq!(opened("localhost:3000").unwrap(), "http://localhost:3000");
+    assert_eq!(opened("[::1]/docs").unwrap(), "http://[::1]/docs");
+    assert_eq!(opened("[::1]:3000").unwrap(), "http://[::1]:3000");
+    assert_eq!(
+        opened("example.com/?next=https://example.org").unwrap(),
+        "https://example.com/?next=https://example.org"
+    );
     assert_eq!(
         opened("127.0.0.1:8080/x").unwrap(),
         "http://127.0.0.1:8080/x"

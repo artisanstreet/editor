@@ -1,6 +1,6 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, RunId, Status, ThreadId, ToolKind, WorkSpan,
+    EngineId, Item, ItemId, ItemKind, ItemsQuery, Phase, RunId, Status, ThreadId, ToolKind,
+    WorkSpan,
 };
 use forge_store::{NewItem, Store};
 use std::collections::BTreeMap;
@@ -66,10 +66,12 @@ fn kind(shape: Shape, dice: &mut Dice) -> ItemKind {
     }
 }
 
-fn reference(items: &BTreeMap<ItemId, Item>) -> Vec<WorkSpan> {
+fn reference(items: &BTreeMap<ItemId, Item>, after: Option<u64>) -> Vec<WorkSpan> {
     let mut roots: Vec<&Item> = items
         .values()
-        .filter(|item| item.parent_id.is_none())
+        .filter(|item| {
+            item.parent_id.is_none() && after.is_none_or(|position| item.position > position)
+        })
         .collect();
     roots.sort_by_key(|item| item.position);
     let mut spans: Vec<WorkSpan> = Vec::new();
@@ -102,61 +104,13 @@ fn reference(items: &BTreeMap<ItemId, Item>) -> Vec<WorkSpan> {
     spans
 }
 
-fn reference_after(items: &BTreeMap<ItemId, Item>, after: u64) -> Vec<WorkSpan> {
-    reference(items)
-        .into_iter()
-        .filter_map(|span| {
-            let inside: Vec<&Item> = items
-                .values()
-                .filter(|item| {
-                    item.parent_id.is_none()
-                        && item.folds_into_work()
-                        && item.position >= span.first
-                        && item.position <= span.last
-                        && item.position > after
-                })
-                .collect();
-            let first = inside.iter().map(|item| item.position).min()?;
-            Some(WorkSpan {
-                first,
-                last: inside.iter().map(|item| item.position).max()?,
-                count: u32::try_from(inside.len()).expect("a span's rows fit a count"),
-                worked: inside.iter().any(|item| {
-                    matches!(
-                        item.kind,
-                        ItemKind::Tool { .. } | ItemKind::Agent { .. } | ItemKind::Plan { .. }
-                    )
-                }),
-                ..span
-            })
-        })
-        .collect()
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/spans".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/spans", EngineId::Codex);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 
@@ -227,13 +181,13 @@ async fn collapsed_work_matches_the_transcript_through_every_kind_of_edit() {
                     },
                 )
                 .await,
-                reference(&items),
+                reference(&items, None),
                 "seed {seed:#x}, step {step}"
             );
         }
         let positions: Vec<u64> = items.values().map(|item| item.position).collect();
         let middle = positions[positions.len() / 2];
-        let clipped = reference_after(&items, middle);
+        let clipped = reference(&items, Some(middle));
         assert_eq!(
             shown(
                 &store,

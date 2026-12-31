@@ -247,22 +247,69 @@ async fn status(fixture: &Fixture) -> Option<McpAuthStatus> {
     fixture.hub.mcp().auth().await.unwrap().remove("linear")
 }
 
+async fn sign_out_during_token_request<T>(
+    provider: &Provider,
+    fixture: Arc<Fixture>,
+    pending: tokio::task::JoinHandle<T>,
+) {
+    provider.token_gate.arrived.notified().await;
+    let signing_out = tokio::spawn({
+        let fixture = Arc::clone(&fixture);
+        async move { fixture.hub.mcp().sign_out("linear").await }
+    });
+    eventually(
+        "sign-out to wait for the pending token request",
+        test_support::wait::LIVENESS,
+        || {
+            let ready = signing_out.is_finished() || waiters_on_lifetime(&fixture) == 3;
+            async move { ready }
+        },
+    )
+    .await;
+    provider.token_gate.release.notify_one();
+    drop(pending.await.unwrap());
+    signing_out.await.unwrap().unwrap();
+    assert_eq!(launch_token(&fixture).await, None);
+    assert_eq!(status(&fixture).await, Some(McpAuthStatus::NeedsSignIn));
+}
+
 fn waiters_on_lifetime(fixture: &Fixture) -> usize {
     fixture.hub.mcp().lifetime_holders("linear")
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_that_changes_no_status_writes_nothing() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let store = fixture.hub.store();
+    store
+        .set_setting(
+            "mcp_servers".into(),
+            serde_json::json!([{"name":"docs","command":"local","disabled":true}]),
+        )
+        .await
+        .unwrap();
+    store
+        .set_setting(
+            artisan_api::MCP_AUTH_KEY.into(),
+            serde_json::json!({"docs":"needs_sign_in"}),
+        )
+        .await
+        .unwrap();
     let head = store.head();
+    let before = store.read_count();
     fixture.hub.mcp().check_auth().await;
     assert_eq!(store.head(), head);
+    assert_eq!(store.read_count() - before, 2);
+    assert_eq!(
+        fixture.hub.mcp().auth().await.unwrap().get("docs"),
+        Some(&McpAuthStatus::NeedsSignIn)
+    );
+    fixture.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_records_a_changed_status_once() {
-    let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let store = fixture.hub.store();
     store
         .set_setting(
@@ -272,6 +319,20 @@ async fn a_check_records_a_changed_status_once() {
         .await
         .unwrap();
     let head = store.head();
+    let before = store.read_count();
+    assert!(
+        fixture
+            .hub
+            .mcp()
+            .issues(Vec::new(), Vec::new())
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        store.read_count(),
+        before,
+        "no configured servers on launch"
+    );
     fixture.hub.mcp().check_auth().await;
     assert_eq!(store.head(), head + 1);
     assert!(fixture.hub.mcp().auth().await.unwrap().is_empty());
@@ -404,25 +465,7 @@ async fn signing_out_during_a_token_exchange_stays_signed_out() {
                 .await
         }
     });
-    provider.token_gate.arrived.notified().await;
-    let signing_out = tokio::spawn({
-        let fixture = Arc::clone(&fixture);
-        async move { fixture.hub.mcp().sign_out("linear").await }
-    });
-    eventually(
-        "sign-out to wait for the exchange",
-        test_support::wait::LIVENESS,
-        || {
-            let ready = signing_out.is_finished() || waiters_on_lifetime(&fixture) == 3;
-            async move { ready }
-        },
-    )
-    .await;
-    provider.token_gate.release.notify_one();
-    drop(finishing.await.unwrap());
-    signing_out.await.unwrap().unwrap();
-    assert_eq!(launch_token(&fixture).await, None);
-    assert_eq!(status(&fixture).await, Some(McpAuthStatus::NeedsSignIn));
+    sign_out_during_token_request(&provider, fixture, finishing).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -436,25 +479,7 @@ async fn signing_out_during_a_refresh_stays_signed_out() {
         let fixture = Arc::clone(&fixture);
         async move { launch_token(&fixture).await }
     });
-    provider.token_gate.arrived.notified().await;
-    let signing_out = tokio::spawn({
-        let fixture = Arc::clone(&fixture);
-        async move { fixture.hub.mcp().sign_out("linear").await }
-    });
-    eventually(
-        "sign-out to wait for the refresh",
-        test_support::wait::LIVENESS,
-        || {
-            let ready = signing_out.is_finished() || waiters_on_lifetime(&fixture) == 3;
-            async move { ready }
-        },
-    )
-    .await;
-    provider.token_gate.release.notify_one();
-    drop(launching.await.unwrap());
-    signing_out.await.unwrap().unwrap();
-    assert_eq!(launch_token(&fixture).await, None);
-    assert_eq!(status(&fixture).await, Some(McpAuthStatus::NeedsSignIn));
+    sign_out_during_token_request(&provider, fixture, launching).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

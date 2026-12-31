@@ -11,6 +11,7 @@ mod expansion;
 #[cfg(test)]
 #[path = "../tests/fakes/support.rs"]
 mod fake_engine;
+mod final_reply;
 mod harness;
 mod home;
 mod install;
@@ -45,8 +46,8 @@ pub use customise::{
     ARTISAN_MCP, BROWSER_MCP, COMPUTER_MCP, Customisation, McpServer, PackSkillError, PackedSkills,
     PlacedSkill, PortableFile, PortableSkill, PromptApplied, PromptFile, RetireSkillError,
     UnpackSkillError, adopt_skill, apply_prompt, discard_skill, enabled_skills, inspect_prompt,
-    install_skill, normalize_prompt, pack_skills, place_skill, prompt_digest, read_prompt_file,
-    reconcile_skills, retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
+    install_skill, normalize_prompt, pack_skills, place_skill, prompt_digest, prompt_display,
+    read_prompt_file, reconcile_skills, retire_skill, skill_catalog, undo_skill, with_gateway_mcp,
 };
 pub use customise::{
     AdoptSkillError, ApplyPromptError, DiscardSkillError, FindSkillError, ImportError,
@@ -54,6 +55,7 @@ pub use customise::{
     RecoverSkillError, UndoSkillError,
 };
 pub use engines::{UserDirectories, host_entry, user_directories};
+pub use final_reply::FINAL_REPLY_INSTRUCTIONS;
 pub use harness::{
     Capabilities, ClearGoalError, EngineEvent, Failure, GoalClear, Harness, Input, Launch,
     LiveKind, Lodging, Outcome, ReasoningControl, Residency, ResidentNews, Retry, RunIo,
@@ -63,14 +65,13 @@ pub use manager::{
     AddAccountError, InstallError, ListVersionsError, NoBuild, NotInstalled, PooledLoginCodeError,
     RemoveAccountError, SetPoolingError, UnknownAccount, ValidateVersionError,
 };
-pub use manager::{BinaryLease, EngineChange, Engines, credentials};
+pub use manager::{BinaryLease, CachedListing, EngineChange, Engines, credentials};
 pub use marketplace::{
     FetchSkillError, Marketplace, SearchSkillsError, fetch_skill, search_skills,
 };
 pub use mentions::{with_skill_mentions, with_thread_mentions};
 pub use safety::is_downgrade;
 pub use usage::UsageCache;
-pub(crate) use usage::has_usage_reader;
 
 use artisan_api::EngineId;
 use std::sync::Arc;
@@ -81,24 +82,28 @@ pub const fn capabilities(engine: EngineId) -> Capabilities {
         EngineId::Claude => Capabilities {
             goal_clear: GoalClear::SlashCommand,
             early_title_on_session: false,
+            side_queries: true,
             reports_mcp_servers: true,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::Codex => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: true,
+            side_queries: true,
             reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },
         EngineId::OpenCode => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            side_queries: true,
             reports_mcp_servers: false,
             reasoning: ReasoningControl::Variant,
         },
         EngineId::Antigravity => Capabilities {
             goal_clear: GoalClear::Protocol,
             early_title_on_session: false,
+            side_queries: false,
             reports_mcp_servers: false,
             reasoning: ReasoningControl::Effort,
         },

@@ -287,48 +287,6 @@ fn project_quiet_hours_can_override_or_disable_a_shared_schedule_and_resume_inhe
 }
 
 #[test]
-fn saved_background_caps_cannot_block_new_stimuli_or_workers() {
-    use artisan_api::daemon::board::Board;
-
-    let profile = Profile::read(Some(&json!({
-        "name":"Pearl",
-        "background_limit": 12,
-        "projects":{"editor":{"daily_limit":1,"instructions":"Check the build."}}
-    })))
-    .unwrap();
-    let saved = serde_json::to_value(&profile).unwrap();
-    assert_eq!(saved["name"], "Pearl");
-    assert_eq!(
-        saved["projects"]["editor"]["instructions"],
-        "Check the build."
-    );
-    assert!(saved.get("background_limit").is_none());
-    assert!(saved["projects"]["editor"].get("daily_limit").is_none());
-
-    let status = engine(EngineId::Claude, 0);
-    let selection = catalog(&status)
-        .select(&pick(EngineId::Claude, "first"))
-        .unwrap();
-    let project = ProjectId::from("editor");
-    let mut board = Board::default();
-    for _ in 0..7 {
-        for role in [Role::Stimuli, Role::Drone] {
-            board
-                .reserve(
-                    &profile,
-                    &project,
-                    role,
-                    HOUR,
-                    &artisan_api::RunId::new(),
-                    &selection,
-                )
-                .unwrap();
-        }
-    }
-    assert_eq!(board.ledger.background, 14);
-}
-
-#[test]
 fn legacy_limits_do_not_block_work_and_usage_stays_scoped_to_its_project_and_day() {
     use artisan_api::daemon::{
         DAY,
@@ -393,6 +351,41 @@ fn legacy_limits_do_not_block_work_and_usage_stays_scoped_to_its_project_and_day
         Tokens::default()
     );
     assert_eq!(board.ledger.totals(Some(&forge), Role::Drone).requests, 0);
+}
+
+#[test]
+fn an_exhausted_antigravity_group_does_not_block_a_gemini_fallback() {
+    let status: EngineStatus = serde_json::from_value(json!({
+        "engine": EngineId::Antigravity,
+        "install": {"state": "installed", "version": "1"},
+        "sign_in": {"state": "signed_in"},
+        "models": [
+            {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            {"id": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"},
+            {"id": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"}
+        ],
+        "usage": {"read_at": 1, "windows": [
+            {"label": "Weekly", "scope": "Gemini Models", "used_percent": 25, "resets_at": 100},
+            {"label": "5 hours", "scope": "Claude and GPT models", "used_percent": 100, "resets_at": 120}
+        ]}
+    })).unwrap();
+    let routes = catalog(&status);
+    let gemini = pick(EngineId::Antigravity, "gemini-pro-orchestrator-neon");
+    let assignment = Assignment {
+        preferred: Some(pick(EngineId::Antigravity, "claude-sonnet-5-5-low")),
+        fallbacks: vec![
+            pick(EngineId::Antigravity, "gpt-oss-120b-medium"),
+            gemini.clone(),
+        ],
+        ..Assignment::default()
+    };
+    let selection = routes.choose(&assignment, None).unwrap();
+    assert_eq!(selection.fallback, Some(Availability::Exhausted));
+    assert_eq!(selection.config.model, Some(gemini.model));
+    assert_eq!(
+        selection.limit.unwrap().scope.as_deref(),
+        Some("Gemini Models")
+    );
 }
 
 #[test]

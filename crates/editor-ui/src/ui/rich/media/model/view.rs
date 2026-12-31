@@ -326,20 +326,23 @@ impl Entry {
         let dy = point.y - drag.last.y;
         drag.last = point;
         if drag.pan {
-            let bounds = self.bounds.get().unwrap_or(Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            });
-            let per_pixel =
-                self.camera.distance / Camera::focal(bounds.w.max(1.0), bounds.h.max(1.0));
-            self.camera.pan.0 = dx.mul_add(-per_pixel, self.camera.pan.0).clamp(-1.5, 1.5);
-            self.camera.pan.1 = dy.mul_add(per_pixel, self.camera.pan.1).clamp(-1.5, 1.5);
+            self.pan(dx, dy);
         } else {
             self.orbit(dx * 0.45, dy * 0.45);
         }
         true
+    }
+
+    fn pan(&mut self, dx: f32, dy: f32) {
+        let bounds = self.bounds.get().unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+        let per_pixel = self.camera.distance / Camera::focal(bounds.w.max(1.0), bounds.h.max(1.0));
+        self.camera.pan.0 = dx.mul_add(-per_pixel, self.camera.pan.0).clamp(-1.5, 1.5);
+        self.camera.pan.1 = dy.mul_add(per_pixel, self.camera.pan.1).clamp(-1.5, 1.5);
     }
 }
 
@@ -728,6 +731,13 @@ impl ModelBlock {
             },
         ));
         let pinch = Rc::clone(&zoom);
+        let magnify = crate::ui::preferences::magnify(move |_, factor| {
+            pinch(factor.recip());
+        });
+        let pan = on_entry(state, id, &services.invalidate, |entry, (x, y)| {
+            entry.pan(x, y);
+            true
+        });
         self.press_input(element, id, state, services)
             .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
                 if let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input {
@@ -749,13 +759,18 @@ impl ModelBlock {
                     ..InputResponse::default()
                 }
             })
-            .on_input(
-                InputKind::Gesture,
-                EventPhase::Bubble,
-                crate::ui::preferences::magnify(move |_, factor| {
-                    pinch(factor);
-                }),
-            )
+            .on_input(InputKind::Gesture, EventPhase::Bubble, move |event| {
+                if let RoutedInput::Native(InputEvent::Gesture {
+                    gesture: aqua_core::Gesture::Swipe { fingers: 2, x, y },
+                    phase: aqua_core::Phase::Changed,
+                    ..
+                }) = &event.input
+                {
+                    pan((*x, *y));
+                    return InputResponse::handled();
+                }
+                magnify(event)
+            })
             .on_input(InputKind::Scroll, EventPhase::Bubble, move |event| {
                 let RoutedInput::Native(InputEvent::Scroll { delta, .. }) = &event.input else {
                     return InputResponse::default();

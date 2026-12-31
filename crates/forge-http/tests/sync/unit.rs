@@ -28,14 +28,19 @@ fn machine_proof_ok(headers: &HeaderMap) {
     );
 }
 
-fn manifest_bytes() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+fn inline_manifest() -> serde_json::Value {
+    serde_json::json!({
         "format": "ast-editor-config/1",
         "mcp_servers": [{"name": "s", "command": "srv"}],
         "skills": [],
         "global_prompt": "synced prompt",
-    }))
-    .unwrap()
+    })
+}
+
+fn manifest_bytes() -> Vec<u8> {
+    let mut value = inline_manifest();
+    value.sort_all_objects();
+    serde_json::to_vec(&value).unwrap()
 }
 
 fn bundle_hash() -> String {
@@ -58,8 +63,11 @@ fn skill_file(path: &str, contents: &[u8]) -> serde_json::Value {
 pub(super) struct Stub {
     reports: Arc<Mutex<Vec<serde_json::Value>>>,
     refused_reports: Arc<std::sync::atomic::AtomicUsize>,
+    manifest_transfers: Arc<Mutex<Vec<usize>>>,
     tamper_manifest: bool,
     manifest_override: Option<Vec<u8>>,
+    etag: Option<axum::http::HeaderValue>,
+    responses: Arc<Mutex<Vec<StatusCode>>>,
 }
 
 impl Stub {
@@ -88,13 +96,21 @@ async fn latest(State(stub): State<Stub>, headers: HeaderMap) -> impl axum::resp
     machine_proof_ok(&headers);
     let manifest = stub_manifest(&stub);
     let hash = hex::encode(sha2::Sha256::digest(&manifest));
-    if headers
-        .get("if-none-match")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|tag| tag.trim() == format!("\"{hash}\""))
-    {
-        return (StatusCode::NOT_MODIFIED, Vec::new());
+    let mut outgoing = HeaderMap::new();
+    if let Some(etag) = stub.etag {
+        outgoing.insert(axum::http::header::ETAG, etag.clone());
+        if headers.get(axum::http::header::IF_NONE_MATCH) == Some(&etag) {
+            stub.responses
+                .lock()
+                .expect("record the conditional request")
+                .push(StatusCode::NOT_MODIFIED);
+            return (StatusCode::NOT_MODIFIED, outgoing, Vec::new());
+        }
     }
+    stub.responses
+        .lock()
+        .expect("record a full response")
+        .push(StatusCode::OK);
     let body = serde_json::to_vec(&serde_json::json!({
         "bundle": {
             "id": "bundle_000000000000000000000001",
@@ -103,18 +119,36 @@ async fn latest(State(stub): State<Stub>, headers: HeaderMap) -> impl axum::resp
             "r2_key": "cfg/acct/bundle-3.json",
             "created_at": "2026-10-26T20:00:00.000Z",
         },
-        "manifest": serde_json::from_slice::<serde_json::Value>(&manifest_bytes()).unwrap(),
+        "manifest": inline_manifest(),
     }))
     .unwrap();
-    (StatusCode::OK, body)
+    (StatusCode::OK, outgoing, body)
 }
 
-async fn serve_manifest(State(stub): State<Stub>, headers: HeaderMap) -> Vec<u8> {
+async fn serve_manifest(
+    State(stub): State<Stub>,
+    headers: HeaderMap,
+) -> impl axum::response::IntoResponse {
     machine_proof_ok(&headers);
-    if stub.tamper_manifest {
-        return b"{}".to_vec();
-    }
-    stub_manifest(&stub)
+    let bytes = if stub.tamper_manifest {
+        b"{}".to_vec()
+    } else {
+        stub_manifest(&stub)
+    };
+    let tag = format!("\"{}\"", hex::encode(sha2::Sha256::digest(&bytes)));
+    let response = if headers
+        .get("if-none-match")
+        .is_some_and(|value| value == tag.as_str())
+    {
+        (StatusCode::NOT_MODIFIED, Vec::new())
+    } else {
+        (StatusCode::OK, bytes)
+    };
+    stub.manifest_transfers
+        .lock()
+        .unwrap()
+        .push(response.1.len());
+    response
 }
 
 async fn report(
@@ -155,13 +189,16 @@ pub(super) async fn stub_server(
     tamper: bool,
     manifest: Option<Vec<u8>>,
 ) -> (String, Stub, test_support::http::StubServer) {
-    use axum::routing::{get, post};
-    let stub = Stub {
-        reports: Arc::new(Mutex::new(Vec::new())),
-        refused_reports: Arc::default(),
+    serve(Stub {
         tamper_manifest: tamper,
         manifest_override: manifest,
-    };
+        ..Stub::default()
+    })
+    .await
+}
+
+async fn serve(stub: Stub) -> (String, Stub, test_support::http::StubServer) {
+    use axum::routing::{get, post};
     let router = axum::Router::new()
         .route(CONFIG_BUNDLES_LATEST_PATH, get(latest))
         .route("/v1/config/bundles/3/manifest", get(serve_manifest))
@@ -173,50 +210,73 @@ pub(super) async fn stub_server(
 
 #[tokio::test]
 async fn config_sync_applies_through_hub_then_revalidates() {
-    let (base, stub, _server) = stub_server(false, None).await;
-    let dir = tempfile::tempdir().unwrap();
-    let hub = test_hub(dir.path());
-    let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
-        .await
-        .unwrap();
-    let ConfigOutcome::Updated { state, .. } = outcome else {
-        panic!("first sync must apply");
-    };
-    assert_eq!(state.version, 3);
-    assert_eq!(state.content_hash, bundle_hash());
-    assert_eq!(stub.reports.lock().unwrap().len(), 1);
-    let prompt: Option<serde_json::Value> = hub.store().setting("global_prompt").await.unwrap();
-    assert_eq!(
-        prompt
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .as_deref(),
-        Some("synced prompt")
-    );
-    let mcp: Vec<artisan_api::McpServer> = serde_json::from_value(
-        hub.store()
-            .setting("mcp_servers")
+    for etag in [
+        Some(axum::http::HeaderValue::from_static("\"config-3\"")),
+        None,
+    ] {
+        let expected = if etag.is_some() {
+            StatusCode::NOT_MODIFIED
+        } else {
+            StatusCode::OK
+        };
+        let (base, stub, _server) = serve(Stub {
+            etag,
+            ..Stub::default()
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = test_hub(dir.path());
+        let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
             .await
-            .unwrap()
-            .unwrap_or_default(),
-    )
-    .unwrap();
-    assert!(
-        mcp.iter()
-            .any(|server| server.name == "s" && server.command == "srv")
-    );
-
-    let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
-        .await
+            .unwrap();
+        let ConfigOutcome::Updated { state, .. } = outcome else {
+            panic!("first sync must apply");
+        };
+        assert_eq!(state.version, 3);
+        assert_eq!(state.content_hash, bundle_hash());
+        assert_eq!(*stub.manifest_transfers.lock().unwrap(), [0]);
+        assert_eq!(stub.reports.lock().unwrap().len(), 1);
+        let prompt: Option<serde_json::Value> = hub.store().setting("global_prompt").await.unwrap();
+        assert_eq!(
+            prompt
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .as_deref(),
+            Some("synced prompt")
+        );
+        let mcp: Vec<artisan_api::McpServer> = serde_json::from_value(
+            hub.store()
+                .setting("mcp_servers")
+                .await
+                .unwrap()
+                .expect("the configuration installed its server"),
+        )
         .unwrap();
-    assert!(
-        matches!(outcome, ConfigOutcome::Current(_)),
-        "ETag 304 must not reapply"
-    );
-    assert_eq!(
-        stub.reports.lock().unwrap().len(),
-        1,
-        "no second report on 304"
-    );
+        assert!(
+            mcp.iter()
+                .any(|server| server.name == "s" && server.command == "srv")
+        );
+
+        let outcome = sync_config(&test_client(), &base, MACHINE, &SECRET, &hub, dir.path())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, ConfigOutcome::Current(_)),
+            "the unchanged bundle must not reapply"
+        );
+        assert_eq!(
+            *stub
+                .responses
+                .lock()
+                .expect("read the revalidation responses"),
+            [StatusCode::OK, expected]
+        );
+        assert_eq!(
+            stub.report_statuses().len(),
+            1,
+            "report the application exactly once"
+        );
+        assert_eq!(*stub.manifest_transfers.lock().unwrap(), [0]);
+    }
 }
 
 #[tokio::test]
@@ -262,6 +322,7 @@ async fn bundled_skill_installs_and_reads_back_enabled() {
         "syncprobed",
         vec![("refs/notes.md", b"notes")],
     ));
+    let size = manifest.len();
     let (base, stub, _server) = stub_server(false, Some(manifest)).await;
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path());
@@ -269,19 +330,13 @@ async fn bundled_skill_installs_and_reads_back_enabled() {
         .await
         .unwrap();
     assert!(matches!(outcome, ConfigOutcome::Updated { .. }));
+    assert_eq!(*stub.manifest_transfers.lock().unwrap(), [size]);
     let catalog = hub.extensions().skill_catalog().await.unwrap();
     let installed = catalog
         .iter()
         .find(|entry| entry.id == "local.syncprobed")
         .expect("installed skill in catalog");
     assert!(installed.enabled, "installed skill is enabled");
-    let prompt: Option<String> = hub
-        .store()
-        .setting("global_prompt")
-        .await
-        .unwrap()
-        .and_then(|value| value.as_str().map(str::to_owned));
-    assert_eq!(prompt.as_deref(), Some("synced prompt"));
     assert_eq!(stub.reports.lock().unwrap().len(), 1);
     assert_eq!(
         stub.reports.lock().unwrap()[0]["status"],

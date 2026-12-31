@@ -1,11 +1,13 @@
 use artisan_api::{
-    Collection, CollectionQuery, ContentId, ContentQuery, ContentRef, Item, ItemId, ItemKind,
-    Phase, TextContent, ToolBody, ToolKind,
+    Collection, ContentId, ContentQuery, ContentRef, Item, ItemId, ItemKind, Phase, TextContent,
+    ToolBody, ToolKind,
 };
 use forge_store::Store;
+use std::borrow::Cow;
+use std::fmt::Write as _;
 
 const CLIPPED: usize = 4_000;
-const WHOLE: usize = 64 * 1024;
+const WHOLE: usize = artisan_api::CONTENT_RANGE_BYTES as usize;
 const LISTED_ENTRIES: u32 = 50;
 
 #[derive(Debug, thiserror::Error)]
@@ -45,10 +47,13 @@ pub(crate) struct Options {
     pub output: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    Clipped(usize),
-    Sourced,
+enum Mode<'a> {
+    Clipped {
+        limit: usize,
+        text: &'a mut String,
+        first_gap: &'a mut Option<usize>,
+    },
+    Sourced(&'a mut Vec<Segment>),
 }
 
 enum Segment {
@@ -58,35 +63,55 @@ enum Segment {
 
 struct Doc<'a> {
     store: &'a Store,
-    mode: Mode,
+    mode: Mode<'a>,
     output: bool,
-    segments: Vec<Segment>,
 }
 
 impl Doc<'_> {
     fn push_str(&mut self, text: &str) {
-        if let Some(Segment::Literal(last)) = self.segments.last_mut() {
-            last.push_str(text);
-        } else {
-            self.segments.push(Segment::Literal(text.to_owned()));
+        match &mut self.mode {
+            Mode::Clipped { text: buffer, .. } => buffer.push_str(text),
+            Mode::Sourced(segments) => {
+                if let Some(Segment::Literal(last)) = segments.last_mut() {
+                    last.push_str(text);
+                } else {
+                    segments.push(Segment::Literal(text.to_owned()));
+                }
+            }
         }
     }
 
+    fn omitted(&mut self, count: u64, noun: &str) {
+        let Mode::Clipped {
+            text, first_gap, ..
+        } = &mut self.mode
+        else {
+            unreachable!("a full item must include every source segment")
+        };
+        first_gap.get_or_insert(text.len());
+        write!(text, "\n\n_{count} more {noun}._")
+            .expect("invariant: writing to a String cannot fail");
+    }
+
     async fn text(&mut self, text: &TextContent) -> Result<()> {
-        match (self.mode, text) {
-            (Mode::Sourced, TextContent::Stored(source)) => {
-                self.segments.push(Segment::Source(source.clone()));
+        match (&mut self.mode, text) {
+            (Mode::Sourced(segments), TextContent::Stored(source)) => {
+                segments.push(Segment::Source(source.clone()));
             }
-            (Mode::Sourced, TextContent::Inline(text)) => self.push_str(text),
-            (Mode::Clipped(limit), TextContent::Inline(text)) => self.push_str(&clip(text, limit)),
-            (Mode::Clipped(limit), TextContent::Stored(source)) => {
-                let prefix = prefix(self.store, source, limit).await?;
-                let omitted = usize::try_from(source.bytes)
-                    .unwrap_or(usize::MAX)
-                    .saturating_sub(prefix.len());
+            (Mode::Sourced(_), TextContent::Inline(text)) => self.push_str(text),
+            (Mode::Clipped { limit, .. }, TextContent::Inline(text)) => {
+                let (shown, remaining) = text.split_at(text.floor_char_boundary(*limit));
+                self.push_str(shown);
+                if !remaining.is_empty() {
+                    self.omitted(remaining.len() as u64, "bytes");
+                }
+            }
+            (Mode::Clipped { limit, .. }, TextContent::Stored(source)) => {
+                let prefix = prefix(self.store, source, *limit).await?;
+                let omitted = source.bytes.saturating_sub(prefix.len() as u64);
                 self.push_str(&prefix);
                 if omitted > 0 {
-                    self.push_str(&omission(omitted));
+                    self.omitted(omitted, "bytes");
                 }
             }
         }
@@ -103,81 +128,58 @@ impl Doc<'_> {
 
 async fn prefix(store: &Store, source: &ContentRef, limit: usize) -> Result<String> {
     let wanted = u64::try_from(limit).unwrap_or(u64::MAX).min(source.bytes);
-    let mut text = String::new();
-    let mut offset = 0;
-    while offset < wanted {
-        let range = store
-            .content_range(
-                &source.id,
-                ContentQuery {
-                    offset,
-                    limit: Some(
-                        u32::try_from(wanted - offset)
-                            .unwrap_or(u32::MAX)
-                            .clamp(4, artisan_api::CONTENT_RANGE_BYTES),
-                    ),
-                },
-            )
-            .await?
-            .ok_or_else(|| ResolveError::Gone {
-                id: source.id.clone(),
-            })?;
-        if range.end <= offset {
-            break;
-        }
-        offset = range.end;
-        text.push_str(&range.text);
+    if wanted == 0 {
+        return Ok(String::new());
     }
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    Ok(text)
-}
-
-fn omission(omitted: usize) -> String {
-    format!(
-        "\n\n_{omitted} more bytes; use read_thread_item with its item ID for byte-range continuation._"
-    )
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let (kept, _) = text.split_at(text.floor_char_boundary(limit));
-    format!("{kept}{}", omission(text.len() - kept.len()))
+    let size =
+        u32::try_from(wanted).expect("invariant: transcript previews fit in one content range");
+    let range = store
+        .content_range(
+            &source.id,
+            ContentQuery {
+                offset: 0,
+                limit: Some(size.max(4)),
+            },
+        )
+        .await?
+        .ok_or_else(|| ResolveError::Gone {
+            id: source.id.clone(),
+        })?;
+    Ok(range.text)
 }
 
 pub(crate) async fn render(
     store: &Store,
     items: &[Item],
     options: &Options,
+    header: String,
 ) -> std::result::Result<String, RenderError> {
-    let mut doc = Doc {
-        store,
-        mode: Mode::Clipped(if options.whole { WHOLE } else { CLIPPED }),
-        output: options.output,
-        segments: Vec::new(),
-    };
+    let mut text = header;
+    let limit = if options.whole { WHOLE } else { CLIPPED };
     for item in items {
+        let start = text.len();
+        let mut first_gap = None;
+        let mut doc = Doc {
+            store,
+            mode: Mode::Clipped {
+                limit,
+                text: &mut text,
+                first_gap: &mut first_gap,
+            },
+            output: options.output,
+        };
         block(&mut doc, item).await.map_err(|source| RenderError {
             item: item.id.clone(),
             source,
         })?;
-        doc.push_str("\n");
+        if let Some(gap) = first_gap {
+            let offset = gap - start;
+            writeln!(text, "\nContinue with `read_thread_item` using `item={}`, `offset={offset}` and `include_output={}`. Keep the same thread link for a remote read.", item.id, options.output)
+                .expect("invariant: writing to a String cannot fail");
+        }
+        text.push('\n');
     }
-    Ok(doc
-        .segments
-        .into_iter()
-        .map(|segment| match segment {
-            Segment::Literal(text) => text,
-            Segment::Source(source) => {
-                unreachable!("clipped renders read stored text {} inline", source.id)
-            }
-        })
-        .collect())
+    Ok(text)
 }
 
 pub(crate) struct Rendered<'a> {
@@ -196,11 +198,11 @@ pub(crate) async fn render_item<'a>(
     item: &Item,
     output: bool,
 ) -> std::result::Result<Rendered<'a>, RenderError> {
+    let mut segments = Vec::new();
     let mut doc = Doc {
         store,
-        mode: Mode::Sourced,
+        mode: Mode::Sourced(&mut segments),
         output,
-        segments: Vec::new(),
     };
     block(&mut doc, item).await.map_err(|source| RenderError {
         item: item.id.clone(),
@@ -210,7 +212,7 @@ pub(crate) async fn render_item<'a>(
     Ok(Rendered {
         store,
         item: item.id.clone(),
-        segments: doc.segments,
+        segments,
     })
 }
 
@@ -254,7 +256,11 @@ impl Rendered<'_> {
                 .filter(|piece| piece.start == local)
                 .ok_or(SliceError::Offset { offset: end })?;
             end = from + piece.end;
-            text.push_str(&piece.text);
+            if text.is_empty() {
+                text = piece.text.into_owned();
+            } else {
+                text.push_str(&piece.text);
+            }
             if end >= wanted || end < to {
                 break;
             }
@@ -262,12 +268,12 @@ impl Rendered<'_> {
         Ok(Slice { text, end })
     }
 
-    async fn piece(
+    async fn piece<'a>(
         &self,
-        segment: &Segment,
+        segment: &'a Segment,
         local: u64,
         room: u64,
-    ) -> std::result::Result<Option<Piece>, RenderError> {
+    ) -> std::result::Result<Option<Piece<'a>>, RenderError> {
         match segment {
             Segment::Literal(literal) => {
                 let from = usize::try_from(local).expect("invariant: a literal fits in memory");
@@ -285,7 +291,7 @@ impl Rendered<'_> {
                 Ok(Some(Piece {
                     start: local,
                     end: (from + to) as u64,
-                    text: text.to_owned(),
+                    text: Cow::Borrowed(text),
                 }))
             }
             Segment::Source(source) => {
@@ -317,7 +323,7 @@ impl Rendered<'_> {
                 Ok(Some(Piece {
                     start: range.start,
                     end: range.start + text.len() as u64,
-                    text,
+                    text: Cow::Owned(text),
                 }))
             }
         }
@@ -328,10 +334,7 @@ fn within(mut text: String, room: usize) -> String {
     if text.len() <= room {
         return text;
     }
-    let mut end = room;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let mut end = text.floor_char_boundary(room);
     if end == 0 {
         end = text.chars().next().map_or(0, char::len_utf8);
     }
@@ -339,30 +342,24 @@ fn within(mut text: String, room: usize) -> String {
     text
 }
 
-struct Piece {
+struct Piece<'a> {
     start: u64,
     end: u64,
-    text: String,
+    text: Cow<'a, str>,
 }
 
-pub(crate) fn time(ms: i64) -> String {
+pub(crate) fn time(ms: i64) -> impl std::fmt::Display {
     let seconds = ms.div_euclid(1000);
-    let days = seconds.div_euclid(86_400);
+    let (year, month, day) = forge_runs::utc_day(ms);
     let rest = seconds.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        rest / 3600,
-        rest % 3600 / 60
-    )
+    std::fmt::from_fn(move |out| {
+        write!(
+            out,
+            "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+            rest / 3600,
+            rest % 3600 / 60
+        )
+    })
 }
 
 fn status_suffix(status: artisan_api::Status) -> String {
@@ -528,18 +525,21 @@ fn agent_line(
     )
 }
 
-async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
+async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     doc: &Doc<'_>,
-    collection: &Collection<T>,
-) -> Result<(Vec<T>, u64)> {
+    collection: &'a Collection<T>,
+) -> Result<(Cow<'a, [T]>, u64)> {
     let limit = match doc.mode {
-        Mode::Clipped(_) => Some(LISTED_ENTRIES),
-        Mode::Sourced => None,
+        Mode::Clipped { .. } => Some(LISTED_ENTRIES),
+        Mode::Sourced(_) => None,
     };
     match collection {
         Collection::Inline(entries) => {
             let shown = limit.map_or(entries.len(), |limit| entries.len().min(limit as usize));
-            Ok((entries[..shown].to_vec(), (entries.len() - shown) as u64))
+            Ok((
+                Cow::Borrowed(&entries[..shown]),
+                (entries.len() - shown) as u64,
+            ))
         }
         Collection::Stored(reference) => {
             let mut records = Vec::new();
@@ -550,17 +550,7 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
             while offset < wanted {
                 let page = doc
                     .store
-                    .collection_range::<T>(
-                        &reference.source.id,
-                        CollectionQuery {
-                            offset,
-                            limit: Some(
-                                u32::try_from(wanted - offset)
-                                    .unwrap_or(u32::MAX)
-                                    .min(artisan_api::COLLECTION_RANGE_ENTRIES),
-                            ),
-                        },
-                    )
+                    .collection_batch::<T>(&reference.source.id, offset..wanted)
                     .await?
                     .ok_or_else(|| ResolveError::Gone {
                         id: reference.source.id.clone(),
@@ -572,18 +562,21 @@ async fn entries<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>
                     });
                 }
                 offset = page.end;
-                records.extend(page.records);
+                if records.is_empty() {
+                    records = page.records;
+                } else {
+                    records.extend(page.records);
+                }
             }
-            Ok((records, reference.count - offset))
+            Ok((Cow::Owned(records), reference.count - offset))
         }
     }
 }
 
 fn more_entries(doc: &mut Doc<'_>, more: u64, noun: &str) {
     if more > 0 {
-        doc.push_str(&format!(
-            "_{more} more {noun}; use read_thread_item with its item ID to read them all._\n"
-        ));
+        doc.omitted(more, noun);
+        doc.push_str("\n");
     }
 }
 
@@ -593,7 +586,7 @@ async fn question_block(
     answer_text: Option<&TextContent>,
 ) -> Result<()> {
     let (questions, more) = entries(doc, questions).await?;
-    for question in &questions {
+    for question in questions.iter() {
         doc.line("? ", &question.text).await?;
     }
     more_entries(doc, more, "questions");
@@ -612,7 +605,7 @@ async fn plan_block(
         doc.line("", proposal).await?;
     }
     let (steps, more) = entries(doc, steps).await?;
-    for step in &steps {
+    for step in steps.iter() {
         doc.line(&format!("- [{:?}] ", step.status), &step.text)
             .await?;
     }

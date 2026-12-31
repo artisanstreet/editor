@@ -6,8 +6,6 @@ use artisan_api::{EngineId, ItemId, ThreadId};
 pub enum InputError {
     #[error(transparent)]
     Text(#[from] forge_store::ResolveTextError),
-    #[error(transparent)]
-    Thread(#[from] forge_store::ReadThreadError),
     #[error("{engine} cannot read the command in message {item} of thread {thread}")]
     Command {
         thread: ThreadId,
@@ -51,6 +49,8 @@ pub enum SendError {
     },
     #[error(transparent)]
     Store(#[from] forge_store::SendMessageError),
+    #[error(transparent)]
+    Queue(#[from] forge_store::QueueMessageError),
     #[error("hand message {item} for thread {thread} to the generation running it")]
     Peer {
         thread: ThreadId,
@@ -80,6 +80,7 @@ impl SendError {
             Self::ThreadNotFound { .. } => ErrorClass::NotFound,
             Self::Command { .. } | Self::EngineDisabled { .. } => ErrorClass::BadRequest,
             Self::Store(store) => error::input(&store.cause),
+            Self::Queue(queue) => error::input(&queue.cause),
             Self::Peer { source, .. } => source.class(),
             Self::ReadThread(_)
             | Self::Route { .. }
@@ -203,8 +204,6 @@ pub enum ContinueRefusal {
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
-    #[error(transparent)]
     Store(#[from] forge_store::UpdateThreadError),
     #[error("hand the update of thread {thread} to the generation running it")]
     Peer {
@@ -226,7 +225,7 @@ impl UpdateError {
         match self {
             Self::Store(store) => error::update_thread(&store.cause),
             Self::Peer { source, .. } => source.class(),
-            Self::ReadThread(_) | Self::Route { .. } => ErrorClass::Internal,
+            Self::Route { .. } => ErrorClass::Internal,
         }
     }
 }
@@ -234,11 +233,9 @@ impl UpdateError {
 #[derive(Debug, thiserror::Error)]
 pub enum ClearGoalError {
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadError),
+    ReadGoal(#[from] forge_store::ReadThreadWithGoalError),
     #[error("thread {thread} does not exist")]
     ThreadNotFound { thread: ThreadId },
-    #[error(transparent)]
-    Inspector(#[from] forge_store::InspectorError),
     #[error("clear the goal of thread {thread}: {reason}")]
     Refused {
         thread: ThreadId,
@@ -290,8 +287,7 @@ impl ClearGoalError {
             Self::Refused { .. } => ErrorClass::Conflict,
             Self::Send { source, .. } => source.class(),
             Self::Peer { source, .. } => source.class(),
-            Self::ReadThread(_)
-            | Self::Inspector(_)
+            Self::ReadGoal(_)
             | Self::LatestRun(_)
             | Self::Prepare { .. }
             | Self::Engine { .. }

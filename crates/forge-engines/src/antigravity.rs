@@ -1,3 +1,4 @@
+use crate::harness::emit_all;
 mod brain;
 mod summary;
 pub use summary::SummaryError;
@@ -13,7 +14,7 @@ pub use protocol::FrameError;
 use crate::process::{self, EngineProcess, ReadError, SendError, SpawnError, StderrWritten};
 use crate::rpc::RpcError;
 use crate::{EngineEvent, Harness, Input, Outcome, Retry, RunIo, Turn, UserInput};
-use artisan_api::{ItemId, Permissions, SignInState};
+use artisan_api::{ItemId, SignInState};
 use base64::Engine as _;
 use decoder::{Answered, Decoder, Formed, Permitted};
 use futures::future::BoxFuture;
@@ -29,7 +30,6 @@ pub(crate) const LOGIN_ARGS: &[&str] = &["acp", "--login"];
 const SERVE: &str = "acp";
 const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
-const AUTO_MODE: &str = "auto";
 const ASKING_MODE: &str = "default";
 const QUOTA_MARKERS: [&str; 3] = ["QUOTA_EXHAUSTED", "RESOURCE_EXHAUSTED", "quota"];
 const SIGN_IN: &str = "Sign in to Antigravity in Settings, then send the message again.";
@@ -164,11 +164,13 @@ impl Connection {
     async fn request(&mut self, method: &'static str, params: Value) -> Result<u64, RunError> {
         self.next += 1;
         let id = self.next;
-        self.write(
-            method,
-            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
-        )
-        .await?;
+        let message = Value::Object(serde_json::Map::from_iter([
+            ("jsonrpc".into(), Value::String("2.0".to_owned())),
+            ("id".into(), id.into()),
+            ("method".into(), method.into()),
+            ("params".into(), params),
+        ]));
+        self.write(method, &message).await?;
         Ok(id)
     }
 
@@ -266,10 +268,10 @@ struct Session {
 }
 
 async fn open(turn: &Turn, connection: &mut Connection, io: &RunIo) -> Result<Session, RunError> {
-    let servers = protocol::mcp_servers(&turn.launch.mcp_servers);
+    let servers = &turn.launch.mcp_servers;
     let cwd = turn.cwd.display().to_string();
     if let Some(id) = turn.session_id.as_ref().filter(|id| !id.is_empty()) {
-        let params = json!({ "sessionId": id, "cwd": cwd, "mcpServers": servers });
+        let params = protocol::session_params(Some(id), &cwd, servers);
         match connection.call("session/resume", params).await {
             Ok(value) => return session(answer("session/resume", value)?, Some(id.clone())),
             Err(failure) if failure.signed_out() => return Err(failure),
@@ -281,7 +283,7 @@ async fn open(turn: &Turn, connection: &mut Connection, io: &RunIo) -> Result<Se
         }
     }
     let value = connection
-        .call("session/new", json!({ "cwd": cwd, "mcpServers": servers }))
+        .call("session/new", protocol::session_params(None, &cwd, servers))
         .await?;
     session(answer("session/new", value)?, None)
 }
@@ -309,32 +311,19 @@ fn session(opened: Opened, resumed: Option<String>) -> Result<Session, RunError>
     })
 }
 
-fn mode_for(permissions: Permissions, modes: &[String]) -> Option<&'static str> {
-    let wanted = match permissions {
-        Permissions::Auto if modes.iter().any(|mode| mode == AUTO_MODE) => AUTO_MODE,
-        Permissions::Auto | Permissions::Full => ASKING_MODE,
-    };
-    modes.iter().any(|mode| mode == wanted).then_some(wanted)
-}
-
-async fn apply_mode(
-    connection: &mut Connection,
-    session: &mut Session,
-    permissions: Permissions,
-) -> Result<(), RunError> {
-    let Some(wanted) = mode_for(permissions, &session.modes) else {
-        return Ok(());
-    };
-    if session.mode.as_deref() == Some(wanted) {
+async fn apply_mode(connection: &mut Connection, session: &mut Session) -> Result<(), RunError> {
+    if !session.modes.iter().any(|mode| mode == ASKING_MODE)
+        || session.mode.as_deref() == Some(ASKING_MODE)
+    {
         return Ok(());
     }
     connection
         .call(
             "session/set_mode",
-            json!({ "sessionId": session.id, "modeId": wanted }),
+            json!({ "sessionId": session.id, "modeId": ASKING_MODE }),
         )
         .await?;
-    session.mode = Some(wanted.to_owned());
+    session.mode = Some(ASKING_MODE.to_owned());
     Ok(())
 }
 
@@ -354,7 +343,11 @@ async fn apply_option(
     let Some(wanted) = wanted.filter(|wanted| !wanted.is_empty()) else {
         return Ok(());
     };
-    let Some(option) = session.options.iter().find(|option| option.is(category)) else {
+    let Some(option) = session
+        .options
+        .iter_mut()
+        .find(|option| option.is(category))
+    else {
         return Ok(());
     };
     if option.current_value.as_deref() == Some(wanted)
@@ -371,15 +364,7 @@ async fn apply_option(
     let configured: Configured = answer("session/set_config_option", value)?;
     match configured.config_options {
         Some(options) => session.options = options,
-        None => {
-            if let Some(option) = session
-                .options
-                .iter_mut()
-                .find(|option| option.is(category))
-            {
-                option.current_value = Some(wanted.to_owned());
-            }
-        }
+        None => option.current_value = Some(wanted.to_owned()),
     }
     Ok(())
 }
@@ -403,7 +388,6 @@ async fn run(turn: &Turn, io: &mut RunIo, decoder: &mut Decoder) -> Result<Outco
 struct Turnstile {
     subagent_limit: artisan_api::SubagentLimit,
     prompts: HashMap<u64, ItemId>,
-    permissions: Permissions,
     outcome: Outcome,
 }
 
@@ -419,7 +403,7 @@ async fn drive(
     })
     .await;
     let levels = thought_levels(&session.options);
-    apply_mode(connection, &mut session, turn.config.permissions).await?;
+    apply_mode(connection, &mut session).await?;
     apply_option(
         connection,
         &mut session,
@@ -438,7 +422,6 @@ async fn drive(
     let mut state = Turnstile {
         subagent_limit: turn.launch.subagent_limit,
         prompts: HashMap::new(),
-        permissions: turn.config.permissions,
         outcome: Outcome::Done,
     };
     let gemini_dir = turn.home.join(GEMINI_DIR);
@@ -451,7 +434,7 @@ async fn drive(
         if settled && decoder.wake() == Wake::Quiet {
             match io.inbox.try_recv() {
                 Ok(input) => {
-                    input_arrived(connection, &mut session, &mut state, decoder, io, input).await?;
+                    input_arrived(connection, &session, &mut state, decoder, io, input).await?;
                     continue;
                 }
                 Err(_) => return Ok(state.outcome),
@@ -471,7 +454,7 @@ async fn drive(
             biased;
             () = cancel.cancelled() => return stop(connection, &session, &mut state, decoder, io).await,
             Some(input) = io.inbox.recv() => {
-                input_arrived(connection, &mut session, &mut state, decoder, io, input).await?;
+                input_arrived(connection, &session, &mut state, decoder, io, input).await?;
             }
             frame = connection.frame() => {
                 frame_arrived(connection, &mut state, decoder, io, frame?).await?;
@@ -561,12 +544,11 @@ async fn prompt(
 ) -> Result<(), RunError> {
     let compacting = crate::commands::compact_argument(&input.text).is_some();
     let blocks = blocks(input, state.subagent_limit.take().filter(|_| !compacting)).await?;
-    let id = connection
-        .request(
-            "session/prompt",
-            json!({ "sessionId": session.id, "prompt": blocks }),
-        )
-        .await?;
+    let params = Value::Object(serde_json::Map::from_iter([
+        ("sessionId".into(), Value::String(session.id.clone())),
+        ("prompt".into(), Value::Array(blocks)),
+    ]));
+    let id = connection.request("session/prompt", params).await?;
     state.prompts.insert(id, input.id.clone());
     emit_all(io, decoder.prompted(compacting, Instant::now())).await;
     io.emit(EngineEvent::InputAccepted {
@@ -580,7 +562,7 @@ async fn blocks(
     input: &UserInput,
     limit: artisan_api::SubagentLimit,
 ) -> Result<Vec<Value>, RunError> {
-    let mut blocks = Vec::with_capacity(input.images.len() + 1);
+    let mut blocks = Vec::with_capacity(input.images.len() + 1 + usize::from(limit.is_some()));
     for path in &input.images {
         let bytes = tokio::fs::read(path)
             .await
@@ -599,24 +581,25 @@ async fn blocks(
             Some("bmp") => "image/bmp",
             _ => "image/webp",
         };
-        blocks.push(json!({
-            "type": "image",
-            "mimeType": mime,
-            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-        }));
+        let mut block = json!({ "type": "image", "mimeType": mime });
+        block["data"] = Value::String(base64::engine::general_purpose::STANDARD.encode(bytes));
+        blocks.push(block);
     }
     if !input.text.is_empty() || blocks.is_empty() {
         blocks.insert(0, json!({ "type": "text", "text": input.text }));
     }
     if let Some(limit) = limit {
-        blocks.insert(0, json!({ "type": "text", "text": crate::harness::delegation_instructions(limit) + "\n\n" }));
+        let mut instructions = json!({ "type": "text" });
+        instructions["text"] =
+            Value::String(crate::harness::delegation_instructions(limit) + "\n\n");
+        blocks.insert(0, instructions);
     }
     Ok(blocks)
 }
 
 async fn input_arrived(
     connection: &mut Connection,
-    session: &mut Session,
+    session: &Session,
     state: &mut Turnstile,
     decoder: &mut Decoder,
     io: &RunIo,
@@ -644,19 +627,6 @@ async fn input_arrived(
                 );
             }
         },
-        Input::SetPermissions(permissions) => {
-            state.permissions = permissions;
-            let wanted = mode_for(permissions, &session.modes);
-            if let Some(wanted) = wanted.filter(|wanted| session.mode.as_deref() != Some(wanted)) {
-                connection
-                    .request(
-                        "session/set_mode",
-                        json!({ "sessionId": session.id, "modeId": wanted }),
-                    )
-                    .await?;
-                session.mode = Some(wanted.to_owned());
-            }
-        }
         Input::ClearGoal => {
             tracing::debug!(session = session.id, "Antigravity has no goals to clear");
         }
@@ -702,7 +672,7 @@ async fn frame_arrived(
         }
         Frame::Update { update, .. } => emit_all(io, decoder.update(*update, Instant::now())).await,
         Frame::Permission { id, request } => {
-            match decoder.permission(id, *request, state.permissions, Instant::now()) {
+            match decoder.permission(id, *request, Instant::now()) {
                 Permitted::Ask(events) => emit_all(io, events).await,
                 Permitted::Reply {
                     rpc,
@@ -801,12 +771,6 @@ async fn stop(
     Ok(Outcome::Cancelled)
 }
 
-async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
-    for event in events {
-        io.emit(event).await;
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProbeError {
     #[error("start Antigravity")]
@@ -825,22 +789,29 @@ pub(crate) struct Lineup {
     pub hidden: usize,
 }
 
-pub(crate) async fn probe(
+async fn start_acp(
     mut command: tokio::process::Command,
+    home: &Path,
+) -> Result<Connection, ProbeError> {
+    command
+        .arg(SERVE)
+        .args(profile_args(home))
+        .stdin(std::process::Stdio::piped());
+    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
+    Connection::initialize(process)
+        .await
+        .map_err(ProbeError::Open)
+}
+
+pub(crate) async fn probe(
+    command: tokio::process::Command,
     home: &Path,
 ) -> Result<Probed, ProbeError> {
     let scratch = crate::home::forge_records(home).join("antigravity-probe");
     if let Err(error) = std::fs::create_dir_all(&scratch) {
         tracing::warn!(path = %scratch.display(), %error, "couldn't create the Antigravity probe folder");
     }
-    command
-        .arg(SERVE)
-        .args(profile_args(home))
-        .stdin(std::process::Stdio::piped());
-    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
-    let mut connection = Connection::initialize(process)
-        .await
-        .map_err(ProbeError::Open)?;
+    let mut connection = start_acp(command, home).await?;
     let opened = connection
         .call(
             "session/new",
@@ -1114,16 +1085,8 @@ fn section(model: &str) -> &'static str {
 }
 
 pub(crate) async fn logout(binary: &Path, home: &Path) -> Result<(), ProbeError> {
-    let mut command =
-        crate::account::engine_command(artisan_api::EngineId::Antigravity, binary, home);
-    command
-        .arg(SERVE)
-        .args(profile_args(home))
-        .stdin(std::process::Stdio::piped());
-    let process = process::spawn_probe(command).map_err(ProbeError::Spawn)?;
-    let mut connection = Connection::initialize(process)
-        .await
-        .map_err(ProbeError::Open)?;
+    let command = crate::account::engine_command(artisan_api::EngineId::Antigravity, binary, home);
+    let mut connection = start_acp(command, home).await?;
     let result = connection.call("logout", json!({})).await;
     connection.end().await;
     result.map(drop).map_err(ProbeError::Open)

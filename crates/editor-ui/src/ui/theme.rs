@@ -43,8 +43,6 @@ pub enum Opacity {
     HoverTop,
     HoverBottom,
     HoverRing,
-    DestructiveHoverStrong,
-    DestructiveHoverSoft,
     ToneTint,
     ToneIcon,
     Rule,
@@ -121,8 +119,6 @@ impl Opacity {
             Self::HoverTop => 0.16,
             Self::HoverBottom => 0.07,
             Self::HoverRing => 0.13,
-            Self::DestructiveHoverStrong => 0.28,
-            Self::DestructiveHoverSoft => 0.14,
             Self::ToneTint => 0.10,
             Self::ToneIcon => 0.8,
             Self::Rule => 0.10,
@@ -394,7 +390,6 @@ pub struct ColorTokens {
     pub action_hover_bottom: Oklch,
     pub action_text: Oklch,
     pub destructive: Oklch,
-    pub destructive_hover: Oklch,
     pub destructive_text: Oklch,
     pub destructive_contrast: Oklch,
     pub banner_info: BannerColors,
@@ -550,7 +545,7 @@ impl ColorTokens {
     fn high_contrast(self) -> Self {
         use polar::{
             AMBER_300, AMBER_900, BLUE_300, BLUE_700, BLUE_900, EMERALD_300, EMERALD_900, GRAY_200,
-            GRAY_600, INDIGO_300, INDIGO_700, POLAR_300, POLAR_600, RED_300, RED_800, RED_950,
+            GRAY_600, INDIGO_300, INDIGO_700, POLAR_300, POLAR_600, RED_300, RED_800,
         };
         let dark = self.mode.is_dark();
         let pick = |light: (f32, f32, f32), dark_value: (f32, f32, f32)| {
@@ -582,7 +577,6 @@ impl ColorTokens {
             text_faint: self.text,
             ring: pick(BLUE_700, AMBER_300),
             destructive: red.solid,
-            destructive_hover: token(RED_950),
             destructive_text: red.text,
             banner_info: BannerColors {
                 text: pick(INDIGO_700, INDIGO_300),
@@ -780,7 +774,6 @@ impl ColorTokens {
             action_hover_bottom: token(BLUE_600),
             action_text: token(WHITE),
             destructive: red.solid,
-            destructive_hover: token(RED_700),
             destructive_text: red.text,
             destructive_contrast: red.contrast,
             banner_info: BannerColors {
@@ -1021,7 +1014,6 @@ impl From<ShadowLayer> for aqua_ui::style::HslaShadowLayer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ElevationTokens {
-    hairline: ShadowLayer,
     raised: [ShadowLayer; 3],
     floating: [ShadowLayer; 2],
     overlay: [ShadowLayer; 2],
@@ -1104,10 +1096,6 @@ impl ElevationTokens {
             blur_radius: px(blur),
             spread_radius: px(spread),
         };
-        let edge = match mode {
-            ThemeMode::Light => 0.07,
-            ThemeMode::Dark => 0.10,
-        };
         let cast = |cast: Cast| {
             shadow(
                 colors.black,
@@ -1119,7 +1107,6 @@ impl ElevationTokens {
         };
         let [rest_contact, rest_ambient] = Cast::REST.map(cast);
         Self {
-            hairline: shadow(colors.gray.step(12), edge, 0.0, 0.0, 0.5),
             raised: [
                 shadow(colors.white, 0.08, -0.5, 0.0, 0.0),
                 rest_contact,

@@ -1,1 +1,5 @@
-SELECT key, run_id FROM entries INDEXED BY entries_shape WHERE key>?1 AND key<?2 ORDER BY key DESC LIMIT 1
+SELECT key, run_id,
+    (SELECT key FROM entries INDEXED BY entries_shape WHERE key>?3 AND key<?4 ORDER BY key DESC LIMIT 1)
+FROM entries INDEXED BY entries_shape
+WHERE key>?1 AND key<?2
+ORDER BY key DESC LIMIT 1

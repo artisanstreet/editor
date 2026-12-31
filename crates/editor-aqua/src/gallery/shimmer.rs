@@ -4,7 +4,7 @@ use crate::ui::shimmer_text::ShimmerText;
 use crate::ui::theme::ArtisanTheme;
 use aqua_text::StyledSpan;
 use aqua_ui::element::{Container, Element};
-use aqua_ui::style::Length;
+use aqua_ui::style::{Length, Style};
 
 pub(super) const KEY: &str = "gallery-shimmer-variants";
 const SAMPLE: &str = "Working through the reply";
@@ -67,6 +67,7 @@ impl Variant {
 
 fn row(theme: &ArtisanTheme, label: &'static str, sample: Element) -> Element {
     Container::row()
+        .style(Style::new().wrap(true))
         .child(
             Container::new()
                 .width(Length::Px(128.0))
@@ -78,7 +79,7 @@ fn row(theme: &ArtisanTheme, label: &'static str, sample: Element) -> Element {
 }
 
 pub(super) fn variants(theme: &ArtisanTheme, seconds: f64) -> Element {
-    let mut rows = Container::column().spaced(Space::S16);
+    let mut rows = Container::column().spaced(Space::S8);
     for (label, variant) in [
         ("Soft right →", Variant::Forward),
         ("Soft left ←", Variant::Reverse),
@@ -96,9 +97,11 @@ pub(super) fn comparison(theme: &ArtisanTheme, motion: Option<f64>) -> Element {
         .active(motion.is_some())
         .build(TextRole::Prose.style(theme));
     let column = Container::column()
-        .spaced(Space::S16)
+        .spaced(Space::S8)
         .child(row(theme, "Glint", current))
         .child(Container::new().style(Divider::guide(theme)).build())
         .child(variants(theme, motion.unwrap_or(0.0)));
-    Surface::Card.build(theme, vec![column.build()])
+    Surface::Card
+        .build(theme, vec![column.build()])
+        .with_key("gallery-shimmer-card")
 }

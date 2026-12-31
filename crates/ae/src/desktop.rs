@@ -27,7 +27,8 @@ const ACCESS_REASON: &str = "Artisan needs administrator rights to change who ma
 type ServiceError = <<Current as desktop_service::platform::Platform>::Service as desktop_service::platform::Service>::Error;
 type PlatformError = <Current as desktop_service::platform::Platform>::Error;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum AccessArg {
     Ask,
     Unattended,
@@ -127,13 +128,6 @@ enum State {
     Running,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Shown {
-    Ask,
-    Unattended,
-}
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Report {
     state: State,
@@ -141,7 +135,7 @@ pub(crate) struct Report {
     forge_version: Option<String>,
     needs_update: bool,
     can_install: bool,
-    access: Option<Shown>,
+    access: Option<AccessArg>,
     starts_before_sign_in: Option<bool>,
 }
 
@@ -190,12 +184,9 @@ fn needs_update(service: Option<&str>, forge: Option<&str>) -> bool {
     matches!((service, forge), (Some(service), Some(forge)) if service != forge)
 }
 
-fn access() -> Option<Shown> {
+fn access() -> Option<AccessArg> {
     match Settings::load(&Current::settings()) {
-        Ok(settings) => Some(match settings.access {
-            Access::AskSomeone => Shown::Ask,
-            Access::Unattended => Shown::Unattended,
-        }),
+        Ok(settings) => Some(settings.access.into()),
         Err(error @ (LoadSettingsError::Read { .. } | LoadSettingsError::Decode { .. })) => {
             tracing::debug!(error = %diagnostics::chain(&error), "read who may connect");
             None
@@ -207,7 +198,7 @@ fn report(
     service: ServiceStatus,
     forge_version: Option<String>,
     carried: bool,
-    access: Option<Shown>,
+    access: Option<AccessArg>,
     starts_before_sign_in: Option<bool>,
 ) -> Report {
     let (state, version) = match service {
@@ -274,8 +265,8 @@ impl Report {
         }
         lines.extend(self.access.map(|access| {
             match access {
-                Shown::Ask => "Someone at this computer must approve each viewer.",
-                Shown::Unattended => "Your own computers may connect when nobody is here.",
+                AccessArg::Ask => "Someone at this computer must approve each viewer.",
+                AccessArg::Unattended => "Your own computers may connect when nobody is here.",
             }
             .to_owned()
         }));

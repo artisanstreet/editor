@@ -1,4 +1,4 @@
-use super::item::{Entry, EntryError, compress, decompress};
+use super::item::{EntryError, Upload, compress, decompress};
 use crate::core::{BuildCoreClientError, CoreCallError, CoreClient};
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::sync::MachineIdentity;
@@ -49,7 +49,6 @@ impl From<CoreCallError> for RequestError {
             | CoreCallError::Proof { .. }
             | CoreCallError::Encode { .. }
             | CoreCallError::Reach { .. }
-            | CoreCallError::ReadRefusal { .. }
             | CoreCallError::Decode { .. }) => Self::Request(other),
         }
     }
@@ -159,7 +158,7 @@ impl Cipher {
         &self,
         key: String,
         previous: u32,
-        entry: Option<&Entry>,
+        entry: Option<&Upload<'_>>,
     ) -> Result<Result<Edit, Oversized>, RequestError> {
         let value = match entry {
             Some(entry) => Some(
@@ -263,12 +262,9 @@ impl Client {
                 return Err(RequestError::Account);
             }
             let Some(last) = page.entries.last().map(|entry| entry.revision) else {
-                return Ok(Pulled {
-                    reached: after.max(page.head),
-                    entries,
-                });
+                after = after.max(page.head);
+                break;
             };
-            after = last;
             for Changed {
                 key,
                 revision,
@@ -278,7 +274,15 @@ impl Client {
                 let entry = value.map(|value| cipher.open(&key, &value)).transpose()?;
                 entries.insert(key, Incoming { revision, entry });
             }
+            after = last;
+            if after == page.head {
+                break;
+            }
         }
+        Ok(Pulled {
+            reached: after,
+            entries,
+        })
     }
 
     pub(super) async fn push(&self, edits: &[Edit]) -> Result<Vec<Outcome>, RequestError> {

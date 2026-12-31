@@ -13,6 +13,7 @@ mod pixels;
 mod presence;
 mod screenshot;
 mod touch;
+#[path = "h264.rs"]
 mod video;
 mod window;
 mod worker;

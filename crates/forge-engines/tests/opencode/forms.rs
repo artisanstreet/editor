@@ -118,7 +118,6 @@ async fn a_form_reply_opencode_rejects_does_not_mark_the_question_answered() {
             key: "call_1".to_owned(),
             answer: typed("3"),
         },
-        &mut artisan_api::EngineConfig::new(artisan_api::EngineId::OpenCode),
     )
     .await;
     assert!(matches!(answered, Err(super::RunError::Answer { .. })));
@@ -157,11 +156,11 @@ fn a_choice_sends_the_value_of_the_option_picked_even_when_labels_repeat() {
         .unwrap();
     let picked = Answer::Question {
         answers: vec![Some(QuestionAnswer::Choices {
-            ids: vec!["option-0".to_owned()].into(),
+            ids: vec!["option-1".to_owned()].into(),
         })],
     };
     assert_eq!(
         sent(decoder.answer("call_1", &picked)),
-        json!({ "answer": { "target": "prod-eu" } })
+        json!({ "answer": { "target": "prod-us" } })
     );
 }

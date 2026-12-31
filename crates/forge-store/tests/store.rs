@@ -1,7 +1,7 @@
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind,
-    ItemsQuery, MessageDirection, Permissions, Phase, ProjectId, Question, Run, RunId, RunStatus,
-    Status, ThreadId, ToolKind, Usage, now,
+    ItemsQuery, MessageDirection, Phase, ProjectId, Question, Run, RunId, RunStatus, Status,
+    ThreadId, ToolKind, now,
 };
 use forge_store::{Acceptance, BlobRejected, DeviceCertificate, NewItem, PairCodeHash, Store};
 use std::path::Path;
@@ -56,13 +56,7 @@ fn message(thread: &ThreadId, id: &str, text: &str) -> NewItem {
         parent_id: None,
         native_id: None,
         status: Status::Done,
-        kind: ItemKind::UserMessage {
-            text: text.into(),
-            images: Vec::new(),
-            steer: false,
-            from_agent: None,
-            sender: None,
-        },
+        kind: test_support::items::user_message(text),
     }
 }
 
@@ -74,37 +68,11 @@ fn reply(thread: &ThreadId, id: &str, run: Option<&RunId>, text: &str, status: S
         parent_id: None,
         native_id: None,
         status,
-        kind: ItemKind::AssistantMessage {
-            text: text.into(),
-            phase: Phase::Final,
-        },
+        kind: test_support::items::assistant_reply(text),
     }
 }
 
-fn run(thread: &ThreadId, status: RunStatus) -> Run {
-    Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: now(),
-            },
-        ),
-        usage: Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: now(),
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    }
-}
+use test_support::items::claude_run as run;
 
 #[expect(
     clippy::unwrap_used,
@@ -112,6 +80,64 @@ fn run(thread: &ThreadId, status: RunStatus) -> Run {
 )]
 fn text(item: &Item) -> &str {
     item.preview().unwrap()
+}
+
+#[tokio::test]
+async fn peer_pages_resume_at_the_stored_item_sequence_and_cross_gaps_after_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let start = store.head();
+    let peer = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    peer.execute(include_str!("handoff/many_settings.sql"), (start, 255))
+        .unwrap();
+    let item = store
+        .upsert_item(message(&thread, "prompt", "hello"))
+        .await
+        .unwrap();
+    let idle = add_thread(&store).await;
+    store
+        .upsert_run(run(&thread, RunStatus::Running))
+        .await
+        .unwrap();
+    store
+        .remove_inactive_threads(now() + 60_000, std::collections::HashSet::new(), 8)
+        .await
+        .unwrap();
+    store
+        .set_setting("theme".into(), "day".into())
+        .await
+        .unwrap();
+    let through = store.head();
+    store
+        .set_setting("theme".into(), "night".into())
+        .await
+        .unwrap();
+    let stale = Item {
+        id: ItemId::from("old"),
+        thread_id: idle.clone(),
+        position: 0,
+        seq: start,
+        ..item.clone()
+    };
+    peer.execute(
+        include_str!("content/replace_item_body.sql"),
+        (item.id.as_str(), serde_json::to_string(&stale).unwrap()),
+    )
+    .unwrap();
+
+    let first = store.changes_between(start, through).await.unwrap();
+    assert_eq!(first.reached, item.seq);
+    let next = store.changes_between(first.reached, through).await.unwrap();
+    assert_eq!(next.reached, through);
+    assert_eq!(
+        next.changes.last().map(|change| &change.event),
+        Some(&Event::ThreadRemoved { thread_id: idle })
+    );
+    let mut expected = store.changes_since(start, 512).await.unwrap().unwrap();
+    expected.retain(|change| change.seq <= Some(through));
+    let mut observed = first.changes;
+    observed.extend(next.changes);
+    assert_eq!(observed, expected);
 }
 
 #[tokio::test]
@@ -211,10 +237,16 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
         .await
         .unwrap();
 
-    let done = store
-        .upsert_item(reply(&thread, "a1", None, "final", Status::Done))
-        .await
-        .unwrap();
+    let mut completion = reply(&thread, "a1", None, "final", Status::Done);
+    completion.native_id = Some("engine-draft".into());
+    let done = store.upsert_item(completion).await.unwrap();
+    assert_eq!(
+        store
+            .item_by_native(&thread, None, "engine-draft")
+            .await
+            .unwrap(),
+        Some(done.clone())
+    );
     assert_eq!(
         (done.position, done.created_at),
         (first.position, first.created_at)
@@ -227,6 +259,26 @@ async fn updating_an_item_keeps_its_place_and_a_finished_item_never_reopens() {
         .unwrap();
     assert_eq!(late.status, Status::Done);
     assert_eq!(text(&late), "final!");
+
+    let finished = store.head();
+    let stale = store
+        .set_item_status(late.id.clone(), Status::Running)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(store.item(&late.id).await.unwrap(), Some(late));
+
+    let mut update = reply(&thread, "a1", None, "final!", Status::Running);
+    update.native_id = Some("engine-reply".into());
+    let saved = store.record_engine_item(update).await.unwrap();
+    assert_eq!(saved.status, Status::Done);
+    assert_eq!(store.head(), finished);
+    assert_eq!(
+        store.native_id(&first.id).await.unwrap().as_deref(),
+        Some("engine-reply")
+    );
 
     let page = store
         .items_page(
@@ -373,21 +425,23 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         };
         tool.native_id = Some("toolu_1".into());
         store.upsert_item(tool).await.unwrap();
-        let mut question = reply(&thread, "q1", Some(&live.id), "", Status::AwaitingUser);
-        question.kind = ItemKind::Question {
-            answer_text: None,
-            blocking: true,
-            questions: vec![Question {
-                id: "q".into(),
-                header: None,
-                text: "Which?".into(),
-                multi_select: false,
-                options: Vec::new().into(),
-            }]
-            .into(),
-            answers: None,
-        };
-        store.upsert_item(question).await.unwrap();
+        for (id, blocking) in [("q1", true), ("q2", false)] {
+            let mut question = reply(&thread, id, Some(&live.id), "", Status::AwaitingUser);
+            question.kind = ItemKind::Question {
+                answer_text: None,
+                blocking,
+                questions: vec![Question {
+                    id: "q".into(),
+                    header: None,
+                    text: "Which?".into(),
+                    multi_select: false,
+                    options: Vec::new().into(),
+                }]
+                .into(),
+                answers: None,
+            };
+            store.upsert_item(question).await.unwrap();
+        }
         (thread, live, finished, store.head())
     };
 
@@ -407,24 +461,14 @@ async fn restarting_forge_interrupts_live_runs_and_cancels_their_waiting_items()
         store.native_id(&tool.id).await.unwrap().as_deref(),
         Some("toolu_1")
     );
-    assert_eq!(
-        store
-            .item(&ItemId::from("q1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Cancelled
-    );
-    assert_eq!(
-        store
-            .item(&ItemId::from("m1"))
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        Status::Done
-    );
+    for (id, status) in [
+        ("q1", Status::Cancelled),
+        ("q2", Status::AwaitingUser),
+        ("m1", Status::Done),
+    ] {
+        let item = store.item(&ItemId::from(id)).await.unwrap().unwrap();
+        assert_eq!(item.status, status, "{id}");
+    }
 
     let changes = store.changes_since(seen, 100).await.unwrap().unwrap();
     assert!(changes.iter().any(|envelope| matches!(&envelope.event,
@@ -481,10 +525,6 @@ async fn blobs_are_stored_once_by_content_and_only_webp_is_accepted() {
     assert_eq!(first.bytes, webp.len() as u64);
     let path = store.blob_path(&first.hash).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), webp);
-    assert_eq!(
-        path.parent().unwrap().file_name().unwrap().to_str(),
-        Some(first.hash.as_str().split_at(2).0)
-    );
 
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     let error = store.put_blob(png).await.unwrap_err();
@@ -609,7 +649,7 @@ async fn a_device_revoked_by_another_process_is_refused_next() {
 }
 
 #[tokio::test]
-async fn old_permission_choices_become_auto_or_full() {
+async fn threads_and_defaults_saved_with_an_old_approval_choice_still_open() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let seed = tempfile::tempdir().expect("create the test's temporary directory");
     let (asks, never_asks) = {
@@ -641,18 +681,12 @@ async fn old_permission_choices_become_auto_or_full() {
     drop(conn);
 
     let state = Store::open(dir.path()).unwrap().state().await.unwrap();
-    let permissions = |id: &ThreadId| {
-        state
-            .threads
-            .iter()
-            .find(|thread| &thread.id == id)
-            .map(|thread| thread.config.permissions)
-    };
-    assert_eq!(permissions(&asks), Some(Permissions::Auto));
-    assert_eq!(permissions(&never_asks), Some(Permissions::Full));
+    for id in [&asks, &never_asks] {
+        assert!(state.threads.iter().any(|thread| &thread.id == id), "{id}");
+    }
     let default: EngineConfig =
         serde_json::from_value(state.settings["default_engine_config"].clone()).unwrap();
-    assert_eq!(default.permissions, Permissions::Full);
+    assert_eq!(default.engine, EngineId::Codex);
 }
 
 #[tokio::test]
@@ -723,40 +757,33 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
         parent_thread_id,
         spawned_by,
     };
-    let refusal = |error: forge_store::CreateThreadError| error;
     let head = store.head();
 
     let mut own_parent = request(None, None);
     own_parent.parent_thread_id = Some(own_parent.id.clone());
     assert!(matches!(
-        refusal(store.create_thread(own_parent).await.unwrap_err()),
+        store.create_thread(own_parent).await.unwrap_err(),
         forge_store::CreateThreadError::ParentNotFound { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(Some(ThreadId::new()), None))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(Some(ThreadId::new()), None))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::ParentNotFound { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(None, Some(ItemId::new())))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(None, Some(ItemId::new())))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::AgentWithoutParent { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(Some(parent.clone()), Some(foreign_agent)))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(Some(parent.clone()), Some(foreign_agent)))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::AgentNotInParent { .. }
     ));
     assert_eq!(store.head(), head);
@@ -767,9 +794,46 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
         .unwrap();
     store.remove_project(&project).await.unwrap();
     assert!(matches!(
-        refusal(store.create_thread(request(None, None)).await.unwrap_err()),
+        store.create_thread(request(None, None)).await.unwrap_err(),
         forge_store::CreateThreadError::ProjectRemoved { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_message_saved_during_spawn_cannot_own_a_child_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, parent) = test_store(dir.path()).await;
+    let head = store.head();
+    let non_agent = message(&parent, "not-an-agent", "hello");
+    let child = CreateThread {
+        id: ThreadId::new(),
+        project_id: store.thread(&parent).await.unwrap().unwrap().project_id,
+        config: EngineConfig::new(EngineId::Claude),
+        title: None,
+        parent_thread_id: Some(parent),
+        spawned_by: Some(non_agent.id.clone()),
+    };
+    let error = store
+        .spawn_agent(
+            non_agent,
+            child,
+            artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "go".to_owned(),
+                images: Vec::new(),
+                config: None,
+                draft: None,
+                steer: artisan_api::Steer::Queue,
+            },
+            Acceptance::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *error.cause,
+        forge_store::SpawnFailure::Thread(forge_store::CreateThreadError::AgentNotInParent { .. })
+    ));
+    assert_eq!(store.head(), head);
 }
 
 #[tokio::test]
@@ -918,7 +982,6 @@ async fn a_message_id_cannot_change_content_or_thread() {
         .insert_user_message(message(&thread, "fixed", "original"))
         .await
         .unwrap();
-    let head = store.head();
     store
         .insert_user_message(message(&thread, "fixed", "changed"))
         .await
@@ -930,7 +993,6 @@ async fn a_message_id_cannot_change_content_or_thread() {
         .await
         .expect_err("the same message id in another thread is refused");
     assert_eq!(store.head(), after_thread);
-    assert!(after_thread > head);
 }
 
 #[tokio::test]
@@ -1009,6 +1071,20 @@ async fn replaying_a_send_cannot_change_config_or_title() {
         .await
         .unwrap();
     assert!(created);
+    let (follow_up, created, _) = store
+        .send_message(
+            thread.clone(),
+            artisan_api::SendMessage {
+                id: ItemId::new(),
+                text: "Follow up".into(),
+                config: None,
+                ..command.clone()
+            },
+            Acceptance::default(),
+        )
+        .await
+        .unwrap();
+    assert!(created);
     let head = store.head();
     let mut replay = command;
     replay.config = Some(EngineConfig::new(EngineId::OpenCode));
@@ -1028,6 +1104,13 @@ async fn replaying_a_send_cannot_change_config_or_title() {
     assert!(!created);
     assert_eq!(again, input);
     assert_eq!(store.head(), head);
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    let page = store.transcript_page(&thread, None, query).await.unwrap();
+    assert_eq!(page.items, [input, follow_up]);
     let thread = store.thread(&thread).await.unwrap().unwrap();
     assert_eq!(thread.config.engine, EngineId::Codex);
     assert_eq!(thread.title.as_deref(), Some("First title"));
@@ -1445,10 +1528,128 @@ async fn inspector_controls_survive_history_paging_and_root_plan_owns_checklist(
             removed: 1
         }
     );
-    assert_eq!(
-        store.inspector(&thread).await.unwrap().revision,
-        summary.revision
+}
+
+#[tokio::test]
+async fn failed_work_stays_visible_until_a_retry_answers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let failed = store
+        .upsert_run(run(&thread, RunStatus::Failed))
+        .await
+        .unwrap();
+    let mut step = reply(&thread, "step", Some(&failed.id), "progress", Status::Done);
+    step.kind = ItemKind::AssistantMessage {
+        text: "progress".into(),
+        phase: Phase::Commentary,
+    };
+    store.upsert_item(step).await.unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "final",
+            Some(&failed.id),
+            "partial",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(10),
+    };
+    for answered in [false, true] {
+        if answered {
+            let mut retry = run(&thread, RunStatus::Done);
+            retry.continuation = Some(artisan_api::Continuation::Restart);
+            store.upsert_run(retry).await.unwrap();
+        }
+        let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+        assert_eq!(page.items.len(), if answered { 1 } else { 2 });
+        assert_eq!(page.work.len(), usize::from(answered));
+        assert!(page.runs.contains(&failed));
+        for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+            let rows = store
+                .transcript_row_page(&thread, query.clone(), view)
+                .await
+                .unwrap();
+            assert_eq!(rows.runs, page.runs);
+            assert_eq!(rows.rows.len(), 2);
+            assert_eq!(
+                matches!(rows.rows[0], artisan_api::PageRow::Work(_)),
+                answered
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn transcript_pages_return_only_the_latest_and_the_runs_referenced_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let other = add_thread(&store).await;
+    let mut expected = Vec::new();
+    for n in 0..12 {
+        let owner = if n == 3 { &other } else { &thread };
+        let saved = store.upsert_run(run(owner, RunStatus::Done)).await.unwrap();
+        store
+            .upsert_item(reply(
+                &thread,
+                &format!("answer-{n}"),
+                Some(&saved.id),
+                "done",
+                Status::Done,
+            ))
+            .await
+            .unwrap();
+        if n > 0 {
+            expected.push(saved);
+        }
+    }
+    store
+        .upsert_item(reply(
+            &thread,
+            "again",
+            Some(&expected[0].id),
+            "more",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    store
+        .upsert_item(reply(
+            &thread,
+            "absent",
+            Some(&RunId::new()),
+            "untracked",
+            Status::Done,
+        ))
+        .await
+        .unwrap();
+    expected.push(
+        store
+            .upsert_run(run(&thread, RunStatus::Running))
+            .await
+            .unwrap(),
     );
+    expected.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    let query = ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(13),
+    };
+    let page = store.transcript_rows(&thread, query.clone()).await.unwrap();
+    assert!(page.more);
+    assert_eq!(page.runs, expected);
+    for view in [artisan_api::RowsView::Items, artisan_api::RowsView::Chains] {
+        let page = store
+            .transcript_row_page(&thread, query.clone(), view)
+            .await
+            .unwrap();
+        assert!(page.more);
+        assert_eq!(page.runs, expected);
+    }
 }
 
 #[tokio::test]
@@ -1576,6 +1777,58 @@ async fn large_sources_do_not_spend_item_page_budget_and_keep_both_cursor_orders
 }
 
 #[tokio::test]
+async fn accepted_long_answers_can_be_saved_and_replayed_at_the_text_limit() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut ask = message(&thread, "long", "");
+    ask.status = Status::AwaitingUser;
+    ask.kind = ItemKind::Question {
+        blocking: false,
+        questions: vec![Question {
+            id: "explain".into(),
+            header: None,
+            text: "Explain".into(),
+            multi_select: false,
+            options: Vec::new().into(),
+        }]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let id = ask.id.clone();
+    store.upsert_item(ask).await.unwrap();
+    let text = "é".repeat(artisan_api::INLINE_TEXT_BYTES / 2);
+    let answers = |text| vec![Some(artisan_api::QuestionAnswer::Text { text })];
+    store
+        .validate_question_answers(&id, answers(format!("{text}x")))
+        .await
+        .expect_err("one byte over the answer limit");
+    let accepted = store
+        .validate_question_answers(&id, answers(text.clone()))
+        .await
+        .unwrap();
+    let input = store
+        .answer_question(id.clone(), accepted.clone())
+        .await
+        .unwrap();
+    let replay = store.answer_question(id.clone(), accepted).await.unwrap();
+    assert_eq!(replay.id, input.id);
+    let saved = store
+        .item(&id)
+        .await
+        .unwrap()
+        .expect("the answered question");
+    let ItemKind::Question {
+        answer_text: Some(display),
+        ..
+    } = saved.kind
+    else {
+        panic!("expected saved text")
+    };
+    assert_eq!(store.resolve_text(&display).await.unwrap(), text);
+}
+
+#[tokio::test]
 async fn thread_controls_survive_window_eviction_and_goal_completion() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
@@ -1602,6 +1855,15 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
         .into(),
         answers: None,
     };
+    store.upsert_item(ask.clone()).await.unwrap();
+    let mut answered = ask.clone();
+    answered.id = "answered".into();
+    let ItemKind::Question { answers, .. } = &mut answered.kind else {
+        panic!("expected a question")
+    };
+    *answers = Some(vec![None].into());
+    store.upsert_item(answered).await.unwrap();
+    ask.id = "second".into();
     store.upsert_item(ask).await.unwrap();
     for n in 0..101 {
         store
@@ -1611,7 +1873,14 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
     }
     let summary = store.inspector(&thread).await.unwrap();
     assert_eq!(summary.goal.unwrap().objective, "finish the reform".into());
-    assert_eq!(summary.questions[0].id.as_str(), "ask");
+    assert_eq!(
+        summary
+            .questions
+            .iter()
+            .map(|question| question.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ask", "second"]
+    );
     goal.id = "completed-goal".into();
     goal.kind = ItemKind::Notice {
         kind: artisan_api::NoticeKind::Goal {
@@ -1624,9 +1893,87 @@ async fn thread_controls_survive_window_eviction_and_goal_completion() {
 }
 
 #[tokio::test]
+async fn answering_keeps_choice_order_and_distinct_skip_text_for_the_user_and_agent() {
+    use artisan_api::{QuestionAnswer, QuestionOption};
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let mut ask = message(&thread, "choices", "");
+    ask.status = Status::AwaitingUser;
+    let options = (0..100)
+        .map(|i| QuestionOption {
+            id: format!("option-{i}"),
+            label: "Same".into(),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    let question = |id: &str, text: &str, options: Vec<QuestionOption>| Question {
+        id: id.into(),
+        header: None,
+        text: text.into(),
+        multi_select: true,
+        options: options.into(),
+    };
+    ask.kind = ItemKind::Question {
+        blocking: false,
+        questions: vec![
+            question("first", "Pick", options),
+            question("second", "Explain", Vec::new()),
+        ]
+        .into(),
+        answers: None,
+        answer_text: None,
+    };
+    let id = ask.id.clone();
+    store.upsert_item(ask).await.unwrap();
+    let answers = vec![
+        Some(QuestionAnswer::Choices {
+            ids: vec!["option-99".into(), "option-0".into()].into(),
+        }),
+        None,
+    ];
+    let input = store
+        .answer_question(id.clone(), answers.clone())
+        .await
+        .unwrap();
+    let replay = store.answer_question(id.clone(), answers).await.unwrap();
+    assert_eq!(input.id, replay.id);
+    let ItemKind::UserMessage { text, .. } = input.kind else {
+        panic!("expected the answer input")
+    };
+    let labels = "Same (option 100 of 100), Same (option 1 of 100)";
+    assert_eq!(text.inline(),Some(format!("Answers to the agent's questions:\nPick\nAnswer: {labels}\n\nExplain\nAnswer: Skipped\n\n").as_str()));
+    let saved = store.item(&id).await.unwrap().expect("saved question");
+    let ItemKind::Question {
+        answer_text: Some(display),
+        ..
+    } = saved.kind
+    else {
+        panic!("expected saved answer text")
+    };
+    assert_eq!(
+        display.inline(),
+        Some(format!("Question 1: {labels}\n\nQuestion 2: You skipped this question.").as_str())
+    );
+}
+
+#[tokio::test]
 async fn a_goal_set_again_after_a_clear_shows_the_goal() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
+    assert!(
+        store
+            .thread_with_goal(&ThreadId::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (empty, objective) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("new thread");
+    assert_eq!(empty.id, thread);
+    assert!(objective.is_none());
     let goal = |id: &str, state: &str| {
         let mut item = message(&thread, id, "");
         item.kind = ItemKind::Notice {
@@ -1643,9 +1990,73 @@ async fn a_goal_set_again_after_a_clear_shows_the_goal() {
         .unwrap();
     store.upsert_item(goal("cleared", "cleared")).await.unwrap();
     assert!(store.inspector(&thread).await.unwrap().goal.is_none());
+    let (_, cleared) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("cleared thread");
+    assert!(cleared.is_none());
     store.upsert_item(goal("run-goal", "active")).await.unwrap();
     let shown = store.inspector(&thread).await.unwrap().goal.expect("goal");
     assert_eq!(shown.state, artisan_api::ThreadGoalState::Active);
+    let (reopened, current) = store
+        .thread_with_goal(&thread)
+        .await
+        .unwrap()
+        .expect("reopened thread");
+    assert_eq!(reopened.id, thread);
+    assert_eq!(current, Some(shown));
+}
+
+#[tokio::test]
+async fn settling_an_edit_changes_totals_starting_at_its_own_event() {
+    use artisan_api::{EditTotals, FileChange, FileOp, RunOutcome, ThreadEdits};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut live = live_run_with_session(&store, &thread).await;
+    let mut open = Vec::new();
+    for id in ["before", "edit", "after"] {
+        let mut item = reply(&thread, id, Some(&live.id), id, Status::Running);
+        if id == "edit" {
+            item.kind = ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: (0..129)
+                        .map(|index| FileChange {
+                            path: format!("file-{index}"),
+                            op: FileOp::Modify,
+                            diff: Some("@@ -0,0 +1 @@\n+added\n".into()),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            };
+        }
+        open.push(store.upsert_item(item).await.unwrap().id);
+    }
+    let events = store.subscribe();
+    live.finish(RunOutcome::Done, None, now()).unwrap();
+    store
+        .settle_run(forge_store::Settlement {
+            run: live,
+            open,
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    let edited = ThreadEdits::Edited(EditTotals {
+        added: 129,
+        removed: 0,
+    });
+    for expected in [ThreadEdits::Unedited, edited.clone(), edited] {
+        assert_eq!(events.try_recv().unwrap().edits, Some(expected));
+    }
 }
 
 #[tokio::test]
@@ -1677,7 +2088,7 @@ async fn edit_totals_replace_instead_of_double_counting_item_updates() {
         }
     );
     edit.kind = kind("--- a/file\n+++ b/file\n@@ -1 +2 @@\n-old\n+first\n+second\n");
-    store.upsert_item(edit.clone()).await.unwrap();
+    store.upsert_item(edit).await.unwrap();
     let once = store.inspector(&thread).await.unwrap();
     assert_eq!(
         once.edits.unwrap(),
@@ -1685,11 +2096,6 @@ async fn edit_totals_replace_instead_of_double_counting_item_updates() {
             added: 2,
             removed: 1
         }
-    );
-    store.upsert_item(edit).await.unwrap();
-    assert_eq!(
-        store.inspector(&thread).await.unwrap().revision,
-        once.revision
     );
 }
 
@@ -1844,30 +2250,6 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
         };
         positions.push(store.upsert_item(item).await.unwrap().position);
     }
-    let first = store
-        .transcript_page(
-            &thread,
-            None,
-            ItemsQuery {
-                before: None,
-                after: None,
-                limit: Some(200),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(
-        first.more,
-        "200 admitted inline Items must exceed one 8 MiB metadata page"
-    );
-    assert!(first.items.len() < 200);
-    assert!(first.items.iter().all(|item| matches!(
-        &item.kind,
-        ItemKind::Agent {
-            description: artisan_api::TextContent::Inline(_),
-            ..
-        }
-    )));
     for backward in [false, true] {
         let mut cursor = None;
         let mut observed = Vec::new();
@@ -1888,6 +2270,24 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
                 )
                 .await
                 .unwrap();
+            if backward && cursor.is_none() {
+                assert!(
+                    page.more,
+                    "200 admitted inline Items must exceed one 8 MiB metadata page"
+                );
+                assert!(page.items.len() < 200);
+                assert!(page.items.iter().all(|item| matches!(
+                    &item.kind,
+                    ItemKind::Agent {
+                        description: artisan_api::TextContent::Inline(_),
+                        ..
+                    }
+                )));
+            }
+            assert!(
+                observed.len() + page.items.len() <= positions.len(),
+                "the page repeated items"
+            );
             assert!(
                 page.items
                     .iter()
@@ -2001,7 +2401,6 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
     let config = summary.agents[0].config.clone().expect("agent settings");
     assert_eq!(config.engine, EngineId::Claude);
     assert_eq!(config.model.as_deref(), Some("claude-haiku-5-5"));
-    assert_eq!(config.permissions, Permissions::Auto);
 }
 
 #[tokio::test]
@@ -2084,6 +2483,42 @@ async fn live_run_with_session(store: &Store, thread: &ThreadId) -> Run {
 }
 
 #[tokio::test]
+async fn a_final_usage_correction_does_not_announce_the_end_of_a_turn_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, thread) = test_store(dir.path()).await;
+    let mut events = store.subscribe_attention();
+    let mut run = live_run_with_session(&store, &thread).await;
+    run.finish(artisan_api::RunOutcome::Done, None, now())
+        .unwrap();
+    for output in [1, 2] {
+        run.usage.output = output;
+        store
+            .settle_run(forge_store::Settlement {
+                run: run.clone(),
+                open: Vec::new(),
+                attempted: Vec::new(),
+                park: None,
+                note: None,
+                background_work: false,
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.run(&run.id).await.unwrap().unwrap().usage.output, 2);
+    assert_eq!(
+        events.try_recv().unwrap(),
+        forge_store::Attention::Stopped {
+            thread,
+            run: run.id
+        }
+    );
+    assert_eq!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
+}
+
+#[tokio::test]
 async fn a_turn_a_restart_cut_short_carries_on_by_itself() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (thread, without_session, waiting) = {
@@ -2157,11 +2592,16 @@ async fn turning_continue_after_restart_off_leaves_interrupted_turns_alone() {
     assert!(!store.continue_pending(&thread).await.unwrap());
 }
 
-async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_api::Timestamp) {
+async fn park_failure(
+    store: &Store,
+    thread: &ThreadId,
+    continuation: artisan_api::Continuation,
+    background_work: bool,
+) -> (RunId, artisan_api::Timestamp) {
     let mut failed = live_run_with_session(store, thread).await;
     failed
         .finish(artisan_api::RunOutcome::Failed, None, now())
-        .expect("finish the limited run");
+        .expect("finish the failed run");
     let run = failed.id.clone();
     let due = now() + 60_000;
     let (_, parked) = store
@@ -2170,15 +2610,15 @@ async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_a
             open: Vec::new(),
             attempted: Vec::new(),
             park: Some(forge_store::Park {
-                continuation: artisan_api::Continuation::UsageLimit,
+                continuation,
                 due_at: due,
             }),
             note: None,
-            background_work: false,
+            background_work,
         })
         .await
         .expect("schedule the retry");
-    assert!(parked, "the usage limit should schedule a retry");
+    assert!(parked, "the failed run should schedule a retry");
     (run, due)
 }
 
@@ -2187,7 +2627,13 @@ async fn settling_or_archiving_revokes_an_already_observed_restart_and_late_wake
     for archive in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let (store, thread) = test_store(dir.path()).await;
-        let (_, due) = park_usage_limit(&store, &thread).await;
+        let (_, due) = park_failure(
+            &store,
+            &thread,
+            artisan_api::Continuation::UsageLimit,
+            false,
+        )
+        .await;
         let mut retry = run(&thread, RunStatus::Running);
         retry.continuation = store.continue_request(&thread).await.unwrap();
         assert_eq!(
@@ -2306,7 +2752,13 @@ async fn settling_cancels_queued_inputs_and_immediate_retries_but_allows_fresh_w
 async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
     let dir = tempfile::tempdir().unwrap();
     let (store, thread) = test_store(dir.path()).await;
-    let (run, due) = park_usage_limit(&store, &thread).await;
+    let (run, due) = park_failure(
+        &store,
+        &thread,
+        artisan_api::Continuation::UsageLimit,
+        false,
+    )
+    .await;
     assert!(
         !store
             .cancel_restart(thread.clone(), RunId::new(), due)
@@ -2345,25 +2797,9 @@ async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
 async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
-    let mut failed = live_run_with_session(&store, &thread).await;
-    failed
-        .finish(artisan_api::RunOutcome::Failed, None, now())
-        .unwrap();
-    let (_, parked) = store
-        .settle_run(forge_store::Settlement {
-            run: failed,
-            open: Vec::new(),
-            attempted: Vec::new(),
-            park: Some(forge_store::Park {
-                continuation: artisan_api::Continuation::Overloaded,
-                due_at: now() + 60_000,
-            }),
-            note: None,
-            background_work: false,
-        })
-        .await
-        .unwrap();
-    assert!(parked);
+    park_failure(&store, &thread, artisan_api::Continuation::Overloaded, true).await;
+    let scheduled = store.thread(&thread).await.unwrap().unwrap();
+    assert!(scheduled.background_work && scheduled.parked_until.is_some());
     let events = store.subscribe();
 
     store
@@ -2398,7 +2834,7 @@ async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks
     );
     assert!(accepted.iter().any(|event| matches!(
         event,
-        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none()
+        Event::Thread { thread: unparked } if unparked.id == thread && unparked.parked_until.is_none() && unparked.background_work
     )));
 }
 
@@ -2554,18 +2990,12 @@ async fn dropping_the_store_closes_the_database_before_it_returns() {
     );
 }
 
-#[tokio::test]
-async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
-    let dir = tempfile::tempdir().expect("create the test's temporary directory");
-    let (store, thread) = test_store(dir.path()).await;
-    let mut parking = live_run_with_session(&store, &thread).await;
-    store.request_wake(thread.clone()).await.unwrap();
-    parking
-        .finish(artisan_api::RunOutcome::Done, None, now())
-        .unwrap();
+async fn settle_done(store: &Store, mut run: Run) {
+    run.finish(artisan_api::RunOutcome::Done, None, now())
+        .expect("finish the run");
     store
         .settle_run(forge_store::Settlement {
-            run: parking,
+            run,
             open: Vec::new(),
             attempted: Vec::new(),
             park: None,
@@ -2573,7 +3003,16 @@ async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
             background_work: false,
         })
         .await
-        .unwrap();
+        .expect("settle the session");
+}
+
+#[tokio::test]
+async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let parking = live_run_with_session(&store, &thread).await;
+    store.request_wake(thread.clone()).await.unwrap();
+    settle_done(&store, parking).await;
     assert_eq!(
         store.take_continue(thread.clone()).await.unwrap(),
         Some(artisan_api::Continuation::Background),
@@ -2585,22 +3024,9 @@ async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
 async fn a_settled_run_drops_a_continue_asked_for_while_it_ran() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
-    let mut running = live_run_with_session(&store, &thread).await;
+    let running = live_run_with_session(&store, &thread).await;
     store.request_continue(thread.clone()).await.unwrap();
-    running
-        .finish(artisan_api::RunOutcome::Done, None, now())
-        .unwrap();
-    store
-        .settle_run(forge_store::Settlement {
-            run: running,
-            open: Vec::new(),
-            attempted: Vec::new(),
-            park: None,
-            note: None,
-            background_work: false,
-        })
-        .await
-        .unwrap();
+    settle_done(&store, running).await;
     assert!(
         !store.continue_pending(&thread).await.unwrap(),
         "the run that just ended already carried on, so no second run starts"

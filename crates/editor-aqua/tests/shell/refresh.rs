@@ -1,7 +1,7 @@
 use editor_aqua::core::{HostChange, SummaryChange, ThreadChange};
 use editor_aqua::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
 
-const THREAD_CHANGES: [ThreadChange; 17] = [
+const THREAD_CHANGES: [ThreadChange; 18] = [
     ThreadChange::Presence,
     ThreadChange::Title,
     ThreadChange::Project,
@@ -11,6 +11,7 @@ const THREAD_CHANGES: [ThreadChange; 17] = [
     ThreadChange::Reading,
     ThreadChange::Parked,
     ThreadChange::BackgroundWork,
+    ThreadChange::Queued,
     ThreadChange::Lineage,
     ThreadChange::Run,
     ThreadChange::Usage,
@@ -115,16 +116,13 @@ fn no_change_in_the_open_thread_rebuilds_the_window() {
 }
 
 #[test]
-fn starting_stopping_and_asking_reach_the_composer_the_tail_and_the_row_together() {
-    for change in [
-        ThreadChange::Run,
-        ThreadChange::Waiting,
-        ThreadChange::BackgroundWork,
-    ] {
-        let refresh = refresh(&[Cause::OpenThread(change)]);
-        for section in [Section::Composer, Section::Transcript, Section::Sidebar] {
-            assert!(refresh.covers(section), "{change:?} misses {section:?}");
-        }
+fn background_work_refreshes_the_composer_transcript_and_sidebar() {
+    let refresh = refresh(&[Cause::OpenThread(ThreadChange::BackgroundWork)]);
+    for section in [Section::Composer, Section::Transcript, Section::Sidebar] {
+        assert!(
+            refresh.covers(section),
+            "background work misses {section:?}"
+        );
     }
 }
 

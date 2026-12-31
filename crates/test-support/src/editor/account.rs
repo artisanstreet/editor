@@ -55,6 +55,7 @@ static ACCOUNTS: LazyLock<Accounts> = LazyLock::new(|| {
         .route("/v1/me", get(me))
         .route("/v1/machines", get(list_machines))
         .route("/v1/machines/enrollments/claim", post(claim_computer))
+        .route("/v1/machines/{machine}/rename", post(rename_computer))
         .route("/v1/config/fleet", get(read_fleet).post(write_fleet))
         .route("/v1/relay/quota", get(relay_quota))
         .route("/v1/relay/ticket", post(relay_ticket))
@@ -245,6 +246,54 @@ async fn me(headers: HeaderMap) -> Response {
             }
         }
     }
+}
+
+async fn rename_computer(
+    headers: HeaderMap,
+    axum::extract::Path(machine): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> Response {
+    let (Some(account), Some(label)) = (bearer(&headers), body["label"].as_str()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if rename_machine(&account, &machine, label) {
+        axum::Json(serde_json::json!({ "label": label })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({
+                "error": { "code": "not_found", "message": "That computer is no longer on your account." }
+            })),
+        )
+            .into_response()
+    }
+}
+
+pub fn rename_machine(account: &str, machine: &str, label: &str) -> bool {
+    let mut sessions = sessions();
+    let entry = sessions.get_mut(account).and_then(|session| {
+        session
+            .profile
+            .machines
+            .iter_mut()
+            .find(|entry| entry.id == machine)
+    });
+    match entry {
+        Some(entry) => {
+            label.clone_into(&mut entry.label);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn forget_machine(account: &str, machine: &str) {
+    sessions()
+        .get_mut(account)
+        .unwrap_or_else(|| panic!("invariant: account {account} was opened by the fixture"))
+        .profile
+        .machines
+        .retain(|entry| entry.id != machine);
 }
 
 async fn list_machines(headers: HeaderMap) -> Response {
@@ -494,24 +543,20 @@ pub(crate) fn present_machine_key(account_id: &str, machine_id: &str, key: &str)
 }
 
 pub(crate) fn add_machine(account_id: &str, entry: MachineEntry, client: ForgeClient) {
-    let mut sessions = sessions();
-    let session = sessions
-        .get_mut(account_id)
-        .unwrap_or_else(|| panic!("invariant: account {account_id} was opened by the fixture"));
-    session
-        .profile
-        .machines
-        .retain(|known| known.id != entry.id);
-    session.clients.insert(entry.id.clone(), client);
-    session.profile.machines.push(entry);
+    session(account_id, |session| {
+        session
+            .profile
+            .machines
+            .retain(|known| known.id != entry.id);
+        session.clients.insert(entry.id.clone(), client);
+        session.profile.machines.push(entry);
+    });
 }
 
 pub fn refuse_relay_dials(account_id: &str, machine_id: &str, times: u32) {
-    sessions()
-        .get_mut(account_id)
-        .unwrap_or_else(|| panic!("invariant: account {account_id} was opened by the fixture"))
-        .refused_dials
-        .insert(machine_id.to_owned(), times);
+    session(account_id, |session| {
+        session.refused_dials.insert(machine_id.to_owned(), times);
+    });
 }
 
 #[derive(Debug, Clone, Copy)]

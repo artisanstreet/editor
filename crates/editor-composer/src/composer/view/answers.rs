@@ -2,6 +2,8 @@ use super::{
     AnswerCompletion, ComposerAction, ComposerDrain, ComposerEffect, ComposerOwner, ComposerVisible,
 };
 
+use crate::composer::draft_session::Timing;
+
 impl ComposerOwner {
     pub fn answer_wake_mailbox(&self) -> Option<&aqua::mailbox::Mailbox<()>> {
         self.answers.wake_mailbox()
@@ -46,24 +48,25 @@ impl ComposerOwner {
         &self,
         host: &editor_core::HostData,
         answer: Option<(artisan_api::ItemId, artisan_api::Answer)>,
-        generation: u64,
+        composer: &super::super::controller::Composer,
     ) {
         let Some((item, answer)) = answer else {
             return;
         };
+        let generation = composer.generation();
+        let attempt = composer.questionnaire.attempt;
         let client = host.client.clone();
         let host_id = host.id.clone();
         let instance = host.instance();
         let sender = self.answers.sender();
         editor_core::runtime::runtime().spawn(async move {
-            let result =
-                super::super::questionnaire::QuestionnairePanel::send(&client, &item, &answer)
-                    .await;
+            let result = client.answer(&item, &answer).await;
             sender
                 .offer(AnswerCompletion {
                     host: host_id,
                     instance,
                     generation,
+                    attempt,
                     item,
                     result,
                 })
@@ -77,7 +80,6 @@ impl ComposerOwner {
             let mut composer = self.controller.borrow_mut();
             if composer.target.host() != &completion.host
                 || composer.generation() != completion.generation
-                || composer.questionnaire.sending.as_ref() != Some(&completion.item)
                 || core
                     .host_if_instance(&completion.host, completion.instance)
                     .is_none()
@@ -85,11 +87,15 @@ impl ComposerOwner {
                 continue;
             }
             let mut text = composer.editor.borrow().text().to_owned();
-            composer
-                .questionnaire
-                .settled(&completion.item, completion.result.err(), &mut text);
-            composer.editor.borrow_mut().set_text(&text);
-            effects.push(ComposerEffect::EditorChanged);
+            if composer.questionnaire.settled(
+                &completion.item,
+                completion.attempt,
+                completion.result.err(),
+                &mut text,
+            ) {
+                composer.editor.borrow_mut().set_text(&text);
+                effects.push(ComposerEffect::EditorChanged);
+            }
         }
         effects
     }
@@ -115,11 +121,12 @@ impl ComposerOwner {
         let voice_changed = self.drain_voice(core, &mut effects);
         #[cfg(target_arch = "wasm32")]
         let voice_changed = false;
-        if landed {
-            effects.extend(
-                self.dispatch_with_change(core, ComposerAction::Send, None)
-                    .0,
-            );
+        if let Some(timing) = landed {
+            let action = match timing {
+                Timing::Now => ComposerAction::Send,
+                Timing::AfterTurn => ComposerAction::Queue,
+            };
+            effects.extend(self.dispatch_with_change(core, action, None).0);
         }
         {
             let mut composer = self.controller.borrow_mut();
@@ -130,6 +137,9 @@ impl ComposerOwner {
                     .into_iter()
                     .map(|thread| ComposerEffect::StopFailed(host.clone(), thread)),
             );
+        }
+        if self.controller.borrow_mut().take_opened_queued() {
+            effects.push(ComposerEffect::FocusQueued);
         }
         let edited_here = self.controller.borrow().editor.borrow().paint_revision() != revision;
         let visible = ComposerVisible::capture(&self.controller.borrow());

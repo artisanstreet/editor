@@ -4,15 +4,12 @@ use aqua_core::{
     PointerKind,
 };
 use artisan_api::desktop::shared::{
-    Access, At, Button, ButtonChange, Control, Cursor, Display, HostPlatform, Obstacle, Permission,
-    Place, Scene, ShapeId, Stage, Upkeep,
+    Access, At, Button, ButtonChange, Control, Cursor, Display, HostPlatform, Obstacle, Pen,
+    Permission, Place, Scene, ShapeId, Stage, Upkeep,
 };
 use editor_aqua::{
-    core::{EditorFiles, Screen, runtime::runtime},
-    shell::{
-        application::{NotificationStart, ShellApplication},
-        root::RootViews,
-    },
+    core::{Screen, runtime::runtime},
+    shell::{application::ShellApplication, root::RootViews},
 };
 use forge_desktop::shared::Action;
 use image::{Rgba, RgbaImage};
@@ -20,7 +17,7 @@ use test_support::{
     editor::{
         desktop::{RemoteComputer, display},
         forge::{StubForge, empty_state},
-        shell::{Motion, ThreadShell, headless, window_id},
+        shell::{Motion, ThreadShell, window_id},
     },
     wait::{LIVENESS, wait_until},
 };
@@ -42,6 +39,10 @@ fn screens() -> Vec<Display> {
 
 impl Viewer {
     fn open(upkeep: Upkeep) -> Self {
+        Self::at_size(upkeep, 1200.0, 800.0)
+    }
+
+    fn at_size(upkeep: Upkeep, width: f32, height: f32) -> Self {
         let displays = screens();
         let runtime = runtime();
         let computer = {
@@ -77,33 +78,29 @@ impl Viewer {
             host: opened.host.id.clone(),
         });
         let mut window = opened.window("Desktop");
-        window.inner_size.width = 1200.0;
-        window.inner_size.height = 800.0;
-        opened.resources.ui.set_viewport(1200.0, 800.0, 1.0);
-        let mut aqua = headless(window);
-        let mut app = ShellApplication::new(
-            EditorFiles {
-                dir: opened.directory.path().to_owned(),
-            },
-            opened.resources,
-            RootViews::default(),
-        );
-        app.shell = opened.shell;
-        app.initial = None;
-        app.notifications_start = NotificationStart::Disabled;
-        aqua.dispatch_start(&mut app, window_id());
+        window.inner_size.width = f64::from(width);
+        window.inner_size.height = f64::from(height);
+        opened.resources.ui.set_viewport(width, height, 1.0);
+        let (aqua, app, directory) = super::computers::start_at(opened, window);
         let mut viewer = Self {
             computer,
             aqua,
             app,
-            _directory: opened.directory,
+            _directory: directory,
             _forge: forge,
         };
-        viewer.click("desktop-connect");
+        super::computers::click(&mut viewer.aqua, &mut viewer.app, "desktop-connect");
         viewer.wait("the remote screen", |viewer| {
             viewer.shows("desktop-disconnect")
         });
         viewer
+    }
+
+    fn await_picture(&mut self) {
+        self.wait("the picture", |viewer| {
+            viewer.press(600.0, 400.0);
+            viewer.pressed(1)
+        });
     }
 
     fn shows(&mut self, key: &str) -> bool {
@@ -131,33 +128,24 @@ impl Viewer {
     }
 
     fn pick(&mut self, menu: &str, label: &str) {
-        self.click(menu);
+        super::computers::click(&mut self.aqua, &mut self.app, menu);
         let bounds = self
             .labelled(label)
             .unwrap_or_else(|| panic!("{menu} has no {label}"));
-        self.press(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
-    }
-
-    fn click(&mut self, key: &str) {
-        assert!(self.shows(key), "cannot reach {key}");
-        let bounds = keyed(self.app.ui.ui(), key).expect("the control was just found");
-        self.press(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
+        super::computers::press(&mut self.aqua, &mut self.app, bounds.center());
     }
 
     fn press(&mut self, x: f32, y: f32) {
-        let down = PointerEvent {
-            contact: 1,
-            kind: PointerKind::Mouse,
-            position: Point::new(x, y),
-            buttons: 1,
-            detail: PointerDetail::NOT_REPORTED,
-        };
-        for event in [
-            InputEvent::PointerDown(down, PointerButton::Primary),
-            InputEvent::PointerUp(PointerEvent { buttons: 0, ..down }, PointerButton::Primary),
-        ] {
-            self.aqua.dispatch_input(&mut self.app, window_id(), &event);
-        }
+        super::computers::press(&mut self.aqua, &mut self.app, Point::new(x, y));
+    }
+
+    fn check_zoomed_click(&mut self, column: u32) {
+        self.press(900.0, 400.0);
+        self.wait("the click on the enlarged picture", |viewer| {
+            viewer.computer.actions().iter().any(
+                |action| matches!(action, Action::Button { at, .. } if at.x.abs_diff(column) <= 1),
+            )
+        });
     }
 
     fn pressed(&self, wanted: u8) -> bool {
@@ -175,12 +163,23 @@ impl Viewer {
 }
 
 #[test]
+fn a_narrow_viewer_keeps_disconnect_clear_of_the_window_buttons() {
+    let mut viewer = Viewer::at_size(Upkeep::Current, 320.0, 550.0);
+    let disconnect = keyed(viewer.app.ui.ui(), "desktop-disconnect").unwrap();
+    if let Some(minimize) = viewer.labelled("Minimize window") {
+        assert!(
+            disconnect.x + disconnect.w <= minimize.x,
+            "{disconnect:?} over {minimize:?}"
+        );
+    }
+    super::computers::click(&mut viewer.aqua, &mut viewer.app, "desktop-disconnect");
+    assert!(!viewer.shows("desktop-disconnect"));
+}
+
+#[test]
 fn clicks_and_typing_reach_the_computer_and_the_menu_does_not() {
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     for event in [
         InputEvent::KeyDown(KeyEvent {
             key: Key::Char('å'),
@@ -254,10 +253,7 @@ fn an_older_service_still_connects_and_mentions_the_update_quietly() {
     let mut viewer = Viewer::open(Upkeep::UpdateLater);
     assert!(!viewer.shows("desktop-problem"));
     assert!(!viewer.shows("desktop-banner"));
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
 }
 
 #[test]
@@ -272,10 +268,7 @@ fn the_pointer_of_the_computer_is_drawn_from_the_start() {
 fn a_trackpad_pinch_zooms_by_its_factor_and_follows_the_hand() {
     use aqua_core::{Gesture, Phase};
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     for (x, phase, ratio) in [
         (600.0, Phase::Began, 1.25),
         (500.0, Phase::Changed, 1.0),
@@ -291,24 +284,202 @@ fn a_trackpad_pinch_zooms_by_its_factor_and_follows_the_hand() {
             },
         );
     }
-    viewer.press(900.0, 400.0);
-    viewer.wait("the click on the enlarged picture", |viewer| {
+    viewer.check_zoomed_click(306);
+}
+
+#[test]
+fn small_trackpad_steps_accumulate_to_a_full_pinch() {
+    use aqua_core::{Gesture, Phase};
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    for step in 0_u16..=101 {
+        let (phase, ratio) = match step {
+            0 => (Phase::Began, 1.0),
+            101 => (Phase::Ended, 1.0),
+            _ => (Phase::Changed, f32::from(100 + step) / f32::from(99 + step)),
+        };
+        viewer.aqua.dispatch_input(
+            &mut viewer.app,
+            window_id(),
+            &InputEvent::Gesture {
+                at: Point::new(600.0, 400.0),
+                phase,
+                gesture: Gesture::Magnify { ratio },
+            },
+        );
+    }
+    viewer.check_zoomed_click(250);
+}
+
+#[test]
+fn a_two_finger_pinch_includes_movement_before_it_was_recognized() {
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let fingers = |span| [(1, 600.0 - span), (2, 600.0 + span)];
+    for spread in 50_u8..=101 {
+        for (contact, x) in fingers(f32::from(spread.min(100))) {
+            let finger = PointerEvent {
+                contact,
+                kind: PointerKind::Touch,
+                position: Point::new(x, 400.0),
+                buttons: 1,
+                detail: PointerDetail::NOT_REPORTED,
+            };
+            let event = match spread {
+                50 => InputEvent::PointerDown(finger, PointerButton::Primary),
+                101 => InputEvent::PointerUp(
+                    PointerEvent {
+                        buttons: 0,
+                        ..finger
+                    },
+                    PointerButton::Primary,
+                ),
+                _ => InputEvent::PointerMove(finger),
+            };
+            viewer
+                .aqua
+                .dispatch_input(&mut viewer.app, window_id(), &event);
+        }
+    }
+    viewer.check_zoomed_click(250);
+}
+
+fn tip() -> PointerEvent {
+    PointerEvent {
+        contact: 19,
+        kind: PointerKind::Pen,
+        position: Point::new(600.0, 400.0),
+        buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
+    }
+}
+
+fn send_pen(
+    viewer: &mut Viewer,
+    events: impl IntoIterator<Item = InputEvent>,
+) -> Vec<(artisan_api::desktop::shared::Phase, Pen)> {
+    for event in events.into_iter().chain([InputEvent::TextInput {
+        text: "done".into(),
+    }]) {
+        viewer
+            .aqua
+            .dispatch_input(&mut viewer.app, window_id(), &event);
+    }
+    viewer.wait("the keystrokes following pen input", |viewer| {
         viewer
             .computer
             .actions()
             .iter()
-            .any(|action| matches!(action, Action::Button { at, .. } if at.x.abs_diff(306) <= 1))
+            .any(|action| matches!(action, Action::Text(typed) if typed.as_str()=="done"))
     });
+    viewer
+        .computer
+        .actions()
+        .into_iter()
+        .filter_map(|action| {
+            if let Action::Pen { phase, pen, .. } = action {
+                Some((phase, pen))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn pen_strokes_end_over_the_toolbar_and_when_the_platform_cancels_contact() {
+    use artisan_api::desktop::shared::Phase;
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let toolbar = keyed(viewer.app.ui.ui(), "desktop-menu-keys")
+        .unwrap()
+        .center();
+    let pen = tip();
+    let outside = PointerEvent {
+        position: toolbar,
+        buttons: 0,
+        ..pen
+    };
+    let phases = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(pen, PointerButton::Primary),
+            InputEvent::PointerCancel { contact: 24 },
+            InputEvent::PointerUp(outside, PointerButton::Primary),
+            InputEvent::PointerDown(pen, PointerButton::Primary),
+            InputEvent::PointerCancel {
+                contact: pen.contact,
+            },
+            InputEvent::PointerUp(PointerEvent { buttons: 0, ..pen }, PointerButton::Primary),
+        ],
+    )
+    .into_iter()
+    .map(|(phase, _)| phase)
+    .collect::<Vec<_>>();
+    assert_eq!(phases, [Phase::Down, Phase::Up, Phase::Down, Phase::Cancel]);
+}
+
+#[test]
+fn an_eraser_with_the_barrel_button_held_does_not_draw_or_lift_with_the_button() {
+    use artisan_api::desktop::shared::Phase;
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let pen = |buttons| PointerEvent { buttons, ..tip() };
+    let eraser = PointerButton::Extra(5);
+    let events = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(pen(2), PointerButton::Secondary),
+            InputEvent::PointerDown(pen(34), eraser),
+            InputEvent::PointerUp(pen(32), PointerButton::Secondary),
+            InputEvent::PointerMove(PointerEvent {
+                position: Point::new(620.0, 400.0),
+                ..pen(32)
+            }),
+            InputEvent::PointerUp(pen(0), eraser),
+        ],
+    );
+    let [(Phase::Down, start), middle @ .., (Phase::Up, end)] = events.as_slice() else {
+        panic!("unexpected eraser events {events:?}")
+    };
+    assert!(start.eraser && start.barrel && end.eraser && !end.barrel);
+    assert!(
+        !middle.is_empty()
+            && middle
+                .iter()
+                .all(|(phase, pen)| *phase == Phase::Move && pen.eraser && !pen.barrel)
+    );
+}
+
+#[test]
+fn pressing_the_margin_below_the_picture_does_not_draw_at_the_edge() {
+    let mut viewer = Viewer::open(Upkeep::Current);
+    viewer.await_picture();
+    let margin = PointerEvent {
+        position: Point::new(600.0, 790.0),
+        ..tip()
+    };
+    let gestures = send_pen(
+        &mut viewer,
+        [
+            InputEvent::PointerDown(margin, PointerButton::Primary),
+            InputEvent::PointerUp(
+                PointerEvent {
+                    buttons: 0,
+                    ..margin
+                },
+                PointerButton::Primary,
+            ),
+        ],
+    );
+    assert!(gestures.is_empty(), "{gestures:?}");
 }
 
 #[test]
 fn a_finger_the_system_takes_away_is_lifted_on_the_computer() {
     use artisan_api::desktop::shared::Phase;
     let mut viewer = Viewer::open(Upkeep::Current);
-    viewer.wait("the picture", |viewer| {
-        viewer.press(600.0, 400.0);
-        viewer.pressed(1)
-    });
+    viewer.await_picture();
     let finger = PointerEvent {
         contact: 7,
         kind: PointerKind::Touch,

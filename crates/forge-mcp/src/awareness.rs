@@ -1,8 +1,7 @@
 use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
-use crate::transcript::RenderError;
-use artisan_api::{EngineId, ItemId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ProjectId, Thread, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;
@@ -26,40 +25,26 @@ pub enum AwarenessError {
         #[source]
         source: Box<ForgeError>,
     },
-    #[error("the calling thread {thread} is not found")]
-    CallerMissing { thread: ThreadId },
     #[error("scope must be project or host, not {scope}")]
     Scope { scope: String },
     #[error(
         "worker {target} not found or ambiguous ({found} matches); use the exact thread ID from list_agents"
     )]
     Worker { target: String, found: usize },
-    #[error("worker {thread} disappeared while it was read")]
-    Vanished { thread: ThreadId },
-    #[error("item {item} not found")]
-    ItemMissing { item: ItemId },
-    #[error("item {item} belongs to thread {owner}, not {thread}")]
-    ItemElsewhere {
-        item: ItemId,
-        owner: ThreadId,
-        thread: String,
-    },
-    #[error("read item {item}")]
-    Render {
-        item: ItemId,
-        #[source]
-        source: RenderError,
-    },
-    #[error("offset {offset} must be a UTF-8 boundary from next_offset")]
-    Offset { offset: u64 },
     #[error("read the cursor")]
     Cursor(#[source] serde_json::Error),
     #[error("unknown legacy state filter {state}")]
     LegacyState { state: String },
     #[error("provide 1..32 file paths, not {count}")]
     Paths { count: usize },
-    #[error("normalize the path {path}")]
+    #[error("Use an absolute path or a path inside the selected project. Cannot resolve {path:?}.")]
     Path { path: String },
+    #[error(
+        "The relative path {path:?} needs a project. Supply a project ID, use an absolute path, or set match_mode to contains for a substring search."
+    )]
+    AmbiguousPath { path: String },
+    #[error("Project {project} is unavailable. Use list_projects to find a project ID.")]
+    ProjectMissing { project: ProjectId },
 }
 
 impl AwarenessError {
@@ -69,18 +54,14 @@ impl AwarenessError {
             Self::Arguments(_)
             | Self::Argument { .. }
             | Self::Missing { .. }
-            | Self::CallerMissing { .. }
             | Self::Scope { .. }
             | Self::Worker { .. }
-            | Self::Vanished { .. }
-            | Self::ItemMissing { .. }
-            | Self::ItemElsewhere { .. }
-            | Self::Render { .. }
-            | Self::Offset { .. }
             | Self::Cursor(_)
             | Self::LegacyState { .. }
             | Self::Paths { .. } => Failure::Broken,
-            Self::Path { .. } => Failure::Refused(self.to_string()),
+            Self::Path { .. } | Self::AmbiguousPath { .. } | Self::ProjectMissing { .. } => {
+                Failure::Refused(self.to_string())
+            }
         }
     }
 }
@@ -106,24 +87,32 @@ fn required(args: &Value, field: &'static str) -> Result<String, AwarenessError>
     optional(args, field)?.ok_or(AwarenessError::Missing { field })
 }
 
-fn normalized(path: &str) -> Result<String, AwarenessError> {
+enum ExactPath {
+    Absolute(String),
+    Relative(String),
+}
+
+fn normalized(path: &str) -> Result<ExactPath, AwarenessError> {
     let invalid = || AwarenessError::Path {
         path: path.to_owned(),
     };
     let path = path.trim().replace('\\', "/");
-    if path.len() > 4096 || path.chars().any(char::is_control) {
+    if path.is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
         return Err(invalid());
     }
-    let drive = path.as_bytes().get(1..3) == Some(b":/");
+    let drive =
+        path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes().get(1..3) == Some(b":/");
     let network = path.starts_with("//");
+    let absolute = drive || path.starts_with('/');
+    if !absolute && (path.contains(':') || path == "~" || path.starts_with("~/")) {
+        return Err(invalid());
+    }
     let prefix = if network {
         "//"
-    } else if drive {
-        ""
     } else if path.starts_with('/') {
         "/"
     } else {
-        return Err(invalid());
+        ""
     };
     let depth = if network { 2 } else { usize::from(drive) };
     let mut parts = Vec::new();
@@ -137,15 +126,66 @@ fn normalized(path: &str) -> Result<String, AwarenessError> {
             part => parts.push(part),
         }
     }
+    if parts.len() < depth {
+        return Err(invalid());
+    }
     let mut normalized = format!("{prefix}{}", parts.join("/"));
+    if normalized.is_empty() {
+        return Err(invalid());
+    }
     if drive && parts.len() == 1 {
         normalized.push('/');
     }
-    Ok(if drive || network {
-        normalized.to_lowercase()
+    if drive || network {
+        normalized.make_ascii_lowercase();
+    }
+    Ok(if absolute {
+        ExactPath::Absolute(normalized)
     } else {
-        normalized
+        ExactPath::Relative(normalized)
     })
+}
+
+fn absolute_path(path: &str) -> Result<String> {
+    match normalized(path)? {
+        ExactPath::Absolute(absolute) => Ok(absolute),
+        ExactPath::Relative(_) => Err(AwarenessError::Path { path: path.into() }),
+    }
+}
+
+async fn exact_paths(
+    hub: &Hub,
+    project: Option<&ProjectId>,
+    paths: &[String],
+) -> Result<Vec<String>> {
+    let mut needles = Vec::new();
+    let mut relative = Vec::new();
+    for path in paths {
+        match normalized(path)? {
+            ExactPath::Absolute(path) => needles.push(path),
+            ExactPath::Relative(path) => relative.push(path),
+        }
+    }
+    if let Some(first) = relative.first() {
+        let project = project.ok_or_else(|| AwarenessError::AmbiguousPath {
+            path: first.clone(),
+        })?;
+        let found = hub
+            .store()
+            .project(project)
+            .await
+            .map_err(forge("load the project folder"))?
+            .ok_or_else(|| AwarenessError::ProjectMissing {
+                project: project.clone(),
+            })?;
+        let root = absolute_path(&found.path)?;
+        for path in relative {
+            let joined = format!("{}/{path}", root.trim_end_matches('/'));
+            let absolute = absolute_path(&joined)?;
+            needles.extend([absolute, format!("./{path}"), path]);
+        }
+    }
+    Ok(needles)
 }
 
 type Result<T, E = AwarenessError> = std::result::Result<T, E>;
@@ -270,7 +310,6 @@ fn tool(
     properties: fn() -> Value,
     required: &'static [&'static str],
     output: fn() -> Value,
-    read_only: bool,
 ) -> Tool {
     Tool {
         name,
@@ -278,7 +317,7 @@ fn tool(
         properties,
         required,
         output_schema: Some(output),
-        read_only,
+        read_only: true,
         destructive: false,
     }
 }
@@ -302,11 +341,10 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         tool(
             "read_thread_item",
-            "Read one long transcript item in bounded UTF-8 byte ranges. Use after a truncated read_thread result. Continue with next_offset until null; output can be included explicitly.",
-            || json!({"item":{"type":"string"},"thread":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
+            "Read one long transcript item in bounded UTF-8 byte ranges. A local item ID is enough. For another machine keep the full thread link alongside the item ID. Use next_offset until null. Set include_output to include tool output.",
+            || json!({"item":{"type":"string"},"thread":{"type":"string","description":"Local thread ID or the full artisan://thread/<machine>/<thread> link from read_thread. Required for another machine."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
             &["item"],
             read_item_output,
-            true,
         ),
         tool(
             "list_active_agents",
@@ -314,7 +352,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_active_threads",
@@ -322,7 +359,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_agents",
@@ -330,7 +366,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_threads",
@@ -338,7 +373,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "get_agent",
@@ -346,7 +380,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"agent":{"type":"string"}}),
             &["agent"],
             get_output,
-            true,
         ),
         tool(
             "get_thread",
@@ -354,15 +387,13 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"thread":{"type":"string"}}),
             &["thread"],
             get_output,
-            true,
         ),
         tool(
             "find_threads_touching_files",
-            "Find reported file activity and current work involving these paths. Use for unexpected changes, overlapping edits, or build failures from concurrent work. Historical touches are evidence, not ownership.",
+            "Find reported file activity for exact absolute or project-relative paths. Use the project root even after changing working directory. For scope=host, supply absolute paths or set match_mode=contains to search for substrings. Past touches do not establish ownership.",
             || json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"project":{"type":"string"},"scope":{"type":"string","enum":["project","host"]},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string","description":"Opaque next_cursor from a previous page."},"match_mode":{"type":"string","enum":["exact","contains"],"default":"exact"}}),
             &["paths"],
             files_output,
-            true,
         ),
         tool(
             "list_harnesses",
@@ -370,15 +401,13 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({}),
             &[],
             harnesses_output,
-            true,
         ),
         tool(
             "list_models",
-            "Find models and their supported configuration on one harness. Returns exact effort, variant, speed and context choices for spawn_agent. Defaults to a compact page; filter by query or model ID.",
-            || json!({"harness":{"type":"string","enum":harnesses()},"query":{"type":"string"},"model":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            "Find models and their supported configuration on one harness. Returns exact effort, variant, speed and context choices for spawn_agent. Defaults to a compact page; filter by query or model ID. Without a filter, lists the models the user's picker shows; set all=true to include the rest.",
+            || json!({"harness":{"type":"string","enum":harnesses()},"query":{"type":"string"},"model":{"type":"string"},"all":{"type":"boolean","description":"Include models the user's picker hides. Default false."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &["harness"],
             models_output,
-            true,
         ),
     ]
 }
@@ -399,25 +428,15 @@ struct List {
     state: Option<String>,
 }
 
-async fn project_scope(
-    hub: &Hub,
-    caller: &ThreadId,
+fn project_scope(
+    calling_project: &ProjectId,
     scope: Option<&str>,
     project: Option<String>,
 ) -> Result<Option<ProjectId>> {
     match (scope.unwrap_or("project"), project) {
         ("host", None) => Ok(None),
         ("project" | "host", Some(project)) => Ok(Some(ProjectId::from(project))),
-        ("project", None) => Ok(Some(
-            hub.store()
-                .thread(caller)
-                .await
-                .map_err(forge("load the calling thread"))?
-                .ok_or_else(|| AwarenessError::CallerMissing {
-                    thread: caller.clone(),
-                })?
-                .project_id,
-        )),
+        ("project", None) => Ok(Some(calling_project.clone())),
         (other, _) => Err(AwarenessError::Scope {
             scope: other.to_owned(),
         }),
@@ -438,6 +457,14 @@ pub(crate) async fn resolve_agent(
     target: &str,
     project: Option<&ProjectId>,
 ) -> Result<ThreadId> {
+    Ok(resolve_worker(hub, target, project).await?.thread.id)
+}
+
+async fn resolve_worker(
+    hub: &Hub,
+    target: &str,
+    project: Option<&ProjectId>,
+) -> Result<discovery::Worker> {
     let page = hub
         .store()
         .discover_workers(discovery::Query {
@@ -449,9 +476,9 @@ pub(crate) async fn resolve_agent(
         })
         .await
         .map_err(forge("find the worker"))?;
-    match page.workers.as_slice() {
-        [worker] => Ok(worker.thread.id.clone()),
-        workers => Err(AwarenessError::Worker {
+    match <[_; 1]>::try_from(page.workers) {
+        Ok([worker]) => Ok(worker),
+        Err(workers) => Err(AwarenessError::Worker {
             target: target.to_owned(),
             found: workers.len(),
         }),
@@ -460,95 +487,63 @@ pub(crate) async fn resolve_agent(
 
 pub(crate) async fn call(
     hub: &Hub,
-    caller: &ThreadId,
+    caller: &Thread,
     project: Option<&ProjectId>,
     raw_name: &str,
     arguments: &mut Value,
 ) -> Result<Option<Value>> {
     let name = artisan_api::canonical_tool_name(raw_name);
     match name {
-        "read_thread_item" => read_item(hub, caller, name, raw_name, arguments.take()).await,
         "list_active_agents" | "list_active_threads" | "list_agents" | "list_threads" => {
             list_workers(hub, caller, name, raw_name, arguments.take()).await
         }
         "get_agent" | "get_thread" => get_worker(hub, project, name, arguments.take()).await,
-        "list_harnesses" if raw_name != "harnesses" => Ok(Some(
-            json!({"harnesses":EngineId::ALL.into_iter().map(|engine| { let status=hub.engines().status(engine); json!({"harness":engine,"installation":status.install,"sign_in":status.sign_in,"default_model":status.default_model,"discovery":status.discovery,"model_count":status.models.len()}) }).collect::<Vec<_>>()}),
-        )),
-        "list_models" => list_models(hub, caller, name, raw_name, arguments.take()),
+        "list_harnesses" if raw_name != "harnesses" => {
+            let engines = hub.engines();
+            let harnesses = EngineId::ALL
+                .into_iter()
+                .map(|engine| {
+                    let installation = engines.install_state(engine);
+                    let listing = engines.cached_listing(engine);
+                    let discovery = engines.discovery_state(engine);
+                    json!({
+                        "harness": engine,
+                        "installation": installation,
+                        "sign_in": engines.sign_in_state(engine),
+                        "default_model": listing.default,
+                        "discovery": discovery,
+                        "model_count": listing.models.len(),
+                    })
+                })
+                .collect();
+            let mut result = json!({});
+            result["harnesses"] = Value::Array(harnesses);
+            Ok(Some(result))
+        }
+        "list_models" => list_models(hub, arguments.take()).await,
         "find_threads_touching_files" => {
-            find_files(hub, caller, name, raw_name, arguments.take()).await
+            find_files(hub, &caller.project_id, raw_name, arguments.take()).await
         }
         _ => Ok(None),
     }
 }
 
-async fn read_item(
-    hub: &Hub,
-    _caller: &ThreadId,
-    _name: &str,
-    _raw_name: &str,
-    arguments: Value,
-) -> Result<Option<Value>> {
-    let id = ItemId::from(required(&arguments, "item")?);
-    let item = hub
-        .store()
-        .item(&id)
-        .await
-        .map_err(forge("load the item"))?
-        .ok_or_else(|| AwarenessError::ItemMissing { item: id.clone() })?;
-    if let Some(thread) = optional::<String>(&arguments, "thread")?
-        && thread != item.thread_id.as_str()
-    {
-        return Err(AwarenessError::ItemElsewhere {
-            item: id,
-            owner: item.thread_id,
-            thread,
-        });
-    }
-    let output = optional(&arguments, "include_output")?.unwrap_or(false);
-    let rendered = crate::transcript::render_item(hub.store(), &item, output)
-        .await
-        .map_err(|source| AwarenessError::Render {
-            item: item.id.clone(),
-            source,
-        })?;
-    let offset = optional(&arguments, "offset")?.unwrap_or(0);
-    let limit = optional(&arguments, "limit")?
-        .unwrap_or(16000_u64)
-        .clamp(1, 64000);
-    let total = rendered.len();
-    let slice = rendered
-        .slice(offset, limit)
-        .await
-        .map_err(|error| match error {
-            crate::transcript::SliceError::Offset { .. } => AwarenessError::Offset { offset },
-            crate::transcript::SliceError::Render(source) => AwarenessError::Render {
-                item: item.id.clone(),
-                source,
-            },
-        })?;
-    Ok(Some(
-        json!({"thread":item.thread_id,"item":item.id,"offset":offset,"text":slice.text,"next_offset":(slice.end<total).then_some(slice.end),"total_bytes":total}),
-    ))
-}
-
 async fn list_workers(
     hub: &Hub,
-    caller: &ThreadId,
+    caller: &Thread,
     name: &str,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
     let mut list: List = serde_json::from_value(arguments).map_err(AwarenessError::Arguments)?;
     if raw_name == "agent_list" {
-        list.parent = Some(caller.to_string());
+        list.parent = Some(caller.id.to_string());
         list.scope = Some("host".to_owned());
     }
     if raw_name == "thread_list" && list.scope.is_none() {
         list.scope = Some("host".to_owned());
     }
-    let project = project_scope(hub, caller, list.scope.as_deref(), list.project.clone()).await?;
+    let project = project_scope(&caller.project_id, list.scope.as_deref(), list.project)?;
     let active = name.starts_with("list_active_") || list.state.as_deref() == Some("working");
     if let Some(state) = &list.state
         && !["working", "any", "archived", "unread"].contains(&state.as_str())
@@ -563,7 +558,7 @@ async fn list_workers(
     let unread = list
         .unread
         .or_else(|| (list.state.as_deref() == Some("unread")).then_some(true));
-    let worktree = list.worktree.as_deref().map(normalized).transpose()?;
+    let worktree = list.worktree.as_deref().map(absolute_path).transpose()?;
     let page = hub
         .store()
         .discover_workers(discovery::Query {
@@ -573,7 +568,11 @@ async fn list_workers(
                 .include_agents
                 .unwrap_or_else(|| name.ends_with("agents")),
             active,
-            live_threads: hub.active_thread_ids(),
+            live_threads: if active {
+                hub.active_thread_ids()
+            } else {
+                Vec::new()
+            },
             archived: Some(archived),
             unread,
             title: list.title.unwrap_or_default(),
@@ -588,9 +587,19 @@ async fn list_workers(
         })
         .await
         .map_err(forge("list the workers"))?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"scope":{"host":"current_forge","project":project,"worktree":worktree,"default":"caller_project","worktree_source":"project_path"},"workers":page.workers.into_iter().map(|w|worker(hub,&w)).collect::<Vec<_>>(),"next_cursor":page.next_cursor}),
-    ))
+    let mut result = json!({
+        "observed_at": hub.store().now(),
+        "scope": {
+            "host": "current_forge",
+            "project": project,
+            "worktree": worktree,
+            "default": "caller_project",
+            "worktree_source": "project_path",
+        },
+    });
+    result["workers"] = Value::Array(page.workers.into_iter().map(|w| worker(hub, &w)).collect());
+    result["next_cursor"] = page.next_cursor.into();
+    Ok(Some(result))
 }
 
 async fn get_worker(
@@ -604,92 +613,83 @@ async fn get_worker(
         _ => "thread",
     };
     let target = required(&arguments, key)?;
-    let target = resolve_agent(hub, &target, project).await?;
-    let page = hub
-        .store()
-        .discover_workers(discovery::Query {
-            target: Some(target.to_string()),
-            include_agents: true,
-            limit: 1,
-            ..Default::default()
-        })
-        .await
-        .map_err(forge("load the worker"))?;
-    let found = page
-        .workers
-        .into_iter()
-        .next()
-        .ok_or(AwarenessError::Vanished { thread: target })?;
-    Ok(Some(
-        json!({"observed_at":hub.store().now(),"worker":worker(hub,&found)}),
-    ))
+    let found = resolve_worker(hub, &target, project).await?;
+    let mut result = json!({"observed_at": hub.store().now()});
+    result["worker"] = worker(hub, &found);
+    Ok(Some(result))
 }
 
-fn list_models(
-    hub: &Hub,
-    _caller: &ThreadId,
-    _name: &str,
-    _raw_name: &str,
-    arguments: Value,
-) -> Result<Option<Value>> {
+async fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Models {
         harness: EngineId,
         query: Option<String>,
         model: Option<String>,
+        #[serde(default)]
+        all: bool,
         offset: Option<usize>,
         limit: Option<usize>,
     }
     let args: Models = serde_json::from_value(arguments).map_err(AwarenessError::Arguments)?;
-    let status = hub.engines().status(args.harness);
+    let listing = hub.engines().cached_listing(args.harness);
+    let discovery = hub.engines().discovery_state(args.harness);
     let query = args.query.unwrap_or_default().to_lowercase();
-    let matches: Vec<_> = status
-        .models
-        .iter()
+    let offset = args.offset.unwrap_or(0);
+    let limit = args.limit.unwrap_or(20).clamp(1, 100);
+    let everything =
+        args.all || args.model.is_some() || !query.is_empty() || !curates_models(hub).await?;
+    let mut matches = artisan_api::visible_models(args.harness, &listing.models, everything)
+        .into_iter()
+        .map(|index| &listing.models[index])
         .filter(|model| {
             args.model.as_ref().is_none_or(|id| id == &model.id)
                 && (query.is_empty()
                     || model.id.to_lowercase().contains(&query)
                     || model.name.to_lowercase().contains(&query))
         })
-        .collect();
-    let offset = args.offset.unwrap_or(0);
-    let limit = args.limit.unwrap_or(20).clamp(1, 100);
-    let next =
-        (offset.saturating_add(limit) < matches.len()).then_some(offset.saturating_add(limit));
+        .skip(offset);
+    let page = matches.by_ref().take(limit).collect::<Vec<_>>();
+    let next = matches.next().map(|_| offset.saturating_add(limit));
     Ok(Some(
-        json!({"harness":args.harness,"discovery":status.discovery,"models":matches.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"next_offset":next}),
+        json!({"harness":args.harness,"discovery":discovery,"models":page,"next_offset":next}),
     ))
+}
+
+async fn curates_models(hub: &Hub) -> Result<bool> {
+    let key = artisan_api::CURATED_MODELS_KEY;
+    let stored = hub
+        .store()
+        .setting(key)
+        .await
+        .map_err(forge("read whether models are curated"))?;
+    Ok(artisan_api::switch_decl(key).switch(stored.as_ref()).on())
 }
 
 async fn find_files(
     hub: &Hub,
-    caller: &ThreadId,
-    _name: &str,
+    calling_project: &ProjectId,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {
     let mut args = arguments;
-    if let Some(path) = optional::<String>(&args, "path")? {
-        args["paths"] = json!([path]);
-    }
-    let paths: Vec<String> = serde_json::from_value(
-        args.get("paths")
-            .cloned()
-            .ok_or(AwarenessError::Missing { field: "paths" })?,
-    )
-    .map_err(AwarenessError::Arguments)?;
+    let paths: Vec<String> = match optional::<String>(&args, "path")? {
+        Some(path) => vec![path],
+        None => serde_json::from_value(
+            args.get_mut("paths")
+                .ok_or(AwarenessError::Missing { field: "paths" })?
+                .take(),
+        )
+        .map_err(AwarenessError::Arguments)?,
+    };
     if paths.is_empty() || paths.len() > 32 {
         return Err(AwarenessError::Paths { count: paths.len() });
     }
     let project = project_scope(
-        hub,
-        caller,
+        calling_project,
         optional::<String>(&args, "scope")?.as_deref(),
         optional(&args, "project")?,
-    )
-    .await?;
+    )?;
     let contains = optional::<String>(&args, "match_mode")?
         .as_deref()
         .unwrap_or(match raw_name {
@@ -698,16 +698,11 @@ async fn find_files(
         })
         == "contains";
     let limit = optional(&args, "limit")?.unwrap_or(30_u64).clamp(1, 200) as u32;
-    let paths = paths
-        .into_iter()
-        .map(|path| {
-            if contains {
-                Ok(path)
-            } else {
-                normalized(&path)
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let paths = if contains {
+        paths
+    } else {
+        exact_paths(hub, project.as_ref(), &paths).await?
+    };
     let page = hub
         .store()
         .discover_file_activity(
@@ -724,9 +719,11 @@ async fn find_files(
         .await
         .map_err(forge("list the file activity"))?;
     let activity=page.activity.into_iter().map(|touch|json!({"thread":touch.thread,"title":touch.title,"item":touch.item,"operation":touch.operation,"path":touch.path,"created_at":touch.created_at,"currently_running":hub.is_live(&touch.thread)})).collect::<Vec<_>>();
-    Ok(Some(
-        json!({"scope":{"project":project,"host":"current_forge"},"activity":activity,"next_cursor":page.next_cursor,"coverage":"indexed tool-reported paths; historical activity is not ownership"}),
-    ))
+    let mut result = json!({"scope": {"project": project, "host": "current_forge"}});
+    result["activity"] = Value::Array(activity);
+    result["next_cursor"] = page.next_cursor.into();
+    result["coverage"] = "indexed tool-reported paths; historical activity is not ownership".into();
+    Ok(Some(result))
 }
 
 #[cfg(test)]

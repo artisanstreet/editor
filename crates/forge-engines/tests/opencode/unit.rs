@@ -70,14 +70,7 @@ fn recorded_answer(events: &[Value], request: &str, form: &Value) -> Option<Answ
 
 fn replay(case: &str) -> Vec<Step> {
     let transcript = crate::transcript_tests::read("opencode", case);
-    let lines: Vec<&str> = transcript
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let parsed: Vec<Value> = lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
+    let (lines, parsed) = crate::transcript_tests::parse(&transcript);
     let mut decoder: Option<Decoder> = None;
     let mut root: Option<String> = None;
     let mut prompts = 0;
@@ -85,7 +78,7 @@ fn replay(case: &str) -> Vec<Step> {
     for (index, (line, event)) in lines.iter().zip(&parsed).enumerate() {
         let data = &event["data"];
         let decoder = decoder.get_or_insert_with(|| Decoder::new(None));
-        if !decoder.has_root()
+        if root.is_none()
             && let Some(session) = data["sessionID"].as_str()
         {
             decoder.follow_root(session.to_owned());
@@ -146,21 +139,13 @@ fn replay(case: &str) -> Vec<Step> {
     if let Some(error) = decoder.and_then(|decoder| decoder.error) {
         steps.push(Step::RunError(error.into_failure().message));
     }
-    merge_live(steps)
-}
-
-fn merge_live(steps: Vec<Step>) -> Vec<Step> {
-    let mut merged: Vec<Step> = Vec::new();
-    for step in steps {
-        if let Step::Event(event) = &step
-            && let Some(Step::Event(last)) = merged.last_mut()
-            && crate::transcript_tests::merge_live(last.as_mut(), event.as_ref())
-        {
-            continue;
+    steps.dedup_by(|step, last| match (step, last) {
+        (Step::Event(event), Step::Event(previous)) => {
+            crate::transcript_tests::merge_live(previous.as_mut(), event.as_ref())
         }
-        merged.push(step);
-    }
-    merged
+        _ => false,
+    });
+    steps
 }
 
 #[test]
@@ -219,39 +204,16 @@ fn the_chosen_variant_is_the_model_variant() {
 }
 
 #[test]
-fn each_permission_level_is_an_agent_opencode_knows_and_auto_stays_in_its_worktree() {
+fn opencode_runs_an_agent_that_never_asks() {
     let home = tempfile::tempdir().unwrap();
-    let images = home.path().join("data/run-images/thread");
-    let agents = super::write_agents(home.path(), std::slice::from_ref(&images), None).unwrap();
+    let agents = super::write_agents(home.path(), None).unwrap();
     let dir = agents.path();
     let config: Value =
         serde_json::from_slice(&std::fs::read(dir.join("opencode.json")).unwrap()).unwrap();
-    let rules = |permissions| config["agent"][super::agent_name(permissions)]["permission"].clone();
-    let auto = rules(artisan_api::Permissions::Auto);
-    assert_eq!(auto["bash"], "ask");
-    assert_eq!(
-        auto["external_directory"],
-        serde_json::json!({
-            "*": "deny",
-            format!("{}/*", images.to_string_lossy().replace('\\', "/")): "allow",
-        }),
-        "Auto touches nothing outside its worktree but the folders Forge lets it read"
-    );
-    let order: Vec<&str> = auto["external_directory"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        order.first(),
-        Some(&"*"),
-        "OpenCode lets the last matching rule win, so the deny must come before the allowed folders"
-    );
-    let full = rules(artisan_api::Permissions::Full);
+    let full = &config["agent"][super::AGENT]["permission"];
     assert_eq!(full["external_directory"], "allow");
     assert!(full.get("bash").is_none(), "nothing asks: {full}");
-    assert_eq!(config["agent"].as_object().unwrap().len(), 3);
+    assert_eq!(config["agent"].as_object().unwrap().len(), 2);
     assert_eq!(
         config["agent"]["artisan-summary"]["permission"]["*"],
         "deny"

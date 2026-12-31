@@ -8,10 +8,9 @@ use crate::ui::rich::charts::scene::{self, Probe, Shape};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_core::geometry::CornerRadii;
 use aqua_core::scene::HslaShadowLayer;
-use aqua_core::{DisplayItem, Hsla, InputEvent, NamedKey, Rect};
+use aqua_core::{DisplayItem, Hsla, NamedKey, Rect};
 use aqua_ui::collection::List;
 use aqua_ui::element::{Element, ui};
-use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -389,42 +388,37 @@ pub(crate) fn view(
             let leaving_id = row_id.clone();
             let leaving_model = Arc::clone(&model);
             let leaving_invalidate = Rc::clone(&row_invalidate);
-            let content = content
-                .build()
-                .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-                    let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
-                        return InputResponse::default();
-                    };
-                    let selected = moving_probe.get().and_then(|bounds| {
-                        hit_bar(
-                            &moving_model,
-                            domain,
-                            row,
-                            bounds,
-                            pointer.position.x - bounds.x,
-                            pointer.position.y - bounds.y,
-                        )
-                    });
-                    if moving.hover(&moving_id, selected) {
-                        moving_invalidate();
-                    }
-                    InputResponse::default()
-                })
-                .on_hover_change(move |over| {
-                    if over {
-                        return;
-                    }
-                    let current = leaving
-                        .0
-                        .borrow()
-                        .get(&leaving_id)
-                        .and_then(|entry| entry.hover);
-                    if current.is_some_and(|index| leaving_model.spans[index].row == row)
-                        && leaving.hover(&leaving_id, None)
-                    {
-                        leaving_invalidate();
-                    }
+            let inspected = content.build();
+            let content = crate::ui::rich::inspect(inspected, move |position| {
+                let selected = moving_probe.get().and_then(|bounds| {
+                    hit_bar(
+                        &moving_model,
+                        domain,
+                        row,
+                        bounds,
+                        position.x - bounds.x,
+                        position.y - bounds.y,
+                    )
                 });
+                if moving.hover(&moving_id, selected) {
+                    moving_invalidate();
+                }
+            })
+            .on_hover_change(move |over| {
+                if over {
+                    return;
+                }
+                let current = leaving
+                    .0
+                    .borrow()
+                    .get(&leaving_id)
+                    .and_then(|entry| entry.hover);
+                if current.is_some_and(|index| leaving_model.spans[index].row == row)
+                    && leaving.hover(&leaving_id, None)
+                {
+                    leaving_invalidate();
+                }
+            });
             ui::Container::row()
                 .style(
                     Style::new()

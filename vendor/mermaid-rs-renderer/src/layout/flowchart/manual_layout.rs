@@ -681,9 +681,16 @@ pub(in crate::layout) fn assign_positions_manual(
                 node_cross_spacing_half(node_id, visual_half, relationship_analysis_ref, config);
             entries.push((node_id.clone(), desired, half, idx));
         }
+        let order_position = |point: f32| {
+            if graph.kind == crate::ir::DiagramKind::Flowchart {
+                point.round()
+            } else {
+                point
+            }
+        };
         entries.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(Ordering::Equal)
+            order_position(a.1)
+                .total_cmp(&order_position(b.1))
                 .then_with(|| a.3.cmp(&b.3))
         });
         let desired_mean =

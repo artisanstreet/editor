@@ -342,8 +342,7 @@ fn saving_the_sidebar_tells_nobody() {
     );
 }
 
-#[test]
-fn a_running_tool_shows_in_the_summary_without_asking_forge_again() {
+fn summarized() -> StubbedHost {
     let mut stubbed = working();
     stubbed.host_mut().observe_thread(Some(chat()));
     stubbed
@@ -352,6 +351,12 @@ fn a_running_tool_shows_in_the_summary_without_asking_forge_again() {
     deliver(&mut stubbed, "the first summary", |event| {
         matches!(event, HostEvent::ThreadSummaryChanged { .. })
     });
+    stubbed
+}
+
+#[test]
+fn a_running_tool_shows_in_the_summary_without_asking_forge_again() {
+    let mut stubbed = summarized();
     let terminals = |stubbed: &StubbedHost| {
         stubbed
             .host()
@@ -481,14 +486,7 @@ fn a_summary_request_that_fails_after_news_arrived_is_asked_again() {
 
 #[test]
 fn edits_an_older_forge_does_not_count_ask_it_once_when_the_turn_ends() {
-    let mut stubbed = working();
-    stubbed.host_mut().observe_thread(Some(chat()));
-    stubbed
-        .take("GET", SUMMARY)
-        .respond(InspectorSummary::default());
-    deliver(&mut stubbed, "the first summary", |event| {
-        matches!(event, HostEvent::ThreadSummaryChanged { .. })
-    });
+    let mut stubbed = summarized();
     for index in 0..10 {
         stubbed.forge.publish(edited(&format!("edit-{index}")));
         stubbed.apply_published();
@@ -562,14 +560,7 @@ fn counted_edits_survive_a_summary_and_a_reconnect_that_were_read_before_them() 
 
 #[test]
 fn counted_edits_never_ask_forge_for_the_summary_even_after_the_turn() {
-    let mut stubbed = working();
-    stubbed.host_mut().observe_thread(Some(chat()));
-    stubbed
-        .take("GET", SUMMARY)
-        .respond(InspectorSummary::default());
-    deliver(&mut stubbed, "the first summary", |event| {
-        matches!(event, HostEvent::ThreadSummaryChanged { .. })
-    });
+    let mut stubbed = summarized();
     stubbed
         .forge
         .publish_counted(edited("during"), counted(3, 1));
@@ -580,4 +571,43 @@ fn counted_edits_never_ask_forge_for_the_summary_even_after_the_turn() {
     settle_on_totals(&mut stubbed, &counted(8, 2));
     stubbed.apply_published();
     assert!(!stubbed.forge.asked("GET", SUMMARY));
+}
+
+#[test]
+fn a_chat_points_at_its_agent_only_when_the_agent_needs_the_user() {
+    let agent = ThreadId("agent".into());
+    let state = |waiting: &[(&str, &str)]| State {
+        threads: vec![
+            listed(|_| {}),
+            listed(|thread| {
+                thread.id = agent.clone();
+                thread.parent_thread_id = Some(chat());
+                thread.spawned_by = Some("task".into());
+            }),
+        ],
+        waiting: waiting
+            .iter()
+            .map(|(id, thread)| artisan_api::PendingItem {
+                id: (*id).into(),
+                thread_id: ThreadId((*thread).into()),
+            })
+            .collect(),
+        ..empty_state()
+    };
+    let question = StubbedHost::start(state(&[("question", "agent")]), axum::Router::new());
+    assert!(!question.host().is_waiting(&chat()));
+    assert_eq!(question.host().pending_worker(&chat()), None);
+
+    let approval = StubbedHost::start(
+        state(&[("approval", "agent"), ("task", THREAD)]),
+        axum::Router::new(),
+    );
+    assert!(approval.host().is_waiting(&chat()));
+    assert_eq!(
+        approval
+            .host()
+            .pending_worker(&chat())
+            .map(|worker| &worker.id),
+        Some(&agent)
+    );
 }

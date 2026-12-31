@@ -1,3 +1,4 @@
+use artisan_api::ThreadId;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -93,7 +94,7 @@ struct Served<T> {
     set: T,
 }
 
-async fn serve<T: ToolSet + Clone + 'static>(
+async fn serve<T: ToolSet<Caller = ThreadId> + Clone + 'static>(
     State(served): State<Served<T>>,
     Path(token): Path<String>,
     body: Bytes,

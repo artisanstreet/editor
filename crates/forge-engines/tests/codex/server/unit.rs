@@ -62,12 +62,7 @@ impl Fixture {
     }
 
     async fn release_slow_once_read(&self, needle: &str) {
-        test_support::wait::eventually(
-            &format!("ChatGPT to read {needle}"),
-            test_support::wait::LIVENESS,
-            || std::future::ready(self.input().contains(needle)),
-        )
-        .await;
+        actor::until_codex_read(self, needle).await;
         self.release_slow();
     }
 
@@ -247,25 +242,6 @@ async fn a_cached_app_server_that_exits_before_opening_the_session_hands_the_tur
 }
 
 #[tokio::test]
-async fn a_changed_codex_config_starts_a_fresh_app_server() {
-    let fixture = Fixture::new();
-    let (first, events) = run(fixture.turn("hello", None)).await;
-    assert_eq!(first.run_outcome().status(), artisan_api::RunStatus::Done);
-    let thread = session(&events);
-    let config = fixture.root.join("home/.codex/config.toml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(
-        &config,
-        "[mcp_servers.docs]\nurl = \"https://example.com/mcp\"\n",
-    )
-    .unwrap();
-    let (second, events) = run(fixture.turn("again", Some(&thread))).await;
-    assert_eq!(second.run_outcome().status(), artisan_api::RunStatus::Done);
-    assert!(format!("{events:?}").contains(&format!("reply on {thread} to again")));
-    assert_eq!(fixture.spawns(), 2);
-}
-
-#[tokio::test]
 async fn resumed_turns_pick_up_a_replaced_or_removed_codex_login() {
     let fixture = Fixture::new();
     let auth = fixture.root.join("home/.codex/auth.json");
@@ -320,17 +296,7 @@ async fn retired_server_releases_a_thread_while_another_run_continues() {
     let (_, events) = run(fixture.turn("hello", None)).await;
     let thread = session(&events);
     let other = tokio::spawn(run(fixture.turn("slow", None)));
-    test_support::wait::eventually(
-        "the other turn to start before its server retires",
-        test_support::wait::LIVENESS,
-        || async {
-            fixture
-                .input()
-                .lines()
-                .any(|line| line.contains("\"text\":\"slow\""))
-        },
-    )
-    .await;
+    actor::until_codex_read(&fixture, "\"text\":\"slow\"").await;
     let config = fixture.root.join("home/.codex/config.toml");
     std::fs::write(&config, "# changed launch\n").unwrap();
     let (outcome, events) = run(fixture.turn("again", Some(&thread))).await;

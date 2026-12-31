@@ -3,7 +3,6 @@ use super::{
 };
 use crate::conversation::controller::Conversation;
 use crate::conversation::fold::{Slot, TextSection};
-use crate::conversation::mentions::TITLE_RECHECK;
 use aqua_text::document::{SelectionDocumentId, SelectionSource, SelectionSourceId, SourceSlice};
 use artisan_api::{CatalogSkill, ItemId, ThreadId};
 use editor_core::Screen;
@@ -53,22 +52,6 @@ fn open() -> Open {
         shown: Vec::new(),
         _conversation: conversation,
     }
-}
-
-fn thread(id: &str, title: &str) -> artisan_api::Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": title,
-        "config": {"engine": "claude"},
-        "activity_seq": 1,
-        "read_seq": 1,
-        "seq": 1,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": false,
-    }))
-    .expect("thread")
 }
 
 fn user(item: &str) -> BodyKey {
@@ -227,46 +210,6 @@ fn an_unrelated_skill_keeps_every_prepared_message_current() {
             "{item} was prepared again"
         );
     }
-}
-
-#[test]
-fn a_rename_inside_the_recheck_window_shows_at_its_end_and_an_idle_host_arms_nothing() {
-    let mut open = open();
-    open.stub
-        .host_mut()
-        .threads
-        .insert(ThreadId("other".into()), thread("other", "Sidebar lag"));
-    let start = Instant::now();
-    open.markdown
-        .sync_mentions(open.stub.host(), &open.thread, start);
-    open.markdown.sync_mentions(
-        open.stub.host(),
-        &open.thread,
-        start + Duration::from_millis(200),
-    );
-    assert_eq!(open.markdown.recheck_at(), None);
-
-    open.stub
-        .host_mut()
-        .threads
-        .insert(ThreadId("other".into()), thread("other", "Sidebar fix"));
-    open.markdown.sync_mentions(
-        open.stub.host(),
-        &open.thread,
-        start + Duration::from_millis(500),
-    );
-    assert!(
-        open.markdown
-            .vocabulary()
-            .mentions("@Sidebar fix")
-            .is_empty()
-    );
-    assert_eq!(open.markdown.recheck_at(), Some(start + TITLE_RECHECK));
-
-    open.markdown
-        .sync_mentions(open.stub.host(), &open.thread, start + TITLE_RECHECK);
-    assert_eq!(open.markdown.vocabulary().mentions("@Sidebar fix").len(), 1);
-    assert_eq!(open.markdown.recheck_at(), None);
 }
 
 fn text_on_screen(app: &aqua::UiApp, start: &str) -> aqua_core::NodeId {

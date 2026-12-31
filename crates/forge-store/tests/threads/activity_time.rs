@@ -39,7 +39,7 @@ async fn only_accepted_activity_changes_thread_recency() {
         })
         .await
         .unwrap();
-    assert_eq!(thread.activity_at, 10);
+    assert_eq!((thread.activity_at, thread.prompted_at), (10, Some(10)));
     assert!(!thread.is_unread());
     at(20);
     let run = store
@@ -104,6 +104,42 @@ async fn only_accepted_activity_changes_thread_recency() {
         .unwrap()
         .unwrap();
     assert_eq!(settled.activity_at, 30);
+    at(85);
+    for acceptance in [
+        Acceptance {
+            from_agent: Some(ItemId::new()),
+            ..Acceptance::default()
+        },
+        Acceptance {
+            sender: Some(artisan_api::Sender {
+                thread: ThreadId::new(),
+                engine: EngineId::Claude,
+                title: None,
+                machine: None,
+            }),
+            ..Acceptance::default()
+        },
+    ] {
+        let report = SendMessage {
+            id: ItemId::new(),
+            text: "Report".into(),
+            images: Vec::new(),
+            config: None,
+            draft: None,
+            steer: artisan_api::Steer::Queue,
+        };
+        store
+            .send_message(thread.id.clone(), report, acceptance)
+            .await
+            .unwrap();
+        let reported = store.thread(&thread.id).await.unwrap().unwrap();
+        assert!(reported.activity_at > 30);
+        assert_eq!(
+            reported.prompted_at,
+            Some(10),
+            "runs, edits and other agents are not the user"
+        );
+    }
     at(90);
     let input = SendMessage {
         id: ItemId::new(),
@@ -121,7 +157,8 @@ async fn only_accepted_activity_changes_thread_recency() {
     let accepted_thread = store.thread(&thread.id).await.unwrap().unwrap();
     assert_eq!(accepted_thread.activity_seq, item.seq);
     assert_eq!(accepted_thread.activity_at, accepted_thread.updated_at);
-    assert!(accepted_thread.activity_at > 30);
+    assert_eq!(accepted_thread.prompted_at, Some(item.created_at));
+    assert!(item.created_at >= 90);
     assert!(
         !store
             .send_message(thread.id.clone(), input, Acceptance::default())
@@ -134,4 +171,23 @@ async fn only_accepted_activity_changes_thread_recency() {
         replayed, accepted_thread,
         "replayed command does not reorder the thread"
     );
+    at(100);
+    let head = store.head();
+    store
+        .settle_run(crate::Settlement {
+            run: done,
+            open: Vec::new(),
+            attempted: Vec::new(),
+            park: None,
+            note: None,
+            background_work: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.thread(&thread.id).await.unwrap().unwrap(),
+        accepted_thread,
+        "a late settlement leaves the newer message as the latest activity"
+    );
+    assert_eq!(store.head(), head, "a replayed settlement emits no change");
 }

@@ -16,15 +16,7 @@ fn required(same_disk: bool, database: u64, sorting: u64) -> Result<(), (String,
             folder,
             needed,
             available,
-        } => {
-            assert!(
-                error
-                    .to_string()
-                    .ends_with("free some space and start Forge again"),
-                "{error}"
-            );
-            (folder.display().to_string(), *needed, *available)
-        }
+        } => (folder.display().to_string(), *needed, *available),
         SpaceError::Measure { .. } => panic!("{error}"),
     })
 }

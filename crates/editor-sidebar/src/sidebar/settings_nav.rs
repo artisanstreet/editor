@@ -21,7 +21,7 @@ use editor_ui::{
         lamp::Lamp,
     },
     engine::engine_icon,
-    kit::{Hover, IconSize, live},
+    kit::{IconSize, live},
     theme::ArtisanTheme,
 };
 
@@ -100,7 +100,7 @@ fn entry(
                     bottom: 0.0,
                 }),
         )
-        .child(live::layer(Hover::Neutral, theme, RADIUS_MD, false))
+        .child(live::layer(theme, RADIUS_MD, false))
         .child(item.mark)
         .child(words);
     if item.needs_sign_in {
@@ -125,7 +125,7 @@ fn entry(
             .role(Role::Button)
             .aria_label(page.label())
             .cursor(aqua_core::CursorIcon::Pointer)
-            .focus_visible_style(editor_ui::carved::button::focus(theme)),
+            .focus_visible_style(editor_ui::kit::control::inset_focus(theme)),
     )
     .debug_selector(selector)
     .aria_selected(selected);

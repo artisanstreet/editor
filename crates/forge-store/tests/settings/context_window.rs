@@ -71,7 +71,6 @@ async fn each_harness_remembers_its_model_and_preferences_after_reopening() {
         ..Model::default()
     };
     opencode.model = Some(muse.id.clone());
-    opencode.permissions = artisan_api::Permissions::Full;
     opencode
         .options
         .insert("custom".into(), serde_json::json!(true));
@@ -96,7 +95,6 @@ async fn each_harness_remembers_its_model_and_preferences_after_reopening() {
         )
         .await
         .unwrap();
-    assert_eq!(other.permissions, opencode.permissions);
     assert_eq!(other.options, opencode.options);
     store
         .set_model_config(opencode.clone(), &muse)

@@ -23,3 +23,15 @@ fn unrelated_urls_and_lookalikes_do_not_get_project_actions() {
     assert!(links.preview.is_none());
     assert!(links.pull.is_none());
 }
+
+#[test]
+fn preview_keeps_parentheses_that_belong_to_the_address() {
+    let links = Links::from_reply(
+        "See [preview](http://localhost:5173/routes/(shop)/sale?filter=(all))[Review](https://github.com/a/b/pull/47).",
+    );
+    assert_eq!(
+        links.preview.expect("preview").as_str(),
+        "http://localhost:5173/routes/(shop)/sale?filter=(all)"
+    );
+    assert_eq!(links.pull.expect("review").path(), "/a/b/pull/47");
+}

@@ -2,7 +2,7 @@ use super::core::{connect, stub_host, test_core_with_clock};
 use super::forge::StubForge;
 use artisan_api::ThreadId;
 use editor_aqua::core::{Clock, Core, EditorFiles, HostConfig, Screen};
-use editor_aqua::shell::application::SectionViews as _;
+use editor_aqua::shell::application::{SectionViews, ShellApplication};
 use editor_aqua::shell::host::{Shell, ShellResources};
 use editor_aqua::shell::root::RootViews;
 use editor_aqua::shell::workspace::Workspace;
@@ -25,14 +25,10 @@ pub struct ThreadShell {
 
 impl ThreadShell {
     pub fn open(host: &str, thread: &str, motion: Motion) -> Self {
-        Self::open_live(host, thread, motion, Clock::system())
+        Self::open_at(host, thread, motion, Clock::system())
     }
 
     pub fn open_at(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
-        Self::open_live(host, thread, motion, clock)
-    }
-
-    fn open_live(host: &str, thread: &str, motion: Motion, clock: Clock) -> Self {
         let forge = editor_aqua::core::runtime::runtime().block_on(StubForge::serve(
             super::forge::empty_state(),
             axum::Router::new(),
@@ -112,6 +108,11 @@ impl ThreadShell {
             directory,
             forge: None,
         }
+    }
+
+    pub fn connect_live(&mut self, host: &HostConfig) {
+        connect(&mut self.shell.core, host);
+        wait_live(&mut self.shell.core, host);
     }
 
     pub fn workspace(&mut self) -> &mut Workspace {
@@ -206,6 +207,47 @@ pub fn crop(image: &image::RgbaImage, bounds: aqua_core::Rect) -> image::RgbaIma
     )]
     let [x, y, w, h] = [bounds.x, bounds.y, bounds.w, bounds.h].map(|v| v.round() as u32);
     image::imageops::crop_imm(image, x, y, w, h).to_image()
+}
+
+pub fn signed_in_app<V: SectionViews>(
+    directory: &std::path::Path,
+    views: V,
+) -> ShellApplication<V> {
+    let files = EditorFiles {
+        dir: directory.to_owned(),
+    };
+    let resources = ShellResources::new(1.0).expect("create shell resources");
+    let mut app = ShellApplication::new(files, resources, views);
+    let mut core = super::core::test_core(directory);
+    core.set_image_assets(app.shell.images().clone());
+    app.shell.core = core;
+    app.shell.entry.sync(&app.shell.core);
+    app
+}
+
+pub fn mount_open(
+    directory: &TempDir,
+    resources: ShellResources,
+    shell: Shell,
+    window: &aqua::prelude::ObservedWindowState,
+) -> ShellApplication<RootViews> {
+    let mut app = ShellApplication::new(
+        EditorFiles {
+            dir: directory.path().join("editor"),
+        },
+        resources,
+        RootViews::default(),
+    );
+    app.shell = shell;
+    let ui = app.ui.ui_mut();
+    let element = app
+        .views
+        .build(&mut app.shell, ui, window)
+        .expect("build the open thread");
+    ui.mount(|_| element).expect("mount the open thread");
+    ui.build_frame().expect("draw the first frame");
+    app.mounted = true;
+    app
 }
 
 pub fn headless(window: aqua::prelude::ObservedWindowState) -> aqua::Aqua {

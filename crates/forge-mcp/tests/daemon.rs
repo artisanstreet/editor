@@ -1,6 +1,19 @@
 use super::{Fixture, Value, json};
 use artisan_api::daemon::ENABLED;
+use artisan_api::{ProjectId, ThreadId};
 use forge_mcp::ToolSet as _;
+
+async fn conversation(store: &forge_store::Store, project: &ProjectId) -> ThreadId {
+    let id = project.conversation();
+    test_support::wait::while_progressing(
+        "the project's conversation",
+        test_support::wait::LIVENESS,
+        || store.head(),
+        || async { store.thread(&id).await.expect("read daemon conversation") },
+    )
+    .await;
+    id
+}
 
 async fn active() -> Fixture {
     let mut fixture = Fixture::new().await;
@@ -8,29 +21,22 @@ async fn active() -> Fixture {
     store
         .set_setting(ENABLED.to_owned(), true.into())
         .await
-        .unwrap();
+        .expect("enable daemon");
     for index in [0, 2] {
-        let id = store
+        let thread = store
             .thread(&fixture.threads[index])
             .await
-            .unwrap()
-            .unwrap()
-            .project_id
-            .conversation();
-        test_support::wait::while_progressing(
-            "the project's conversation",
-            test_support::wait::LIVENESS,
-            || store.head(),
-            || async { store.thread(&id).await.unwrap() },
-        )
-        .await;
-        fixture.threads.push(id);
+            .expect("load thread")
+            .expect("thread exists");
+        fixture
+            .threads
+            .push(conversation(store, &thread.project_id).await);
     }
     fixture
 }
 
 async fn tool(fixture: &Fixture, index: usize, name: &str, args: Value) -> Value {
-    serde_json::from_str(&fixture.ok(index, name, args).await).unwrap()
+    serde_json::from_str(&fixture.ok(index, name, args).await).expect("parse tool result")
 }
 
 #[tokio::test]
@@ -146,12 +152,20 @@ async fn with_worker() -> (
     artisan_api::Thread,
     artisan_api::Item,
 ) {
-    use artisan_api::{CreateThread, ItemId, ItemKind, ProjectId, Status, ThreadId};
+    use artisan_api::{CreateThread, ItemId, ItemKind, Status};
     use forge_store::NewItem;
     let mut fixture = active().await;
     let store = fixture.hub.store();
-    let own = store.thread(&fixture.threads[0]).await.unwrap().unwrap();
-    let outside = store.thread(&fixture.threads[2]).await.unwrap().unwrap();
+    let own = store
+        .thread(&fixture.threads[0])
+        .await
+        .expect("load own thread")
+        .expect("own thread exists");
+    let outside = store
+        .thread(&fixture.threads[2])
+        .await
+        .expect("load unrelated thread")
+        .expect("unrelated thread exists");
     let private = store
         .upsert_item(NewItem {
             id: ItemId::new(),
@@ -169,12 +183,13 @@ async fn with_worker() -> (
             },
         })
         .await
-        .unwrap();
+        .expect("store private message");
+    let personal = conversation(store, &ProjectId::scratch()).await;
     let id = ThreadId::new();
     let agent = store
         .upsert_item(NewItem {
             id: ItemId::new(),
-            thread_id: ProjectId::scratch().conversation(),
+            thread_id: personal.clone(),
             run_id: None,
             parent_id: None,
             native_id: None,
@@ -195,27 +210,79 @@ async fn with_worker() -> (
             },
         })
         .await
-        .unwrap();
+        .expect("store agent");
     let worker = store
         .create_thread(CreateThread {
             id,
             project_id: own.project_id.clone(),
             config: own.config.clone(),
             title: None,
-            parent_thread_id: Some(ProjectId::scratch().conversation()),
+            parent_thread_id: Some(personal.clone()),
             spawned_by: Some(agent.id),
         })
         .await
-        .unwrap();
-    fixture
-        .threads
-        .extend([worker.id, ProjectId::scratch().conversation()]);
+        .expect("create worker");
+    fixture.threads.extend([worker.id, personal]);
     (fixture, own, outside, private)
+}
+
+#[tokio::test]
+async fn search_and_grep_respect_project_scope_even_with_a_host_filter() {
+    let (fixture, _, outside, _) = with_worker().await;
+    for (tool, field) in [("search_threads", "query"), ("grep_threads", "pattern")] {
+        let query = json!({(field):"storyboard"});
+        for scope in [None, Some("host"), Some("project")] {
+            let mut args = query.clone();
+            if let Some(scope) = scope {
+                args["scope"] = json!(scope);
+            }
+            let result = fixture.ok(0, tool, args.clone()).await;
+            assert_eq!(
+                result.contains(outside.id.as_str()),
+                scope != Some("project"),
+                "{tool}: {result}"
+            );
+            assert_eq!(
+                result.contains("Confidential"),
+                scope != Some("project"),
+                "{tool}: {result}"
+            );
+            for restricted in [3, 5] {
+                let result = fixture.ok(restricted, tool, args.clone()).await;
+                assert!(!result.contains("Confidential"), "{tool}: {result}");
+            }
+        }
+        let args = json!({(field):"storyboard","scope":"project","project":outside.project_id});
+        assert!(fixture.ok(0, tool, args).await.contains("Confidential"));
+    }
 }
 
 #[tokio::test]
 async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_scope() {
     let (fixture, own, outside, private) = with_worker().await;
+    let visible = tool(&fixture, 4, "read_thread_item", json!({"item":private.id})).await;
+    assert!(
+        visible["text"]
+            .as_str()
+            .unwrap()
+            .contains("Confidential storyboard")
+    );
+    let scoped = tool(
+        &fixture,
+        4,
+        "read_thread_item",
+        json!({"thread":outside.id,"item":private.id}),
+    )
+    .await;
+    assert_eq!(visible, scoped);
+    let (denied, message) = fixture
+        .call(
+            4,
+            "read_thread_item",
+            json!({"thread":fixture.threads[4],"item":private.id}),
+        )
+        .await;
+    assert!(denied && !message.contains("Confidential"), "{message}");
     for who in [3, 5] {
         let listed = tool(&fixture, who, "list_threads", json!({"scope":"host"})).await;
         assert_eq!(listed["scope"]["project"], json!(own.project_id));
@@ -224,6 +291,10 @@ async fn project_tools_cannot_follow_a_reference_into_a_different_conversation_s
         for (name, args) in [
             ("read_thread", json!({"thread":outside.id})),
             ("read_thread_item", json!({"item":private.id})),
+            (
+                "read_thread_item",
+                json!({"thread":own.id,"item":private.id}),
+            ),
             ("thread_read", json!({"item":private.id})),
             ("get_thread", json!({"thread":outside.id})),
             ("read_agent", json!({"agent":outside.id})),

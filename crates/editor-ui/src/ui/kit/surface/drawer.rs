@@ -22,6 +22,17 @@ pub fn header_color(theme: &ArtisanTheme) -> Hsla {
 }
 
 #[must_use]
+pub fn stepped() -> Style {
+    Style::new()
+        .transform(Transform2D::translate(0.0, Inset::Edge.px()))
+        .corners(CornerRadii {
+            top_left: Radius::Well.px(),
+            bottom_left: Radius::Well.px(),
+            ..CornerRadii::default()
+        })
+}
+
+#[must_use]
 pub fn build(theme: &ArtisanTheme, width: f32, progress: f32, children: Vec<Element>) -> Element {
     let gap = Inset::Edge.px();
     let pad = SHEET.padding_px();

@@ -18,10 +18,7 @@ use editor_assets::{AssetId, Presentation};
 use editor_ui::kit::bare_button;
 use editor_ui::{
     carved::lamp::Lamp,
-    kit::{
-        Hover, IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live,
-        surface::Depth,
-    },
+    kit::{IconSize, Link, LinkTone, Picker, Row, Spaced, Surface, Underlay, live, surface::Depth},
     tab_card::TAB_CARD_PADDING_PX,
     theme::{self, ArtisanTheme, Opacity},
 };
@@ -44,14 +41,15 @@ const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 294.0;
-const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
-const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
+const LIST_INSETS: f32 = 2.0f32.mul_add(SHELL_PADDING, ENG_BAR_SPACE);
 
-const MODEL_LIST_LEAST: f32 = 158.0;
+pub(super) fn preferred_minimum(theme: &ArtisanTheme) -> f32 {
+    LIST_INSETS + super::super::model_list::gate_row_height(theme).min(MODEL_LIST_HEIGHT)
+}
 
-pub(super) fn shortfall(viewport_height: f32) -> f32 {
-    (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
-        .clamp(0.0, MODEL_LIST_HEIGHT - MODEL_LIST_LEAST)
+pub(super) fn list_height(theme: &ArtisanTheme, available_height: f32) -> f32 {
+    let minimum = super::super::model_list::model_row_height(theme).min(MODEL_LIST_HEIGHT);
+    (available_height - LIST_INSETS).clamp(minimum, MODEL_LIST_HEIGHT)
 }
 
 pub(super) const MODEL_EDGE_TOP: &str = "composer-model-edge-top";
@@ -548,7 +546,7 @@ fn model_list_pane(
                 let mut button = bare_button()
                     .height(model_row_height(theme))
                     .style(row_style)
-                    .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, opened))
+                    .child(live::layer(theme, ROW_RADIUS, opened))
                     .child(glyph(icon, IconSize::Md.px(), palette.ink))
                     .child(
                         picker_text(theme, model.name.clone(), 14.0, 20.0, false, palette.ink)
@@ -598,7 +596,7 @@ fn model_list_pane(
         .style(
             Style::new()
                 .margin(Length::Px(-SHELL_PADDING))
-                .height(Length::Px(SHELL_MIN_HEIGHT - frame.shortfall))
+                .height(Length::Px(LIST_INSETS + frame.list_height))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
@@ -633,8 +631,17 @@ fn model_list_pane(
         .build()
 }
 
-pub(super) fn list_height(viewport_height: f32) -> f32 {
-    MODEL_LIST_HEIGHT - shortfall(viewport_height)
+pub(super) fn row_visible(
+    app: &aqua::UiApp,
+    list: aqua_core::NodeId,
+    target: &ModelTarget,
+) -> bool {
+    let row = editor_ui::scroll_edge::keyed(app, &target.row_key())
+        .and_then(|node| app.tree().pre_transform_rect(node));
+    row.zip(app.tree().pre_transform_rect(list))
+        .is_some_and(|(row, list)| {
+            row.bottom() > list.y + SHELL_PADDING + ENG_BAR_HEIGHT && row.y < list.bottom()
+        })
 }
 
 pub(super) fn floating_card(
@@ -759,7 +766,6 @@ pub(super) fn choose_axis_config(
     let host = core
         .host_mut(host_id)
         .expect("invariant: the composer's host stays in the store while it dispatches");
-    composer.apply_permissions(host, config.permissions);
     composer.config = Some(config.clone());
     composer.edited();
     host.remember_model_config(config);

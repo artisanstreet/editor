@@ -1,1 +1,1 @@
-SELECT COALESCE(SUM(length(CAST(value AS BLOB))), 0) FROM kv
+SELECT COALESCE(SUM(octet_length(value)), 0) FROM kv

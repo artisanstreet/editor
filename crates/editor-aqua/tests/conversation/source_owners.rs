@@ -1,8 +1,6 @@
-use artisan_api::{
-    ContentId, ContentRef, Item, ItemId, ItemKind, NoticeKind, Status, TextContent, ThreadId,
-};
+use artisan_api::{ContentId, ContentRef, Item, ItemKind, NoticeKind, TextContent};
 use editor_aqua::conversation::content::{SourceField, SourceOwners};
-use editor_aqua::core::{ForgeClient, HostConfig, HostId, HostKind};
+use editor_aqua::core::ForgeClient;
 use std::sync::Arc;
 
 fn source(digit: char) -> ContentRef {
@@ -14,34 +12,22 @@ fn source(digit: char) -> ContentRef {
 }
 
 fn notice(reference: ContentRef) -> Item {
-    Item {
-        id: ItemId("notice".into()),
-        thread_id: ThreadId("thread".into()),
-        position: 1,
-        seq: 1,
-        run_id: None,
-        parent_id: None,
-        status: Status::Done,
-        created_at: 0,
-        updated_at: 0,
-        kind: ItemKind::Notice {
+    test_support::items::item(
+        "notice",
+        "thread",
+        1,
+        ItemKind::Notice {
             kind: NoticeKind::Info,
             text: TextContent::Stored(reference),
         },
-    }
+    )
 }
 
 #[test]
 fn source_owner_updates_revision_and_drops_recreated_host() {
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
-    let config = HostConfig {
-        id: HostId("source-host".into()),
-        name: "Forge".into(),
-        address: "127.0.0.1:1".into(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Remote,
-    };
+    let config = test_support::editor::core::remote_host("source-host");
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,

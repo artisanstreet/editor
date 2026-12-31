@@ -225,7 +225,7 @@ impl ModelSpecification {
             ),
             (
                 ModelAxis::Compaction,
-                "compaction_window",
+                requested.compaction_window_key(),
                 requested.compaction_window_override(),
             ),
         ] {
@@ -243,6 +243,9 @@ impl ModelSpecification {
                         });
                 if !offered {
                     effective.options.remove(key);
+                    if axis == ModelAxis::Compaction {
+                        effective.options.remove(EngineConfig::LEGACY_COMPACTION);
+                    }
                     changes.push(ResolutionChange {
                         axis,
                         requested: requested.options[key].to_string(),

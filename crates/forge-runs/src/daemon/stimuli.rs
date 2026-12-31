@@ -7,10 +7,11 @@ pub(crate) use repair::repair_report;
 use super::inference::{InferenceError, Query, infer};
 use crate::{Hub, SpawnAgent, SpawnAgentError};
 use artisan_api::daemon::board::{Activity, Board, Condition, Incident, Source, Trigger};
-use artisan_api::daemon::{DAY, ENABLED, Initiative, Profile, Role};
+use artisan_api::daemon::{DAY, Initiative, Profile, Role};
 use artisan_api::{
     Item, ItemId, ItemKind, ProjectId, Status, Thread, ThreadId, Timestamp, ToolKind,
 };
+use forge_store::daemon::IncidentTarget;
 pub(super) use github::{PollError, poll};
 use sha2::{Digest as _, Sha256};
 
@@ -33,7 +34,7 @@ pub(super) enum RespondError {
     #[error(transparent)]
     Thread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
-    Project(#[from] forge_store::ReadProjectError),
+    Target(#[from] forge_store::daemon::IncidentTargetError),
     #[error(transparent)]
     ReadOutput(#[from] forge_store::ResolveTextError),
     #[error(transparent)]
@@ -65,6 +66,8 @@ fn safe_label(text: &str, limit: usize) -> String {
         .collect()
 }
 
+const TEST_COMMAND_BYTES: u64 = 512;
+
 struct TestCommand<'a> {
     label: String,
     rerun: Option<&'a str>,
@@ -87,7 +90,7 @@ fn cargo_option(word: &str) -> bool {
 }
 
 fn test_command(raw: &str) -> Option<TestCommand<'_>> {
-    if raw.len() > 512
+    if raw.len() as u64 > TEST_COMMAND_BYTES
         || !raw
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b" ._:-/=".contains(&byte))
@@ -128,6 +131,21 @@ fn test_command(raw: &str) -> Option<TestCommand<'_>> {
         label,
         rerun: permitted.then_some(raw.trim()),
     })
+}
+
+pub(super) fn unrelated_shell(item: &Item) -> bool {
+    let ItemKind::Tool {
+        tool: ToolKind::Shell { command, .. },
+        ..
+    } = &item.kind
+    else {
+        return false;
+    };
+    command.byte_len() > TEST_COMMAND_BYTES
+        || command
+            .full()
+            .and_then(artisan_api::TextContent::inline)
+            .is_some_and(|raw| test_command(raw).is_none())
 }
 
 pub(super) enum Signal {
@@ -263,12 +281,12 @@ impl Batch {
         if profile.initiative(id) == Initiative::Passive && !self.subscribed(hub, id).await? {
             return Ok(None);
         }
-        if command.byte_len() > 512 {
+        if command.byte_len() > TEST_COMMAND_BYTES {
             return Ok(None);
         }
         let raw = hub
             .store()
-            .resolve_text(command.require_full(&item.id)?)
+            .borrow_text(command.require_full(&item.id)?)
             .await?;
         let Some(TestCommand { label: command, .. }) = test_command(&raw) else {
             return Ok(None);
@@ -357,10 +375,6 @@ async fn finish(
     Ok(())
 }
 
-async fn busy(hub: &Hub, id: &ProjectId) -> Result<bool, RespondError> {
-    Ok(!hub.store().active_in_project(id).await?.is_empty())
-}
-
 async fn defer(hub: &Hub, incident: &Incident) -> Result<(), RespondError> {
     let id = incident.id.clone();
     let later = hub.store().now() + 120_000;
@@ -431,7 +445,7 @@ async fn propose(
     {
         test_evidence(
             &hub.store()
-                .resolve_text(output.text.require_full(&item.id)?)
+                .borrow_text(output.text.require_full(&item.id)?)
                 .await?,
         )
     } else {
@@ -467,8 +481,6 @@ async fn launch(
     let request = SpawnAgent {
         task: format!("Investigate {command}"),
         prompt,
-        permissions: Some(artisan_api::Permissions::Auto),
-        background: true,
         ..SpawnAgent::default()
     };
     let worker = hub
@@ -493,12 +505,9 @@ async fn recovered(
     };
     let through = hub.store().head();
     while after < through {
-        let changes = hub.store().daemon_changes(after, through).await?;
-        let Some(last) = changes.last() else {
-            break;
-        };
-        after = last.item.seq;
-        for change in changes {
+        let page = hub.store().daemon_changes(after, through).await?;
+        after = page.reached;
+        for change in page.items {
             let item = change.item;
             if let ItemKind::Tool {
                 tool: ToolKind::Shell { command, cwd, .. },
@@ -506,10 +515,10 @@ async fn recovered(
                 ..
             } = item.kind
                 && item.status == Status::Done
-                && command.byte_len() <= 512
+                && command.byte_len() <= TEST_COMMAND_BYTES
                 && suite_key(
                     &hub.store()
-                        .resolve_text(command.require_full(&item.id)?)
+                        .borrow_text(command.require_full(&item.id)?)
                         .await?,
                     cwd.as_deref(),
                 ) == *suite
@@ -543,16 +552,10 @@ pub(super) async fn respond(
     {
         return finish(hub, incident, "Watch no longer active.", None).await;
     }
-    if hub.store().item(&incident.id).await?.is_some() {
-        return finish(hub, incident, "Already handled.", None).await;
-    }
-    let Some(project) = hub
-        .store()
-        .project(id)
-        .await?
-        .filter(|project| !project.removed)
-    else {
-        return finish(hub, incident, "Project removed.", None).await;
+    let project = match hub.store().incident_target(id, &incident.id).await? {
+        IncidentTarget::Handled => return finish(hub, incident, "Already handled.", None).await,
+        IncidentTarget::Removed => return finish(hub, incident, "Project removed.", None).await,
+        IncidentTarget::Ready(project) => project,
     };
     let head = revision(&incident.trigger);
     if let Some(expected) = head
@@ -566,16 +569,13 @@ pub(super) async fn respond(
         )
         .await;
     }
-    if busy(hub, id).await? {
+    if hub.store().has_active_threads(id).await? {
         return defer(hub, incident).await;
     }
     let Some(mut text) = propose(hub, incident, action, explicit).await? else {
         return finish(hub, incident, "Skipped a low-priority update.", None).await;
     };
-    if !hub.enabled(ENABLED).await
-        || profile != &hub.daemon_profile().await?
-        || profile.quiet(id, hub.store().now())
-    {
+    if !hub.accepts_daemon_reply(id, profile).await? {
         return Ok(());
     }
     let current = hub.store().daemon_board().await?;
@@ -600,7 +600,7 @@ pub(super) async fn respond(
     if recovered(hub, incident, board.cursor).await? {
         return finish(hub, incident, "A newer run passed.", None).await;
     }
-    if action == Initiative::Proactive && busy(hub, id).await? {
+    if action == Initiative::Proactive && hub.store().has_active_threads(id).await? {
         return defer(hub, incident).await;
     }
     if let Trigger::Test {
@@ -611,7 +611,7 @@ pub(super) async fn respond(
             && let Some(head) = head
             && let Some(target) = repair::target(hub.store(), &project, source).await?
             && repository::clean(&project).await?
-            && !busy(hub, id).await?
+            && !hub.store().has_active_threads(id).await?
         {
             return launch(hub, incident, command, head, &target).await;
         }

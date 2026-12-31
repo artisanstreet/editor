@@ -14,6 +14,7 @@ pub enum ModelUpdate {
 impl ComposerOwner {
     pub fn needs_card_refresh(&self) -> bool {
         self.strip_moving.get()
+            || self.queue_landed.take()
             || self
                 .primary_swap
                 .get()
@@ -22,7 +23,7 @@ impl ComposerOwner {
 
     pub fn advance_model_menu(&self, app: &mut aqua::UiApp, now: web_time::Instant) -> ModelUpdate {
         use super::super::model_list::ListUpdate;
-        let controller = self.controller.borrow();
+        let mut controller = self.controller.borrow_mut();
         if controller.picker.menu != Some(super::super::picker::Menu::Model) {
             return ModelUpdate::Unchanged;
         }
@@ -30,12 +31,10 @@ impl ComposerOwner {
             .model_popup
             .as_ref()
             .is_none_or(|popup| !popup.is_animating(app));
-        if opened
+        let mut hover = self.model_hover.borrow_mut();
+        let mut rebuild = opened
             && controller.picker.axis.is_none()
-            && (self.model_hover.borrow_mut().advance(now) || self.options_deferred.take())
-        {
-            return ModelUpdate::Rebuild;
-        }
+            && (hover.advance(now) || self.options_deferred.take());
         let mut changed = false;
         let layout = self.model_layout.borrow();
         if let Some((layout, height)) = layout.as_ref()
@@ -50,7 +49,7 @@ impl ComposerOwner {
                 now,
                 self.reduced_motion,
             ) {
-                ListUpdate::EngineChanged => return ModelUpdate::Rebuild,
+                ListUpdate::EngineChanged => rebuild = true,
                 ListUpdate::ScrollTo(y) => {
                     changed |= app
                         .tree_mut()
@@ -58,8 +57,21 @@ impl ComposerOwner {
                 }
                 ListUpdate::Unchanged => {}
             }
+            if opened
+                && hover
+                    .shown()
+                    .is_some_and(|target| !super::model_menu::row_visible(app, node, target))
+            {
+                hover.hide();
+                self.passing.set(false);
+                controller.picker.axis = None;
+                controller.picker.axis_cursor = None;
+                rebuild = true;
+            }
         }
-        if changed {
+        if rebuild {
+            ModelUpdate::Rebuild
+        } else if changed {
             ModelUpdate::Repaint
         } else {
             ModelUpdate::Unchanged
@@ -68,6 +80,8 @@ impl ComposerOwner {
 
     pub fn needs_animation(&self, app: &aqua::UiApp) -> bool {
         self.strip_moving.get()
+            || self.queue_landed.get()
+            || self.controller.borrow().queue.reorder.borrow().moving()
             || self
                 .primary_swap
                 .get()
@@ -169,6 +183,69 @@ impl ComposerOwner {
             super::super::swap::advance(app, swap, now);
         }
         self.primary_swap.set(swap);
+    }
+
+    pub fn advance_queue(&self, app: &mut aqua::UiApp, now: web_time::Instant) {
+        let controller = self.controller.borrow();
+        let mut reorder = controller.queue.reorder.borrow_mut();
+        if !reorder.moving() {
+            return;
+        }
+        if let Some(rows) = editor_ui::scroll_edge::keyed(app, super::queue::ROWS)
+            && let (Some(viewport), Some(offset)) =
+                (app.tree().visual_rect(rows), app.tree().scroll_offset(rows))
+        {
+            let distance = reorder.scroll(viewport, now);
+            if distance != 0.0 {
+                app.tree_mut()
+                    .scroll_to(rows, aqua_core::Point::new(offset.x, offset.y + distance));
+            }
+        }
+        if let Some(slot) = reorder
+            .lifted()
+            .and_then(|item| editor_ui::scroll_edge::keyed(app, &super::queue::slot_key(item)))
+            .and_then(|slot| app.tree().visual_rect(slot))
+        {
+            reorder.follow_slot(slot);
+        }
+        let shifted = reorder.shifted();
+        let motion = reorder.advance(now, self.reduced_motion);
+        for item in shifted.into_iter().chain(reorder.shifted()) {
+            let Some(node) = editor_ui::scroll_edge::keyed(app, &super::queue::row_key(&item))
+            else {
+                continue;
+            };
+            let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone()) else {
+                continue;
+            };
+            paint.transform = Some(aqua_core::Transform2D::translate(0.0, reorder.shift(&item)));
+            app.tree_mut().set_paint(node, paint);
+        }
+        if motion == super::super::queue::Motion::Landed {
+            self.queue_landed.set(true);
+        }
+    }
+
+    #[must_use]
+    pub fn queue_grip_at(
+        &self,
+        app: &aqua::UiApp,
+        host: &editor_core::HostData,
+        at: aqua_core::Point,
+    ) -> bool {
+        let rect = |key: &str| {
+            editor_ui::scroll_edge::keyed(app, key).and_then(|node| app.tree().visual_rect(node))
+        };
+        if !rect(super::queue::ROWS).is_some_and(|rows| rows.contains(at)) {
+            return false;
+        }
+        let controller = self.controller.borrow();
+        let queued = controller.shown_queue(host);
+        queued
+            .iter()
+            .filter(|message| !controller.queue.edits(&message.id))
+            .filter_map(|message| rect(&super::queue::slot_key(&message.id)))
+            .any(|slot| super::queue::grips(queued.len(), slot, at))
     }
 
     pub fn advance_note_ticker(&self, app: &mut aqua::UiApp, now: f64) {

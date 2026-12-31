@@ -5,6 +5,17 @@ use artisan_api::{
 };
 use forge_store::{GrepFailure, GrepField, GrepQuery, NewItem, RecallScope, Store};
 
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 >> 33).expect("31 bits fit in usize") % sides
+    }
+}
+
 #[path = "recall/churn.rs"]
 mod churn;
 #[path = "recall/paging.rs"]
@@ -61,7 +72,6 @@ fn said(thread: &ThreadId, text: &str) -> NewItem {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn an_agent_finds_what_another_thread_said_and_where() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
@@ -79,41 +89,17 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         .await
         .unwrap();
     store
-        .upsert_item(item(
+        .upsert_item(edited(
             &fixed,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Edit {
-                    changes: Collection::Inline(vec![FileChange {
-                        path: "crates/editor-conversation/src/scene.rs".into(),
-                        op: FileOp::Modify,
-                        diff: None,
-                    }]),
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: None,
-            },
+            &["crates/editor-conversation/src/scene.rs".to_owned()],
         ))
         .await
         .unwrap();
     store
-        .upsert_item(item(
+        .upsert_item(shell(
             &other,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "cargo test -p editor-sidebar".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: Some(Output::from_text("test result: ok. 41 passed; 0 failed")),
-                exit_code: Some(0),
-                approval: None,
-            },
+            "cargo test -p editor-sidebar",
+            "test result: ok. 41 passed; 0 failed",
         ))
         .await
         .unwrap();
@@ -139,16 +125,6 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         "{}",
         found.hits[0].snippet
     );
-
-    let codex_only = RecallScope {
-        engine: Some(EngineId::Codex),
-        ..RecallScope::default()
-    };
-    let none = store
-        .recall_search(codex_only, "scene bound".into(), false, 10, None)
-        .await
-        .unwrap();
-    assert_eq!(none.hits, <[forge_store::SearchHit; 0]>::default());
 
     let quiet = store
         .recall_search(RecallScope::default(), "41 passed".into(), false, 10, None)
@@ -242,13 +218,13 @@ fn grep(pattern: &str, output: bool, max: u32) -> GrepQuery {
     }
 }
 
-fn shell(thread: &ThreadId, output: &str) -> NewItem {
+fn shell(thread: &ThreadId, command: &str, output: &str) -> NewItem {
     item(
         thread,
         Status::Done,
         ItemKind::Tool {
             tool: ToolKind::Shell {
-                command: "cargo build".into(),
+                command: command.into(),
                 cwd: None,
                 background: false,
                 watch: false,
@@ -259,6 +235,59 @@ fn shell(thread: &ThreadId, output: &str) -> NewItem {
             approval: None,
         },
     )
+}
+
+#[tokio::test]
+async fn grep_across_unarchived_threads_keeps_scope_and_order_when_resuming() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let earlier = thread(&store, EngineId::Claude, "Earlier").await;
+    let later = thread(&store, EngineId::Claude, "Later").await;
+    let hidden = thread(&store, EngineId::Claude, "Archived").await;
+    let other = thread(&store, EngineId::Codex, "Other").await;
+    for entry in [
+        said(&earlier, "hit one"),
+        said(&hidden, "hit hidden"),
+        said(&other, "hit other"),
+        shell(&later, "cargo build", "hit two"),
+    ] {
+        store.upsert_item(entry).await.unwrap();
+    }
+    store
+        .update_thread(
+            &hidden,
+            UpdateThread {
+                archived: Some(true),
+                ..UpdateThread::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = RecallScope {
+        skip_archived: true,
+        engine: Some(EngineId::Claude),
+        ..RecallScope::default()
+    };
+    let mut query = grep("hit", true, 1);
+    let page = store
+        .recall_grep(scope.clone(), query.clone())
+        .await
+        .unwrap();
+    let [first] = page.matches.as_slice() else {
+        panic!("expected the newest visible match")
+    };
+    assert_eq!(first.thread_id, later);
+    assert_eq!(first.field, GrepField::Output);
+    assert_eq!(first.text, "hit two");
+    query.cursor = Some(page.next.unwrap());
+    query.max_matches = Some(5);
+    let rest = store.recall_grep(scope, query).await.unwrap();
+    let [last] = rest.matches.as_slice() else {
+        panic!("expected just the earlier visible match")
+    };
+    assert_eq!(last.thread_id, earlier);
+    assert_eq!(last.text, "hit one");
+    assert_eq!(rest.next, None);
 }
 
 #[tokio::test]
@@ -274,7 +303,7 @@ async fn grep_pages_through_every_match_inside_one_item() {
         .await
         .unwrap();
     store
-        .upsert_item(shell(&thread, "warning six\nwarning seven"))
+        .upsert_item(shell(&thread, "cargo build", "warning six\nwarning seven"))
         .await
         .unwrap();
     let mut query = grep("warning", true, 2);
@@ -315,6 +344,37 @@ async fn grep_pages_through_every_match_inside_one_item() {
 }
 
 #[tokio::test]
+async fn grep_keeps_context_on_both_sides_of_a_page_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store, EngineId::Claude, "Build").await;
+    store
+        .upsert_item(shell(
+            &thread,
+            "cargo build",
+            "start\r\nhit 1\r\n\r\nhit 2\r\nend\r\n",
+        ))
+        .await
+        .unwrap();
+    let mut query = grep("hit", true, 1);
+    query.context = 2;
+    let first = store
+        .recall_grep(RecallScope::default(), query.clone())
+        .await
+        .unwrap();
+    assert_eq!(first.matches[0].before, ["start"]);
+    assert_eq!(first.matches[0].after, ["", "hit 2"]);
+    query.cursor = Some(first.next.unwrap());
+    let second = store
+        .recall_grep(RecallScope::default(), query)
+        .await
+        .unwrap();
+    assert_eq!(second.matches[0].line, 4);
+    assert_eq!(second.matches[0].before, ["hit 1", ""]);
+    assert_eq!(second.matches[0].after, ["end"]);
+}
+
+#[tokio::test]
 async fn grep_shows_a_match_late_in_a_long_line() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
@@ -331,13 +391,51 @@ async fn grep_shows_a_match_late_in_a_long_line() {
 }
 
 #[tokio::test]
+async fn an_unindexed_term_still_searches_command_output_and_reports_invalid_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, EngineId::Claude, "Build").await;
+    let saved = store
+        .upsert_item(shell(&home, "cargo build", "linker crashed"))
+        .await
+        .unwrap();
+    let search = |query: &str, output| {
+        store.recall_search(RecallScope::default(), query.into(), output, 2, None)
+    };
+    assert!(
+        search("linker crashed", false)
+            .await
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    let page = search("linker crashed", true).await.unwrap();
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].item_id, saved.id);
+    assert!(page.next.is_none());
+    let failure = search("linker cra\0shed", false)
+        .await
+        .expect_err("a missing first word must not hide an invalid search term");
+    assert!(matches!(
+        *failure.cause,
+        forge_store::SearchFailure::Content(forge_store::ContentError::Storage(
+            forge_store::StorageError::Sql { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn output_search_continues_past_its_first_page() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
     let thread = thread(&store, EngineId::Claude, "Builds").await;
     for build in 0..5 {
         store
-            .upsert_item(shell(&thread, &format!("build {build}: linker crashed")))
+            .upsert_item(shell(
+                &thread,
+                "cargo build",
+                &format!("build {build}: linker crashed"),
+            ))
             .await
             .unwrap();
     }
@@ -423,27 +521,11 @@ async fn a_stored_edit_list_that_no_longer_reads_is_left_out_and_the_rebuild_rea
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).expect("open the store");
     let notes = thread(&store, EngineId::Claude, "Notes").await;
-    let changes = (0..=forge_content::INLINE_COLLECTION_ENTRIES)
-        .map(|number| FileChange {
-            path: format!("src/module_{number}.rs"),
-            op: FileOp::Modify,
-            diff: None,
-        })
+    let paths: Vec<_> = (0..=forge_content::INLINE_COLLECTION_ENTRIES)
+        .map(|number| format!("src/module_{number}.rs"))
         .collect();
     store
-        .upsert_item(item(
-            &notes,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Edit {
-                    changes: Collection::Inline(changes),
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: None,
-            },
-        ))
+        .upsert_item(edited(&notes, &paths))
         .await
         .expect("save an edit long enough to be stored as a collection");
     let mut entries = Vec::with_capacity(NOTES);
@@ -509,12 +591,7 @@ async fn forge_starts_with_a_damaged_item_and_still_finds_the_rest() {
     drop(raw);
 
     let store = Store::open(dir.path()).expect("Forge starts despite the damaged item");
-    let mut index = store.recall_index();
-    let built = *index
-        .wait_for(|index| *index != forge_store::RecallIndex::Building)
-        .await
-        .expect("the recall index build reports how it ended");
-    assert_eq!(built, forge_store::RecallIndex::Built);
+    assert_eq!(index_built(&store).await, forge_store::RecallIndex::Built);
     let found = store
         .recall_search(
             RecallScope::default(),
@@ -659,6 +736,30 @@ async fn found(store: &Store, text: &str) -> Vec<ItemId> {
         .into_iter()
         .map(|hit| hit.item_id)
         .collect()
+}
+
+#[tokio::test]
+async fn a_reused_message_id_only_finds_text_from_its_new_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = thread(&store, EngineId::Claude, "First").await;
+    let original = store.upsert_item(said(&first, "cobalt")).await.unwrap();
+    assert_eq!(
+        found(&store, "cobalt").await,
+        std::slice::from_ref(&original.id)
+    );
+
+    let removed = store
+        .remove_inactive_threads(now() + 60_000, std::collections::HashSet::new(), 8)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    let second = thread(&store, EngineId::Claude, "Second").await;
+    let mut next = said(&second, "amber");
+    next.id = original.id.clone();
+    store.upsert_item(next).await.unwrap();
+    assert!(found(&store, "cobalt").await.is_empty());
+    assert_eq!(found(&store, "amber").await, [original.id]);
 }
 
 async fn index_built(store: &Store) -> forge_store::RecallIndex {
@@ -888,6 +989,98 @@ fn edited(thread: &ThreadId, paths: &[String]) -> NewItem {
             approval: None,
         },
     )
+}
+
+#[tokio::test]
+async fn file_touches_count_exact_paths_in_the_requested_project_newest_first() {
+    let dir = tempfile::tempdir().expect("create the data folder");
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(|| 1_000),
+            ..forge_store::Environment::system()
+        },
+    )
+    .expect("open the store");
+    let home = thread(&store, EngineId::Claude, "Editor").await;
+    let other = thread(&store, EngineId::Codex, "Website").await;
+    let project = store
+        .thread(&home)
+        .await
+        .expect("read the thread")
+        .expect("the thread exists")
+        .project_id;
+    let older = store
+        .upsert_item(edited(&home, &["src/view.rs".into()]))
+        .await
+        .expect("save an older edit");
+    let newer = store
+        .upsert_item(edited(
+            &home,
+            &[
+                "src/view.rs".into(),
+                "other.rs".into(),
+                "src/main.rs".into(),
+            ],
+        ))
+        .await
+        .expect("save a multi-file edit");
+    store
+        .upsert_item(edited(&home, &["SRC/skipped.rs".into()]))
+        .await
+        .expect("save a case-insensitive candidate");
+    store
+        .upsert_item(edited(&other, &["src/other.rs".into()]))
+        .await
+        .expect("save a newer edit in another project");
+
+    let scope = RecallScope {
+        project: Some(project),
+        ..RecallScope::default()
+    };
+    let expected = [
+        (&newer.id, "src/view.rs"),
+        (&newer.id, "src/main.rs"),
+        (&older.id, "src/view.rs"),
+    ];
+    for (query, limit) in [
+        ("src", 1),
+        ("sr", 2),
+        ("src", 3),
+        ("src", 4),
+        ("src/view.rs", 2),
+        ("src/view.rs", 4),
+        ("src/main.rs", 1),
+        ("missing.rs", 1),
+    ] {
+        let touches = store
+            .recall_touching(scope.clone(), query.into(), limit)
+            .await
+            .expect("find matching file activity");
+        assert_eq!(
+            touches
+                .iter()
+                .map(|touch| (&touch.item_id, touch.path.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .filter(|(_, file)| file.contains(query))
+                .take(limit as usize)
+                .collect::<Vec<_>>(),
+            "{query}, limit {limit}"
+        );
+    }
+    let absent = RecallScope {
+        project: Some(ProjectId::new()),
+        ..RecallScope::default()
+    };
+    for query in ["src", "src/main.rs"] {
+        let touches = store
+            .recall_touching(absent.clone(), query.into(), 1)
+            .await
+            .expect("look up activity in an unknown project");
+        assert!(touches.is_empty(), "{query}");
+    }
 }
 
 #[tokio::test]

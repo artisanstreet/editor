@@ -27,19 +27,20 @@ impl std::fmt::Debug for ResourceRange {
 }
 
 mod payload {
+    use crate::wire::{Base64Url, Text};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use serde::{Deserialize as _, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize as _, Serializer};
 
     pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
+        Base64Url(bytes).serialize(serializer)
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Vec<u8>, D::Error> {
-        let encoded = String::deserialize(deserializer)?;
+        let encoded = Text::deserialize(deserializer)?;
         URL_SAFE_NO_PAD
-            .decode(encoded)
+            .decode(encoded.as_ref())
             .map_err(serde::de::Error::custom)
     }
 }

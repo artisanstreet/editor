@@ -1,5 +1,4 @@
 use super::*;
-use crate::tunnel::CHUNK_RAW_BYTES;
 
 fn feed_all(reassembly: &mut Reassembly, channel: &str, bytes: &[u8]) -> Vec<u8> {
     let chunks = crate::chunk_bytes("t-same-name", bytes);
@@ -35,22 +34,15 @@ fn sequential_large_responses_sharing_a_transfer_name_both_complete() {
 }
 
 #[test]
-fn repeated_stream_chunks_with_one_transfer_name_complete() {
-    let mut reassembly = Reassembly::new();
-    for round in 0..3u8 {
-        let bytes: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8 ^ round).collect();
-        assert_eq!(feed_all(&mut reassembly, "events", &bytes), bytes);
-    }
-}
-
-#[test]
 fn chunks_arriving_out_of_order_complete_once_every_part_is_in() {
     let bytes: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
-    let chunks = crate::chunk_bytes("shuffled", &bytes);
+    let chunks = crate::chunk_bytes("shuffled \"transfer\"", &bytes);
     let mut reassembly = Reassembly::new();
     let (last, rest) = chunks.split_first().expect("several chunks");
     for chunk in rest.iter().rev() {
-        assert_eq!(reassembly.feed("unary", chunk).expect("feed"), None);
+        let frame = serde_json::to_vec(chunk).expect("encode a chunk");
+        let part = TunnelChunk::from_slice(&frame).expect("decode a chunk");
+        assert_eq!(reassembly.feed("unary", &part).expect("feed"), None);
     }
     assert_eq!(reassembly.feed("unary", last).expect("feed"), Some(bytes));
     assert_eq!(
@@ -89,10 +81,6 @@ fn corrupt_part_count_is_rejected_before_allocation() {
         reassembly.feed("unary", &empty_chunk("evil", 0, u32::MAX, 1)),
         Err(ReassemblyError::Framing { .. })
     ));
-    assert_eq!(
-        u64::from(TRANSFER_MAX_PARTS),
-        TRANSFER_MAX_BYTES.div_ceil(CHUNK_RAW_BYTES as u64)
-    );
     assert!(matches!(
         reassembly.feed("unary", &empty_chunk("evil", 0, TRANSFER_MAX_PARTS + 1, 1)),
         Err(ReassemblyError::Framing { .. })

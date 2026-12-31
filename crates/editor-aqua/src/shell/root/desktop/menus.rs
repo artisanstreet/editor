@@ -81,7 +81,7 @@ fn chosen(
 
 fn displays(viewing: &Viewing) -> Vec<Entry<Action>> {
     let shown: Option<DisplayId> = viewing.display().map(|display| display.id);
-    let Some(displays) = &viewing.displays else {
+    let Some(displays) = &viewing.status.displays else {
         return vec![Entry::Note(
             "The computer hasn’t listed its displays.".into(),
         )];
@@ -134,11 +134,8 @@ fn people(viewing: &Viewing) -> Vec<Entry<Action>> {
     if hold == Hold::AtTheComputer {
         entries.push(Entry::Note("Someone is using the computer itself.".into()));
     }
-    let actions = commands(viewing, hold);
-    if !actions.is_empty() {
-        entries.push(Entry::Separator);
-        entries.extend(actions);
-    }
+    entries.push(Entry::Separator);
+    entries.extend(commands(viewing, hold));
     entries
 }
 

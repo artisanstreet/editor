@@ -14,54 +14,14 @@ mod browser {
     use tokio::sync::mpsc;
     use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
-    use web_sys::{Event, EventTarget, HtmlCanvasElement, js_sys};
+    use web_sys::{
+        ClipboardEvent, DataTransfer, DragEvent, EventTarget, File, HtmlCanvasElement, js_sys,
+    };
 
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(extends = Event, js_name = ClipboardEvent)]
-        type PasteEvent;
-
-        #[wasm_bindgen(method, getter, js_name = clipboardData)]
-        fn data(this: &PasteEvent) -> Option<Transfer>;
-
-        #[wasm_bindgen(extends = Event, js_name = DragEvent)]
-        type DropEvent;
-
-        #[wasm_bindgen(method, getter, js_name = dataTransfer)]
-        fn transfer(this: &DropEvent) -> Option<Transfer>;
-
-        #[wasm_bindgen(js_name = DataTransfer)]
-        type Transfer;
-
-        #[wasm_bindgen(method, getter)]
-        fn types(this: &Transfer) -> js_sys::Array;
-
-        #[wasm_bindgen(method, setter, js_name = dropEffect)]
-        fn set_drop_effect(this: &Transfer, effect: &str);
-
-        #[wasm_bindgen(method, catch, js_name = getData)]
-        fn text(this: &Transfer, format: &str) -> Result<String, JsValue>;
-
-        #[wasm_bindgen(method, catch, js_name = setData)]
-        fn set_text(this: &Transfer, format: &str, value: &str) -> Result<(), JsValue>;
-
-        #[wasm_bindgen(method, getter)]
-        fn files(this: &Transfer) -> Files;
-
-        #[wasm_bindgen(js_name = FileList)]
-        type Files;
-
-        #[wasm_bindgen(method, getter)]
-        fn length(this: &Files) -> u32;
-
-        #[wasm_bindgen(method)]
-        fn item(this: &Files, index: u32) -> Option<ClipboardFile>;
-
         #[wasm_bindgen(js_name = File)]
         type ClipboardFile;
-
-        #[wasm_bindgen(method, getter, js_name = type)]
-        fn mime(this: &ClipboardFile) -> String;
 
         #[wasm_bindgen(method, catch, js_name = arrayBuffer)]
         fn read(this: &ClipboardFile) -> Result<js_sys::Promise, JsValue>;
@@ -80,7 +40,7 @@ mod browser {
         cut: Option<CutTarget>,
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, PartialEq)]
     struct CutTarget {
         node: NodeId,
         selection: aqua_text::Selection,
@@ -105,32 +65,25 @@ mod browser {
                 value: editor.text().into(),
             })
         }
-
-        fn matches(&self, ui: &aqua::UiApp) -> bool {
-            Self::current(ui).is_some_and(|current| {
-                self.node == current.node
-                    && self.selection == current.selection
-                    && self.value == current.value
-            })
-        }
     }
 
     struct Carried {
         text: Option<String>,
-        images: Vec<ClipboardFile>,
-        files: Vec<web_sys::File>,
+        images: Vec<File>,
+        files: Vec<File>,
     }
 
     impl Carried {
-        fn of(transfer: &Transfer) -> Self {
-            let carried = transfer.files();
-            let (images, files): (Vec<_>, Vec<_>) = (0..carried.length())
-                .filter_map(|index| carried.item(index))
-                .partition(|file| editor_composer::file_upload::is_picture(&file.mime()));
+        fn of(transfer: &DataTransfer) -> Self {
+            let (images, files): (Vec<_>, Vec<_>) = transfer
+                .files()
+                .into_iter()
+                .flat_map(|list| (0..list.length()).filter_map(move |index| list.item(index)))
+                .partition(|file| editor_composer::file_upload::is_picture(&file.type_()));
             Self {
                 text: files.is_empty().then(|| text_of(transfer)).flatten(),
                 images,
-                files: files.into_iter().map(JsCast::unchecked_into).collect(),
+                files,
             }
         }
 
@@ -149,11 +102,11 @@ mod browser {
         Paste {
             target: NodeId,
             pastes: Vec<ClipboardPaste>,
-            files: Vec<web_sys::File>,
+            files: Vec<File>,
         },
         Drop {
             pastes: Vec<ClipboardPaste>,
-            files: Vec<web_sys::File>,
+            files: Vec<File>,
         },
         Cut(CutTarget),
     }
@@ -161,18 +114,18 @@ mod browser {
     #[derive(Default)]
     pub(crate) struct Delivered {
         pub(crate) changed: bool,
-        pub(crate) files: Vec<web_sys::File>,
+        pub(crate) files: Vec<File>,
     }
 
-    fn carries_content(transfer: &Transfer) -> bool {
+    fn carries_content(transfer: &DataTransfer) -> bool {
         transfer.types().iter().any(|kind| {
             kind.as_string()
                 .is_some_and(|kind| kind == "Files" || kind == "text/plain")
         })
     }
 
-    fn text_of(transfer: &Transfer) -> Option<String> {
-        match transfer.text("text/plain") {
+    fn text_of(transfer: &DataTransfer) -> Option<String> {
+        match transfer.get_data("text/plain") {
             Ok(text) if !text.is_empty() => Some(text),
             Ok(_) => None,
             Err(error) => {
@@ -224,7 +177,7 @@ mod browser {
                     let Some(node) = snapshot.borrow().focus else {
                         return false;
                     };
-                    let carried = Carried::of(data.unchecked_ref());
+                    let carried = Carried::of(data);
                     if carried.is_empty() {
                         return false;
                     }
@@ -250,11 +203,11 @@ mod browser {
                         let snapshot = snapshot.borrow();
                         let (Some(text), Some(data)) = (
                             snapshot.selection.as_ref(),
-                            event.unchecked_ref::<PasteEvent>().data(),
+                            event.unchecked_ref::<ClipboardEvent>().clipboard_data(),
                         ) else {
                             return;
                         };
-                        if let Err(error) = data.set_text("text/plain", text) {
+                        if let Err(error) = data.set_data("text/plain", text) {
                             web_sys::console::warn_1(&error);
                             return;
                         }
@@ -274,7 +227,7 @@ mod browser {
                 }
             }
             listeners.push(Listener::install(canvas, "dragover", move |event| {
-                let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                let Some(transfer) = event.unchecked_ref::<DragEvent>().data_transfer() else {
                     return;
                 };
                 if carries_content(&transfer) {
@@ -284,7 +237,7 @@ mod browser {
             })?);
             listeners.push(Listener::install(canvas, "drop", move |event| {
                 event.prevent_default();
-                let Some(transfer) = event.unchecked_ref::<DropEvent>().transfer() else {
+                let Some(transfer) = event.unchecked_ref::<DragEvent>().data_transfer() else {
                     return;
                 };
                 let mut carried = Carried::of(&transfer);
@@ -349,7 +302,7 @@ mod browser {
                             delivered.changed |= ui.paste_clipboard(paste);
                         }
                     }
-                    Delivery::Cut(target) if target.matches(ui) => {
+                    Delivery::Cut(target) if CutTarget::current(ui).as_ref() == Some(&target) => {
                         delivered.changed |= ui
                             .cut_external_selection()
                             .unwrap_or_else(|| ui.delete_selected_text());
@@ -391,10 +344,10 @@ mod browser {
         clippy::future_not_send,
         reason = "The pasted image list contains browser File handles"
     )]
-    async fn read_paste(text: Option<String>, images: Vec<ClipboardFile>) -> Vec<ClipboardPaste> {
+    async fn read_paste(text: Option<String>, images: Vec<File>) -> Vec<ClipboardPaste> {
         let mut pastes = Vec::new();
         for file in images {
-            match decode_file(&file).await {
+            match decode_file(file.unchecked_ref()).await {
                 Ok(image) => pastes.push(ClipboardPaste {
                     image: Some(image),
                     ..ClipboardPaste::default()

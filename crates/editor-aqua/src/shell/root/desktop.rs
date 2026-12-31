@@ -218,7 +218,7 @@ impl Desktop {
             InputEvent::PointerDown(pointer, _) => over(ui, pointer.position),
             InputEvent::PointerMove(pointer) | InputEvent::PointerUp(pointer, _) => {
                 viewing.holds_pointer()
-                    || viewing.holds_finger(pointer.contact)
+                    || viewing.holds_contact(pointer.contact)
                     || over(ui, pointer.position)
             }
             InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. } => over(ui, *at),
@@ -244,28 +244,14 @@ impl Desktop {
     }
 
     pub(super) fn hardware_key(&mut self, ctx: &mut AppCtx<'_>, pressed: HardwareKey) -> bool {
-        let Some(Viewer {
-            state: State::Active(active),
-            ..
-        }) = &mut self.viewer
-        else {
-            return false;
-        };
-        let Phase::Viewing(viewing) = &mut active.phase else {
+        let Some((remote, viewing)) = self.viewer.as_mut().and_then(Viewer::viewing_mut) else {
             return false;
         };
         if viewing.menu.is_some() || self.capture == KeyboardCapture::Released {
             return false;
         }
         let now = ctx.now().as_secs_f64();
-        viewing.hardware(
-            &mut Reach {
-                remote: &active.remote,
-                ctx,
-                now,
-            },
-            pressed,
-        )
+        viewing.hardware(&mut Reach { remote, ctx, now }, pressed)
     }
 
     pub(super) fn input(
@@ -373,21 +359,12 @@ impl Desktop {
                 ctx.request_frame(window, FrameReason::ANIMATION);
             }
         }
-        let changed = if let Some(Viewer {
-            state: State::Active(active),
-            ..
-        }) = &mut self.viewer
-            && let Phase::Viewing(viewing) = &mut active.phase
-        {
-            viewing.expire(now)
-                | viewing.tick(&mut Reach {
-                    remote: &active.remote,
-                    ctx,
-                    now,
-                })
-        } else {
-            false
-        };
+        let changed =
+            if let Some((remote, viewing)) = self.viewer.as_mut().and_then(Viewer::viewing_mut) {
+                viewing.expire(now) | viewing.tick(&mut Reach { remote, ctx, now })
+            } else {
+                false
+            };
         self.schedule(ctx, window);
         changed
     }
@@ -509,10 +486,6 @@ impl Desktop {
         let again = ready && matches!(viewer.state, State::Failed { again: true, .. });
         let connect = shown && ready && (again || action == Some(Action::Connect));
         if connect {
-            let viewer = self
-                .viewer
-                .as_mut()
-                .expect("invariant: the viewer that asked to connect is open");
             viewer.connect(&shell.core, ctx, window);
             return true;
         }

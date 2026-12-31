@@ -49,8 +49,8 @@ enum Completion {
 }
 
 struct TextHits {
-    query: String,
     rows: std::rc::Rc<[HitRow]>,
+    query: std::rc::Rc<str>,
     gap: Option<SearchGap>,
 }
 
@@ -547,7 +547,9 @@ impl Sidebar {
             Unsynced::Any | Unsynced::Unreported => self.lists.reconcile(&hosts, scene),
         };
         let found = self.lists.show_hits(match &self.text_results {
-            TextResults::Found(hits) if hits.query == scene.query.trim() => Some(&hits.rows),
+            TextResults::Found(hits) if hits.query.as_ref() == scene.query.trim() => {
+                Some(&hits.rows)
+            }
             TextResults::Idle
             | TextResults::Searching(_)
             | TextResults::Found(_)
@@ -575,9 +577,14 @@ impl Sidebar {
     ) {
         match result {
             Ok(page) => {
+                let query: std::rc::Rc<str> = query.into();
                 self.text_results = TextResults::Found(TextHits {
+                    rows: page
+                        .hits
+                        .iter()
+                        .filter_map(|hit| HitRow::of(hit, std::rc::Rc::clone(&query)))
+                        .collect(),
                     query,
-                    rows: page.hits.iter().filter_map(HitRow::of).collect(),
                     gap: match page.coverage {
                         artisan_api::SearchCoverage::Complete => None,
                         artisan_api::SearchCoverage::Indexing => Some(SearchGap::Indexing),
@@ -746,12 +753,7 @@ impl Sidebar {
     }
 
     pub fn new_thread(&self, core: &mut Core, project: Option<ProjectId>) {
-        let Some(host) = self
-            .host
-            .as_ref()
-            .zip(self.host_instance)
-            .and_then(|(id, instance)| core.host_if_instance(id, instance))
-        else {
+        let Some(host) = self.host_data(core) else {
             return;
         };
         let project = project.or_else(|| {
@@ -1182,7 +1184,7 @@ impl Sidebar {
         let search = self.search.borrow();
         let query = search.text().trim();
         match &self.text_results {
-            TextResults::Found(found) if found.query == query => found.gap,
+            TextResults::Found(found) if found.query.as_ref() == query => found.gap,
             TextResults::Idle
             | TextResults::Searching(_)
             | TextResults::Found(_)

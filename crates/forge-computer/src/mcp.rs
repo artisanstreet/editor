@@ -1,5 +1,5 @@
 use crate::{
-    command::{Call, Command, Request, WindowId},
+    command::{Call, Command, Request},
     desk::{Reply, Shown, bytes},
     peers::{ComputerCallError, Computers, Place},
     tools,
@@ -10,10 +10,6 @@ use forge_runs::{ApprovalError, Hub, Refused};
 use forge_store::NewItem;
 use futures::FutureExt as _;
 use serde_json::Value;
-use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, PoisonError},
-};
 
 const DONE: &str = "The user said they're done. Look again before you act.";
 const DECLINED: &str =
@@ -36,12 +32,6 @@ pub enum ComputerError {
         #[source]
         source: Box<ComputerCallError>,
     },
-    #[error("ask approval to use the computer for thread {thread}")]
-    Approval {
-        thread: ThreadId,
-        #[source]
-        source: Box<ApprovalError>,
-    },
     #[error("ask the user to take over at the computer for thread {thread}")]
     Handoff {
         thread: ThreadId,
@@ -55,52 +45,16 @@ impl ToolError for ComputerError {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::Call { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
-            Self::Approval { source, .. } | Self::Handoff { source, .. } => {
-                Failure::classified(source.class(), &**source)
-            }
+            Self::Handoff { source, .. } => Failure::classified(source.class(), &**source),
             Self::Thread { .. } => Failure::Broken,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Subject {
-    App(String),
-    Open { app: String, with: Vec<String> },
-    Screen,
-    Clipboard,
-}
-
-impl Subject {
-    fn card(&self, place: &Place) -> String {
-        let place = place.words();
-        match self {
-            Self::App(app) => format!("Let this thread see and use {app} on {place}."),
-            Self::Open { app, with } if with.is_empty() => {
-                format!("Let this thread open {app} on {place}, then see and use it.")
-            }
-            Self::Open { app, with } => format!(
-                "Let this thread open {app} on {place} with {}, then see and use it.",
-                with.iter()
-                    .map(|item| format!("`{}`", item.replace('`', "'")))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Self::Screen => format!("Let this thread see everything on the screen of {place}."),
-            Self::Clipboard => {
-                format!("Let this thread read and replace the clipboard on {place}.")
-            }
-        }
-    }
-}
-
-type Allowed = HashSet<(ThreadId, String, Subject)>;
-
 #[derive(Clone, Debug)]
 pub struct ComputerMcp {
     hub: Hub,
     computers: Computers,
-    allowed: Arc<Mutex<Allowed>>,
 }
 
 struct Asking<'a> {
@@ -112,12 +66,8 @@ struct Asking<'a> {
 
 impl ComputerMcp {
     #[must_use]
-    pub fn new(hub: Hub, computers: Computers) -> Self {
-        Self {
-            hub,
-            computers,
-            allowed: Arc::default(),
-        }
+    pub const fn new(hub: Hub, computers: Computers) -> Self {
+        Self { hub, computers }
     }
 
     async fn agent_name(&self, thread: &ThreadId) -> Result<String, ComputerError> {
@@ -145,110 +95,6 @@ impl ComputerMcp {
                 thread: asking.caller.clone(),
                 source: Box::new(source),
             })
-    }
-
-    async fn named(&self, asking: &Asking<'_>, command: Command) -> Result<String, ComputerError> {
-        match self.run(asking, command).await? {
-            Reply::Named { app } => Ok(app),
-            Reply::Seen { .. } => Err(Refused(format!(
-                "{} runs a different version of Artisan. Ask the user to update it.",
-                asking.place.words()
-            ))
-            .into()),
-        }
-    }
-
-    async fn allow(&self, asking: &Asking<'_>, subject: Subject) -> Result<(), ComputerError> {
-        let key = |subject: &Subject| {
-            (
-                asking.caller.clone(),
-                asking.place.key().to_owned(),
-                subject.clone(),
-            )
-        };
-        let known = |subject: &Subject| {
-            self.allowed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&key(subject))
-        };
-        if known(&subject) {
-            return Ok(());
-        }
-        if let Subject::Open { app, with } = &subject
-            && with.is_empty()
-            && known(&Subject::App(app.clone()))
-        {
-            return Ok(());
-        }
-        self.hub
-            .ask_approval_on(
-                forge_engines::COMPUTER_MCP,
-                asking.caller,
-                asking.tool,
-                subject.card(&asking.place),
-            )
-            .await
-            .map_err(|source| ComputerError::Approval {
-                thread: asking.caller.clone(),
-                source: Box::new(source),
-            })?;
-        if self.asks_first(asking.caller).await? {
-            let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Subject::Open { app, .. } = &subject {
-                allowed.insert(key(&Subject::App(app.clone())));
-            }
-            if !matches!(&subject, Subject::Open { .. }) {
-                allowed.insert(key(&subject));
-            }
-        }
-        Ok(())
-    }
-
-    async fn asks_first(&self, thread: &ThreadId) -> Result<bool, ComputerError> {
-        Ok(self
-            .hub
-            .store()
-            .thread(thread)
-            .await
-            .map_err(|source| ComputerError::Thread {
-                thread: thread.clone(),
-                source,
-            })?
-            .is_some_and(|thread| thread.config.permissions != artisan_api::Permissions::Full))
-    }
-
-    async fn allow_window(
-        &self,
-        asking: &Asking<'_>,
-        window: WindowId,
-    ) -> Result<(), ComputerError> {
-        let app = self.named(asking, Command::Name { window }).await?;
-        self.allow(asking, Subject::App(app)).await
-    }
-
-    async fn permit(&self, asking: &Asking<'_>, command: &Command) -> Result<(), ComputerError> {
-        match command {
-            Command::Windows { .. } | Command::Find { .. } | Command::Name { .. } => Ok(()),
-            Command::Open { app, with } => {
-                let app = self
-                    .named(asking, Command::Find { app: app.clone() })
-                    .await?;
-                self.allow(
-                    asking,
-                    Subject::Open {
-                        app,
-                        with: with.clone(),
-                    },
-                )
-                .await
-            }
-            Command::Look { window, .. } | Command::Act { window, .. } => {
-                self.allow_window(asking, *window).await
-            }
-            Command::Screen { .. } => self.allow(asking, Subject::Screen).await,
-            Command::Clipboard(_) => self.allow(asking, Subject::Clipboard).await,
-        }
     }
 
     async fn show(&self, thread: &ThreadId, shown: &Shown) {
@@ -337,7 +183,6 @@ impl ComputerMcp {
             Request::Handoff { message } => return self.hand_off(&asking, &message).await,
             Request::Run(command) => command,
         };
-        self.permit(&asking, &command).await?;
         let lists = matches!(command, Command::Windows { .. });
         let (mut text, picture) = match self.run(&asking, command).await? {
             Reply::Named { app } => (app, None),
@@ -361,6 +206,7 @@ impl ComputerMcp {
 
 impl ToolSet for ComputerMcp {
     type Error = ComputerError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         forge_engines::COMPUTER_MCP

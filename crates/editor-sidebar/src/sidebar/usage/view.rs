@@ -1,5 +1,5 @@
 mod story;
-use super::{checked_label, controller::UsagePage, groups, remaining_percent, reset_duration};
+use super::{checked_label, controller::UsagePage, groups, remaining_percent, reset_sentence};
 use super::{controller::History, history::model_name};
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -143,15 +143,8 @@ fn meters(
                     ],
                 ));
             }
-            if let Some(duration) = reset_duration(&meters, now) {
-                column = column.child(text(
-                    theme,
-                    format!(
-                        "Your {} limit resets in {duration}.",
-                        cadence.title().to_lowercase()
-                    ),
-                    muted,
-                ));
+            if let Some(sentence) = reset_sentence(cadence, &meters, now) {
+                column = column.child(text(theme, sentence, muted));
             }
             column.build()
         })
@@ -263,14 +256,7 @@ fn band(
     };
     let reading = limits.map_or_else(
         || "No limits reported".to_owned(),
-        |usage| {
-            let value = checked_label(usage.read_at, now);
-            let mut chars = value.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or(value)
-        },
+        |usage| checked_label(usage.read_at, now),
     );
     let mut title = Container::new()
         .spaced(Space::S8)

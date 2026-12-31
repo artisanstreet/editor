@@ -2,8 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 macro_rules! id {
-    ($(#[$doc:meta])* $name:ident) => {
-        $(#[$doc])*
+    ($name:ident) => {
         #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
@@ -50,6 +49,12 @@ id!(ThreadId);
 id!(ItemId);
 id!(RunId);
 id!(ProjectId);
+
+impl std::borrow::Borrow<str> for ThreadId {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
 
 impl ProjectId {
     #[must_use]

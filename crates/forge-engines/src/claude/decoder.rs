@@ -8,11 +8,6 @@ use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(serde::Deserialize)]
-struct IndexedBlock {
-    index: u64,
-}
-
 const TITLE_REQUEST_ID: &str = "artisan-title";
 
 #[derive(Debug, thiserror::Error)]
@@ -141,8 +136,7 @@ pub(crate) struct ClaudeDecoder {
     task_tools: HashMap<String, String>,
     compacting: Option<String>,
     counter: u32,
-    said_since_work: Vec<Said>,
-    worked_this_turn: bool,
+    final_reply: crate::final_reply::FinalReply,
 }
 
 #[derive(Debug)]
@@ -160,29 +154,6 @@ struct Message {
     parent: Option<String>,
     blocks: u64,
     texts: Vec<(String, String)>,
-    worked: bool,
-}
-
-#[derive(Debug)]
-struct Said {
-    key: String,
-    text: String,
-    phase: Phase,
-    after_idle_turn: bool,
-}
-
-impl Said {
-    fn is_reply(&self) -> bool {
-        self.phase == Phase::Final
-    }
-
-    fn is_passing_note(&self) -> bool {
-        self.is_reply() && !self.text.trim().contains('\n')
-    }
-
-    fn folded(self) -> EngineEvent {
-        assistant_text(self.key, None, self.text, Phase::Commentary)
-    }
 }
 
 #[derive(Debug)]
@@ -221,15 +192,19 @@ struct Ask {
 
 impl Ask {
     fn of(request: &Value, request_id: &str, input: Value) -> Self {
-        let suggestions = request["permission_suggestions"]
+        let suggestions: Vec<Value> = request["permission_suggestions"]
             .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|rule| str_at(rule, "type") == Some("addRules"))
             .cloned()
-            .unwrap_or_default();
+            .map(|mut rule| {
+                rule["destination"] = json!("session");
+                rule
+            })
+            .collect();
         let mut options = vec![Decision::AllowOnce];
-        if suggestions
-            .iter()
-            .any(|rule| str_at(rule, "type") == Some("addRules"))
-        {
+        if !suggestions.is_empty() {
             options.push(Decision::AllowAlways);
         }
         options.push(Decision::DenyOnce);
@@ -310,38 +285,38 @@ impl ClaudeDecoder {
         if !frame.is_object() {
             return Err(DecodeError::NotObject);
         }
-        if !frame["type"].is_string() {
-            return Err(DecodeError::NoType);
-        }
-        if str_at(&frame, "type") == Some("assistant")
+        let frame_type = str_at(&frame, "type").ok_or(DecodeError::NoType)?;
+        if frame_type == "assistant"
             && str_at(&frame["message"], "id")
                 .or_else(|| str_at(&frame, "uuid"))
                 .is_none_or(str::is_empty)
         {
             return Err(DecodeError::NoMessageId);
         }
-        let events = self.feed_raw(&frame)?;
+        let events = self.feed_raw(&frame, frame_type)?;
         let events = self.reasoning_summary.normalize(events, true);
+        let events = self.final_reply.normalize(events);
         let events = crate::retained::settle(self, events);
         self.retire_settled();
         Ok(events)
     }
 
-    fn feed_raw(&mut self, frame: &Value) -> Result<Vec<EngineEvent>, DecodeError> {
+    fn feed_raw(
+        &mut self,
+        frame: &Value,
+        frame_type: &str,
+    ) -> Result<Vec<EngineEvent>, DecodeError> {
         let mut out = Vec::new();
         let parent = str_at(frame, "parent_tool_use_id").map(str::to_owned);
         if parent.is_none()
-            && matches!(
-                str_at(frame, "type"),
-                Some("assistant" | "user" | "stream_event")
-            )
+            && matches!(frame_type, "assistant" | "user" | "stream_event")
             && matches!(self.turn, MainTurn::Idle)
         {
             self.turn = MainTurn::Active {
                 refusal: Refusal::None,
             };
         }
-        match str_at(frame, "type").unwrap_or_default() {
+        match frame_type {
             "system" => self.system(frame, &mut out)?,
             "stream_event" if parent.is_none() => self.stream_event(&frame["event"], &mut out),
             "assistant" => self.assistant(frame, parent, &mut out),
@@ -350,10 +325,7 @@ impl ClaudeDecoder {
             "control_request" => self.control_request(frame, &mut out),
             "control_response" => self.control_response(frame, &mut out),
             "rate_limit_event" => self.rate_limit(&frame["rate_limit_info"]),
-            _ => tracing::debug!(
-                kind = frame["type"].as_str(),
-                "ignored unsupported Claude frame"
-            ),
+            _ => tracing::debug!(kind = frame_type, "ignored unsupported Claude frame"),
         }
         Ok(out)
     }
@@ -456,17 +428,7 @@ impl ClaudeDecoder {
                         let mut allow =
                             json!({ "behavior": "allow", "updatedInput": pending.input });
                         if *decision == Decision::AllowAlways {
-                            let rules: Vec<Value> = pending
-                                .suggestions
-                                .iter()
-                                .filter(|rule| str_at(rule, "type") == Some("addRules"))
-                                .map(|rule| {
-                                    let mut rule = rule.clone();
-                                    rule["destination"] = json!("session");
-                                    rule
-                                })
-                                .collect();
-                            allow["updatedPermissions"] = Value::Array(rules);
+                            allow["updatedPermissions"] = Value::Array(pending.suggestions);
                         }
                         (allow, allowed)
                     }
@@ -477,10 +439,9 @@ impl ClaudeDecoder {
                     Decision::Cancelled => (deny("The user cancelled.", true), Status::Cancelled),
                 }
             }
-            (Answer::Question { .. }, _) => (
-                deny("The user denied this request.", false),
-                Status::Declined,
-            ),
+            (Answer::Question { .. }, _) => {
+                unreachable!("invariant: validated Claude question {key} changed before answering")
+            }
         };
         self.replies.push(json!({
             "type": "control_response",
@@ -640,7 +601,7 @@ impl ClaudeDecoder {
     }
 
     pub(crate) fn start_next_run(&mut self) {
-        self.said_since_work.clear();
+        self.final_reply.keep_shown();
         self.usage = Usage {
             context_used: self.usage.context_used,
             context_window: self.usage.context_window,
@@ -688,7 +649,7 @@ impl ClaudeDecoder {
         self.replays.clear();
         self.finish_title();
         self.current = None;
-        out
+        self.final_reply.normalize(out)
     }
 
     fn system(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) -> Result<(), DecodeError> {
@@ -829,20 +790,6 @@ impl ClaudeDecoder {
         frame: &Value,
         out: &mut Vec<EngineEvent>,
     ) {
-        let agent = |background| ItemKind::Agent {
-            engine: None,
-            thread: None,
-            machine: None,
-            name: str_at(frame, "subagent_type").map(str::to_owned),
-            description: str_at(frame, "description").unwrap_or("").into(),
-            prompt: str_at(frame, "prompt").map(Into::into),
-            agent_id: Some(task.to_owned()),
-            context_used: None,
-            model: None,
-            background,
-            result: None,
-            label: None,
-        };
         if let Some(known) = self.tools.get_mut(tool) {
             if let ItemKind::Agent {
                 agent_id: slot @ None,
@@ -861,7 +808,7 @@ impl ClaudeDecoder {
             } = &known.kind
             {
                 known.background |= frame["is_backgrounded"].as_bool() == Some(true);
-                known.kind = agent(known.background);
+                known.kind = agent_kind(frame, Some(task), known.background);
                 known.status = Status::Running;
                 out.push(known.event());
             }
@@ -869,7 +816,7 @@ impl ClaudeDecoder {
             let agent = Tool {
                 key: tool.to_owned(),
                 parent: None,
-                kind: agent(true),
+                kind: agent_kind(frame, Some(task), true),
                 status: Status::Running,
                 background: true,
             };
@@ -947,7 +894,7 @@ impl ClaudeDecoder {
             ItemKind::Agent { result, .. } => {
                 let summary = str_at(frame, "summary").filter(|_| status == Status::Done);
                 if let Some(summary) = summary {
-                    *result = Some(summary.into());
+                    *result = Some(crate::final_reply::without_marker(summary).into());
                 } else if tool.status.is_terminal() {
                     return;
                 }
@@ -968,17 +915,9 @@ impl ClaudeDecoder {
     }
 
     fn agent_context(&mut self, parent: &str, message: &Value, out: &mut Vec<EngineEvent>) {
-        let usage = &message["usage"];
-        let Some(input) = usage["input_tokens"].as_u64() else {
+        let Some(used) = input_tokens(&message["usage"]) else {
             return;
         };
-        let used = input
-            + usage["cache_creation_input_tokens"]
-                .as_u64()
-                .unwrap_or_default()
-            + usage["cache_read_input_tokens"]
-                .as_u64()
-                .unwrap_or_default();
         let Some(tool) = self.tools.get_mut(parent) else {
             return;
         };
@@ -1001,11 +940,10 @@ impl ClaudeDecoder {
     }
 
     fn block_start(&self, event: &Value, out: &mut Vec<EngineEvent>) {
-        let Some(id) = self.current.clone() else {
+        let Some(id) = self.current.as_deref() else {
             return;
         };
-        let Ok(IndexedBlock { index }) = <IndexedBlock as serde::Deserialize>::deserialize(event)
-        else {
+        let Some(index) = event.get("index").and_then(Value::as_u64) else {
             tracing::warn!(session = ?self.session, message = %id, "Claude content block omitted a valid index");
             return;
         };
@@ -1032,8 +970,7 @@ impl ClaudeDecoder {
         let Some(id) = self.current.as_deref() else {
             return;
         };
-        let Ok(IndexedBlock { index }) = <IndexedBlock as serde::Deserialize>::deserialize(event)
-        else {
+        let Some(index) = event.get("index").and_then(Value::as_u64) else {
             tracing::warn!(session = ?self.session, message = %id, "Claude content delta omitted a valid index");
             return;
         };
@@ -1090,17 +1027,8 @@ impl ClaudeDecoder {
                 {
                     *refusal = Refusal::None;
                 }
-                let usage = &event["usage"];
-                if let Some(input) = usage["input_tokens"].as_u64() {
-                    self.usage.context_used = Some(
-                        input
-                            + usage["cache_creation_input_tokens"]
-                                .as_u64()
-                                .unwrap_or_default()
-                            + usage["cache_read_input_tokens"]
-                                .as_u64()
-                                .unwrap_or_default(),
-                    );
+                if let Some(used) = input_tokens(&event["usage"]) {
+                    self.usage.context_used = Some(used);
                     out.push(EngineEvent::Usage(self.usage.clone()));
                 }
             }
@@ -1218,9 +1146,15 @@ impl ClaudeDecoder {
                     else {
                         continue;
                     };
-                    self.tool_use(tool_id, name, &block["input"], parent.clone(), out);
-                    if parent.is_none() && !is_bookkeeping(name) {
-                        self.work_began(&id, out);
+                    match self.tool_use(tool_id, name, &block["input"], parent.clone()) {
+                        Ok(Some(tool)) => out.push(tool.event()),
+                        Ok(None) => {}
+                        Err(message) => out.push(error_item(
+                            format!("invalid-tool:{tool_id}"),
+                            ErrorKind::Execution,
+                            message,
+                            false,
+                        )),
                     }
                 }
                 _ => {}
@@ -1237,38 +1171,25 @@ impl ClaudeDecoder {
         name: &str,
         input: &Value,
         parent: Option<String>,
-        out: &mut Vec<EngineEvent>,
-    ) {
+    ) -> Result<Option<&Tool>, String> {
         if self.known_tool(id) {
-            return;
+            return Ok(None);
         }
-        if let Err(message) = validate_input(name, input) {
-            out.push(error_item(
-                format!("invalid-tool:{id}"),
-                ErrorKind::Execution,
-                message,
-                false,
-            ));
-            return;
+        if matches!(
+            name,
+            "Task" | "Agent" | "TodoWrite" | "ExitPlanMode" | "AskUserQuestion"
+        ) {
+            validate_input(name, input)?;
         }
         let text = |field: &str| str_at(input, field).map(str::to_owned);
         let (key, kind, status) = match name {
             "Task" | "Agent" => (
                 id.to_owned(),
-                ItemKind::Agent {
-                    engine: None,
-                    thread: None,
-                    name: text("subagent_type"),
-                    description: (text("description").unwrap_or_default()).into(),
-                    prompt: (text("prompt")).map(Into::into),
-                    agent_id: None,
-                    context_used: None,
-                    model: None,
-                    background: input["run_in_background"].as_bool() == Some(true),
-                    result: None,
-                    label: None,
-                    machine: None,
-                },
+                agent_kind(
+                    input,
+                    None,
+                    input["run_in_background"].as_bool() == Some(true),
+                ),
                 Status::Running,
             ),
             "TodoWrite" => (
@@ -1303,19 +1224,12 @@ impl ClaudeDecoder {
             ),
             _ => (
                 id.to_owned(),
-                match tool_kind(name, input) {
-                    Ok(tool) => ItemKind::Tool {
-                        tool,
-                        title: text("description"),
-                        output: None,
-                        exit_code: None,
-                        approval: None,
-                    },
-                    Err(message) => ItemKind::Error {
-                        kind: ErrorKind::Execution,
-                        message: message.into(),
-                        retryable: false,
-                    },
+                ItemKind::Tool {
+                    tool: tool_kind(name, input)?,
+                    title: text("description"),
+                    output: None,
+                    exit_code: None,
+                    approval: None,
                 },
                 Status::Running,
             ),
@@ -1329,8 +1243,12 @@ impl ClaudeDecoder {
             status,
             background,
         };
-        out.push(tool.event());
-        self.tools.insert(id.to_owned(), tool);
+        Ok(Some(
+            self.tools
+                .entry(id.to_owned())
+                .insert_entry(tool)
+                .into_mut(),
+        ))
     }
 
     fn user(&mut self, frame: &Value, parent: Option<String>, out: &mut Vec<EngineEvent>) {
@@ -1340,7 +1258,7 @@ impl ClaudeDecoder {
             _ => {}
         }
         if frame["isReplay"].as_bool() == Some(true) {
-            self.said_since_work.clear();
+            self.final_reply.keep_shown();
             self.replayed(frame, out);
             return;
         }
@@ -1367,7 +1285,7 @@ impl ClaudeDecoder {
             match &mut tool.kind {
                 ItemKind::Agent { .. } if tool.background && !failed => continue,
                 ItemKind::Agent { result, .. } => {
-                    *result = Some(text.into());
+                    *result = Some(crate::final_reply::without_marker(&text).into());
                     tool.status = settled;
                 }
                 ItemKind::Tool { output, .. } => {
@@ -1441,7 +1359,7 @@ impl ClaudeDecoder {
             } => Some(policy.refusal(reason.as_deref())),
             MainTurn::Idle | MainTurn::Active { .. } => None,
         };
-        self.worked_this_turn = false;
+        self.final_reply.turn_ended();
         let usage = &frame["usage"];
         let count = |field: &str| usage[field].as_u64().unwrap_or_default();
         self.usage.input += count("input_tokens");
@@ -1552,6 +1470,7 @@ impl ClaudeDecoder {
             None if retryable || message.to_lowercase().contains("overloaded") => {
                 Outcome::retryable(message, Retry::Overloaded)
             }
+            None if signed_out => Outcome::retryable(message, Retry::SignedOut),
             None => Outcome::failed(message),
         }
     }
@@ -1584,20 +1503,15 @@ impl ClaudeDecoder {
         let key = str_at(request, "tool_use_id")
             .unwrap_or(request_id)
             .to_owned();
-        if !self.known_tool(&key) {
-            if let Err(message) = validate_input(name, &input) {
-                self.refuse(request_id, &message);
-                out.push(error_item(
-                    format!("invalid-tool:{key}"),
-                    ErrorKind::Execution,
-                    message,
-                    false,
-                ));
-                return;
-            }
-            let before = out.len();
-            self.tool_use(&key, name, &input, None, out);
-            out.truncate(before);
+        if let Err(message) = self.tool_use(&key, name, &input, None) {
+            self.refuse(request_id, &message);
+            out.push(error_item(
+                format!("invalid-tool:{key}"),
+                ErrorKind::Execution,
+                message,
+                false,
+            ));
+            return;
         }
         let ask = Ask::of(request, request_id, input);
         let Some(tool) = self.tools.get_mut(&key) else {
@@ -1732,20 +1646,12 @@ impl ClaudeDecoder {
     }
 
     fn settle_message(&mut self, id: &str, end_turn: bool, out: &mut Vec<EngineEvent>) {
-        let (texts, parent, worked) =
-            self.messages
-                .get_mut(id)
-                .map_or_else(Default::default, |message| {
-                    (
-                        std::mem::take(&mut message.texts),
-                        message.parent.clone(),
-                        message.worked,
-                    )
-                });
-        let said_after_work = parent.is_none() && !worked;
-        if end_turn && parent.is_none() && !texts.is_empty() {
-            self.fold_said(out, |said| said.after_idle_turn && said.is_passing_note());
-        }
+        let (texts, parent) = self
+            .messages
+            .get_mut(id)
+            .map_or_else(Default::default, |message| {
+                (std::mem::take(&mut message.texts), message.parent.clone())
+            });
         let last = texts.len().saturating_sub(1);
         for (index, (key, text)) in texts.into_iter().enumerate() {
             let closes_turn = end_turn && (parent.is_none() || index == last);
@@ -1754,50 +1660,8 @@ impl ClaudeDecoder {
             } else {
                 Phase::Commentary
             };
-            if said_after_work {
-                self.said_since_work.push(Said {
-                    key: key.clone(),
-                    text: text.clone(),
-                    phase,
-                    after_idle_turn: !self.worked_this_turn,
-                });
-            }
             out.push(assistant_text(key, parent.clone(), text, phase));
         }
-        if end_turn && parent.is_none() {
-            self.reply_with_what_was_said(out);
-        }
-    }
-
-    fn reply_with_what_was_said(&mut self, out: &mut Vec<EngineEvent>) {
-        for said in &mut self.said_since_work {
-            if !said.is_reply() {
-                said.phase = Phase::Final;
-                out.push(assistant_text(
-                    said.key.clone(),
-                    None,
-                    said.text.clone(),
-                    Phase::Final,
-                ));
-            }
-        }
-    }
-
-    fn work_began(&mut self, message: &str, out: &mut Vec<EngineEvent>) {
-        if let Some(message) = self.messages.get_mut(message) {
-            message.worked = true;
-        }
-        self.worked_this_turn = true;
-        self.fold_said(out, Said::is_passing_note);
-        self.said_since_work.clear();
-    }
-
-    fn fold_said(&mut self, out: &mut Vec<EngineEvent>, folds: impl Fn(&Said) -> bool) {
-        let (folded, kept) = std::mem::take(&mut self.said_since_work)
-            .into_iter()
-            .partition(|said| folds(said));
-        self.said_since_work = kept;
-        out.extend(folded.into_iter().map(Said::folded));
     }
 
     fn settle_open_texts(&mut self, status: Status, out: &mut Vec<EngineEvent>) {
@@ -1847,17 +1711,6 @@ fn assistant_text(key: String, parent: Option<String>, text: String, phase: Phas
             phase,
         },
     }
-}
-
-fn is_bookkeeping(name: &str) -> bool {
-    matches!(
-        name,
-        "TodoWrite"
-            | "ScheduleWakeup"
-            | "mcp__artisan__remember"
-            | "mcp__artisan__forget"
-            | "mcp__artisan__recall"
-    )
 }
 
 fn approval_request(kind: &ToolKind, name: &str, reason: Option<&str>) -> ApprovalRequest {
@@ -1957,6 +1810,40 @@ fn cache_ttl_seconds(usage: &Value) -> Option<u64> {
         return Some(FIVE_MINUTES_SECONDS);
     }
     None
+}
+
+fn agent_kind(frame: &Value, agent_id: Option<&str>, background: bool) -> ItemKind {
+    ItemKind::Agent {
+        engine: None,
+        thread: None,
+        machine: None,
+        name: str_at(frame, "subagent_type").map(str::to_owned),
+        description: str_at(frame, "description").unwrap_or("").into(),
+        prompt: str_at(frame, "prompt").map(Into::into),
+        agent_id: agent_id.map(str::to_owned),
+        context_used: None,
+        model: None,
+        background,
+        result: None,
+        label: None,
+    }
+}
+
+fn input_tokens(usage: &Value) -> Option<u64> {
+    let tokens = usage["input_tokens"].as_u64()?;
+    Some(
+        tokens
+            .saturating_add(
+                usage["cache_creation_input_tokens"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            )
+            .saturating_add(
+                usage["cache_read_input_tokens"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            ),
+    )
 }
 
 pub(super) fn str_at<'a>(value: &'a Value, field: &str) -> Option<&'a str> {

@@ -2,7 +2,7 @@
 mod browser_picture;
 pub mod picture;
 mod view;
-pub(crate) use view::{editing, profile_rows, sections};
+pub(crate) use view::{form, sections, title};
 
 use artisan_account::network::{
     passkeys::PasskeyId,
@@ -21,17 +21,45 @@ pub enum Edit {
     Enroll,
     TurnOff,
     Unlink(Method),
+    Passkeys,
     AddPasskey,
     RemovePasskey(PasskeyId),
+    Sessions,
+    SignOutAll,
     Disable,
     Delete,
-    SignOutAll,
+}
+
+impl Edit {
+    pub(crate) const fn lists(&self) -> bool {
+        matches!(self, Self::Passkeys | Self::Sessions)
+    }
+
+    #[must_use]
+    pub const fn opened_from(&self) -> Option<Self> {
+        match self {
+            Self::AddPasskey | Self::RemovePasskey(_) => Some(Self::Passkeys),
+            Self::SignOutAll => Some(Self::Sessions),
+            Self::Name
+            | Self::Username
+            | Self::Phone
+            | Self::Picture
+            | Self::Enroll
+            | Self::TurnOff
+            | Self::Unlink(_)
+            | Self::Passkeys
+            | Self::Sessions
+            | Self::Disable
+            | Self::Delete => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(Edit),
     Cancel,
+    Dismiss,
     Save,
     Reload,
     EnableEmail,
@@ -44,11 +72,25 @@ pub enum Action {
     Picked(Result<picture::Encoded, Problem>),
 }
 
+impl Action {
+    pub(crate) const fn waits_for_account(&self) -> bool {
+        match self {
+            Self::Save | Self::Reload | Self::EnableEmail | Self::Revoke(_) | Self::Keep => true,
+            Self::Open(edit) => matches!(edit, Edit::AddPasskey),
+            Self::Cancel | Self::Dismiss | Self::Crop(..) => false,
+            #[cfg(any(target_os = "ios", target_arch = "wasm32"))]
+            Self::Picked(_) => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Form {
     account: Option<String>,
     revision: u64,
-    edit: Option<Edit>,
+    pub(super) edit: Option<Edit>,
+    queued: Option<Change>,
+    saving: bool,
     pub(super) field: Option<Rc<RefCell<Editor>>>,
     error: Option<Problem>,
     picture: picture::Selection,
@@ -72,13 +114,27 @@ impl Form {
         }
         let revision = core.account().management().revision();
         if self.revision != revision {
-            self.reset();
+            if self.saving {
+                let next = self.edit.take().and_then(|edit| edit.opened_from());
+                self.show(next);
+            }
             self.revision = revision;
+        }
+        if !core.account().management().busy()
+            && let Some(change) = self.queued.take()
+        {
+            core.account_mut().manage(change);
         }
     }
 
     fn reset(&mut self) {
-        self.edit = None;
+        self.show(None);
+    }
+
+    fn show(&mut self, edit: Option<Edit>) {
+        self.edit = edit;
+        self.queued = None;
+        self.saving = false;
         self.field = None;
         self.error = None;
         self.picture = picture::Selection::Empty;
@@ -91,6 +147,7 @@ impl Form {
             return;
         };
         if *edit == Edit::AddPasskey && !profile.totp_enrolled {
+            self.show(edit.opened_from());
             let name = core.device_name().to_owned();
             core.account_mut().add_passkey(name, None);
             return;
@@ -113,14 +170,20 @@ impl Form {
             | Edit::Disable
             | Edit::Delete
             | Edit::Unlink(_)
+            | Edit::Passkeys
             | Edit::RemovePasskey(_)
+            | Edit::Sessions
             | Edit::SignOutAll => None,
         };
         self.field =
             initial.map(|value| Rc::new(RefCell::new(Editor::new(value, Mode::SingleLine))));
         self.edit = Some(edit.clone());
         if *edit == Edit::Enroll {
-            core.account_mut().manage(Change::Enroll);
+            if core.account().management().busy() {
+                self.queued = Some(Change::Enroll);
+            } else {
+                core.account_mut().manage(Change::Enroll);
+            }
         }
         if *edit == Edit::Picture {
             match picture::choose(wake) {
@@ -135,7 +198,7 @@ impl Form {
     }
 
     pub(super) fn act(&mut self, core: &mut Core, action: Action, wake: aqua::mailbox::Sender<()>) {
-        if core.account().management().busy()
+        if (core.account().management().busy() && action.waits_for_account())
             || self.account.as_deref()
                 != core
                     .account()
@@ -147,15 +210,15 @@ impl Form {
         self.error = None;
         match action {
             Action::Open(edit) => self.open(core, &edit, wake),
-            Action::Cancel | Action::Reload => {
-                let refresh = matches!(action, Action::Reload)
-                    || self.edit == Some(Edit::Enroll)
-                    || core.account().management().problem().is_some();
-                self.reset();
-                if refresh {
-                    core.account_mut().manage(Change::Reload);
-                    core.account_mut().refresh();
-                }
+            Action::Cancel => {
+                let next = self.edit.as_ref().and_then(Edit::opened_from);
+                self.leave(core, next);
+            }
+            Action::Dismiss => self.leave(core, None),
+            Action::Reload => {
+                let next = self.edit.take().filter(Edit::lists);
+                self.show(next);
+                reload(core);
             }
             Action::EnableEmail => core.account_mut().manage(Change::EnableEmail),
             Action::Revoke(id) => core.account_mut().manage(Change::Revoke(id)),
@@ -191,6 +254,15 @@ impl Form {
         }
     }
 
+    fn leave(&mut self, core: &mut Core, next: Option<Edit>) {
+        let refresh =
+            self.edit == Some(Edit::Enroll) || core.account().management().problem().is_some();
+        self.show(next);
+        if refresh {
+            reload(core);
+        }
+    }
+
     fn save(&mut self, core: &mut Core) {
         let Some(edit) = self.edit.clone() else {
             return;
@@ -220,6 +292,9 @@ impl Form {
                 core.account_mut().sign_out_everywhere();
                 return;
             }
+            Edit::Passkeys | Edit::Sessions => {
+                unreachable!("invariant: {edit:?} lists entries and has nothing to save")
+            }
             Edit::Disable => Ok(Change::DisableAccount),
             Edit::Enroll
             | Edit::TurnOff
@@ -237,6 +312,7 @@ impl Form {
             Edit::AddPasskey => {
                 let name = core.device_name().to_owned();
                 core.account_mut().add_passkey(name, value);
+                self.saving = true;
                 return;
             }
             Edit::RemovePasskey(id) => Ok(Change::RemovePasskey(id, value)),
@@ -244,10 +320,18 @@ impl Form {
             Edit::Unlink(method) => Ok(Change::Unlink(method, value)),
         };
         match change {
-            Ok(change) => core.account_mut().manage(change),
+            Ok(change) => {
+                core.account_mut().manage(change);
+                self.saving = true;
+            }
             Err(message) => self.error = Some(Problem::new(message)),
         }
     }
+}
+
+fn reload(core: &mut Core) {
+    core.account_mut().manage(Change::Reload);
+    core.account_mut().refresh();
 }
 
 pub fn username(value: &str) -> Result<String, &'static str> {

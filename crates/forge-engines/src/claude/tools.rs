@@ -1,4 +1,5 @@
 use super::decoder::str_at;
+use crate::native::diff;
 use artisan_api::{
     AgentAction, FileChange, FileOp, MessageDirection, PlanStep, Question, QuestionOption,
     SearchMode, StepStatus, ToolKind,
@@ -12,11 +13,10 @@ use serde_json::Value;
 )]
 pub(crate) fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
     validate_input(name, input)?;
-    let text = |field: &str| {
-        str_at(input, field)
-            .expect("invariant: validate_input checked this tool field")
-            .to_owned()
+    let required = |field: &str| {
+        str_at(input, field).expect("invariant: validate_input checked this tool field")
     };
+    let text = |field: &str| required(field).to_owned();
     let optional = |field: &str| str_at(input, field).map(str::to_owned);
     let edit = |path: String, op: FileOp, diff: Option<String>| ToolKind::Edit {
         changes: (vec![FileChange {
@@ -46,7 +46,7 @@ pub(crate) fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
         "Edit" => edit(
             text("file_path"),
             FileOp::Modify,
-            Some(diff(&text("old_string"), &text("new_string"))),
+            Some(diff(required("old_string"), required("new_string"))),
         ),
         "MultiEdit" => {
             let edits = input["edits"].as_array().into_iter().flatten();
@@ -66,7 +66,7 @@ pub(crate) fn tool_kind(name: &str, input: &Value) -> Result<ToolKind, String> {
         "Write" => edit(
             text("file_path"),
             FileOp::Add,
-            Some(diff("", &text("content"))),
+            Some(diff("", required("content"))),
         ),
         "NotebookEdit" => edit(text("notebook_path"), FileOp::Modify, None),
         "Grep" => ToolKind::Search {
@@ -230,12 +230,6 @@ pub(crate) fn validate_input(name: &str, input: &Value) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn diff(old: &str, new: &str) -> String {
-    similar::TextDiff::from_lines(old, new)
-        .unified_diff()
-        .to_string()
 }
 
 #[expect(

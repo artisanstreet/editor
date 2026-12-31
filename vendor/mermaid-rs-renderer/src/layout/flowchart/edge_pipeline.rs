@@ -2136,7 +2136,7 @@ pub(in crate::layout) fn build_routed_edges(ctx: RoutedEdgeBuildContext<'_>) -> 
         stage_metrics,
     } = ctx;
     let obstacles = build_obstacles(nodes, subgraphs, config);
-    let label_obstacles = build_label_obstacles_for_routing(nodes, subgraphs);
+    let label_obstacles = build_label_obstacles_for_routing(graph.kind, nodes, subgraphs);
     let routing_grid = if config.flowchart.routing.enable_grid_router && !tiny_graph {
         build_routing_grid(&obstacles, config)
     } else {

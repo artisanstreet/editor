@@ -6,6 +6,51 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[test]
+fn writes_during_a_checkpoint_still_count_toward_the_next_wakeup() {
+    let counts = super::CommitCounts::default();
+    assert!(counts.record());
+    let in_flight = counts.pending();
+    assert!(!counts.record());
+    counts.checkpointed(in_flight);
+    assert_eq!(counts.pending(), 1);
+    for _ in 2..super::CHECKPOINT_AFTER_COMMITS {
+        assert!(!counts.record());
+    }
+    assert!(counts.record());
+    for _ in 1..super::CHECKPOINT_RETRY_COMMITS {
+        assert!(!counts.record());
+    }
+    assert!(counts.record());
+    counts.checkpointed(counts.pending());
+    assert!(counts.record());
+}
+
+#[tokio::test]
+async fn missing_content_is_reported_while_the_index_builder_is_occupied() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let permit = store.inner.index_build.try_acquire().unwrap();
+    let before = store.read_count();
+    let page = tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        store.source_index(
+            &artisan_api::ContentId("f".repeat(64)),
+            artisan_api::SourceIndexQuery {
+                format: artisan_api::SourceIndexFormat::Markdown,
+                offset: None,
+                limit: Some(1),
+            },
+        ),
+    )
+    .await
+    .expect("a missing source must not wait for the builder")
+    .unwrap();
+    assert!(page.is_none());
+    assert_eq!(store.read_count() - before, 1);
+    drop(permit);
+}
+
 fn retrying_at_once() -> Pacing {
     Pacing {
         retry: RetryPace {
@@ -164,7 +209,19 @@ fn ticking_clock(tick: Duration) -> StepClock {
     StepClock::new(move || start + tick * ticks.fetch_add(1, Ordering::SeqCst))
 }
 
-fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<> {
+pub(crate) async fn assert_rebuilt(store: &Store) {
+    let mut index = store.recall_index();
+    let ended = *tokio::time::timeout(
+        test_support::wait::LIVENESS,
+        index.wait_for(|index| *index != crate::RecallIndex::Building),
+    )
+    .await
+    .expect("the rebuild ends in time")
+    .expect("the rebuild reports how it ended");
+    assert_eq!(ended, crate::RecallIndex::Built);
+}
+
+pub(crate) fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<> {
     use crate::error::AtStep as _;
     let store = store.clone();
     async move {
@@ -178,7 +235,10 @@ fn count(store: &Store, query: &'static str) -> impl Future<Output = i64> + use<
     }
 }
 
-async fn ledger_to_rebuild(dir: &std::path::Path, backlog: usize) -> artisan_api::ThreadId {
+pub(crate) async fn ledger_to_rebuild(
+    dir: &std::path::Path,
+    backlog: usize,
+) -> artisan_api::ThreadId {
     use artisan_api::{CreateProject, CreateThread, EngineConfig, EngineId, ProjectId, ThreadId};
     let store = Store::open(dir).expect("open the store");
     let project = store
@@ -273,15 +333,7 @@ async fn writes_go_ahead_of_a_rebuild_step_once_its_time_runs_out_and_the_rebuil
         .expect("the write task finishes")
         .expect("the write made during the rebuild commits");
 
-    let mut index = store.recall_index();
-    let ended = *tokio::time::timeout(
-        test_support::wait::LIVENESS,
-        index.wait_for(|index| *index != crate::RecallIndex::Building),
-    )
-    .await
-    .expect("the rebuild ends in time")
-    .expect("the rebuild reports how it ended");
-    assert_eq!(ended, crate::RecallIndex::Built);
+    assert_rebuilt(&store).await;
     assert_eq!(
         (
             count(&store, include_str!("unindexed_items.sql")).await,
@@ -393,15 +445,7 @@ async fn a_rebuild_step_gives_up_on_a_write_lock_held_elsewhere_and_carries_on_o
     held.commit()
         .expect("the second connection lets the write lock go");
 
-    let mut index = store.recall_index();
-    let ended = *tokio::time::timeout(
-        test_support::wait::LIVENESS,
-        index.wait_for(|index| *index != crate::RecallIndex::Building),
-    )
-    .await
-    .expect("the rebuild ends in time")
-    .expect("the rebuild reports how it ended");
-    assert_eq!(ended, crate::RecallIndex::Built);
+    assert_rebuilt(&store).await;
     assert_eq!(
         count(&store, include_str!("unindexed_items.sql")).await,
         0,

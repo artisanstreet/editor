@@ -78,6 +78,117 @@ async fn remembering_a_name_again_replaces_it_and_only_its_scope_sees_it() {
 }
 
 #[tokio::test]
+async fn edits_and_imports_keep_same_named_memories_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let global = MemoryScope::Global;
+    let project = MemoryScope::Project(ProjectId::new());
+    let other = MemoryScope::Project(ProjectId::new());
+    let name = MemoryName::parse("style").unwrap();
+
+    for (scope, body) in [
+        (&project, "Tabs"),
+        (&global, "Spaces"),
+        (&other, "Two spaces"),
+    ] {
+        assert!(
+            store
+                .remember_unless_known(memory(scope, "style", body))
+                .await
+                .unwrap()
+        );
+    }
+    let edit = forge_store::memories::MemoryRevision::new("Formatting", "Four spaces").unwrap();
+    store
+        .revise_memory(&global, &name, edit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.forget(&project, &name).await.unwrap());
+    assert!(store.memory(&project, &name).await.unwrap().is_none());
+    for (scope, expected) in [(&global, "Four spaces"), (&other, "Two spaces")] {
+        assert_eq!(
+            store.memory(scope, &name).await.unwrap().unwrap().body,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_batch_matches_individual_scope_lookups_in_one_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = ProjectId::from("app");
+    let here = MemoryScope::Project(project.clone());
+    let elsewhere = MemoryScope::Project(ProjectId::from("game"));
+    for (scope, name, body) in [
+        (&here, "tabs", "spaces"),
+        (&MemoryScope::Global, "tabs", "tabs"),
+        (&elsewhere, "tabs", "other project"),
+        (&elsewhere, "hidden", "private"),
+        (&MemoryScope::Global, "style", "short"),
+        (&here, "accent", "indigo"),
+    ] {
+        store.remember(memory(scope, name, body)).await.unwrap();
+    }
+    let names: Vec<_> = ["tabs", "missing", "style", "hidden", "accent"]
+        .into_iter()
+        .cycle()
+        .take(20)
+        .map(|name| MemoryName::parse(name).unwrap())
+        .collect();
+    let mut expected = Vec::new();
+    for name in &names {
+        expected.push(store.read_memory(&project, name).await.unwrap());
+    }
+    let before = store.read_count();
+    let found = store.read_memories(&project, &names).await.unwrap();
+    assert_eq!(found, expected);
+    assert_eq!(store.read_count() - before, 1, "one read for all names");
+}
+
+#[tokio::test]
+async fn memory_search_keeps_stronger_late_matches_and_only_the_latest_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let project = ProjectId::new();
+    let here = MemoryScope::Project(project.clone());
+    for name in ["archive", "build", "cache"] {
+        store
+            .remember(memory(&MemoryScope::Global, name, "Blue"))
+            .await
+            .unwrap();
+    }
+    store
+        .remember(memory(&here, "obsolete", "Blue"))
+        .await
+        .unwrap();
+    store
+        .remember(memory(&here, "obsolete", "Red"))
+        .await
+        .unwrap();
+    store.remember(memory(&here, "blue", "Teal")).await.unwrap();
+    store
+        .remember(memory(&here, "sky-blue", "Blue"))
+        .await
+        .unwrap();
+
+    let all = store.search_memories(&project, "BLUE", 20).await.unwrap();
+    assert_eq!(all.len(), 5);
+    assert_eq!(all[0].memory.entry.name.as_str(), "sky-blue");
+    assert_eq!(all[1].memory.entry.name.as_str(), "blue");
+    for limit in 0..=all.len() {
+        assert_eq!(
+            store
+                .search_memories(&project, "Blue", limit)
+                .await
+                .unwrap(),
+            all[..limit]
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_full_scope_refuses_new_names_but_still_replaces_existing_ones() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

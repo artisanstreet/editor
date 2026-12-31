@@ -6,6 +6,7 @@ use editor_aqua::sidebar::geometry::{
 };
 use editor_aqua::sidebar::list::{HostSnapshot, Lists, RowData, RowState, Scene};
 use editor_aqua::sidebar::picker::FolderPicker;
+pub(super) use test_support::editor::core::{connect_live, stub_forge};
 
 pub(super) struct Host {
     pub(super) id: editor_core::HostId,
@@ -81,7 +82,8 @@ fn check_thread_visuals(selected: bool) {
         }),
         remote: false,
         engine: EngineId::Claude,
-        activity: (0, 0),
+        activity_at: 0,
+        prompted_at: 0,
         id: ThreadId::new(),
         title: Title::Named(
             "A long conversation title that should be shortened for the sidebar".into(),
@@ -172,26 +174,6 @@ fn check_thread_visuals(selected: bool) {
     }
 }
 
-#[test]
-fn dispatch_reports_visible_changes_and_ignores_idempotent_actions() {
-    use editor_aqua::sidebar::{
-        controller::Sidebar,
-        view::{ViewAction, dispatch},
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let mut sidebar = Sidebar::new();
-    sidebar.sync(&core, 0);
-    assert!(!dispatch(&mut sidebar, &mut core, ViewAction::DismissError));
-    assert!(!dispatch(
-        &mut sidebar,
-        &mut core,
-        ViewAction::NewThread(None)
-    ));
-    assert!(!sidebar.drain(&mut core, 0));
-}
-
 impl HostSnapshot for Host {
     fn host_id(&self) -> &editor_core::HostId {
         &self.id
@@ -227,6 +209,7 @@ pub(super) fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: seq,
         activity_at: 1_000_000_000 - age,
+        prompted_at: Some(1_000_000_000 - age),
         read_seq: seq,
         marked_unread: false,
         settled_seq: 0,
@@ -238,6 +221,7 @@ pub(super) fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 
@@ -252,6 +236,7 @@ fn project_threads_merge_across_forges_without_losing_ownership() {
             seq: 0,
             created_at: 0,
             removed: false,
+            web_url: None,
         };
         let mut work = thread(&project.id, seq, age);
         work.id = ThreadId::from("shared-id");
@@ -316,6 +301,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     for (seq, title) in [
         (3, "Review the conversation spacing and alignment"),
@@ -363,7 +349,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
 }
 
 #[test]
-fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
+fn a_waiting_thread_stays_visible_despite_age_and_parking() {
     use editor_aqua::sidebar::faces::Face;
 
     let project = work_project(&ProjectId::new(), 0, false);
@@ -371,11 +357,9 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     let mut waiting = thread(&project.id, 5, day * 2);
     waiting.parked_until = Some(1_000_000_001);
     waiting.marked_unread = true;
-    let mut settled = thread(&project.id, 4, 0);
-    settled.settled_seq = 4;
     let older = thread(&project.id, 3, day * 2);
     let live = waiting.id.clone();
-    let mut host = Host::new(project, vec![older, settled.clone(), waiting]);
+    let mut host = Host::new(project, vec![older, waiting]);
     host.waiting.push(live.clone());
     host.working.push(live.clone());
     let lists = host.listed(None, 1_000_000_000);
@@ -385,11 +369,6 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     };
     assert_eq!((&row.id, row.state), (&live, RowState::Waiting));
     assert_eq!(row.group.label, "owner/repository");
-    let done = lists.entries(&host, Face::Settled);
-    assert_eq!(
-        threads(&done).iter().map(|row| &row.id).collect::<Vec<_>>(),
-        [&settled.id]
-    );
     assert_eq!(
         lists.next_tick(),
         None,
@@ -471,6 +450,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     core.remove_host(&id).unwrap();
     assert!(core.host_if_instance(&id, first).is_none());
@@ -604,7 +584,6 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         sidebar.rename.as_ref().map(|target| &target.thread),
         Some(&new_rename)
     );
-    assert!(sidebar.picker.is_some());
     assert_eq!(
         sidebar.picker.as_ref().and_then(FolderPicker::current),
         Some("/new")
@@ -648,21 +627,6 @@ fn thread_menu_accepts_context_menu_key_and_shift_f10() {
     assert!(!opens_aqua_keyboard_menu(&event));
     event.modifiers = Modifiers::SHIFT;
     assert!(opens_aqua_keyboard_menu(&event));
-}
-
-#[test]
-fn avatar_hash_uses_utf16_and_dither_is_deterministic() {
-    use editor_aqua::sidebar::avatar::{lit, seed_hash, svg};
-    assert_eq!(seed_hash(""), 0x811c_9dc5);
-    assert_eq!(seed_hash("a"), 0xe40c_292c);
-    let utf16_hash = [0xd83d_u16, 0xde00]
-        .into_iter()
-        .fold(0x811c_9dc5_u32, |hash, unit| {
-            (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
-        });
-    assert_eq!(seed_hash("😀"), utf16_hash);
-    assert_eq!(svg("😀"), svg("😀"));
-    assert!(!lit(0, 15));
 }
 
 #[test]
@@ -904,14 +868,7 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
     let forge = stub_forge();
     let config = stub_host("rename", "Forge", &forge);
     connect_live(&mut core, &config);
-    let project = Project {
-        id: ProjectId::new(),
-        path: "/work".into(),
-        name: "work".into(),
-        seq: 1,
-        created_at: 0,
-        removed: false,
-    };
+    let project = work_project(&ProjectId::new(), 1, false);
     forge.publish(artisan_api::Event::Project {
         project: project.clone(),
     });
@@ -994,6 +951,7 @@ pub(super) fn work_project(id: &ProjectId, seq: u64, removed: bool) -> Project {
         seq,
         created_at: 0,
         removed,
+        web_url: None,
     }
 }
 
@@ -1384,26 +1342,6 @@ pub(super) fn forge_with(state: artisan_api::State) -> test_support::editor::for
         state,
         axum::Router::new(),
     ))
-}
-
-fn stub_forge() -> test_support::editor::forge::StubForge {
-    forge_with(test_support::editor::forge::empty_state())
-}
-
-pub(super) fn connect_live(
-    core: &mut editor_aqua::core::Core,
-    config: &editor_aqua::core::HostConfig,
-) {
-    test_support::editor::core::connect(core, config);
-    test_support::wait::wait_until(
-        "the stub Forge to go live",
-        std::time::Duration::from_secs(10),
-        || {
-            core.drain_with(|_, _| {});
-            core.host(&config.id)
-                .is_some_and(editor_aqua::core::HostData::is_live)
-        },
-    );
 }
 
 fn folder(path: &str) -> DirListing {

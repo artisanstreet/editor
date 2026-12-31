@@ -120,3 +120,40 @@ fn prepare_value(kind: Kind, value: &serde_json::Value) -> Result<Envelope, Stri
 
 pub(crate) mod code;
 pub(crate) mod media;
+
+fn on_touch(
+    element: aqua_ui::element::Element,
+    tap: impl Fn(aqua_core::Point) + 'static,
+) -> aqua_ui::element::Element {
+    use aqua_core::{InputEvent, PointerButton, PointerKind};
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+    element.on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
+        if let RoutedInput::Native(InputEvent::PointerDown(pointer, PointerButton::Primary)) =
+            &event.input
+            && pointer.kind == PointerKind::Touch
+        {
+            tap(pointer.position);
+        }
+        InputResponse::default()
+    })
+}
+
+fn inspect(
+    element: aqua_ui::element::Element,
+    show: impl Fn(aqua_core::Point) + 'static,
+) -> aqua_ui::element::Element {
+    use aqua_core::InputEvent;
+    use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
+    let show = std::rc::Rc::new(show);
+    let tap = std::rc::Rc::clone(&show);
+    on_touch(element, move |position| tap(position)).on_input(
+        InputKind::PointerMove,
+        EventPhase::Bubble,
+        move |event| {
+            if let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input {
+                show(pointer.position);
+            }
+            InputResponse::default()
+        },
+    )
+}

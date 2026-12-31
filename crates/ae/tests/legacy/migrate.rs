@@ -178,6 +178,30 @@ fn a_complete_staging_whose_source_is_gone_is_put_in_place() {
 }
 
 #[test]
+fn retry_preserves_a_database_recreated_after_staging_or_commit() {
+    for committed in [false, true] {
+        let machine = Machine::new();
+        let forge = machine.forge();
+        let source = &forge.sources[0];
+        write(&source.join("forge.sqlite3"), "staged");
+        forge.stage(source).unwrap();
+        if committed {
+            forge.prepare(source).unwrap();
+            commit(&forge.staging(), &forge.destination).unwrap();
+        }
+        write(&source.join("forge.sqlite3"), "recreated");
+
+        machine
+            .run(&[App::Ae, App::Forge], std::slice::from_ref(&forge))
+            .unwrap();
+
+        assert_eq!(read(&forge.destination.join("forge.sqlite3")), "staged");
+        assert_eq!(read(&source.join("forge.sqlite3")), "recreated");
+        assert!(!forge.pending().unwrap());
+    }
+}
+
+#[test]
 fn staged_old_data_goes_back_when_forge_already_has_its_own() {
     let machine = Machine::new();
     let forge = machine.forge();

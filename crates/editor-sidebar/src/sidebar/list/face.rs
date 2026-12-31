@@ -1,6 +1,6 @@
 use super::{RowData, edits::Edits, ordered::OrderedRows};
 use crate::sidebar::grouping::{Group, GroupKey};
-use artisan_api::{ProjectId, Seq, Timestamp};
+use artisan_api::{ProjectId, Timestamp};
 use editor_core::HostId;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -12,12 +12,12 @@ pub struct Section {
     pub group: Rc<Group>,
     pub host: HostId,
     pub project: ProjectId,
-    recent: (Timestamp, Seq),
+    recent: Timestamp,
     rows: OrderedRows,
 }
 
 impl Section {
-    pub(super) fn of(recent: (Timestamp, Seq), rows: &OrderedRows) -> Option<Self> {
+    pub(super) fn of(recent: Timestamp, rows: &OrderedRows) -> Option<Self> {
         let first = rows.first()?;
         let marked = if first.group.remote {
             rows.iter().find(|row| row.remote).unwrap_or(first)
@@ -52,7 +52,7 @@ impl Section {
         other
             .recent
             .cmp(&self.recent)
-            .then_with(|| b.activity.cmp(&a.activity))
+            .then_with(|| b.prompted_at.cmp(&a.prompted_at))
             .then_with(|| b.id.cmp(&a.id))
             .then_with(|| a.host.cmp(&b.host))
             == Ordering::Less

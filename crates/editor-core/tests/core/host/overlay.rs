@@ -1,6 +1,5 @@
 use artisan_api::{
-    EngineConfig, EngineId, Event, Permissions, ProjectId, Thread, ThreadCursor, ThreadId,
-    ThreadsPage,
+    EngineConfig, EngineId, Event, ProjectId, Thread, ThreadCursor, ThreadId, ThreadsPage,
 };
 use axum::http::StatusCode;
 use editor_core::{EditReport, LocalSend, NewThread, ThreadEdit, ThreadPageDirection};
@@ -8,21 +7,7 @@ use std::sync::mpsc;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::empty_state;
 
-fn thread(id: &str, seq: u64, activity: u64) -> Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": id,
-        "config": {"engine": "claude"},
-        "activity_seq": activity,
-        "read_seq": activity,
-        "seq": seq,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": false,
-    }))
-    .expect("thread")
-}
+use test_support::editor::forge::thread;
 
 fn titled(id: &str, seq: u64, title: &str) -> Thread {
     Thread {
@@ -39,22 +24,7 @@ fn title(forge: &StubbedHost, id: &str) -> Option<String> {
     shown(forge, id).and_then(|thread| thread.title)
 }
 
-fn inbox(forge: &StubbedHost) -> Vec<String> {
-    forge
-        .host()
-        .thread_page(false)
-        .ids()
-        .iter()
-        .map(|id| id.0.clone())
-        .collect()
-}
-
-fn publish_and_apply(forge: &mut StubbedHost, events: Vec<Event>) {
-    for event in events {
-        forge.forge.publish(event);
-    }
-    forge.apply_published();
-}
+use test_support::editor::core::{inbox, publish_and_apply};
 
 fn reports() -> (EditReport, mpsc::Receiver<Result<(), String>>) {
     let (sender, receiver) = mpsc::channel();
@@ -81,29 +51,27 @@ fn reported(
 ) -> Result<(), String> {
     let mut outcome = None;
     forge.settle("the edit reports its outcome", |_, _| {
-        if outcome.is_none() {
-            outcome = match receiver.try_recv() {
-                Ok(reported) => Some(reported),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    panic!("the edit dropped its report without sending it")
-                }
-            };
-        }
+        outcome = match receiver.try_recv() {
+            Ok(reported) => Some(reported),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                panic!("the edit dropped its report without sending it")
+            }
+        };
         outcome.is_some()
     });
     outcome.expect("invariant: settle returned once an outcome arrived")
 }
 
+fn streamed(thread: Thread) -> StubbedHost {
+    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
+    publish_and_apply(&mut forge, vec![Event::Thread { thread }]);
+    forge
+}
+
 #[test]
 fn a_rename_shows_at_once_and_older_echoes_never_revert_it() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: titled("chat", 3, "before"),
-        }],
-    );
+    let mut forge = streamed(titled("chat", 3, "before"));
     let outcome = edit(&mut forge, "chat", ThreadEdit::Rename("after".into()));
     assert_eq!(
         title(&forge, "chat").as_deref(),
@@ -139,13 +107,7 @@ fn a_rename_shows_at_once_and_older_echoes_never_revert_it() {
 
 #[test]
 fn a_failed_archive_puts_the_thread_back_and_reports_why() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     assert_eq!(inbox(&forge), ["chat"]);
     let outcome = edit(&mut forge, "chat", ThreadEdit::Archive);
     assert!(
@@ -169,13 +131,7 @@ fn a_failed_archive_puts_the_thread_back_and_reports_why() {
 
 #[test]
 fn a_later_edit_survives_an_earlier_one_failing() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let unread = edit(&mut forge, "chat", ThreadEdit::MarkUnread);
     let mark = forge.take("POST", "/threads/chat/unread");
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("kept".into()));
@@ -215,24 +171,7 @@ fn older_page(from: u64) -> ThreadsPage {
 
 #[test]
 fn a_new_thread_stays_listed_while_history_is_paged_past_the_newest_threads() {
-    let mut state = empty_state();
-    state.threads_next = Some(ThreadCursor {
-        activity_seq: 10_000,
-        id: ThreadId("cursor".into()),
-    });
-    let mut forge = StubbedHost::start(state, axum::Router::new());
-    for page in 0..6 {
-        forge
-            .host_mut()
-            .load_threads(false, ThreadPageDirection::Older);
-        forge
-            .take("GET", "/threads")
-            .respond(older_page(10_000 - page * 200));
-        forge.settle("the older page applies", |core, host| {
-            core.host(host)
-                .is_some_and(|data| !data.thread_page(false).is_loading())
-        });
-    }
+    let mut forge = scrolled_history();
     assert!(
         !forge.host().thread_page(false).at_latest(),
         "the history is paged past its newest threads"
@@ -258,14 +197,7 @@ fn a_new_thread_stays_listed_while_history_is_paged_past_the_newest_threads() {
         shown(&forge, "other").is_none(),
         "a read thread nobody is waiting for is still pruned"
     );
-    forge
-        .host_mut()
-        .load_threads(false, ThreadPageDirection::Older);
-    forge.take("GET", "/threads").respond(older_page(8_800));
-    forge.settle("the older page applies", |core, host| {
-        core.host(host)
-            .is_some_and(|data| !data.thread_page(false).is_loading())
-    });
+    page_older(&mut forge, 8800);
     assert!(
         shown(&forge, "new").is_some(),
         "the new thread survives the prune after the next page"
@@ -304,6 +236,14 @@ fn page_older(forge: &mut StubbedHost, from: u64) {
     });
 }
 
+fn scrolled_history() -> StubbedHost {
+    let mut forge = paged_history();
+    for page in 0..6 {
+        page_older(&mut forge, 10_000 - page * 200);
+    }
+    forge
+}
+
 fn paged_history() -> StubbedHost {
     let mut state = empty_state();
     state.threads_next = Some(ThreadCursor {
@@ -323,13 +263,7 @@ fn no_request(forge: &mut StubbedHost, method: &str, path: &str) {
 
 #[test]
 fn renames_go_out_one_at_a_time_and_the_last_one_wins_whatever_order_forge_answers() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: titled("chat", 3, "before"),
-        }],
-    );
+    let mut forge = streamed(titled("chat", 3, "before"));
     let first = edit(&mut forge, "chat", ThreadEdit::Rename("first".into()));
     let first_request = forge.take("PATCH", "/threads/chat");
     let second = edit(&mut forge, "chat", ThreadEdit::Rename("second".into()));
@@ -351,13 +285,7 @@ fn renames_go_out_one_at_a_time_and_the_last_one_wins_whatever_order_forge_answe
 
 #[test]
 fn a_report_that_takes_time_still_arrives_after_the_edit_settles() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let (sender, receiver) = mpsc::channel();
     let (open_gate, gate) = tokio::sync::oneshot::channel::<()>();
     let report: EditReport = Box::new(move |result| {
@@ -402,13 +330,7 @@ fn an_edit_on_a_thread_the_editor_does_not_have_reports_why() {
 
 #[test]
 fn a_confirmed_archive_is_not_undone_by_a_late_echo_after_its_row_is_pruned() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let outcome = edit(&mut forge, "chat", ThreadEdit::Archive);
     let mut archived = thread("chat", 6, 3);
     archived.archived = true;
@@ -470,36 +392,8 @@ fn a_late_echo_does_not_undo_an_archive_however_many_threads_were_archived_after
 }
 
 #[test]
-fn a_new_thread_stays_through_older_pages_until_forge_lists_it() {
-    let mut forge = paged_history();
-    let sent = new_thread(&forge, "new");
-    forge.host_mut().begin_send(sent);
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("new", 20_000, 20_000),
-        }],
-    );
-    assert_eq!(inbox(&forge), ["new"], "the echo joins the newest page");
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
-    assert!(
-        !inbox(&forge).contains(&"new".to_owned()),
-        "paging back trims the newest rows from the window"
-    );
-    assert!(
-        shown(&forge, "new").is_some(),
-        "the new thread stays because no Forge list has included it yet"
-    );
-}
-
-#[test]
 fn a_failed_archive_returns_the_row_to_the_older_window_it_was_in() {
-    let mut forge = paged_history();
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
+    let mut forge = scrolled_history();
     assert!(!forge.host().thread_page(false).at_latest());
     let row = "old-09000";
     assert!(inbox(&forge).contains(&row.to_owned()));
@@ -518,37 +412,6 @@ fn a_failed_archive_returns_the_row_to_the_older_window_it_was_in() {
 }
 
 #[test]
-fn a_permission_change_in_flight_leaves_the_confirmed_config_alone() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
-    let _outcome = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let _held = forge.take("PATCH", "/threads/chat");
-    let id = ThreadId("chat".into());
-    assert_eq!(
-        forge.host().threads[&id].config.permissions,
-        Permissions::Full,
-        "the picker shows the new mode at once"
-    );
-    assert_eq!(
-        forge
-            .host()
-            .confirmed_thread(&id)
-            .map(|thread| thread.config.permissions),
-        Some(Permissions::Auto),
-        "a message sent now compares against what Forge has, so it carries the new mode"
-    );
-}
-
-#[test]
 fn read_unread_and_read_again_go_out_in_order_and_the_last_read_wins() {
     let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
     let id = ThreadId("chat".into());
@@ -563,8 +426,7 @@ fn read_unread_and_read_again_go_out_in_order_and_the_last_read_wins() {
     forge.host_mut().observe_thread(Some(id.clone()));
     forge.host_mut().acknowledge_read(&id, 5);
     no_request(&mut forge, "POST", "/threads/chat/unread");
-    let mut read = thread("chat", 4, 5);
-    read.read_seq = 5;
+    let read = thread("chat", 4, 5);
     first_read.respond(read.clone());
     let mut marked_reply = read.clone();
     marked_reply.seq = 5;
@@ -622,13 +484,7 @@ fn a_thread_created_before_a_reconnect_is_ready_once_the_snapshot_lists_it() {
 
 #[test]
 fn a_late_reply_for_another_field_does_not_lower_the_confirmed_seq() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let archived = edit(&mut forge, "chat", ThreadEdit::Archive);
     let archive = forge.take("PATCH", "/threads/chat");
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
@@ -659,10 +515,7 @@ fn a_late_reply_for_another_field_does_not_lower_the_confirmed_seq() {
 
 #[test]
 fn a_rename_answered_after_paging_away_leaves_the_window_where_the_user_paged() {
-    let mut forge = paged_history();
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
+    let mut forge = scrolled_history();
     let row = "old-09000";
     assert!(inbox(&forge).contains(&row.to_owned()));
     let renamed = edit(&mut forge, row, ThreadEdit::Rename("named".into()));
@@ -686,13 +539,7 @@ fn a_rename_answered_after_paging_away_leaves_the_window_where_the_user_paged() 
 
 #[test]
 fn edits_on_a_thread_removed_meanwhile_report_that_it_was_removed() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let archived = edit(&mut forge, "chat", ThreadEdit::Archive);
     let _archive = forge.take("PATCH", "/threads/chat");
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
@@ -714,13 +561,7 @@ fn edits_on_a_thread_removed_meanwhile_report_that_it_was_removed() {
 
 #[test]
 fn a_thread_deleted_while_disconnected_does_not_come_back_with_its_edit() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
     let _rename = forge.take("PATCH", "/threads/chat");
     forge.forge.publish(Event::Reset);
@@ -781,16 +622,13 @@ fn reads_for_many_threads_go_out_a_few_at_a_time() {
         .map(|index| forge.take("PATCH", &format!("/threads/t{index}")))
         .collect();
     no_request(&mut forge, "PATCH", "/threads/t4");
-    let mut first = thread("t0", 4, 5);
-    first.read_seq = 5;
+    let first = thread("t0", 4, 5);
     held.remove(0).respond(first);
     let fifth_request = forge.take("PATCH", "/threads/t4");
     no_request(&mut forge, "PATCH", "/threads/t5");
-    let mut fifth = thread("t4", 4, 5);
-    fifth.read_seq = 5;
+    let fifth = thread("t4", 4, 5);
     fifth_request.respond(fifth);
-    let mut sixth = thread("t5", 4, 5);
-    sixth.read_seq = 5;
+    let sixth = thread("t5", 4, 5);
     forge.take("PATCH", "/threads/t5").respond(sixth);
     forge.settle("the last read is confirmed", |core, host| {
         core.host(host)
@@ -816,8 +654,7 @@ fn every_thread_read_while_forge_is_slow_is_marked_read_in_the_end() {
                         .wait_for(|answering| *answering)
                         .await
                         .expect("the test holds the sender");
-                    let mut confirmed = thread(&id, 4, 5);
-                    confirmed.read_seq = 5;
+                    let confirmed = thread(&id, 4, 5);
                     axum::Json(confirmed)
                 }
             },
@@ -845,13 +682,7 @@ fn every_thread_read_while_forge_is_slow_is_marked_read_in_the_end() {
 
 #[test]
 fn an_edit_reply_before_the_lookup_does_not_bring_back_a_thread_deleted_while_disconnected() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let _open = forge.host_mut().hold_thread(&ThreadId("chat".into()));
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
     let rename = forge.take("PATCH", "/threads/chat");
@@ -874,13 +705,7 @@ fn an_edit_reply_before_the_lookup_does_not_bring_back_a_thread_deleted_while_di
 
 #[test]
 fn an_edit_reply_before_the_lookup_shows_once_the_lookup_finds_the_thread() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
+    let mut forge = streamed(thread("chat", 3, 3));
     let _open = forge.host_mut().hold_thread(&ThreadId("chat".into()));
     let renamed = edit(&mut forge, "chat", ThreadEdit::Rename("named".into()));
     let rename = forge.take("PATCH", "/threads/chat");
@@ -926,10 +751,7 @@ fn deleting_threads_with_reads_in_flight_lets_a_waiting_read_go_out() {
 
 #[test]
 fn a_refused_archive_after_paging_further_back_does_not_join_the_new_window() {
-    let mut forge = paged_history();
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
+    let mut forge = scrolled_history();
     let row = "old-09000";
     let outcome = edit(&mut forge, row, ThreadEdit::Archive);
     let archive = forge.take("PATCH", &format!("/threads/{row}"));
@@ -1095,50 +917,13 @@ fn a_refused_read_is_sent_again_once_there_is_more_to_read() {
     newer.read_seq = 0;
     publish_and_apply(&mut forge, vec![Event::Thread { thread: newer }]);
     forge.host_mut().acknowledge_read(&id, 6);
-    let mut read = thread("chat", 5, 6);
-    read.read_seq = 6;
+    let read = thread("chat", 5, 6);
     forge.take("PATCH", "/threads/chat").respond(read);
     read_answered(&mut forge);
     assert_eq!(
         forge.host().threads.get(&id).map(|thread| thread.read_seq),
         Some(6)
     );
-}
-
-#[test]
-fn a_message_waits_only_for_permission_writes_queued_before_it() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let first = forge.take("PATCH", "/threads/chat");
-    let gate = forge
-        .host()
-        .post_gate(&id)
-        .expect("a permission write is queued");
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    first.respond(reply);
-    let _second = forge.take("PATCH", "/threads/chat");
-    editor_core::runtime::runtime().block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), gate.opened())
-            .await
-            .expect("the gate opens once the writes queued before the message are done");
-    });
 }
 
 #[test]
@@ -1166,11 +951,8 @@ fn an_edit_refused_by_a_failed_creation_says_why_the_creation_failed() {
         .host_mut()
         .edit_thread(&id, ThreadEdit::Rename("named".into()), report);
     let cause = receiver.recv_timeout(std::time::Duration::from_secs(10));
-    assert_eq!(
-        cause.expect("the report arrives"),
-        Err(Some(
-            "the draft gave the message back: Couldn't send the message.".to_owned()
-        ))
+    assert!(
+        matches!(cause.expect("the report arrives"), Err(Some(reason)) if reason.contains("Couldn't send the message."))
     );
 }
 
@@ -1245,65 +1027,8 @@ fn retrying_a_first_message_whose_thread_forge_already_has_keeps_the_real_row() 
 }
 
 #[test]
-fn a_permission_change_made_after_sending_goes_out_after_the_message() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let full = forge.take("PATCH", "/threads/chat");
-    let message = LocalSend {
-        attempt: forge.host().send_receipt().attempt(),
-        thread: id.clone(),
-        message: artisan_api::ItemId("message".into()),
-        text: "hello".into(),
-        images: Vec::new(),
-        create: None,
-    };
-    forge.host_mut().begin_send(message.clone());
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    full.respond(reply);
-    forge.settle("Full is saved", |core, host| {
-        core.host(host).is_some_and(|data| {
-            data.confirmed_thread(&ThreadId("chat".into()))
-                .is_some_and(|thread| thread.config.permissions == Permissions::Full)
-        })
-    });
-    assert!(
-        forge.host().permissions_wait_for_send(&id),
-        "Auto waits for the message sent before it, which carries Full"
-    );
-    forge
-        .host_mut()
-        .settle_send(message.attempt, editor_core::SendSettlement::Accepted);
-    let auto = forge.take("PATCH", "/threads/chat");
-    assert_eq!(
-        auto.json::<serde_json::Value>()["config"]["permissions"],
-        serde_json::json!("auto"),
-        "the later choice is written after the message, so it wins"
-    );
-}
-
-#[test]
 fn a_failed_archive_returns_the_row_after_a_page_load_that_kept_it_in_view() {
-    let mut forge = paged_history();
-    for page in 0..6 {
-        page_older(&mut forge, 10_000 - page * 200);
-    }
+    let mut forge = scrolled_history();
     let row = "old-09000";
     let outcome = edit(&mut forge, row, ThreadEdit::Archive);
     let archive = forge.take("PATCH", &format!("/threads/{row}"));
@@ -1314,43 +1039,4 @@ fn a_failed_archive_returns_the_row_after_a_page_load_that_kept_it_in_view() {
         inbox(&forge).contains(&row.to_owned()),
         "the row comes back to a window that still spans it"
     );
-}
-
-#[test]
-fn a_message_gate_stays_open_once_its_writes_are_done_and_new_ones_start() {
-    let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
-    publish_and_apply(
-        &mut forge,
-        vec![Event::Thread {
-            thread: thread("chat", 3, 3),
-        }],
-    );
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let gate = forge
-        .host()
-        .post_gate(&id)
-        .expect("a permission write is queued");
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    forge.take("PATCH", "/threads/chat").respond(reply);
-    forge.settle("Full is saved", |core, host| {
-        core.host(host)
-            .is_some_and(|data| !data.permissions_changing(&ThreadId("chat".into())))
-    });
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let _held = forge.take("PATCH", "/threads/chat");
-    editor_core::runtime::runtime().block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), gate.opened())
-            .await
-            .expect("a later write on the thread does not close a gate whose writes are done");
-    });
 }

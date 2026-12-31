@@ -40,23 +40,8 @@ pub(crate) fn carrier(os: &str) -> App {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Packaging {
-    Program,
-    MacApp,
-}
-
-pub(crate) fn packaging(app: App, os: &str) -> Packaging {
-    match (app, os) {
-        (App::Editor, "macos") => Packaging::MacApp,
-        _ => Packaging::Program,
-    }
-}
-
 pub(crate) fn mac_app_program() -> PathBuf {
-    Path::new(MAC_APP)
-        .join("Contents/MacOS")
-        .join(App::Editor.binary_name_on("macos"))
+    artisan_paths::launcher::program(Path::new(MAC_APP))
 }
 
 #[derive(Clone, Debug)]
@@ -490,8 +475,6 @@ pub(crate) enum ResolveError {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FetchError {
-    #[error("this installer carries no {name}")]
-    Bundled { name: String },
     #[error("read {location}")]
     Read {
         location: String,
@@ -731,9 +714,7 @@ async fn fetch(
 ) -> Result<Vec<u8>, FetchError> {
     let location = source.file(name);
     match source {
-        Source::Bundled => Err(FetchError::Bundled {
-            name: name.to_owned(),
-        }),
+        Source::Bundled => unreachable!("invariant: bundled releases do not fetch {name}"),
         Source::Dir(_) => std::fs::read(&location).map_err(|error| FetchError::Read {
             location,
             source: error,
@@ -831,10 +812,11 @@ impl Feed {
                     arch: std::env::consts::ARCH,
                 })?;
         let fetched = self.fetch(artifact, "the Editor", folder).await?;
-        Ok(match packaging(App::Editor, os) {
-            Packaging::Program => fetched,
-            Packaging::MacApp => unpack_mac_app(&fetched, folder)?,
-        })
+        if os == "macos" {
+            Ok(unpack_mac_app(&fetched, folder)?)
+        } else {
+            Ok(fetched)
+        }
     }
 
     async fn fetch(

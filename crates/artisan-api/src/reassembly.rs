@@ -85,10 +85,10 @@ impl Reassembly {
     pub fn feed(
         &mut self,
         channel: &str,
-        chunk: &TunnelChunk,
+        chunk: &TunnelChunk<impl AsRef<str>>,
     ) -> Result<Option<Vec<u8>>, ReassemblyError> {
         let index = chunk.index;
-        let named = || (channel.to_owned(), chunk.transfer.clone());
+        let named = || (channel.to_owned(), chunk.transfer.as_ref().to_owned());
         if chunk.total == 0
             || chunk.total > TRANSFER_MAX_PARTS
             || chunk.index >= chunk.total

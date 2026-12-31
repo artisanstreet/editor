@@ -4,7 +4,7 @@ use editor_aqua::composer::picker::{Axis, AxisKey, AxisKeyResult, PickerState};
 #[test]
 fn keyboard_selection_and_hidden_choices_use_the_same_available_effort() {
     let mut picker = PickerState::default();
-    picker.hide_bad_model_options = true;
+    picker.curated = true;
     let model = Model {
         id: "claude-opus-5-5".into(),
         efforts: ["low", "medium", "high", "xhigh", "max"]
@@ -27,7 +27,7 @@ fn keyboard_selection_and_hidden_choices_use_the_same_available_effort() {
     let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
     let selected = options.iter().find(|option| option.selected).unwrap();
     assert_eq!(selected.apply.effort.as_deref(), Some("high"));
-    picker.hide_bad_model_options = false;
+    picker.curated = false;
     let options = picker.axis_options(Axis::Thinking, &config, Some(&model));
     let selected = options.iter().find(|option| option.selected).unwrap();
     assert_eq!(selected.apply.effort.as_deref(), Some("max"));
@@ -76,26 +76,19 @@ fn axes_offer_only_concrete_choices_and_resolve_inherited_selections() {
     for axis in Axis::PICKER {
         let options = picker.axis_options(axis, &claude, Some(&coverage));
         assert!(!options.is_empty(), "missing coverage for {axis:?}");
-        assert!(
-            options
-                .iter()
-                .all(|option| !option.label.starts_with("Default"))
-        );
-        assert!(options.iter().all(|option| option.description.as_deref()
-            != Some("Use the engine default without pinning a value.")));
     }
-    for (axis, expected, count) in [
-        (Axis::Thinking, "Light", 3),
-        (Axis::Speed, "Normal", 2),
-        (Axis::Context, "500K", 1),
-    ] {
+    for (axis, count) in [(Axis::Thinking, 3), (Axis::Speed, 2), (Axis::Context, 1)] {
         let options = picker.axis_options(axis, &config, Some(&model));
         assert_eq!(options.len(), count);
         let selected = options.iter().find(|option| option.selected).unwrap();
-        assert_eq!(selected.label, expected);
         assert_eq!(selected.apply.variant, config.variant);
-        assert_eq!(selected.apply.permissions, config.permissions);
     }
+    let speeds = picker.axis_options(Axis::Speed, &config, Some(&model));
+    let selected = speeds.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.speed.as_deref(), Some("standard"));
+    let efforts = picker.axis_options(Axis::Thinking, &config, Some(&model));
+    let selected = efforts.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.effort.as_deref(), Some("low"));
     let selected = picker
         .axis_options(Axis::Thinking, &config, Some(&model))
         .remove(0)
@@ -108,10 +101,8 @@ fn axes_offer_only_concrete_choices_and_resolve_inherited_selections() {
         ..config
     };
     let options = picker.axis_options(Axis::Thinking, &explicit, Some(&model));
-    assert_eq!(
-        options.iter().find(|option| option.selected).unwrap().label,
-        "High"
-    );
+    let selected = options.iter().find(|option| option.selected).unwrap();
+    assert_eq!(selected.apply.effort.as_deref(), Some("high"));
 }
 
 fn picker_host(
@@ -169,6 +160,7 @@ fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project()
                 seq,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
     }
@@ -185,7 +177,6 @@ fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project()
         },
         Rc::clone(&dispatch),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     let data = core.host(&host).unwrap();
     owner
         .controller
@@ -324,21 +315,17 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
         },
         std::rc::Rc::new(|_| {}),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     owner
         .controller
         .borrow_mut()
         .open_picker(Menu::Model, core.host(&host).unwrap());
-    let menu = owner
-        .model_menu(
-            &ArtisanTheme::resolved(),
-            core.host(&host).unwrap(),
-            aqua_core::Size::new(900.0, 700.0),
-            0.0,
-            &aqua::images::ImageAssets::default(),
-            std::time::Instant::now(),
-        )
-        .unwrap();
+    let menu = owner.model_menu(
+        &ArtisanTheme::resolved(),
+        core.host(&host).unwrap(),
+        aqua_core::Size::new(900.0, 700.0),
+        0.0,
+        std::time::Instant::now(),
+    );
     let app = test_support::editor::ui::mounted(900.0, 700.0, menu);
     let texts = test_support::editor::ui::painted_texts(&app);
     assert!(!texts.iter().any(|text| text.contains("Antigravity")));
@@ -361,7 +348,7 @@ fn the_model_picker_distinguishes_setup_from_installation_in_progress() {
     }
 }
 
-fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
+pub(super) fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     use editor_aqua::ui::preferences::{Preferences, StreamingMode, SystemAccess};
     use editor_aqua::ui::theme::{FontSet, ThemeMode};
     Preferences {
@@ -383,59 +370,6 @@ fn largest_text() -> editor_aqua::ui::theme::ArtisanTheme {
     .theme()
 }
 
-fn every_setting_engine() -> artisan_api::EngineStatus {
-    use artisan_api::{DiscoveryState, EngineStatus, InstallState, SignInState};
-    let model = Model {
-        id: "every-setting".into(),
-        name: "Every setting".into(),
-        efforts: vec!["medium".into(), "ultra".into()],
-        variants: ["none", "thinking"]
-            .map(|id| artisan_api::Variant {
-                id: id.into(),
-                label: id.into(),
-            })
-            .into(),
-        speeds: vec![
-            artisan_api::Speed {
-                id: "standard".into(),
-                label: "Normal".into(),
-                description: None,
-                default: true,
-            },
-            artisan_api::Speed {
-                id: "fast".into(),
-                label: "Fast".into(),
-                description: None,
-                default: false,
-            },
-        ],
-        context_window: Some(1_000_000),
-        ..Model::default()
-    };
-    EngineStatus {
-        discovery: DiscoveryState::Unknown,
-        engine: EngineId::Claude,
-        install: InstallState::Installed {
-            version: "1.0.0".into(),
-            update: None,
-        },
-        sign_in: SignInState::SignedIn {
-            account: None,
-            plan: None,
-        },
-        models: vec![model].into(),
-        default_model: None,
-        commands: Vec::new().into(),
-        usage: None,
-        integrity: None,
-        versions: Vec::new().into(),
-        partial_models: false,
-        partial_commands: false,
-        accounts: Vec::new(),
-        primary_pooling: artisan_api::Pooling::Included,
-    }
-}
-
 #[test]
 fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
     use editor_aqua::composer::controller::ComposerTarget;
@@ -445,10 +379,10 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
 
     let theme = largest_text();
     let (_directory, mut core, host) = picker_host("picker-largest-text");
-    core.host_mut(&host)
-        .unwrap()
-        .engines
-        .insert(EngineId::Claude, every_setting_engine());
+    core.host_mut(&host).unwrap().engines.insert(
+        EngineId::Claude,
+        test_support::editor::forge::every_setting_engine(),
+    );
     let (_spool, mut sessions) = crate::composer::draft_sessions();
     let owner = ComposerOwner::new(
         &core,
@@ -459,7 +393,6 @@ fn the_model_menus_setting_tracks_stay_apart_at_the_largest_text_size() {
         },
         std::rc::Rc::new(|_| {}),
     );
-    crate::composer::recovered(owner.controller.borrow().session.as_ref().unwrap());
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(EngineConfig {

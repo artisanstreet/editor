@@ -1,7 +1,7 @@
 use crate::transcript::time;
 use artisan_api::{Thread, ThreadId};
 use forge_runs::{AgentInfo, AgentState, Hub};
-use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage, Touch};
+use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage};
 use std::fmt::Write as _;
 
 pub(crate) fn models(models: &[artisan_api::Model]) -> Result<String, serde_json::Error> {
@@ -29,8 +29,15 @@ const fn who(kind: RecallKind) -> &'static str {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn one_line(out: &mut String, text: &str) {
+    let mut words = text.split_whitespace();
+    if let Some(first) = words.next() {
+        out.push_str(first);
+        for word in words {
+            out.push(' ');
+            out.push_str(word);
+        }
+    }
 }
 
 fn title(title: Option<&str>) -> &str {
@@ -39,11 +46,21 @@ fn title(title: Option<&str>) -> &str {
         .unwrap_or("Untitled thread")
 }
 
-fn group(out: &mut String, last: &mut Option<ThreadId>, thread: &ThreadId, name: Option<&str>) {
-    if last.as_ref() != Some(thread) {
-        writeln!(out, "\n### {}\n", title(name))
+const ROW_ALLOWANCE: usize = 128;
+
+fn group<'a>(
+    out: &mut String,
+    last: &mut Option<&'a ThreadId>,
+    thread: &'a ThreadId,
+    name: Option<&str>,
+) {
+    if *last != Some(thread) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "### {} (thread {thread})\n", title(name))
             .expect("invariant: writing to a String cannot fail");
-        *last = Some(thread.clone());
+        *last = Some(thread);
     }
 }
 
@@ -60,7 +77,12 @@ pub(crate) fn with_coverage(index: RecallIndex, answer: String) -> String {
 }
 
 pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
-    let mut out = String::new();
+    let capacity = page
+        .hits
+        .iter()
+        .map(|hit| ROW_ALLOWANCE + hit.snippet.len())
+        .sum();
+    let mut out = String::with_capacity(capacity);
     let mut last = None;
     for hit in &page.hits {
         group(
@@ -69,28 +91,41 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
             &hit.thread_id,
             hit.thread_title.as_deref(),
         );
-        writeln!(
-            out,
-            "- **{}**, {}: {} `{}`",
-            who(hit.kind),
-            time(hit.created_at),
-            one_line(&hit.snippet),
-            hit.item_id,
-        )
-        .expect("invariant: writing to a String cannot fail");
+        write!(out, "- **{}**, {}: ", who(hit.kind), time(hit.created_at))
+            .expect("invariant: writing to a String cannot fail");
+        one_line(&mut out, &hit.snippet);
+        writeln!(out, " `{}`", hit.item_id).expect("invariant: writing to a String cannot fail");
+    }
+    if !out.is_empty() {
+        out.push('\n');
     }
     if let Some(next) = &page.next {
-        writeln!(out, "\nMore hits: call again with cursor {next}.")
+        writeln!(out, "More hits: call again with cursor {next}.\n")
             .expect("invariant: writing to a String cannot fail");
     } else if continued {
-        out.push_str("\nNo more hits.\n");
+        out.push_str("No more hits.\n\n");
     }
-    out.push_str("\nRead around a hit with thread_read and its item id.\n");
-    out.trim_start().to_owned()
+    out.push_str("Use read_thread with the item ID to read around a hit.\n");
+    out.shrink_to_fit();
+    out
 }
 
 pub(crate) fn grep(page: &GrepPage) -> String {
-    let mut out = String::new();
+    let capacity = page
+        .matches
+        .iter()
+        .map(|found| {
+            ROW_ALLOWANCE
+                + found.text.len()
+                + found
+                    .before
+                    .iter()
+                    .chain(&found.after)
+                    .map(|line| line.len() + 3)
+                    .sum::<usize>()
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
     let mut last = None;
     for found in &page.matches {
         group(
@@ -117,35 +152,9 @@ pub(crate) fn grep(page: &GrepPage) -> String {
         writeln!(out, "More matches: call again with cursor {next}.")
             .expect("invariant: writing to a String cannot fail");
     }
-    out.trim().to_owned()
-}
-
-pub(crate) fn touches(touches: &[Touch]) -> String {
-    let mut out = String::new();
-    let mut last = None;
-    for touch in touches {
-        group(
-            &mut out,
-            &mut last,
-            &touch.thread_id,
-            touch.thread_title.as_deref(),
-        );
-        let verb = match touch.op.as_str() {
-            "read" => "Read",
-            "create" => "Created",
-            "delete" => "Deleted",
-            _ => "Edited",
-        };
-        writeln!(
-            out,
-            "- {verb} `{}`, {} `{}`",
-            touch.path,
-            time(touch.created_at),
-            touch.item_id
-        )
-        .expect("invariant: writing to a String cannot fail");
-    }
-    out.trim_start().to_owned()
+    out.truncate(out.trim_end().len());
+    out.shrink_to_fit();
+    out
 }
 
 pub(crate) fn thread(hub: &Hub, thread: &Thread) -> String {
@@ -187,6 +196,10 @@ pub(crate) fn warnings(out: &mut String, warnings: &[String]) {
 }
 
 pub(crate) fn agent(info: &AgentInfo) -> String {
+    agents(std::slice::from_ref(info))
+}
+
+fn append_agent(out: &mut String, info: &AgentInfo, reply: Option<&str>) -> std::fmt::Result {
     let state = match info.state {
         AgentState::Working => "working",
         AgentState::WaitingForUser => "waiting for the user",
@@ -199,44 +212,74 @@ pub(crate) fn agent(info: &AgentInfo) -> String {
     } else {
         info.effort.as_deref()
     };
-    let setup: Vec<&str> = [info.model.as_deref(), reasoning]
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut out = format!(
-        "**{}** · {}{}{} · {state} `{}`\n",
-        info.task,
-        info.harness.display_name(),
-        if setup.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", setup.join(", "))
-        },
-        info.machine
-            .as_ref()
-            .map_or_else(String::new, |machine| format!(" on {}", machine.label)),
-        info.agent,
-    );
+    write!(out, "**{}** · {}", info.task, info.harness.display_name())?;
+    match (info.model.as_deref(), reasoning) {
+        (Some(model), Some(level)) => write!(out, " ({model}, {level})")?,
+        (Some(value), None) | (None, Some(value)) => write!(out, " ({value})")?,
+        (None, None) => {}
+    }
+    if let Some(machine) = &info.machine {
+        write!(out, " on {}", machine.label)?;
+    }
+    writeln!(out, " · {state} `{}`", info.agent)?;
     if let Some(error) = &info.error {
-        writeln!(out, "\nError: {error}").expect("invariant: writing to a String cannot fail");
+        writeln!(out, "\nError: {error}")?;
     }
-    if let Some(result) = &info.result {
-        writeln!(out, "\n{}", result.trim()).expect("invariant: writing to a String cannot fail");
+    for asked in &info.questions {
+        writeln!(
+            out,
+            "\nAsks you ({}). {}",
+            if asked.blocking {
+                "it waits for the answer"
+            } else {
+                "it keeps working meanwhile"
+            },
+            forge_runs::describe_question(asked)
+        )?;
     }
-    warnings(&mut out, &info.warnings);
-    out
+    if let Some(reply) = reply {
+        writeln!(out, "\n{reply}")?;
+    }
+    warnings(out, &info.warnings);
+    Ok(())
 }
 
 pub(crate) fn agents(infos: &[AgentInfo]) -> String {
-    infos
+    const HEADER_ALLOWANCE: usize = 128;
+    let rows: Vec<_> = infos
         .iter()
-        .map(agent)
-        .collect::<Vec<_>>()
-        .join("\n---\n\n")
+        .map(|info| (info, info.result.as_deref().map(str::trim)))
+        .collect();
+    let capacity = rows
+        .iter()
+        .map(|(info, reply)| {
+            HEADER_ALLOWANCE
+                + info.task.len()
+                + info.model.as_ref().map_or(0, String::len)
+                + info.machine.as_ref().map_or(0, |remote| remote.label.len())
+                + info.error.as_ref().map_or(0, String::len)
+                + reply.map_or(0, str::len)
+                + info.warnings.iter().map(String::len).sum::<usize>()
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
+    for (info, reply) in rows {
+        if !out.is_empty() {
+            out.push_str("\n---\n\n");
+        }
+        append_agent(&mut out, info, reply).expect("invariant: writing to a String cannot fail");
+    }
+    out
 }
 
 pub(crate) fn cell(text: &str) -> String {
-    one_line(text).replace('|', "\\|")
+    let mut out = String::new();
+    one_line(&mut out, text);
+    if out.contains('|') {
+        out.replace('|', "\\|")
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]

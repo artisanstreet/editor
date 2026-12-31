@@ -1,6 +1,6 @@
 use crate::ui::kit::bare_button;
 use crate::ui::kit::control::focus_ring;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::surface::Surface;
 use crate::ui::kit::tokens::{IconSize, Space, TextRole, concentric};
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
@@ -47,6 +47,15 @@ pub struct Pad {
 }
 
 impl Row {
+    pub fn status_dot(color: Oklch) -> Container {
+        let diameter = Space::S6.px();
+        Container::new()
+            .width(diameter)
+            .height(diameter)
+            .radius(diameter / 2.0)
+            .style(super::surface::solid(color))
+    }
+
     #[must_use]
     pub const fn pad(self) -> Pad {
         RowKind::Fixed(self).pad()
@@ -141,12 +150,18 @@ enum Leading {
     Picture(Element),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ink {
+    Plain,
+    Destructive,
+}
+
 pub struct RowItem {
     key: Key,
     theme: ArtisanTheme,
     row: RowKind,
     radius: f32,
-    hover: Hover,
+    ink: Ink,
     face: Option<Element>,
     leading: Option<Leading>,
     title: String,
@@ -185,7 +200,7 @@ impl RowItem {
             theme,
             row,
             radius: Row::radius_in(surface),
-            hover: Hover::Neutral,
+            ink: Ink::Plain,
             face: None,
             leading: None,
             title: title.into(),
@@ -213,7 +228,7 @@ impl RowItem {
 
     #[must_use]
     pub const fn destructive(mut self) -> Self {
-        self.hover = Hover::Destructive;
+        self.ink = Ink::Destructive;
         self
     }
 
@@ -342,10 +357,10 @@ impl RowItem {
     }
 
     fn ink(&self) -> Oklch {
-        match (self.row, self.hover) {
+        match (self.row, self.ink) {
             (RowKind::Fixed(Row::Heading | Row::ListHeading), _) => self.theme.colors.text_muted,
-            (_, Hover::Destructive) => self.theme.colors.destructive_text,
-            (_, Hover::Neutral) => self.theme.colors.text,
+            (_, Ink::Destructive) => self.theme.colors.destructive_text,
+            (_, Ink::Plain) => self.theme.colors.text,
         }
     }
 
@@ -427,12 +442,12 @@ impl RowItem {
         }
         let lit = !self.disabled;
         if lit {
-            button = button.child(live::layer(
-                self.hover,
-                &self.theme,
-                self.radius,
-                self.selected,
-            ));
+            button = button.child(match self.ink {
+                Ink::Plain => live::layer(&self.theme, self.radius, self.selected),
+                Ink::Destructive => {
+                    live::destructive_layer(&self.theme, self.radius, self.selected)
+                }
+            });
         }
         if let Some(leading) = self.leading.take() {
             button = button.child(Self::leading_slot(leading));
@@ -455,16 +470,14 @@ impl RowItem {
             .role(self.role)
             .aria_selected(self.selected)
             .focusable(!self.disabled);
-        let element = match (self.disabled, lit) {
-            (true, _) => element,
-            (false, false) => element
-                .cursor(CursorIcon::Pointer)
-                .focus_visible_style(focus_ring(&self.theme)),
-            (false, true) => live::track(
+        let element = if self.disabled {
+            element
+        } else {
+            live::track(
                 element
                     .cursor(CursorIcon::Pointer)
                     .focus_visible_style(focus_ring(&self.theme)),
-            ),
+            )
         };
         match self.on_hover {
             Some(handler) => element.on_hover_change(handler),

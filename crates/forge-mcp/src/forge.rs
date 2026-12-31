@@ -8,6 +8,8 @@ pub enum ForgeError {
     #[error(transparent)]
     Daemon(#[from] forge_runs::daemon::ManageError),
     #[error(transparent)]
+    AnswerAgent(#[from] forge_runs::AnswerAgentError),
+    #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
     #[error(transparent)]
     TrackRemoteAgent(#[from] forge_runs::TrackRemoteAgentError),
@@ -54,23 +56,29 @@ pub enum ForgeError {
     #[error(transparent)]
     StartThread(#[from] forge_runs::StartThreadError),
     #[error(transparent)]
-    AwaitingItems(#[from] forge_store::AwaitingItemsError),
+    PendingRequests(#[from] forge_store::PendingRequestsError),
     #[error(transparent)]
     ReadItem(#[from] forge_store::ReadItemError),
+    #[error(transparent)]
+    ReadScopedItem(#[from] forge_store::ReadScopedItemError),
     #[error(transparent)]
     ReadProject(#[from] forge_store::ReadProjectError),
     #[error(transparent)]
     ReadSetting(#[from] forge_store::ReadSettingError),
     #[error(transparent)]
+    ReadSettings(#[from] forge_store::ReadSettingsError),
+    #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
     RemoveProject(#[from] forge_store::RemoveProjectError),
     #[error(transparent)]
-    State(#[from] forge_store::StateError),
+    ReadProjects(#[from] forge_store::ReadProjectsError),
     #[error(transparent)]
     TokenHistory(#[from] forge_store::TokenHistoryError),
     #[error(transparent)]
     TranscriptPage(#[from] forge_store::TranscriptPageError),
+    #[error(transparent)]
+    ItemContext(#[from] forge_store::ItemContextError),
     #[error(transparent)]
     CreateProject(#[from] forge_store::CreateProjectError),
     #[error(transparent)]
@@ -114,6 +122,7 @@ impl ForgeError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::AgentQuery(error) => error.class(),
+            Self::AnswerAgent(error) => error.class(),
             Self::AdoptSkill(error) => error.class(),
             Self::DiscardSkill(error) => error.class(),
             Self::MarketplaceInstall(error) => error.class(),
@@ -147,11 +156,14 @@ impl ForgeError {
             | Self::Daemon(_)
             | Self::Delegate(_)
             | Self::ReadItem(_)
+            | Self::ReadScopedItem(_)
             | Self::TokenHistory(_)
             | Self::TranscriptPage(_)
-            | Self::AwaitingItems(_)
+            | Self::ItemContext(_)
+            | Self::PendingRequests(_)
             | Self::ReadSetting(_)
-            | Self::State(_)
+            | Self::ReadSettings(_)
+            | Self::ReadProjects(_)
             | Self::ReadProject(_)
             | Self::RemoveProject(_)
             | Self::DiscoverWorkers(_)

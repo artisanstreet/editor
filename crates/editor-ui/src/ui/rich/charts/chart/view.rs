@@ -309,7 +309,7 @@ pub(crate) fn view(
     root = root.child(framed);
     for (index, threshold) in entry.sliders.into_iter().enumerate() {
         root = root.child(threshold_slider(
-            &theme, spec, model, &visible, scope, index, threshold,
+            &theme, spec, &geometry, scope, index, threshold,
         ));
     }
     root.build()
@@ -369,15 +369,7 @@ fn cached_geometry(
     {
         return Rc::clone(geometry);
     }
-    let stable = Snapshot {
-        hidden: snapshot.hidden,
-        hover: None,
-        zoom: snapshot.zoom,
-        drag: None,
-        thresholds: snapshot.thresholds.clone(),
-        width: snapshot.width,
-    };
-    let geometry = Rc::new(plot::layout(theme, spec, model, &stable));
+    let geometry = Rc::new(plot::layout(theme, spec, model, snapshot));
     entry.geometry = Some((key, Rc::clone(&geometry)));
     geometry
 }
@@ -456,6 +448,7 @@ fn pointer_input(plot: Element, scope: ChartScope<'_>, view: Domain, probe: &Pro
     let moving_probe = Rc::clone(probe);
     let moving_invalidate = Rc::clone(scope.invalidate);
     let release = scope.update(move |entry| ChartState::finish(entry, view));
+    let cancel = scope.update(|entry| entry.drag.take().is_some());
     let leave = scope.update(|entry| entry.hover.take().is_some());
     plot.with_key(format!("{}-plot", scope.id))
         .cursor(CursorIcon::Crosshair)
@@ -488,6 +481,13 @@ fn pointer_input(plot: Element, scope: ChartScope<'_>, view: Domain, probe: &Pro
             }
             InputResponse::default()
         })
+        .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+            cancel();
+            InputResponse {
+                pointer_capture: CaptureRequest::Release,
+                ..InputResponse::default()
+            }
+        })
         .on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
             release();
             InputResponse {
@@ -514,7 +514,7 @@ fn pressable(
     let pressing_probe = Rc::clone(probe);
     let pressing_invalidate = Rc::clone(scope.invalidate);
     (services.press)(
-        plot,
+        plot.debug_selector(crate::ui::touch::HORIZONTAL_DRAG),
         Rc::new(move |position, click_count| {
             let Some((fx, _)) = scene::fractions(&pressing_probe, position) else {
                 return;
@@ -526,6 +526,7 @@ fn pressable(
                     entry.zoom = None;
                     entry.drag = None;
                 } else {
+                    entry.hover = entry.model.nearest(x, view);
                     entry.drag = Some((x, x));
                 }
             }
@@ -636,23 +637,26 @@ fn chart_header(
 fn threshold_slider(
     theme: &ArtisanTheme,
     spec: &ChartStyle,
-    model: &Model,
-    visible: &[bool],
+    geometry: &Geometry,
     scope: ChartScope<'_>,
     index: usize,
     (label, slider): (String, Rc<RefCell<SliderState>>),
 ) -> Element {
     let value = slider.borrow().value();
-    let (above, all) = model.at_or_above(visible, value);
+    let (above, all) = super::model::at_or_above(&geometry.tracks, value);
     let share = if all == 0 {
         "–".to_owned()
     } else {
         percent(f64_of(above) / f64_of(all))
     };
-    let unit = plot::effective_axis(spec).unit;
+    let unit = if spec.normalize {
+        Some("%")
+    } else {
+        spec.y.unit.as_deref()
+    };
     let readout = format!(
         "{} · {share} of points at or above ({above} of {all})",
-        reading(value, unit.as_deref())
+        reading(value, unit)
     );
     let refresh = Rc::clone(scope.invalidate);
     Slider::new(

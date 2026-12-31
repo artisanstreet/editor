@@ -30,10 +30,11 @@ pub mod wsl;
 
 pub use agents::{
     AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,
-    CancelAgentError, ConfigChange, MessageAgentError, MessageThreadError, ReconfigureThreadError,
-    RemoteAgent, RemoteAgentMovedError, SendAsAgentError, SendFromPeerError, SettleAgentError,
-    SpawnAgent, SpawnAgentError, StartThreadError, ThreadMessage, TrackRemoteAgentError,
-    WatchThreadError, WatchedAgent,
+    AnswerAgentError, CancelAgentError, ConfigChange, GivenAnswer, MessageAgentError,
+    MessageThreadError, ReconfigureThreadError, RemoteAgent, RemoteAgentMovedError, RemoteMove,
+    RemoteObservation, SendAsAgentError, SendFromPeerError, SettleAgentError, SpawnAgent,
+    SpawnAgentError, StartThreadError, ThreadMessage, TrackRemoteAgentError, WatchThreadError,
+    WatchedAgent, chosen_answers, describe_question,
 };
 pub use approvals::ApprovalError;
 pub use claude_memories::{ImportClaudeMemoriesError, Imported};
@@ -41,9 +42,9 @@ pub use error::{ErrorClass, Refused};
 pub use extensions::{
     AdoptSkillError, CustomisationError, DiscardSkillError, EnabledSkillsError, Extensions,
     GlobalPromptError, HomesLockError, InstallSkillError, KeepSkillsError, MarketplaceInstallError,
-    MarketplaceSearchError, PackSkillsError, PlaceSkillsError, PlacedSkills, ReconcileSkillsError,
-    ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError, SetSkillEnabledError,
-    SkillCatalogError, UndoSkillsError,
+    MarketplaceSearchError, Memories, PackSkillsError, PlaceSkillsError, PlacedSkills,
+    ReconcileSkillsError, ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError,
+    SetSkillEnabledError, SkillCatalogError, UndoSkillsError,
 };
 pub use gateway::{Acting, CallEditorError, GatewayCaller, GatewayRefusal};
 pub use mcp_auth::{
@@ -57,7 +58,7 @@ pub use operation::{
 };
 pub use retention::{RemoveInactiveThreadsError, SettingKind};
 pub use run::PrepareError;
-pub use scratch::{EnsureScratchProjectError, ThreadFolderError};
+pub use scratch::{EnsureScratchProjectError, ThreadFolderError, utc_day};
 pub use side::{SUGGESTIONS_KEY, SUMMARY_TITLES_KEY, YOU_SHOULD_KNOW_KEY};
 
 use artisan_api::{
@@ -118,6 +119,7 @@ impl std::fmt::Debug for Hub {
 struct Inner {
     generation: Option<runtime::Generation>,
     store: Store,
+    scratch_registered: tokio::sync::OnceCell<()>,
     engines: Engines,
     catalog: fn(&Engines, EngineId) -> artisan_api::EngineStatus,
     paths: artisan_paths::Paths,
@@ -180,10 +182,8 @@ struct LiveRun {
     inbox: mpsc::Sender<Inbound>,
     cancel: CancellationToken,
     engine: Option<EngineId>,
-    launched: Option<artisan_api::Permissions>,
     live: std::collections::BTreeMap<LiveTarget, LivePreview>,
     foreground_bytes: usize,
-    terminal_bytes: usize,
     phase: turns::Phase,
     stop: turns::StopSignal,
     retries: u32,
@@ -194,11 +194,28 @@ const LIVE_FOREGROUND_BYTES: usize = 2 * 1024 * 1024;
 const LIVE_TERMINAL_BYTES: usize = 1024 * 1024;
 const LIVE_TARGETS: usize = 128;
 
+#[derive(Clone, Copy, Debug)]
+pub enum LivePreviews<'a> {
+    All,
+    Conversation(&'a ThreadId),
+    None,
+}
+
+impl LivePreviews<'_> {
+    pub fn includes(self, thread_id: &ThreadId, target: &LiveTarget) -> bool {
+        match self {
+            Self::All => true,
+            Self::Conversation(shown) => shown == thread_id && !terminal(target),
+            Self::None => false,
+        }
+    }
+}
+
 const fn terminal(target: &LiveTarget) -> bool {
-    matches!(
-        target,
-        LiveTarget::Shell { .. } | LiveTarget::Progress { .. }
-    )
+    match target {
+        LiveTarget::Shell { .. } | LiveTarget::Progress { .. } => true,
+        LiveTarget::Text { .. } | LiveTarget::Reasoning { .. } | LiveTarget::Status { .. } => false,
+    }
 }
 
 fn keep_newest(text: &mut String, bytes: usize) -> usize {
@@ -211,6 +228,23 @@ fn keep_newest(text: &mut String, bytes: usize) -> usize {
 }
 
 impl LiveRun {
+    fn previews(
+        &self,
+        thread_id: &ThreadId,
+        scope: LivePreviews<'_>,
+    ) -> impl Iterator<Item = Event> {
+        self.live
+            .iter()
+            .filter(move |(target, _)| scope.includes(thread_id, target))
+            .map(move |(target, preview)| Event::Live {
+                thread_id: thread_id.clone(),
+                target: target.clone(),
+                text: preview.text.clone(),
+                append: false,
+                coverage: preview.coverage,
+            })
+    }
+
     fn terminal_share(&self, admitting: bool) -> usize {
         let terminals =
             self.live.keys().filter(|target| terminal(target)).count() + usize::from(admitting);
@@ -222,23 +256,18 @@ impl LiveRun {
             if terminal(target) && preview.text.len() > share {
                 let dropped = keep_newest(&mut preview.text, share);
                 preview.coverage.start = preview.coverage.start.saturating_add(dropped as u64);
-                self.terminal_bytes = self.terminal_bytes.saturating_sub(dropped);
             }
         }
     }
 
     fn release(&mut self, target: &LiveTarget, bytes: usize) {
-        if terminal(target) {
-            self.terminal_bytes = self.terminal_bytes.saturating_sub(bytes);
-        } else {
+        if !terminal(target) {
             self.foreground_bytes = self.foreground_bytes.saturating_sub(bytes);
         }
     }
 
     fn hold(&mut self, target: &LiveTarget, bytes: usize) {
-        if terminal(target) {
-            self.terminal_bytes += bytes;
-        } else {
+        if !terminal(target) {
             self.foreground_bytes += bytes;
         }
     }
@@ -314,6 +343,7 @@ impl Hub {
             inner: Arc::new(Inner {
                 generation,
                 store,
+                scratch_registered: tokio::sync::OnceCell::new(),
                 engines,
                 catalog,
                 paths,
@@ -528,11 +558,19 @@ impl Hub {
         self.inner.dispatch.notify_one();
     }
 
-    pub async fn send_message(
+    fn message_engine(&self, thread: &artisan_api::Thread, message: &SendMessage) -> EngineId {
+        self.lock()
+            .get(&thread.id)
+            .and_then(|run| run.engine)
+            .or_else(|| message.config.as_ref().map(|config| config.engine))
+            .unwrap_or(thread.config.engine)
+    }
+
+    async fn check_command(
         &self,
         thread_id: &ThreadId,
-        message: SendMessage,
-    ) -> Result<Item, SendError> {
+        message: &SendMessage,
+    ) -> Result<(), SendError> {
         if message.text.trim_start().starts_with('/') {
             let thread =
                 self.store()
@@ -541,15 +579,7 @@ impl Hub {
                     .ok_or_else(|| SendError::ThreadNotFound {
                         thread: thread_id.clone(),
                     })?;
-            let requested = message
-                .config
-                .as_ref()
-                .map_or(thread.config.engine, |config| config.engine);
-            let engine = self
-                .lock()
-                .get(thread_id)
-                .and_then(|run| run.engine)
-                .unwrap_or(requested);
+            let engine = self.message_engine(&thread, message);
             forge_engines::normalize_command(engine, &message.text).map_err(|source| {
                 SendError::Command {
                     thread: thread_id.clone(),
@@ -558,6 +588,113 @@ impl Hub {
                 }
             })?;
         }
+        Ok(())
+    }
+
+    pub async fn queue_message(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        self.check_command(thread_id, &message).await?;
+        let route = self.route(thread_id).map_err(|source| SendError::Route {
+            thread: thread_id.clone(),
+            source,
+        })?;
+        if let Some(member) = route {
+            let item = message.id.clone();
+            return runtime::request_as(
+                &member,
+                &runtime::Command::Queue {
+                    thread: thread_id.clone(),
+                    message: Box::new(message),
+                },
+            )
+            .await
+            .map_err(|source| SendError::Peer {
+                thread: thread_id.clone(),
+                item,
+                source: Box::new(source),
+            });
+        }
+        self.queue_here(thread_id, message).await
+    }
+
+    async fn queue_here(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        let (hub, thread) = (self.clone(), thread_id.clone());
+        self.finish_accepting(thread_id, message.id.clone(), async move {
+            hub.queue_and_dispatch(&thread, message).await
+        })
+        .await
+    }
+
+    async fn queue_and_dispatch(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<artisan_api::Queued, SendError> {
+        let thread = self.sendable_thread(thread_id).await?;
+        self.check_message_settings(&thread, &message, &mut forge_store::Acceptance::default())
+            .await?;
+        match self
+            .store()
+            .queue_message(thread_id.clone(), message)
+            .await?
+        {
+            forge_store::Queueing::Waiting(message) => Ok(artisan_api::Queued::Waiting { message }),
+            forge_store::Queueing::Sent {
+                item,
+                created,
+                engine,
+            } => {
+                if created {
+                    self.dispatch_saved(&thread, &item, engine, artisan_api::Steer::Queue)
+                        .await;
+                }
+                Ok(artisan_api::Queued::Sent { item })
+            }
+        }
+    }
+
+    async fn sendable_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<artisan_api::Thread, SendError> {
+        self.store()
+            .thread(thread_id)
+            .await?
+            .ok_or_else(|| SendError::ThreadNotFound {
+                thread: thread_id.clone(),
+            })
+    }
+
+    async fn finish_accepting<T: Send + 'static>(
+        &self,
+        thread_id: &ThreadId,
+        item: ItemId,
+        accepting: impl Future<Output = Result<T, SendError>> + Send + 'static,
+    ) -> Result<T, SendError> {
+        match self.inner.tasks.spawn(accepting).await {
+            Ok(accepted) => accepted,
+            Err(failure) if failure.is_panic() => std::panic::resume_unwind(failure.into_panic()),
+            Err(source) => Err(SendError::Abandoned {
+                thread: thread_id.clone(),
+                item,
+                source,
+            }),
+        }
+    }
+
+    pub async fn send_message(
+        &self,
+        thread_id: &ThreadId,
+        message: SendMessage,
+    ) -> Result<Item, SendError> {
+        self.check_command(thread_id, &message).await?;
         let acceptance = forge_store::Acceptance {
             title: message
                 .text
@@ -608,63 +745,43 @@ impl Hub {
         message: SendMessage,
         acceptance: forge_store::Acceptance,
     ) -> Result<Item, SendError> {
-        let hub = self.clone();
-        let thread = thread_id.clone();
-        let item = message.id.clone();
-        let accepting = self
-            .inner
-            .tasks
-            .spawn(async move { hub.accept_and_dispatch(&thread, message, acceptance).await });
-        match accepting.await {
-            Ok(accepted) => accepted,
-            Err(failure) if failure.is_panic() => std::panic::resume_unwind(failure.into_panic()),
-            Err(source) => Err(SendError::Abandoned {
-                thread: thread_id.clone(),
-                item,
-                source,
-            }),
-        }
+        let (hub, thread) = (self.clone(), thread_id.clone());
+        self.finish_accepting(thread_id, message.id.clone(), async move {
+            hub.accept_and_dispatch(&thread, message, acceptance).await
+        })
+        .await
     }
 
-    async fn accept_and_dispatch(
+    async fn check_message_settings(
         &self,
-        thread_id: &ThreadId,
-        mut message: SendMessage,
-        mut acceptance: forge_store::Acceptance,
-    ) -> Result<Item, SendError> {
-        let thread =
-            self.store()
-                .thread(thread_id)
-                .await?
-                .ok_or_else(|| SendError::ThreadNotFound {
-                    thread: thread_id.clone(),
-                })?;
-        if thread.is_daemon() {
-            message.config = None;
-            message.steer = artisan_api::Steer::Queue;
-            acceptance.title = None;
-            acceptance.remember_config = false;
-        }
-        let requested = message
-            .config
-            .as_ref()
-            .map_or(thread.config.engine, |config| config.engine);
-        let engine = self
-            .lock()
-            .get(thread_id)
-            .and_then(|run| run.engine)
-            .unwrap_or(requested);
+        thread: &artisan_api::Thread,
+        message: &SendMessage,
+        acceptance: &mut forge_store::Acceptance,
+    ) -> Result<(), SendError> {
+        let thread_id = &thread.id;
+        let engine = self.message_engine(thread, message);
         let key = engine.enabled_setting();
-        let enabled =
-            self.store()
-                .setting(key)
-                .await
-                .map_err(|source| SendError::EngineSetting {
-                    engine,
-                    thread: thread_id.clone(),
-                    source,
-                })?;
-        if !thread.is_daemon() && !artisan_api::switch_decl(key).switch(enabled.as_ref()).on() {
+        let needs_title = thread.title.is_none() && acceptance.title.is_some();
+        let switches = if needs_title {
+            self.read_switches([key, SUMMARY_TITLES_KEY]).await
+        } else {
+            None
+        };
+        let enabled = if let Some([available, _]) = switches {
+            available.on()
+        } else {
+            let stored =
+                self.store()
+                    .setting(key)
+                    .await
+                    .map_err(|source| SendError::EngineSetting {
+                        engine,
+                        thread: thread_id.clone(),
+                        source,
+                    })?;
+            artisan_api::switch_decl(key).switch(stored.as_ref()).on()
+        };
+        if !enabled {
             let already_saved =
                 self.store()
                     .item(&message.id)
@@ -681,11 +798,33 @@ impl Hub {
                 });
             }
         }
-        if thread.title.is_none()
-            && acceptance.title.is_some()
-            && self.enabled(SUMMARY_TITLES_KEY).await
-        {
+        if needs_title {
+            let summarize = match switches {
+                Some([_, summary]) => side::switch_enabled(SUMMARY_TITLES_KEY, summary),
+                None => self.enabled(SUMMARY_TITLES_KEY).await,
+            };
+            if summarize {
+                acceptance.title = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn accept_and_dispatch(
+        &self,
+        thread_id: &ThreadId,
+        mut message: SendMessage,
+        mut acceptance: forge_store::Acceptance,
+    ) -> Result<Item, SendError> {
+        let thread = self.sendable_thread(thread_id).await?;
+        if thread.is_daemon() {
+            message.config = None;
+            message.steer = artisan_api::Steer::Queue;
             acceptance.title = None;
+            acceptance.remember_config = false;
+        } else {
+            self.check_message_settings(&thread, &message, &mut acceptance)
+                .await?;
         }
         let steer = message.steer;
         let (item, created, saved_engine) = self
@@ -693,15 +832,33 @@ impl Hub {
             .store
             .send_message(thread_id.clone(), message, acceptance)
             .await?;
-        if created
-            && let Err(error) = self
-                .dispatch_accepted(thread_id, &item, saved_engine, steer)
-                .await
-        {
-            tracing::warn!(thread = %thread_id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
-            self.resume_pending();
+        if created {
+            self.dispatch_saved(&thread, &item, saved_engine, steer)
+                .await;
         }
         Ok(item)
+    }
+
+    async fn dispatch_saved(
+        &self,
+        thread: &artisan_api::Thread,
+        item: &Item,
+        saved_engine: EngineId,
+        steer: artisan_api::Steer,
+    ) {
+        if let Err(error) = self
+            .dispatch_accepted(
+                &thread.id,
+                item,
+                saved_engine,
+                steer,
+                thread.parent_thread_id.as_ref(),
+            )
+            .await
+        {
+            tracing::warn!(thread = %thread.id, item = %item.id, "hand the saved message to the live run; it waits for the next turn: {}", diagnostics::chain(&error));
+            self.resume_pending();
+        }
     }
 
     async fn dispatch_accepted(
@@ -710,16 +867,14 @@ impl Hub {
         item: &Item,
         saved_engine: EngineId,
         steer: artisan_api::Steer,
+        parent: Option<&ThreadId>,
     ) -> Result<(), InputError> {
         let live = self
             .lock()
             .get(thread_id)
             .map(|run| (run.inbox.clone(), run.engine.unwrap_or(saved_engine)));
-        if thread_id.is_daemon() {
-            self.lock().undefer(thread_id);
-            self.resume_pending();
-        } else if let Some((inbox, engine)) = live {
-            let input = self.user_input(item, engine).await?;
+        if let Some((inbox, engine)) = live.filter(|_| !thread_id.is_daemon()) {
+            let input = self.user_input(item, engine, parent).await?;
             if inbox.send(Inbound::Steer(input, steer)).await.is_err() {
                 self.resume_pending();
             }
@@ -772,11 +927,15 @@ impl Hub {
 
     async fn answer_item(&self, item: Item, answer: Answer) -> Result<(), AnswerError> {
         let item_id = &item.id;
-        if let Answer::Question { answers } = &answer {
-            self.store()
-                .validate_question_answers(item_id, answers)
-                .await?;
-        }
+        let answer = match answer {
+            Answer::Question { answers } => Answer::Question {
+                answers: self
+                    .store()
+                    .validate_question_answers(item_id, answers)
+                    .await?,
+            },
+            approval @ Answer::Approval { .. } => approval,
+        };
         if let Answer::Approval { decision } = &answer {
             let approval = match &item.kind {
                 ItemKind::Tool { approval, .. } | ItemKind::Plan { approval, .. } => {
@@ -815,10 +974,10 @@ impl Hub {
                     ..
                 }
             )
-            && let Answer::Question { answers } = &answer
+            && let Answer::Question { answers } = answer
         {
             self.store()
-                .answer_question(item_id.clone(), answers.clone())
+                .answer_question(item_id.clone(), answers)
                 .await?;
             self.resume_pending();
             return Ok(());
@@ -934,36 +1093,15 @@ impl Hub {
         thread_id: &ThreadId,
         update: artisan_api::UpdateThread,
     ) -> Result<Option<artisan_api::Thread>, UpdateError> {
-        let before = self
-            .store()
-            .thread(thread_id)
-            .await?
-            .map(|thread| thread.config.permissions);
         if update.title.is_some() {
             self.inner.side.titled(thread_id);
         }
         let archiving = update.archived == Some(true);
-        let thread = self.store().update_thread(thread_id, update).await?;
-        if archiving && thread.is_some() {
+        let updated = self.store().update_thread(thread_id, update).await?;
+        if archiving && updated.is_some() {
             self.end_parked_session(thread_id);
         }
-        if let Some(thread) = &thread
-            && before.is_some_and(|before| before != thread.config.permissions)
-        {
-            if thread.config.permissions == artisan_api::Permissions::Full {
-                self.allow_own_approvals(thread_id);
-            }
-            let inbox = self.lock().get(thread_id).map(|run| run.inbox.clone());
-            if let Some(inbox) = inbox
-                && inbox
-                    .send(Inbound::SetPermissions(thread.config.permissions))
-                    .await
-                    .is_err()
-            {
-                tracing::debug!(thread = %thread_id, "the run ended before its access changed");
-            }
-        }
-        Ok(thread)
+        Ok(updated)
     }
 
     pub async fn clear_goal(&self, thread_id: &ThreadId) -> Result<(), ClearGoalError> {
@@ -992,18 +1130,13 @@ impl Hub {
 
     async fn clear_goal_here(&self, thread_id: &ThreadId) -> Result<(), ClearGoalError> {
         let store = self.store();
-        let thread =
-            store
-                .thread(thread_id)
-                .await?
-                .ok_or_else(|| ClearGoalError::ThreadNotFound {
-                    thread: thread_id.clone(),
-                })?;
-        let goal = store
-            .inspector(thread_id)
-            .await?
-            .goal
-            .ok_or_else(|| ClearGoalError::refused(thread_id, ClearGoalRefusal::NoGoal))?;
+        let (thread, goal) = store.thread_with_goal(thread_id).await?.ok_or_else(|| {
+            ClearGoalError::ThreadNotFound {
+                thread: thread_id.clone(),
+            }
+        })?;
+        let goal =
+            goal.ok_or_else(|| ClearGoalError::refused(thread_id, ClearGoalRefusal::NoGoal))?;
         let live = self.lock().get(thread_id).map(|run| {
             (
                 run.inbox.clone(),
@@ -1086,6 +1219,7 @@ impl Hub {
         } = run::prepare(
             self,
             thread,
+            run::Purpose::Auxiliary,
             &launch,
             forge_engines::UserInput::default(),
             lease.as_ref().map(|lease| lease.path().to_path_buf()),
@@ -1112,7 +1246,7 @@ impl Hub {
         let mut stopping = Vec::new();
         let total = {
             let _admission = self.inner.admission.lock().await;
-            let tree = self.agent_tree(thread_id).await?;
+            let tree = self.store().agent_tree(thread_id).await?;
             for thread in &tree {
                 match self.route(thread) {
                     Ok(Some(member)) => elsewhere.push((thread.clone(), member)),
@@ -1187,9 +1321,9 @@ impl Hub {
             .await
         {
             failures.push(error.into());
-        }
-        if let Err(error) = self.store().unpark(thread_id.clone()).await {
-            failures.push(error.into());
+            if let Err(error) = self.store().unpark(thread_id.clone()).await {
+                failures.push(error.into());
+            }
         }
         self.end_parked_session(thread_id);
         let stopping = match stopped {
@@ -1253,13 +1387,12 @@ impl Hub {
         self.lock().get(thread_id).map(|run| run.id.clone())
     }
 
-    fn owned_thread_ids(&self) -> Vec<ThreadId> {
-        let ids: std::collections::BTreeSet<_> = self.lock().held().cloned().collect();
-        ids.into_iter().collect()
+    fn owned_thread_ids(&self) -> std::collections::BTreeSet<ThreadId> {
+        self.lock().held().cloned().collect()
     }
 
     pub fn active_thread_ids(&self) -> Vec<ThreadId> {
-        let mut ids: std::collections::BTreeSet<_> = self.owned_thread_ids().into_iter().collect();
+        let mut ids = self.owned_thread_ids();
         if let Some(generation) = &self.inner.generation {
             ids.extend(generation.foreign_threads());
         }
@@ -1289,32 +1422,37 @@ impl Hub {
     }
 
     pub fn local_active_count(&self) -> usize {
-        self.owned_thread_ids().len()
+        self.lock().held().count()
     }
 
     #[must_use]
+    fn live_snapshot(&self) -> (u64, Vec<Event>) {
+        let (revision, mut events) = self.collect_live_snapshot(LivePreviews::All);
+        sort_snapshot(&mut events);
+        (revision, events)
+    }
+
     #[expect(
         clippy::significant_drop_tightening,
         reason = "the turns stay locked so the snapshot matches its revision"
     )]
-    fn live_snapshot(&self) -> (u64, Vec<Event>) {
+    fn collect_live_snapshot(&self, scope: LivePreviews<'_>) -> (u64, Vec<Event>) {
         let live = self.lock();
-        let mut snapshot: Vec<_> = live
-            .iter()
-            .flat_map(|(thread_id, run)| {
-                run.live.iter().map(|(target, text)| Event::Live {
-                    thread_id: thread_id.clone(),
-                    target: target.clone(),
-                    text: text.text.clone(),
-                    append: false,
-                    coverage: text.coverage,
-                })
-            })
-            .collect();
+        let mut snapshot = match scope {
+            LivePreviews::All => live
+                .iter()
+                .flat_map(|(thread_id, run)| run.previews(thread_id, scope))
+                .collect(),
+            LivePreviews::Conversation(thread_id) => live
+                .get(thread_id)
+                .into_iter()
+                .flat_map(|run| run.previews(thread_id, scope))
+                .collect(),
+            LivePreviews::None => Vec::new(),
+        };
         self.inner.side.with_suggestions(|suggestions| {
             snapshot.extend(suggestions);
             snapshot.extend(self.pending_editor_calls());
-            sort_snapshot(&mut snapshot);
             (self.inner.store.live_revision(), snapshot)
         })
     }
@@ -1334,14 +1472,14 @@ impl Hub {
     }
 
     async fn settle_unsettled(&self) -> bool {
-        if self.lock().unsettled().is_empty() {
+        if self.lock().unsettled().next().is_none() {
             return true;
         }
         let mut settled = true;
         let mut ended = Vec::new();
         {
             let _admission = self.inner.admission.lock().await;
-            let waiting = self.lock().unsettled();
+            let waiting: Vec<_> = self.lock().unsettled().cloned().collect();
             for settlement in waiting {
                 let thread = settlement.run.thread_id.clone();
                 let run = settlement.run.id.clone();
@@ -1358,7 +1496,6 @@ impl Hub {
         for thread in ended {
             self.agent_attention(&thread).await;
         }
-        self.resume_pending();
         settled
     }
 
@@ -1411,8 +1548,8 @@ impl Hub {
                     }
                     let mut excluded = hub.active_thread_ids();
                     excluded.extend(hub.lock().waiting(passed_at).cloned());
-                    let next = match hub.store().pending_threads(1, excluded).await {
-                        Ok(threads) => threads.into_iter().next(),
+                    let mut candidates = match hub.store().pending_threads(2, excluded).await {
+                        Ok(threads) => threads.into_iter(),
                         Err(error) => {
                             tracing::error!(
                                 "read pending run candidates: {}",
@@ -1422,7 +1559,7 @@ impl Hub {
                             break;
                         }
                     };
-                    let Some(thread) = next else {
+                    let Some(thread) = candidates.next() else {
                         break;
                     };
                     unclaimed_at = None;
@@ -1437,6 +1574,9 @@ impl Hub {
                             failed = true;
                             break;
                         }
+                    }
+                    if candidates.as_slice().is_empty() {
+                        break;
                     }
                 }
                 failures = if failed {
@@ -1458,10 +1598,8 @@ impl Hub {
             inbox,
             cancel: cancel.clone(),
             engine: None,
-            launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
-            terminal_bytes: 0,
             phase: turns::Phase::Working,
             stop: stop.clone(),
             retries,
@@ -1480,12 +1618,12 @@ impl Hub {
             ))
             .await;
             cancel.cancel();
-            let status = match drove {
-                Ok(run::Drove::Concluded(status)) => Some(status),
+            let (status, attention) = match drove {
+                Ok(run::Drove::Concluded(status, attention)) => (Some(status), attention),
                 Ok(run::Drove::Nothing) => {
                     hub.end_live(&thread_id, &run_id, turns::Ended::Settled)
                         .await;
-                    None
+                    (None, run::Attention::CheckAgent)
                 }
                 Err(error) => {
                     let spans = diagnostics::Spans::capture();
@@ -1496,17 +1634,16 @@ impl Hub {
                         turns::Ended::Settled
                     };
                     hub.end_live(&thread_id, &run_id, ended).await;
-                    None
+                    (None, run::Attention::CheckAgent)
                 }
             };
             if !hub.inner.shutdown.is_cancelled() {
                 hub.resume_pending();
-                hub.agent_attention(&thread_id).await;
+                attention.changed(&hub, &thread_id).await;
             }
             if status == Some(artisan_api::RunStatus::Done)
                 && !thread_id.is_daemon()
                 && !hub.inner.shutdown.is_cancelled()
-                && !hub.is_agent_thread(&thread_id).await
             {
                 hub.after_turn(thread_id, run_id).await;
             }
@@ -1536,6 +1673,7 @@ impl Hub {
         &self,
         item: &Item,
         engine: EngineId,
+        parent: Option<&ThreadId>,
     ) -> Result<images::Message, InputError> {
         let ItemKind::UserMessage {
             text,
@@ -1550,16 +1688,8 @@ impl Hub {
             );
         };
         let text = self.store().resolve_text(text).await?;
-        let parent = match sender {
-            Some(_) => self
-                .store()
-                .thread(&item.thread_id)
-                .await?
-                .and_then(|thread| thread.parent_thread_id),
-            None => None,
-        };
         let text = match sender {
-            Some(sender) if parent.as_ref() == Some(&sender.thread) => text,
+            Some(sender) if parent == Some(&sender.thread) => text,
             Some(sender) => format!("{}\n\n{text}", sender_line(sender)),
             None => forge_engines::normalize_command(engine, &text)
                 .map_err(|source| InputError::Command {
@@ -1570,7 +1700,7 @@ impl Hub {
                 })?
                 .unwrap_or(text),
         };
-        let text = if text.contains('$') {
+        let text = if engine != EngineId::Codex && has_mention_start(&text, '$') {
             let skills = match self.extensions().enabled_skills().await {
                 Ok(skills) => skills,
                 Err(error) => {
@@ -1582,13 +1712,13 @@ impl Hub {
                     Vec::new()
                 }
             };
-            forge_engines::with_skill_mentions(engine, &text, &skills)
+            forge_engines::with_skill_mentions(engine, text, &skills)
         } else {
             text
         };
-        let text = if text.contains('@') {
-            match self.store().thread_titles().await {
-                Ok(threads) => forge_engines::with_thread_mentions(&text, &threads),
+        let text = if has_mention_start(&text, '@') {
+            match self.store().thread_titles(Some(&text)).await {
+                Ok(threads) => forge_engines::with_thread_mentions(text, &threads),
                 Err(error) => {
                     tracing::warn!(
                         thread = %item.thread_id,
@@ -1800,6 +1930,14 @@ impl Hub {
 #[cfg(test)]
 #[path = "../tests/lib/unit.rs"]
 mod tests;
+
+fn has_mention_start(text: &str, sigil: char) -> bool {
+    text.match_indices(sigil).any(|(start, _)| {
+        let (before, rest) = text.split_at(start);
+        before.chars().next_back().is_none_or(char::is_whitespace)
+            && rest.chars().nth(1).is_some_and(|c| !c.is_whitespace())
+    })
+}
 
 fn sender_line(sender: &artisan_api::Sender) -> String {
     let title = sender

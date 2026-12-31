@@ -33,45 +33,13 @@ fn text_of(nodes: &[SemanticNode], id: NodeId) -> String {
     let Some(node) = nodes.iter().find(|node| node.node == id) else {
         return String::new();
     };
-    match node.role {
-        Role::Text => node.label.clone(),
-        Role::PasswordField
-        | Role::ComboBox
-        | Role::Option
-        | Role::Separator
-        | Role::Tooltip
-        | Role::Group
-        | Role::Button
-        | Role::Checkbox
-        | Role::Switch
-        | Role::RadioButton
-        | Role::TextArea
-        | Role::TextField
-        | Role::Heading(_)
-        | Role::List
-        | Role::ListBox
-        | Role::RadioGroup
-        | Role::ListItem
-        | Role::Tree
-        | Role::TreeItem
-        | Role::Table
-        | Role::Row
-        | Role::ColumnHeader
-        | Role::Cell
-        | Role::Slider
-        | Role::ProgressIndicator
-        | Role::TabList
-        | Role::Tab
-        | Role::Image
-        | Role::ScrollRegion
-        | Role::Dialog
-        | Role::Menu
-        | Role::MenuItem
-        | Role::Link => node
-            .children
+    if node.role == Role::Text {
+        node.label.clone()
+    } else {
+        node.children
             .iter()
             .map(|child| text_of(nodes, *child))
-            .collect(),
+            .collect()
     }
 }
 
@@ -113,14 +81,7 @@ fn rendered_tables_keep_rows_and_column_headers() {
     let rendered = prepared()
         .render(
             "answer",
-            BodyContext {
-                theme: &ArtisanTheme::resolved(),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[0],
@@ -154,14 +115,7 @@ fn streamed_table_rows_keep_rows_and_column_headers() {
             let rendered = presenter
                 .render_projected(
                     row,
-                    BodyContext {
-                        theme: &ArtisanTheme::resolved(),
-                        tone: BodyTone::Foreground,
-                        on_link: None,
-                        on_color: None,
-                        scope: None,
-                        images: &[],
-                    },
+                    BodyContext::plain(&ArtisanTheme::resolved(), BodyTone::Foreground),
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[0],

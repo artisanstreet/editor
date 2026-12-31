@@ -1,8 +1,9 @@
 use crate::content::ContentError;
 use crate::error::{StorageError, operation_error};
-use crate::source_index::SourceIndexError;
+use crate::source_index::{IndexState, SourceIndexError};
 use crate::{Store, collection, content, source_index};
 use artisan_api::ContentId;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 operation_error!(ContentRangeError(ContentError), "read a range of content {content}", content: ContentId);
@@ -60,11 +61,13 @@ impl Store {
             return Err(SourceIndexError::PageLimit { limit });
         }
         let (read_id, read_query) = (id.clone(), query.clone());
-        if let Some(range) = self
+        match self
             .read(move |conn| source_index::range(conn, &read_id, &read_query))
             .await?
         {
-            return Ok(Some(range));
+            IndexState::Missing => return Ok(None),
+            IndexState::Published(range) => return Ok(Some(range)),
+            IndexState::Unindexed(_) => {}
         }
         let permit = Arc::new(
             Arc::clone(&self.inner.index_build)
@@ -73,16 +76,16 @@ impl Store {
                 .map_err(StorageError::ReadSlot)?,
         );
         let (read_id, worker) = (id.clone(), Arc::clone(&permit));
-        let format = query.format;
+        let read_query = query.clone();
         let built = self
             .read(move |conn| {
                 let _permit = worker;
-                source_index::prepare(conn, &read_id, format)
+                source_index::prepare(conn, &read_id, &read_query)
             })
             .await?;
         match built {
             source_index::Prepared::Missing => return Ok(None),
-            source_index::Prepared::Indexed => {}
+            source_index::Prepared::Indexed(page) => return Ok(Some(page)),
             source_index::Prepared::Built(prepared) => {
                 if !self.persist_index(prepared, permit).await? {
                     return Ok(None);
@@ -92,6 +95,7 @@ impl Store {
         let id = id.clone();
         self.read(move |conn| source_index::range(conn, &id, &query))
             .await
+            .map(IndexState::published)
     }
 
     async fn persist_index(
@@ -110,11 +114,11 @@ impl Store {
             }
         }
         self.write(move |tx| {
-            let _permit = permit;
             source_index::publish(&tx.stamped(), prepared)
+                .map(|published| (permit, published.is_some()))
         })
         .await
-        .map(|published| published.is_some())
+        .map(|(_permit, published)| published)
     }
 
     pub async fn collection_range<T: serde::de::DeserializeOwned + Send + 'static>(
@@ -132,19 +136,72 @@ impl Store {
             })
     }
 
+    pub async fn collection_batch<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        id: &ContentId,
+        wanted: std::ops::Range<u64>,
+    ) -> Result<Option<artisan_api::CollectionRange<T>>, CollectionRangeError> {
+        let content = id.clone();
+        self.read(move |conn| collection::batch(conn, &content, wanted))
+            .await
+            .map_err(|cause| CollectionRangeError {
+                content: id.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn resolve_text(
         &self,
         text: &artisan_api::TextContent,
     ) -> Result<String, ResolveTextError> {
+        self.borrow_text(text).await.map(Cow::into_owned)
+    }
+
+    pub async fn borrow_text<'a>(
+        &self,
+        text: &'a artisan_api::TextContent,
+    ) -> Result<Cow<'a, str>, ResolveTextError> {
         if let artisan_api::TextContent::Inline(text) = text {
-            return Ok(text.clone());
+            return Ok(Cow::Borrowed(text));
         }
         let text = text.clone();
         self.read(move |conn| content::resolve(conn, &text))
             .await
+            .map(Cow::Owned)
             .map_err(|cause| ResolveTextError {
                 cause: Box::new(cause),
             })
+    }
+
+    pub async fn stored_prefixes(
+        &self,
+        sources: Vec<artisan_api::ContentRef>,
+        limit: usize,
+    ) -> Result<Vec<String>, ResolveTextError> {
+        const BATCH_BYTES: u64 = 1024 * 1024;
+        let mut prefixes = Vec::with_capacity(sources.len());
+        let mut sources = sources.into_iter().peekable();
+        while sources.peek().is_some() {
+            (sources, prefixes) = self
+                .read(move |conn| {
+                    let mut remaining = BATCH_BYTES;
+                    for index in 0..16 {
+                        let Some(source) =
+                            sources.next_if(|source| index == 0 || source.bytes <= remaining)
+                        else {
+                            break;
+                        };
+                        prefixes.push(content::stored_prefix(conn, &source, limit)?);
+                        remaining = remaining.saturating_sub(source.bytes);
+                    }
+                    Ok((sources, prefixes))
+                })
+                .await
+                .map_err(|cause| ResolveTextError {
+                    cause: Box::new(cause),
+                })?;
+        }
+        Ok(prefixes)
     }
 
     pub async fn gc_content(&self) -> Result<usize, CollectContentError> {

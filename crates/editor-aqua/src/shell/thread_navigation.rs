@@ -1,3 +1,4 @@
+use crate::ui::scroll_edge::keyed;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -19,7 +20,7 @@ use crate::{
     frame::strip,
     ui::{
         chrome::glide::{CubicBezier, Glide, Transition},
-        kit::{Finish, IconButton, IconButtonSize, Surface, Underlay},
+        kit::{Finish, IconButton, IconButtonSize, Inset, Surface, Underlay},
         theme::ArtisanTheme,
     },
 };
@@ -187,11 +188,6 @@ const CLOSE: Transition = Transition {
     duration: Duration::from_millis(350),
     easing: EASE,
 };
-const FLIP: Transition = Transition {
-    duration: Duration::from_millis(250),
-    easing: EASE,
-};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reveal {
     Center(usize, usize),
@@ -241,7 +237,8 @@ struct Interaction {
     scope: Option<(String, HostInstance)>,
     panel: Glide,
     width: f32,
-    chevron: Glide,
+    height: Option<f32>,
+    stepped: bool,
     reveal: Option<Reveal>,
     recentre: bool,
     available: bool,
@@ -256,7 +253,8 @@ impl Default for Interaction {
             scope: None,
             panel: Glide::Resting(0.0),
             width: navigator::PANEL_WIDTH,
-            chevron: Glide::Resting(0.0),
+            height: None,
+            stepped: false,
             reveal: None,
             recentre: false,
             available: false,
@@ -268,6 +266,18 @@ impl Default for Interaction {
 }
 
 impl Interaction {
+    fn place(&self, panel: Element) -> Element {
+        let mut placement = if self.stepped {
+            crate::ui::kit::surface::drawer::stepped()
+        } else {
+            Style::new()
+        };
+        if let Some(height) = self.height {
+            placement = placement.max_height(Length::Px(height));
+        }
+        panel.style(placement).with_key(OVERLAY_KEY)
+    }
+
     fn open(&self) -> bool {
         self.panel.target() > 0.5
     }
@@ -276,12 +286,10 @@ impl Interaction {
         let target = if open { 1.0 } else { 0.0 };
         let transition = if open { OPEN } else { CLOSE };
         self.panel = self.panel.retarget(target, now, transition, reduced);
-        self.chevron = self.chevron.retarget(target, now, FLIP, reduced);
     }
 
     fn reset(&mut self) {
         self.panel = Glide::Resting(0.0);
-        self.chevron = Glide::Resting(0.0);
         self.reveal = None;
         self.recentre = false;
         self.cursor = None;
@@ -308,9 +316,8 @@ impl Interaction {
     }
 
     fn settle(&mut self, now: Instant) -> bool {
-        let moved = self.panel.running() || self.chevron.running();
+        let moved = self.panel.running();
         self.panel = self.panel.settle(now);
-        self.chevron = self.chevron.settle(now);
         moved
     }
 }
@@ -356,16 +363,25 @@ impl std::fmt::Debug for ThreadNavigation {
 impl ThreadNavigation {
     pub(crate) fn fit(&mut self, ui: &aqua::UiApp, lip: Option<Rect>) -> bool {
         let state = &mut self.interaction;
-        let width = lip
+        let (stepped, width) = lip
             .filter(|tab| tab.h > 0.0 && tab.w > 0.0)
-            .map_or(navigator::PANEL_WIDTH, |tab| tab.w);
+            .map_or((false, navigator::PANEL_WIDTH), |tab| {
+                (tab.x > 0.5, tab.right().max(0.0))
+            });
         let available = keyed(ui, crate::conversation::view::TRANSCRIPT_FRAME)
             .and_then(|node| ui.tree().get(node)?.parent)
             .and_then(|node| ui.tree().rect(node))
             .filter(|body| body.w > 0.0);
-        let next = available.map_or(width, |body| width.min(body.w));
-        let resized = state.width.to_bits() != next.to_bits();
-        state.width = next;
+        let width = available.map_or(width, |body| width.min(body.w));
+        let inset = if stepped { Inset::Edge.px() } else { 0.0 };
+        let height =
+            available.map(|body| navigator::panel_height(&state.theme, (body.h - inset).max(0.0)));
+        let resized = state.width.to_bits() != width.to_bits()
+            || state.stepped != stepped
+            || state.height.map(f32::to_bits) != height.map(f32::to_bits);
+        state.width = width;
+        state.height = height;
+        state.stepped = stepped;
         resized && (state.open() || state.panel.running())
     }
 
@@ -427,7 +443,7 @@ impl ThreadNavigation {
     pub(crate) fn chevron(&self, now: Instant) -> Option<f32> {
         self.interaction
             .available
-            .then(|| self.interaction.chevron.value(now, FLIP))
+            .then(|| self.interaction.panel.value(now, OPEN))
     }
 
     pub(crate) fn build(
@@ -526,7 +542,7 @@ impl ThreadNavigation {
             progress,
             dispatch,
         );
-        Some(panel.with_key(OVERLAY_KEY))
+        Some(state.place(panel))
     }
 
     fn markers<'a>(conversation: &Conversation, core: &'a Core) -> Option<&'a [OutlineEntry]> {
@@ -561,8 +577,8 @@ impl ThreadNavigation {
             frame.changed |= ui.tree_mut().scroll_to(scroll, Point { x: 0.0, y: offset });
             self.interaction.reveal = None;
         }
-        if self.interaction.chevron.running() {
-            let progress = self.interaction.chevron.value(now, FLIP);
+        if self.interaction.panel.running() {
+            let progress = self.interaction.panel.value(now, OPEN);
             for (key, transform) in [
                 (strip::OUTLINE_HEADER, strip::header_shift(progress)),
                 (strip::OUTLINE_CHEVRON, strip::flip(progress)),
@@ -586,11 +602,6 @@ impl ThreadNavigation {
         self.interaction.available = false;
         self.interaction.reset();
     }
-}
-
-fn keyed(ui: &aqua::UiApp, key: &str) -> Option<aqua_core::NodeId> {
-    let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
-    ui.tree().sole_node_with_key(hash)
 }
 
 fn scroll_descendant(ui: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core::NodeId> {

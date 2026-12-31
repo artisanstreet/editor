@@ -6,7 +6,7 @@ use forge_runs::runtime::{Member, PROTOCOL, Registry, RegistryFileError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use controller::{Ended, LEFTOVERS_DEADLINE, ServeError};
+pub use controller::{Ended, LEFTOVERS_DEADLINE, ServeError, serve};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -221,16 +221,6 @@ async fn stop_member(gateway: &Gateway) -> Result<(), StopMemberError> {
         .error_for_status()
         .map_err(request)?;
     Ok(())
-}
-
-pub async fn serve(
-    config: crate::ServeConfig,
-    binary: PathBuf,
-    handoff: Option<PathBuf>,
-    log: diagnostics::Destination,
-    stop: impl Future<Output = ()>,
-) -> Result<Ended, ServeError> {
-    controller::serve(config, binary, handoff, log, stop).await
 }
 
 pub use forge_runs::runtime::{read, write};

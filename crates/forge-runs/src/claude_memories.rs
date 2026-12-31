@@ -1,7 +1,7 @@
 use crate::Hub;
 use artisan_api::{EngineId, Project};
 use forge_store::memories::{InvalidMemory, MemoryKind, MemoryScope, NewMemory, RememberError};
-use forge_store::{ReadSettingError, SetSettingError, StateError};
+use forge_store::{ReadProjectsError, ReadSettingError, SetSettingError};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ pub enum ImportClaudeMemoriesError {
     #[error("read whether Claude's memories were imported")]
     Marker(#[source] ReadSettingError),
     #[error("read the projects")]
-    Projects(#[source] StateError),
+    Projects(#[source] ReadProjectsError),
     #[error("read Claude's memory files under {}", path.display())]
     Files {
         path: PathBuf,
@@ -104,23 +104,21 @@ fn parse(scope: MemoryScope, stem: &str, text: &str) -> Result<NewMemory, ParseM
     Ok(NewMemory::new(scope, &name, kind, &description, body)?)
 }
 
-fn claude_folder(path: &str) -> String {
-    path.chars()
-        .map(|char| {
-            if char.is_ascii_alphanumeric() {
-                char
-            } else {
-                '-'
-            }
-        })
-        .collect()
+fn claude_folder(path: &str) -> impl Iterator<Item = char> {
+    path.chars().map(|char| {
+        if char.is_ascii_alphanumeric() {
+            char
+        } else {
+            '-'
+        }
+    })
 }
 
 fn scope_for(folder: &str, projects: &[Project]) -> MemoryScope {
     projects
         .iter()
         .filter(|project| !project.removed && !project.id.is_scratch())
-        .find(|project| claude_folder(&project.path) == folder)
+        .find(|project| claude_folder(&project.path).eq(folder.chars()))
         .map_or(MemoryScope::Global, |project| {
             MemoryScope::Project(project.id.clone())
         })
@@ -175,11 +173,6 @@ impl Hub {
         if done.as_ref().and_then(serde_json::Value::as_bool) == Some(true) {
             return Ok(Imported::AlreadyDone);
         }
-        let projects = store
-            .state()
-            .await
-            .map_err(ImportClaudeMemoriesError::Projects)?
-            .projects;
         let root = self
             .engines()
             .home(EngineId::Claude)
@@ -190,6 +183,14 @@ impl Hub {
             .await
             .map_err(ImportClaudeMemoriesError::Task)?
             .map_err(|source| ImportClaudeMemoriesError::Files { path: root, source })?;
+        let projects = if files.is_empty() {
+            Vec::new()
+        } else {
+            store
+                .projects()
+                .await
+                .map_err(ImportClaudeMemoriesError::Projects)?
+        };
         let (mut saved, mut known, mut unreadable) = (0, 0, 0);
         for file in files {
             match parse(scope_for(&file.folder, &projects), &file.stem, &file.text) {

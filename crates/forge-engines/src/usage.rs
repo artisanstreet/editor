@@ -6,7 +6,7 @@ mod history;
 use crate::account::engine_command;
 use artisan_api::{
     EngineId, Plan, PlanReading, SpendLine, Timestamp, UsageCadence, UsageForecast, UsageLimits,
-    UsageSpend, UsageWindow,
+    UsageReset, UsageSpend, UsageWindow,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -18,8 +18,9 @@ use std::sync::{
 use std::time::Duration;
 use tokio::time::Instant;
 
-const CLAUDE_TIMEOUT: Duration = Duration::from_secs(45);
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(90);
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+const RESET_SLACK: Duration = Duration::from_secs(5);
 const CODEX_TIMEOUT: Duration = Duration::from_secs(15);
 const OPENCODE_TIMEOUT: Duration = Duration::from_secs(30);
 const OPENCODE_GO_USAGE: &str = "https://opencode.ai/zen/go/v1/usage";
@@ -94,7 +95,50 @@ struct Slot {
 #[derive(Debug, Default)]
 struct Last {
     good: Option<Reading>,
-    attempt: Option<(Instant, bool)>,
+    attempt: Option<Attempt>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Attempt {
+    ended: Instant,
+    ended_at: Timestamp,
+    failed: bool,
+}
+
+impl Attempt {
+    fn ending_now(failed: bool) -> Self {
+        Self {
+            ended: Instant::now(),
+            ended_at: artisan_api::now(),
+            failed,
+        }
+    }
+}
+
+impl Last {
+    fn due_at(&self, ttl: Duration) -> Instant {
+        let Some(attempt) = self.attempt else {
+            return Instant::now();
+        };
+        let resets = self
+            .good
+            .iter()
+            .flat_map(|reading| &reading.limits.windows)
+            .filter_map(|window| window.resets_at);
+        let regular = if attempt.failed { RETRY_AFTER } else { ttl };
+        attempt.ended
+            + wait_for_reset(resets, attempt.ended_at).map_or(regular, |wait| wait.min(regular))
+    }
+}
+
+fn wait_for_reset(resets: impl Iterator<Item = Timestamp>, read_at: Timestamp) -> Option<Duration> {
+    resets
+        .filter_map(|resets_at| match UsageReset::at(resets_at, read_at) {
+            UsageReset::Ahead { left } => Some(left + RESET_SLACK),
+            UsageReset::AboutNow => Some(RETRY_AFTER),
+            UsageReset::Passed => None,
+        })
+        .min()
 }
 
 impl Slot {
@@ -143,9 +187,7 @@ impl UsageCache {
         let _reading = slot.reading.lock().await;
         let generation = slot.generation.load(Ordering::Acquire);
         let due = (force && slot.reads.load(Ordering::Acquire) == observed_reads)
-            || slot.last().attempt.is_none_or(|(at, failed)| {
-                at.elapsed() >= if failed { RETRY_AFTER } else { self.ttl }
-            });
+            || slot.last().due_at(self.ttl) <= Instant::now();
         if due {
             let usage = read_usage(engine, binary, home).await;
             let mut last = slot.last();
@@ -153,7 +195,7 @@ impl UsageCache {
                 return last.good.as_ref().map(|reading| reading.limits.clone());
             }
             slot.reads.fetch_add(1, Ordering::Release);
-            last.attempt = Some((Instant::now(), usage.is_none()));
+            last.attempt = Some(Attempt::ending_now(usage.is_none()));
             if let Some(mut reading) = usage {
                 if let Some(previous) = &last.good {
                     carry_forecasts(&previous.limits, &mut reading.limits);
@@ -173,10 +215,7 @@ impl UsageCache {
             .get(&engine)
             .expect("invariant: the usage cache has a slot for every engine")
             .last()
-            .attempt
-            .map_or_else(Instant::now, |(at, failed)| {
-                at + if failed { RETRY_AFTER } else { self.ttl }
-            })
+            .due_at(self.ttl)
     }
 
     pub(crate) fn unreadable(&self, engine: EngineId) {
@@ -184,7 +223,7 @@ impl UsageCache {
             .get(&engine)
             .expect("invariant: the usage cache has a slot for every engine")
             .last()
-            .attempt = Some((Instant::now(), true));
+            .attempt = Some(Attempt::ending_now(true));
     }
 
     pub(crate) fn set_forecasts(
@@ -326,6 +365,7 @@ impl Forecaster {
         self.history.record_readings(engine, &readings)?;
         self.history.prune(now)?;
         let since = now - forecast::HISTORY_WEEKS * 168 * forecast::HOUR;
+        let mut all_models = None;
         limits
             .windows
             .iter()
@@ -333,24 +373,40 @@ impl Forecaster {
                 let (Some(resets_at), Some(span)) = (window.resets_at, span(window.cadence)) else {
                     return Ok(None);
                 };
-                let readings =
-                    self.history
-                        .readings(engine, &history::WindowKey::of(window), since)?;
+                let period = forecast::Window {
+                    used_percent: window.used_percent,
+                    resets_at,
+                    span,
+                };
+                if period.spent_or_past(now) {
+                    return Ok(None);
+                }
+                let readings = match self.history.forecast_input(
+                    engine,
+                    &history::WindowKey::of(window),
+                    period,
+                    since,
+                    now,
+                )? {
+                    forecast::Input::Predicted(prediction) => return Ok(Some(prediction)),
+                    forecast::Input::History(readings) => readings,
+                };
                 let scope = match engine {
                     EngineId::Claude => window.scope.as_deref(),
                     EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => None,
                 };
-                let activity = self.history.hourly_activity(engine, scope, since)?;
-                Ok(forecast::forecast(
-                    forecast::Window {
-                        used_percent: window.used_percent,
-                        resets_at,
-                        span,
-                    },
-                    &readings,
-                    &activity,
-                    now,
-                ))
+                let scoped;
+                let activity = match (scope, &all_models) {
+                    (Some(model), _) => {
+                        scoped = self.history.hourly_activity(engine, Some(model), since)?;
+                        &scoped
+                    }
+                    (None, Some(previous)) => previous,
+                    (None, None) => {
+                        all_models.insert(self.history.hourly_activity(engine, None, since)?)
+                    }
+                };
+                Ok(forecast::forecast(period, &readings, activity, now))
             })
             .collect()
     }
@@ -459,7 +515,11 @@ fn claude_reset(line: &str, now: Timestamp) -> Option<Timestamp> {
     ) {
         return None;
     }
-    let (date, time) = when.trim().split_once(',')?;
+    let (date, time) = when.trim().rsplit_once(',')?;
+    let (date, stated_year) = match date.split_once(',') {
+        Some((date, year)) => (date, Some(year.trim().parse::<i32>().ok()?)),
+        None => (date, None),
+    };
     let mut date = date.split_whitespace();
     let month_name = date.next()?.get(..3)?.to_lowercase();
     let month = [
@@ -483,8 +543,11 @@ fn claude_reset(line: &str, now: Timestamp) -> Option<Timestamp> {
     }
     let hour = hour % 12 + if pm { 12 } else { 0 };
     let now_date = chrono::DateTime::<Utc>::from_timestamp_millis(now)?;
-    [now_date.year() - 1, now_date.year(), now_date.year() + 1]
-        .into_iter()
+    let years = stated_year.map_or_else(
+        || now_date.year() - 1..=now_date.year() + 1,
+        |year| year..=year,
+    );
+    years
         .filter_map(|year| {
             NaiveDate::from_ymd_opt(year, month, day)?
                 .and_hms_opt(hour, minute, 0)
@@ -858,14 +921,6 @@ fn spend_by_model(models: &[Value]) -> Vec<SpendLine> {
             .then(b.tokens.cmp(&a.tokens))
     });
     lines
-}
-
-#[must_use]
-pub(crate) const fn has_usage_reader(engine: EngineId) -> bool {
-    matches!(
-        engine,
-        EngineId::Claude | EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity
-    )
 }
 
 #[cfg(test)]

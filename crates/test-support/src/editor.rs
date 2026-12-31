@@ -11,7 +11,6 @@ pub mod wsl;
 pub mod rich;
 #[cfg(feature = "editor")]
 pub mod rows;
-#[cfg(feature = "editor")]
 pub mod ui;
 
 #[cfg(feature = "shell")]

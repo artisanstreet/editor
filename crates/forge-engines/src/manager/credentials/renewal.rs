@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Renewal {
@@ -67,20 +68,38 @@ async fn claude(binary: &Path, home: &Path, login: &Login) -> Result<Renewal, Re
     let access = |source| RenewError::Access { engine, source };
     let expired = login.expired_copy().map_err(access)?;
     files::save(home, &expired).map_err(access)?;
-    let ran = crate::account::run_short(
-        engine,
-        binary,
-        home,
-        &[
-            "-p",
-            "/usage",
-            "--output-format",
-            "json",
-            "--strict-mcp-config",
-        ],
-        TIMEOUT,
-    )
-    .await;
+    let mut run = tokio::spawn({
+        let (binary, home) = (binary.to_owned(), home.to_owned());
+        async move {
+            crate::account::run_short(
+                engine,
+                &binary,
+                &home,
+                &[
+                    "-p",
+                    "/usage",
+                    "--output-format",
+                    "json",
+                    "--strict-mcp-config",
+                ],
+                TIMEOUT,
+            )
+            .await
+        }
+    });
+    let ran = loop {
+        tokio::select! {
+            ran = &mut run => break ran.map_err(|source| RenewError::Run {
+                engine,
+                source: Box::new(source),
+            })?,
+            () = tokio::time::sleep(LOOK_EVERY) => {
+                if let Some(renewed) = rotated(home, &expired) {
+                    return Ok(Renewal::Renewed(renewed));
+                }
+            }
+        }
+    };
     match files::load(engine, home).map_err(access)? {
         Stored::Present(current) if current == expired => {
             files::save(home, login).map_err(access)?;
@@ -92,6 +111,17 @@ async fn claude(binary: &Path, home: &Path, login: &Login) -> Result<Renewal, Re
         }
         Stored::Present(current) => Ok(Renewal::Renewed(current)),
         Stored::Absent | Stored::Revoked => Ok(Renewal::Revoked),
+    }
+}
+
+fn rotated(home: &Path, expired: &Login) -> Option<Login> {
+    match files::load(EngineId::Claude, home) {
+        Ok(Stored::Present(current)) if current != *expired => Some(current),
+        Ok(Stored::Present(_) | Stored::Absent | Stored::Revoked) => None,
+        Err(error) => {
+            tracing::debug!(error = %diagnostics::chain(&error), "the Claude login can't be read while it is being renewed");
+            None
+        }
     }
 }
 

@@ -40,8 +40,8 @@ pub fn validate(input: &str) -> Result<(), ParseError> {
     // 1. %%{init: ...}%% directive JSON well-formedness.
     check_init_directive(&lines)?;
 
-    // 2-3. Subgraph / end balance.
-    check_subgraph_balance(&lines)?;
+    let (kind, start) = detect_balance_kind(&lines);
+    check_subgraph_balance(&lines, kind, start)?;
 
     // 4. Lines beginning with an arrow.
     check_leading_arrow(&lines)?;
@@ -49,12 +49,9 @@ pub fn validate(input: &str) -> Result<(), ParseError> {
     // 5. click directives with unbalanced quotes.
     check_click_quotes(&lines)?;
 
-    // 6. Sequence-diagram arrows that reference a participant
-    //    name never declared (only when the diagram declares at
-    //    least one participant explicitly — otherwise mermaid's
-    //    auto-creation semantics apply and no error is raised).
-    check_sequence_participants(&lines)?;
-
+    if kind == BalanceKind::Sequence {
+        check_sequence_participants(&lines, start)?;
+    }
     Ok(())
 }
 
@@ -139,8 +136,11 @@ fn check_init_directive(lines: &[&str]) -> Result<(), ParseError> {
 /// [`ParseError::UnexpectedToken`]; a non-empty stack at EOF
 /// yields [`ParseError::UnclosedSubgraph`] with the line of the
 /// outermost unclosed opening.
-fn check_subgraph_balance(lines: &[&str]) -> Result<(), ParseError> {
-    let kind = detect_balance_kind(lines);
+fn check_subgraph_balance(
+    lines: &[&str],
+    kind: BalanceKind,
+    start: usize,
+) -> Result<(), ParseError> {
     let expected = match kind {
         BalanceKind::Flowchart => "matching subgraph",
         BalanceKind::Sequence => "matching alt/opt/loop/par/rect/critical/break/box",
@@ -148,7 +148,7 @@ fn check_subgraph_balance(lines: &[&str]) -> Result<(), ParseError> {
         BalanceKind::Other => return Ok(()),
     };
     let mut open_stack: Vec<u32> = Vec::new();
-    for (idx, raw) in lines.iter().enumerate() {
+    for (idx, raw) in lines.iter().enumerate().skip(start) {
         let line_no = u32_from_index(idx);
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with("%%") {
@@ -195,10 +195,10 @@ enum BalanceKind {
 /// Classify the diagram from its header line (the first
 /// non-empty, non-comment line after any `--- ... ---`
 /// frontmatter block) for `end`-balance purposes.
-fn detect_balance_kind(lines: &[&str]) -> BalanceKind {
+fn detect_balance_kind(lines: &[&str]) -> (BalanceKind, usize) {
     let mut in_frontmatter = false;
     let mut seen_any = false;
-    for raw in lines {
+    for (idx, raw) in lines.iter().enumerate() {
         let t = raw.trim();
         if t.is_empty() || t.starts_with("%%") {
             continue;
@@ -220,17 +220,17 @@ fn detect_balance_kind(lines: &[&str]) -> BalanceKind {
         }
         let lower = t.to_ascii_lowercase();
         if lower.starts_with("flowchart") || lower.starts_with("graph") {
-            return BalanceKind::Flowchart;
+            return (BalanceKind::Flowchart, idx + 1);
         }
         if lower.starts_with("sequencediagram") {
-            return BalanceKind::Sequence;
+            return (BalanceKind::Sequence, idx + 1);
         }
         if lower.starts_with("block-beta") || lower == "block" || lower.starts_with("block ") {
-            return BalanceKind::Block;
+            return (BalanceKind::Block, idx + 1);
         }
-        return BalanceKind::Other;
+        return (BalanceKind::Other, idx + 1);
     }
-    BalanceKind::Other
+    (BalanceKind::Other, lines.len())
 }
 
 /// True if the trimmed sequence-diagram line opens a frame
@@ -321,23 +321,24 @@ fn check_click_quotes(lines: &[&str]) -> Result<(), ParseError> {
 /// typo as [`ParseError::UnknownParticipant`] is far more useful
 /// than silently auto-creating a second actor with the wrong
 /// name.
-fn check_sequence_participants(lines: &[&str]) -> Result<(), ParseError> {
-    if !looks_like_sequence_diagram(lines) {
-        return Ok(());
+fn check_sequence_participants(lines: &[&str], start: usize) -> Result<(), ParseError> {
+    let mut declared = Vec::new();
+    for raw in &lines[start..] {
+        if let Some((id, alias, _)) = crate::parser::parse_sequence_participant(raw.trim()) {
+            declared.push(id);
+            declared.extend(alias);
+        }
     }
-    let declared = collect_declared_participants(lines);
     if declared.is_empty() {
-        // No explicit declarations: auto-creation applies, no
-        // error surface.
         return Ok(());
     }
-    for (idx, raw) in lines.iter().enumerate() {
+    for (idx, raw) in lines.iter().enumerate().skip(start) {
         let line_no = u32_from_index(idx);
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with("%%") {
             continue;
         }
-        if let Some((left, right)) = split_sequence_arrow(trimmed) {
+        if let Some((left, right, ..)) = crate::parser::parse_sequence_message(trimmed) {
             for name in [left.trim(), right.trim()] {
                 // Skip empty (defensive) and metadata tokens.
                 if name.is_empty() {
@@ -433,72 +434,6 @@ fn starts_with_arrow(trimmed: &str) -> bool {
         }
         _ => false,
     }
-}
-
-/// True when the input's first non-empty, non-comment line
-/// begins with `sequenceDiagram` (case-insensitive).
-fn looks_like_sequence_diagram(lines: &[&str]) -> bool {
-    for raw in lines {
-        let t = raw.trim();
-        if t.is_empty() || t.starts_with("%%") {
-            continue;
-        }
-        return t.to_ascii_lowercase().starts_with("sequencediagram");
-    }
-    false
-}
-
-/// Extract the set of names declared via `participant NAME`,
-/// `participant NAME as ALIAS`, or `actor NAME ...`.
-///
-/// Both the raw name and the alias (if present) are added, so an
-/// arrow can refer to either form.
-fn collect_declared_participants(lines: &[&str]) -> Vec<String> {
-    let mut declared: Vec<String> = Vec::new();
-    for raw in lines {
-        let t = raw.trim();
-        let (keyword, rest) = if let Some(r) = t.strip_prefix("participant ") {
-            ("participant", r)
-        } else if let Some(r) = t.strip_prefix("actor ") {
-            ("actor", r)
-        } else {
-            continue;
-        };
-        let _ = keyword;
-        // Supported shapes: "NAME", "NAME as ALIAS".
-        let rest = rest.trim();
-        if let Some((name, alias_part)) = rest.split_once(" as ") {
-            let name = name.trim().to_string();
-            let alias = alias_part.trim().to_string();
-            if !name.is_empty() {
-                declared.push(name);
-            }
-            if !alias.is_empty() {
-                declared.push(alias);
-            }
-        } else if !rest.is_empty() {
-            declared.push(rest.to_string());
-        }
-    }
-    declared
-}
-
-/// If `trimmed` is a sequence-diagram arrow line, return the
-/// source and target names. Otherwise `None`.
-///
-/// Matches the common arrow shapes: `->`, `-->`, `->>`, `-x`,
-/// `--x`, `-)`, `--)`. Message text after a `:` is stripped.
-fn split_sequence_arrow(trimmed: &str) -> Option<(&str, &str)> {
-    // Strip any trailing `: message` payload.
-    let before_colon = trimmed.split_once(':').map_or(trimmed, |(a, _)| a);
-    // Longer patterns first so `-->` wins over `->`.
-    const PATTERNS: &[&str] = &["-->>", "--x", "--)", "-->", "->>", "->", "-x", "-)"];
-    for pat in PATTERNS {
-        if let Some((lhs, rhs)) = before_colon.split_once(pat) {
-            return Some((lhs, rhs));
-        }
-    }
-    None
 }
 
 /// Return up to three declared names whose lowercase form shares

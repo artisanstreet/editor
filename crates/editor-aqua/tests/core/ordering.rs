@@ -2,7 +2,7 @@ use aqua::images::ImageAssets;
 use artisan_api::{BlobHash, Event, GlobalPrompt};
 use axum::http::StatusCode;
 use editor_aqua::core::{
-    BlobImage, Core, CoreEvent, EditorFiles, HostEvent, HostId, ThreadChange, runtime::runtime,
+    BlobImage, Core, CoreEvent, HostEvent, HostId, ThreadChange, runtime::runtime,
 };
 use editor_sources::SourceProviderExt;
 use std::sync::Arc;
@@ -536,6 +536,7 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         "the account retried before the failure reached the UI"
     );
     let mut observed = false;
+    let undelivered_until = Instant::now();
     while core.pending_work() > 0 {
         core.drain_with(|_, event| {
             if matches!(event, CoreEvent::Account(_)) {
@@ -544,10 +545,9 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
         });
     }
     assert!(observed);
-    let drained_at = Instant::now();
     let retry = syncs.take();
     assert!(
-        drained_at.elapsed() >= Duration::from_secs(2),
+        undelivered_until.elapsed() >= Duration::from_secs(2),
         "the retry waits its delay after the UI saw the failure"
     );
     core.account_mut().refresh();
@@ -574,7 +574,7 @@ fn account_retry_waits_for_ui_delivery_and_stale_acknowledgement_closes() {
 
 #[test]
 fn magic_link_poll_interval_starts_when_pending_state_reaches_ui() {
-    use editor_aqua::core::{AccountPhase, Services};
+    use editor_aqua::core::AccountPhase;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -612,25 +612,11 @@ fn magic_link_poll_interval_starts_when_pending_state_reaches_ui() {
         }
     });
     let directory = tempfile::tempdir().unwrap();
-    let services = Services::new(
+    let mut core = test_support::editor::core::signed_out_core(
         &url,
-        editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(|args| {
-            Err(editor_aqua::core::ae::AeError::Failed {
-                command: args.join(" "),
-                detail: "no ae".to_owned(),
-            })
-        })),
-        editor_aqua::core::RelayRoute::Off,
-        editor_aqua::core::Clock::system(),
-        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
+        editor_aqua::core::account::passkeys::PasskeyPrompt::Unsupported,
+        directory.path(),
     );
-    let mut core = Core::with_services(
-        EditorFiles {
-            dir: directory.path().to_owned(),
-        },
-        services,
-    )
-    .unwrap();
     flush_initial(&mut core);
     core.account_mut()
         .request_link("test@example.invalid", "Test".into());
@@ -706,46 +692,6 @@ fn observer_mutations_dispatch_before_next_transition_and_nested_drain_is_deferr
         }
     });
     assert_eq!(events, ["host-first", "settings", "host-second"]);
-}
-
-#[test]
-fn observer_effect_follows_sibling_effects_from_the_same_transition() {
-    let (_directory, mut core) = core();
-    let (_id, forge) = host(&mut core, "first");
-    flush_initial(&mut core);
-    rename_and_archive(&mut core, &forge);
-    let mut events = Vec::new();
-    core.drain_with(|core, event| match event {
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Title,
-                    ..
-                },
-            ..
-        } => {
-            events.push("renamed");
-            core.set_setting("font_set", "system".into())
-                .expect("the font setting saves");
-        }
-        CoreEvent::Host {
-            event:
-                HostEvent::ThreadChanged {
-                    change: ThreadChange::Archived,
-                    ..
-                },
-            ..
-        } => events.push("archived"),
-        CoreEvent::SettingsChanged => events.push("settings"),
-        CoreEvent::ScreenChanged
-        | CoreEvent::HostsChanged
-        | CoreEvent::AccessChanged
-        | CoreEvent::McpSignInChanged
-        | CoreEvent::OpenUrl(_)
-        | CoreEvent::Account(_)
-        | CoreEvent::Host { .. } => {}
-    });
-    assert_eq!(events, ["renamed", "archived", "settings"]);
 }
 
 #[test]

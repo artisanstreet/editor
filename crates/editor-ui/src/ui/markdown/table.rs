@@ -18,8 +18,6 @@ pub struct Table {
     pub(crate) range: Range<usize>,
 }
 
-impl Table {}
-
 pub(super) struct TableBuilder {
     alignments: Vec<TableAlignment>,
     header: Vec<TableCell>,

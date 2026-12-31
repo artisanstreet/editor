@@ -1,6 +1,7 @@
 use crate::collection::AnswerRefused;
 use crate::error::AtStep as _;
 use crate::error::StorageError;
+use crate::item_row::Origin;
 use artisan_api::{
     ContentId, ContentQuery, ContentRange, ContentRef, EditTotals, ElidedItem, FileChange, Item,
     TextContent, ToolBody, ToolKind,
@@ -38,7 +39,10 @@ pub enum ContentError {
     UnknownReference { content: ContentId },
     #[error("content {content} is no longer stored")]
     Missing { content: ContentId },
-    #[error("a range of {limit} bytes is outside 4..65536")]
+    #[error(
+        "a range of {limit} bytes is outside 4..={}",
+        artisan_api::RESOURCE_RANGE_BYTES
+    )]
     RangeLimit { limit: u32 },
     #[error("offset {offset} is past the end of content {content}, which has {total}")]
     OffsetPastEnd {
@@ -108,7 +112,7 @@ pub(crate) fn to_usize(value: u64) -> usize {
     usize::try_from(value).expect("invariant: Forge runs on 64-bit targets")
 }
 
-fn damaged(content: &ContentId, damage: Damage) -> ContentError {
+pub(crate) fn damaged(content: &ContentId, damage: Damage) -> ContentError {
     ContentError::Damaged {
         content: content.clone(),
         damage,
@@ -140,22 +144,15 @@ pub(crate) fn normalize(
     let mut bytes = 0u64;
     item.kind.try_visit_texts_mut(|text| {
         bytes = bytes.saturating_add(text.byte_len());
-        if bytes > MAX_SOURCE_BYTES {
-            return Err(ContentError::TextTooLarge { bytes });
-        }
+        check_source_bytes(bytes)?;
         normalize_text(conn, text)
     })?;
-    crate::collection::normalize_item(conn, &mut item.kind)?;
-    crate::collection::derive_answer_text(
+    let checked = crate::collection::normalize_item(conn, &mut item.kind)?;
+    if let Some(text) = crate::collection::derive_answer_text(
         conn.conn,
         &mut item.kind,
         previous.map(|item| &item.kind),
-    )?;
-    if let artisan_api::ItemKind::Question {
-        answer_text: Some(text),
-        ..
-    } = &mut item.kind
-    {
+    )? {
         normalize_text(conn, text)?;
     }
     bytes = 0;
@@ -176,14 +173,16 @@ pub(crate) fn normalize(
     }
     let mut structural = 0u64;
     item.kind.try_visit_collection_sources(|source| {
-        let metrics = crate::collection::source_metrics(conn, source)?;
+        let metrics = checked.totals(source)?;
         bytes = bytes.saturating_add(metrics.authored);
         structural = structural.saturating_add(metrics.structural);
         Ok::<_, ContentError>(())
     })?;
     let encoded = crate::read::to_value(&*item)?;
     validate_metadata(&encoded["kind"], "")?;
-    let encoded_bytes = json_len(&encoded);
+    let encoded_bytes = crate::encoded::try_len(&encoded)
+        .expect("invariant: a JSON value always writes to a counter")
+        as u64;
     if encoded_bytes > MAX_ITEM_BYTES as u64 {
         return Err(ContentError::MetadataTooLarge {
             bytes: encoded_bytes,
@@ -198,23 +197,6 @@ pub(crate) fn normalize(
     Ok(())
 }
 
-fn json_len(value: &serde_json::Value) -> u64 {
-    struct Count(u64);
-    impl std::io::Write for Count {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 += buf.len() as u64;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, value)
-        .expect("invariant: a JSON value always writes to a counter");
-    count.0
-}
-
 pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<()> {
     use serde_json::Value;
     match value {
@@ -222,6 +204,7 @@ pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<
             if !matches!(
                 key,
                 "text"
+                    | "answer_text"
                     | "description"
                     | "prompt"
                     | "result"
@@ -263,6 +246,17 @@ pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<
     Ok(())
 }
 
+pub(crate) fn source_present(conn: &Connection, source: &ContentRef) -> Result<bool, StorageError> {
+    let step = "content/exists_with_size.sql";
+    conn.prepare_cached(include_str!("sql/content/exists_with_size.sql"))
+        .at(step)?
+        .query_row(
+            params![source.id.as_str(), source.bytes, source.lines],
+            |row| row.get(0),
+        )
+        .at(step)
+}
+
 pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Result<()> {
     match text {
         TextContent::Inline(value) if value.len() > artisan_api::INLINE_TEXT_BYTES => {
@@ -275,14 +269,7 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
                     content: source.id.clone(),
                 });
             }
-            let known: bool = conn
-                .query_row(
-                    include_str!("sql/content/exists_with_size.sql"),
-                    params![source.id.as_str(), source.bytes, source.lines],
-                    |row| row.get(0),
-                )
-                .at("content/exists_with_size.sql")?;
-            if !known {
+            if !source_present(conn, source)? {
                 return Err(ContentError::UnknownReference {
                     content: source.id.clone(),
                 });
@@ -293,7 +280,7 @@ pub(crate) fn normalize_text(conn: &Stamped<'_>, text: &mut TextContent) -> Resu
     Ok(())
 }
 
-pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
+pub(crate) fn own(conn: &Connection, item: &Item, origin: Origin) -> Result<()> {
     let mut next = BTreeSet::new();
     item.kind.try_visit_texts(|text| {
         if let TextContent::Stored(source) = text {
@@ -305,39 +292,62 @@ pub(crate) fn own(conn: &Connection, item: &Item) -> Result<()> {
         next.insert(source.id.0.clone());
         Ok::<_, ContentError>(())
     })?;
-    let mut query = conn
-        .prepare_cached(include_str!("sql/content/owned.sql"))
-        .at("content/owned.sql")?;
-    let old = query
-        .query_map([item.id.as_str()], |row| row.get::<_, String>(0))
-        .at("content/owned.sql")?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .at("content/owned.sql")?;
-    for id in old.iter().filter(|id| !next.contains(*id)) {
-        conn.execute(
+    let old = match origin {
+        Origin::Inserted => BTreeSet::new(),
+        Origin::Existing => conn
+            .prepare_cached(include_str!("sql/content/owned.sql"))
+            .at("content/owned.sql")?
+            .query_map([item.id.as_str()], |row| row.get::<_, String>(0))
+            .at("content/owned.sql")?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .at("content/owned.sql")?,
+    };
+    for (step, sql, ids) in [
+        (
+            "content/disown.sql",
             include_str!("sql/content/disown.sql"),
-            params![item.id.as_str(), id],
-        )
-        .at("content/disown.sql")?;
-    }
-    for id in next.into_iter().filter(|id| !old.contains(id)) {
-        conn.execute(
+            old.difference(&next),
+        ),
+        (
+            "content/own.sql",
             include_str!("sql/content/own.sql"),
-            params![item.id.as_str(), id],
-        )
-        .at("content/own.sql")?;
+            next.difference(&old),
+        ),
+    ] {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
+            continue;
+        }
+        let mut update = conn.prepare_cached(sql).at(step)?;
+        for id in ids {
+            update.execute(params![item.id.as_str(), id]).at(step)?;
+        }
     }
     Ok(())
 }
 
-fn reaches_expected_end(start: u64, end: u64, limit: u32, total: u64) -> bool {
-    let expected_end = start.saturating_add(u64::from(limit)).min(total);
-    end <= expected_end
-        && if expected_end == total {
-            end == total
-        } else {
-            expected_end - end <= 3
-        }
+fn stored_bytes(conn: &Connection, id: &ContentId) -> Result<Option<u64>, StorageError> {
+    conn.prepare_cached(include_str!("sql/content/bytes.sql"))
+        .at("content/bytes.sql")?
+        .query_row([id.as_str()], |row| row.get(0))
+        .optional()
+        .at("content/bytes.sql")
+}
+
+fn read_chunk<'r>(
+    row: &'r rusqlite::Row<'_>,
+    id: &ContentId,
+    step: &'static str,
+) -> Result<(u64, &'r str)> {
+    let start = row.get(0).at(step)?;
+    let bytes = row
+        .get_ref(1)
+        .at(step)?
+        .as_blob()
+        .map_err(rusqlite::Error::from)
+        .at(step)?;
+    let text = std::str::from_utf8(bytes).map_err(|_not_utf8| damaged(id, Damage::NotUtf8))?;
+    Ok((start, text))
 }
 
 pub(crate) fn range(
@@ -351,68 +361,76 @@ pub(crate) fn range(
         });
     }
     let limit = query.limit.unwrap_or(artisan_api::CONTENT_RANGE_BYTES);
-    if !(4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit) {
+    if !(4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)) {
         return Err(ContentError::RangeLimit { limit });
     }
-    let Some(total) = conn
-        .query_row(
-            include_str!("sql/content/bytes.sql"),
-            [id.as_str()],
-            |row| row.get::<_, u64>(0),
-        )
-        .optional()
-        .at("content/bytes.sql")?
-    else {
+    let Some(total) = stored_bytes(conn, id)? else {
         return Ok(None);
     };
-    if query.offset > total {
+    read_range(conn, id, total, query.offset, limit).map(Some)
+}
+
+pub(crate) fn read_range(
+    conn: &Connection,
+    id: &ContentId,
+    total: u64,
+    offset: u64,
+    limit: u32,
+) -> Result<ContentRange> {
+    if offset > total {
         return Err(ContentError::OffsetPastEnd {
             content: id.clone(),
-            offset: query.offset,
+            offset,
             total,
         });
     }
-    if query.offset == total {
-        return Ok(Some(ContentRange {
+    if offset == total {
+        return Ok(ContentRange {
             id: id.clone(),
             start: total,
             end: total,
             total,
             text: String::new(),
-        }));
+        });
     }
-    let start_chunk: u64 = conn
-        .query_row(
-            include_str!("sql/content/chunk_start.sql"),
-            params![id.as_str(), query.offset],
-            |row| row.get(0),
-        )
-        .at("content/chunk_start.sql")?;
+    let locate = || {
+        conn.prepare_cached(include_str!("sql/content/chunk_start.sql"))
+            .at("content/chunk_start.sql")?
+            .query_row(params![id.as_str(), offset], |row| row.get::<_, u64>(0))
+            .at("content/chunk_start.sql")
+    };
+    let start_chunk = if offset == 0 { 0 } else { locate()? };
+    let step = "content/chunks.sql";
     let mut read = conn
         .prepare_cached(include_str!("sql/content/chunks.sql"))
-        .at("content/chunks.sql")?;
+        .at(step)?;
     let mut rows = read
         .query(params![
             id.as_str(),
             start_chunk,
-            query.offset.saturating_add(u64::from(limit))
+            offset.saturating_add(u64::from(limit))
         ])
-        .at("content/chunks.sql")?;
-    let mut text = String::with_capacity(limit as usize);
-    let mut actual_start = query.offset;
-    while let Some(row) = rows.next().at("content/chunks.sql")? {
-        let chunk_start: u64 = row.get(0).at("content/chunks.sql")?;
-        let value = row.get_ref(1).at("content/chunks.sql")?;
-        let chunk = std::str::from_utf8(
-            value
-                .as_blob()
-                .map_err(rusqlite::Error::from)
-                .at("content/chunks.sql")?,
-        )
-        .map_err(|_not_utf8| damaged(id, Damage::NotUtf8))?;
-        let from = chunk.floor_char_boundary(to_usize(query.offset.saturating_sub(chunk_start)));
+        .at(step)?;
+    let mut current = rows.next().at(step)?;
+    if offset == 0
+        && current
+            .map(|row| row.get::<_, u64>(0))
+            .transpose()
+            .at(step)?
+            != Some(0)
+    {
+        locate()?;
+        return Err(damaged(id, Damage::MissingChunk));
+    }
+    let mut text = String::new();
+    let mut actual_start = offset;
+    while let Some(row) = current {
+        let (chunk_start, chunk) = read_chunk(row, id, step)?;
+        let from = chunk.floor_char_boundary(to_usize(offset.saturating_sub(chunk_start)));
         if text.is_empty() {
             actual_start = chunk_start + from as u64;
+            let remaining = total.saturating_sub(actual_start);
+            text.reserve_exact(to_usize(remaining.min(u64::from(limit))));
         }
         if chunk_start + from as u64 != actual_start + text.len() as u64 {
             return Err(damaged(id, Damage::ChunkGap));
@@ -427,54 +445,114 @@ pub(crate) fn range(
         if to < chunk.len() || text.len() == limit as usize {
             break;
         }
+        current = rows.next().at(step)?;
     }
     if text.is_empty() {
         return Err(damaged(id, Damage::MissingChunk));
     }
     let end = actual_start + text.len() as u64;
-    if !reaches_expected_end(actual_start, end, limit, total) {
+    let expected = actual_start.saturating_add(u64::from(limit)).min(total);
+    let split_character =
+        current.is_some() && expected < total && end < expected && expected - end <= 3;
+    if end != expected && !split_character {
         return Err(damaged(id, Damage::IncompleteRange));
     }
-    Ok(Some(ContentRange {
+    Ok(ContentRange {
         id: id.clone(),
         start: actual_start,
         end,
         total,
         text,
-    }))
+    })
+}
+
+fn validate_reference(source: &ContentRef) -> Result<()> {
+    check_source_bytes(source.bytes)?;
+    let id = &source.id;
+    if !id.is_valid() {
+        return Err(ContentError::InvalidIdentity {
+            content: id.clone(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn source_text(conn: &Connection, source: &ContentRef) -> Result<String> {
+    read_stored(conn, source, String::with_capacity, String::push_str)
+}
+
+pub(crate) fn read_stored<T>(
+    conn: &Connection,
+    source: &ContentRef,
+    init: impl FnOnce(usize) -> T,
+    mut visit: impl FnMut(&mut T, &str),
+) -> Result<T> {
+    validate_reference(source)?;
+    let id = &source.id;
+    let step = "content/all_chunks.sql";
+    let mut read = conn
+        .prepare_cached(include_str!("sql/content/all_chunks.sql"))
+        .at(step)?;
+    let total = source.bytes;
+    let mut rows = read.query(params![id.as_str(), total]).at(step)?;
+    let mut next = rows.next().at(step)?;
+    if next.is_none() {
+        let size = stored_bytes(conn, id)?.ok_or_else(|| ContentError::Missing {
+            content: id.clone(),
+        })?;
+        if size != total {
+            return Err(damaged(id, Damage::DescriptorMismatch));
+        }
+        if total != 0 {
+            return Err(damaged(id, Damage::MissingChunk));
+        }
+    }
+    let mut output = init(to_usize(total));
+    let mut offset = 0;
+    while let Some(row) = next {
+        let (start, text) = read_chunk(row, id, step)?;
+        if start != offset {
+            return Err(damaged(id, Damage::ChunkGap));
+        }
+        if text.is_empty() {
+            return Err(damaged(id, Damage::MissingChunk));
+        }
+        offset += text.len() as u64;
+        if offset > total {
+            return Err(damaged(id, Damage::DescriptorMismatch));
+        }
+        visit(&mut output, text);
+        next = rows.next().at(step)?;
+    }
+    if offset != total {
+        return Err(damaged(id, Damage::IncompleteRange));
+    }
+    Ok(output)
 }
 
 pub(crate) fn resolve(conn: &Connection, text: &TextContent) -> Result<String> {
-    let source = match text {
-        TextContent::Inline(text) => return Ok(text.clone()),
-        TextContent::Stored(source) => source,
-    };
-    if source.bytes > MAX_SOURCE_BYTES {
-        return Err(ContentError::TextTooLarge {
-            bytes: source.bytes,
-        });
+    match text {
+        TextContent::Inline(text) => Ok(text.clone()),
+        TextContent::Stored(source) => source_text(conn, source),
     }
-    let mut text = String::with_capacity(to_usize(source.bytes));
-    let mut offset = 0;
-    while offset < source.bytes {
-        let part = range(
-            conn,
-            &source.id,
-            &ContentQuery {
-                offset,
-                limit: None,
-            },
-        )?
-        .ok_or_else(|| ContentError::Missing {
-            content: source.id.clone(),
-        })?;
-        if !(part.total == source.bytes && part.start == offset && part.end > offset) {
-            return Err(damaged(&source.id, Damage::DescriptorMismatch));
-        }
-        offset = part.end;
-        text.push_str(&part.text);
-    }
-    Ok(text)
+}
+
+pub(crate) fn stored_prefix(
+    conn: &Connection,
+    source: &ContentRef,
+    limit: usize,
+) -> Result<String> {
+    let mut remaining = limit;
+    read_stored(
+        conn,
+        source,
+        |size| String::with_capacity(size.min(limit)),
+        |prefix, chunk| {
+            let take = remaining.min(chunk.len());
+            prefix.push_str(chunk.split_at(chunk.floor_char_boundary(take)).0);
+            remaining -= take;
+        },
+    )
 }
 
 fn stored_diff_totals(conn: &Connection, source: &ContentRef) -> Result<EditTotals> {
@@ -492,26 +570,12 @@ fn stored_diff_totals(conn: &Connection, source: &ContentRef) -> Result<EditTota
     if let Some(totals) = cached {
         return Ok(totals);
     }
-    let mut scan = diff::DiffScan::default();
-    let mut offset = 0;
-    while offset < source.bytes {
-        let part = range(
-            conn,
-            &source.id,
-            &ContentQuery {
-                offset,
-                limit: None,
-            },
-        )?
-        .ok_or_else(|| ContentError::Missing {
-            content: source.id.clone(),
-        })?;
-        if !(part.total == source.bytes && part.start == offset && part.end > offset) {
-            return Err(damaged(&source.id, Damage::DescriptorMismatch));
-        }
-        offset = part.end;
-        scan.feed(part.text.as_bytes());
-    }
+    let scan = read_stored(
+        conn,
+        source,
+        |_| diff::DiffScan::default(),
+        |scan, chunk| scan.feed(chunk.as_bytes()),
+    )?;
     let totals = scan.finish();
     conn.prepare_cached(include_str!("sql/content/insert_diff_totals.sql"))
         .at("content/insert_diff_totals.sql")?
@@ -535,30 +599,8 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
         return Ok(None);
     };
     let mut total = EditTotals::default();
-    let mut offset = 0;
-    loop {
-        let stored_page;
-        let slice = match changes {
-            artisan_api::Collection::Inline(records) => records.as_slice(),
-            artisan_api::Collection::Stored(reference) => {
-                stored_page = crate::collection::range::<FileChange>(
-                    conn,
-                    &reference.source.id,
-                    artisan_api::CollectionQuery {
-                        offset,
-                        limit: None,
-                    },
-                )?
-                .ok_or_else(|| ContentError::Missing {
-                    content: reference.source.id.clone(),
-                })?;
-                if stored_page.total != reference.count {
-                    return Err(damaged(&reference.source.id, Damage::DescriptorMismatch));
-                }
-                stored_page.records.as_slice()
-            }
-        };
-        for diff in slice.iter().filter_map(stored_diff) {
+    crate::collection::visit_until(conn, changes, |change| {
+        if let Some(diff) = stored_diff(change) {
             let count = match diff {
                 TextContent::Inline(text) => diff::totals(text),
                 TextContent::Stored(source) => stored_diff_totals(conn, source)?,
@@ -566,17 +608,8 @@ pub(crate) fn edit_totals(conn: &Connection, tool: &ToolKind) -> Result<Option<E
             total.added = total.added.saturating_add(count.added);
             total.removed = total.removed.saturating_add(count.removed);
         }
-        offset += slice.len() as u64;
-        match changes {
-            artisan_api::Collection::Inline(_) => break,
-            artisan_api::Collection::Stored(reference) if offset >= reference.count => break,
-            artisan_api::Collection::Stored(reference) => {
-                if slice.is_empty() {
-                    return Err(damaged(&reference.source.id, Damage::StalledPage));
-                }
-            }
-        }
-    }
+        Ok(std::ops::ControlFlow::Continue(()))
+    })?;
     Ok(Some(total))
 }
 
@@ -663,19 +696,47 @@ pub(crate) fn migrate(conn: &Stamped<'_>, collections: bool) -> Result<()> {
             )
             .at("migrations/set_item_body.sql")?;
         }
-        own(conn.conn, &item)?;
+        own(conn.conn, &item, Origin::Existing)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replay_input_text(
+    conn: &Stamped<'_>,
+    previous: &TextContent,
+    text: &TextContent,
+) -> Result<bool> {
+    if let TextContent::Inline(value) = text
+        && value.len() > artisan_api::INLINE_TEXT_BYTES
+    {
+        let TextContent::Stored(source) = previous else {
+            return Ok(false);
+        };
+        if source.bytes != value.len() as u64 || *source != ContentRef::from_text(value) {
+            return Ok(false);
+        }
+        ensure_source(conn, source, value)?;
+        return Ok(true);
+    }
+    Ok(previous == text)
+}
+
+pub(crate) fn check_source_bytes(bytes: u64) -> Result<()> {
+    if bytes > MAX_SOURCE_BYTES {
+        return Err(ContentError::TextTooLarge { bytes });
     }
     Ok(())
 }
 
 fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
-    if value.len() as u64 > MAX_SOURCE_BYTES {
-        return Err(ContentError::TextTooLarge {
-            bytes: value.len() as u64,
-        });
-    }
+    check_source_bytes(value.len() as u64)?;
     let source = ContentRef::from_text(value);
-    if let Some(mut chunks) = begin_source(conn, &source)? {
+    ensure_source(conn, &source, value)?;
+    Ok(source)
+}
+
+fn ensure_source(conn: &Stamped<'_>, source: &ContentRef, value: &str) -> Result<()> {
+    if let Some(mut chunks) = begin_source(conn, source)? {
         let mut remaining = value;
         while !remaining.is_empty() {
             let end = remaining.floor_char_boundary(CHUNK_BYTES);
@@ -684,7 +745,7 @@ fn store_source(conn: &Stamped<'_>, value: &str) -> Result<ContentRef> {
             remaining = rest;
         }
     }
-    Ok(source)
+    Ok(())
 }
 
 pub(crate) struct SourceChunks<'a> {

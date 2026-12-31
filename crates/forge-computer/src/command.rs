@@ -267,16 +267,7 @@ fn needed(text: &str, what: &str) -> Result<String, Refused> {
 
 impl Step {
     pub(crate) fn uses_picture(&self) -> bool {
-        match self {
-            Self::Drag { .. } => true,
-            Self::Click { .. }
-            | Self::Scroll { .. }
-            | Self::Type { .. }
-            | Self::Set { .. }
-            | Self::Keys { .. }
-            | Self::Menu { .. }
-            | Self::Wait { .. } => self.by_sight(),
-        }
+        matches!(self, Self::Drag { .. }) || self.by_sight()
     }
 
     pub(crate) fn by_sight(&self) -> bool {

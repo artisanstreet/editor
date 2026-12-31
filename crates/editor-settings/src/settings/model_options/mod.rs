@@ -13,7 +13,7 @@ pub use catalog::{Catalog, Field};
 pub use form::Action;
 pub(crate) use form::{Form, dispatch};
 pub use view::menu;
-pub(crate) use view::sections;
+pub(crate) use view::{form, sections};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Id {

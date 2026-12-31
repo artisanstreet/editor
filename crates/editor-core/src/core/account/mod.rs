@@ -9,6 +9,7 @@ pub mod management;
 pub mod passkeys;
 mod phone;
 mod push;
+mod rename;
 pub use push::PushSession;
 pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
@@ -45,14 +46,13 @@ pub use artisan_account::AUTH_ORIGIN;
 #[must_use]
 pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
     let mut back = page.clone();
-    let kept: Vec<(String, String)> = page
+    let mut kept = page
         .query_pairs()
         .filter(|(key, _)| key != "oauth")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
+        .peekable();
     back.set_fragment(None);
     back.set_query(None);
-    if !kept.is_empty() {
+    if kept.peek().is_some() {
         back.query_pairs_mut().extend_pairs(kept);
     }
     let mut destination = url::Url::parse(auth_origin)
@@ -393,6 +393,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
+    Renamed(u64, String, Result<String, NetworkError>),
     Managed(u64, failure::Attempt, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
 }
@@ -437,6 +438,7 @@ pub struct Account {
     sync_generation: u64,
     forge_generation: u64,
     request_generation: u64,
+    renames: rename::Renames,
     management: Management,
     events: crate::core::store::Effects,
 }
@@ -593,6 +595,7 @@ impl Account {
             sync_generation: 0,
             forge_generation: 0,
             request_generation: 0,
+            renames: rename::Renames::default(),
             management: Management::default(),
             events: effects,
         };
@@ -735,6 +738,15 @@ impl Account {
         self.last_error = Some(problem);
         self.changed();
     }
+    fn persist_session(&mut self) {
+        if let Err(error) = self.persist() {
+            self.last_error = Some(crate::core::Problem::caused_by(
+                "Couldn't save your sign-in on this device.",
+                &error,
+            ));
+        }
+    }
+
     fn clear_session(&mut self, ended: Option<SessionEnd>) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_some()
@@ -742,7 +754,7 @@ impl Account {
         {
             self.report("Couldn't remove the saved sign-in on this device.", &error);
         }
-        self.management.close();
+        self.management.forget();
         self.session = None;
         if let Some(LocalAccount::Upgrading { marketplace }) = self.local {
             self.local = match self.binding {
@@ -766,16 +778,12 @@ impl Account {
         }
         self.forge = None;
         self.request = None;
+        self.renames.clear();
         self.sign_generation += 1;
         self.sync_generation += 1;
         self.forge_generation += 1;
         self.request_generation += 1;
-        if let Err(error) = self.persist() {
-            self.last_error = Some(crate::core::Problem::caused_by(
-                "Couldn't save your sign-in on this device.",
-                &error,
-            ));
-        }
+        self.persist_session();
         self.changed();
     }
     fn fail_sign_in(&mut self, error: &NetworkError) {
@@ -1276,6 +1284,10 @@ impl Account {
                 self.managed(attempt, result);
                 None
             }
+            Message::Renamed(generation, machine, result) => {
+                self.renamed(generation, machine, result);
+                None
+            }
             Message::MachinesChanged(generation) => {
                 self.machines_changed(generation);
                 None
@@ -1351,12 +1363,7 @@ impl Account {
                 }
                 self.session = Some(token);
                 self.phase = AccountPhase::Restoring;
-                if let Err(error) = self.persist() {
-                    self.last_error = Some(crate::core::Problem::caused_by(
-                        "Couldn't save your sign-in on this device.",
-                        &error,
-                    ));
-                }
+                self.persist_session();
                 self.changed();
                 self.refresh();
             }
@@ -1399,15 +1406,10 @@ impl Account {
                     verified: true,
                 };
                 if switched {
-                    self.management.close();
+                    self.management.forget();
                     self.reset_fleet();
                 }
-                if let Err(error) = self.persist() {
-                    self.last_error = Some(crate::core::Problem::caused_by(
-                        "Couldn't save your sign-in on this device.",
-                        &error,
-                    ));
-                }
+                self.persist_session();
                 if self.binding.is_none() && self.forge.is_none() {
                     self.refresh_local_forge();
                 }

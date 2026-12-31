@@ -47,7 +47,7 @@ impl Presence {
 
     pub(crate) fn resumed(&mut self, now: Instant) -> bool {
         self.active = true;
-        self.report(now)
+        self.tick(now)
     }
 
     pub(crate) fn idled(&mut self) {
@@ -63,7 +63,7 @@ impl Presence {
         true
     }
 
-    fn report(&mut self, now: Instant) -> bool {
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
         if !self.active || self.echoing(now) {
             return false;
         }
@@ -74,10 +74,6 @@ impl Presence {
             self.reported = Some(now);
         }
         due
-    }
-
-    pub(crate) fn tick(&mut self, now: Instant) -> bool {
-        self.report(now)
     }
 
     pub(crate) const fn watching(&self) -> bool {

@@ -134,15 +134,18 @@ impl Routes {
             .browsers()
             .iter()
             .filter(|browser| named(browser, wanted))
-            .map(|browser| Place::Here(Some(browser.id.clone())));
+            .map(|browser| (browser, Place::Here(Some(browser.id.clone()))));
         let remote = self
             .known
             .iter()
             .filter(|peer| named(&peer.browser, wanted))
-            .map(|peer| Place::There(peer.clone()));
+            .map(|peer| (&peer.browser, Place::There(peer.clone())));
         let mut found = local.chain(remote);
         match (found.next(), found.next()) {
-            (Some(place), None) => Ok(place),
+            (Some((browser, _)), None) if connected_since(browser).is_none() => Err(Refused(
+                format!("{} is offline. Open that browser to use it.", browser.name),
+            )),
+            (Some((_, place)), None) => Ok(place),
             (Some(_), Some(_)) => Err(Refused(format!(
                 "More than one browser is called {wanted:?}. Pass the id that tabs lists."
             ))),

@@ -15,7 +15,6 @@ use aqua_text::{FontFamily, FontWeight, TextStyle};
 use aqua_ui::collection_runtime::SelectionBatchOwner;
 use aqua_ui::element::{Element, ui};
 use aqua_ui::style::{Length, Style};
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -63,10 +62,6 @@ pub(super) struct NormalLeaf {
 }
 
 impl ProjectedDocument {
-    pub(super) fn len(&self) -> usize {
-        self.shape.len()
-    }
-
     fn live(&self, row: usize) -> bool {
         self.streaming && row + 1 == self.shape.len()
     }
@@ -150,10 +145,6 @@ impl ProjectedDocument {
 
     pub(super) fn depth(&self, row: usize) -> Option<usize> {
         Some(self.shape.context(row)?.lists.len())
-    }
-
-    pub(super) fn range(&self, row: usize) -> Option<Range<usize>> {
-        self.shape.range(row)
     }
 }
 

@@ -191,7 +191,7 @@ fn only_screen_settings_and_connection_changes_rebuild_the_window() {
 #[test]
 fn a_computer_change_refreshes_every_place_that_draws_it() {
     use Section::{
-        Composer, Cover, Dialogs, Header, Page, Settings, Sidebar, SidebarFrame, Workspace,
+        Composer, Cover, Dialogs, Header, Page, Palette, Settings, Sidebar, SidebarFrame, Workspace,
     };
     let table: [(HostChange, &[Section]); 17] = [
         (HostChange::Connection, &[Workspace]),
@@ -210,8 +210,14 @@ fn a_computer_change_refreshes_every_place_that_draws_it() {
             &[SidebarFrame, Page, Header, Settings, Cover],
         ),
         (HostChange::Activity, &[SidebarFrame, Page, Dialogs]),
-        (HostChange::Repository, &[Sidebar, Page, Header, Settings]),
-        (HostChange::Icons, &[Sidebar, Page, Header, Settings]),
+        (
+            HostChange::Repository,
+            &[Palette, Sidebar, Page, Header, Settings],
+        ),
+        (
+            HostChange::Icons,
+            &[Palette, Sidebar, Page, Header, Settings],
+        ),
         (HostChange::Threads, &[Sidebar, Settings]),
         (HostChange::Engines, &[SidebarFrame, Page, Settings]),
         (HostChange::EngineUsage, &[SidebarFrame, Page, Settings]),

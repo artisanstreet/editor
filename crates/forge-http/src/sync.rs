@@ -177,6 +177,8 @@ pub enum SyncConfigError {
         #[source]
         source: reqwest::Error,
     },
+    #[error("decode the latest config bundle from Core")]
+    Latest(#[source] serde_json::Error),
     #[error("the bundle's manifest is larger than {limit} bytes")]
     ManifestTooLarge { limit: usize },
     #[error("Core answered 304 but this Forge has applied no bundle")]
@@ -248,10 +250,8 @@ pub enum ApplyManifestError {
     SkillMissing { skill: String },
     #[error("place the bundle's skills")]
     PlaceSkills(#[source] Box<forge_runs::PlaceSkillsError>),
-    #[error("read the global prompt")]
-    ReadPrompt(#[source] forge_store::ReadSettingError),
-    #[error("read the global prompt's version")]
-    PromptVersion(#[source] forge_store::PromptVersionError),
+    #[error("read the global prompt and its version")]
+    ReadPrompt(#[source] forge_store::ReadPromptError),
     #[error("the global prompt changed while syncing (now version {latest})")]
     PromptChanged { latest: u64 },
     #[error("encode the config sync record")]
@@ -334,9 +334,10 @@ struct BundleInfo {
 }
 
 #[derive(serde::Deserialize)]
-struct BundleLatest {
-    #[serde(default)]
+struct BundleLatest<'a> {
     bundle: Option<BundleInfo>,
+    #[serde(borrow)]
+    manifest: Option<&'a serde_json::value::RawValue>,
 }
 
 #[derive(serde::Deserialize)]
@@ -347,7 +348,6 @@ struct EditorManifest {
     mcp_servers: Vec<ManifestMcpServer>,
     #[serde(default)]
     skills: Vec<ManifestSkill>,
-    #[serde(default)]
     global_prompt: Option<String>,
 }
 
@@ -355,18 +355,14 @@ struct EditorManifest {
 #[serde(deny_unknown_fields)]
 struct ManifestMcpServer {
     name: String,
-    #[serde(default)]
     command: Option<String>,
-    #[serde(default)]
     args: Option<Vec<String>>,
-    #[serde(default)]
     url: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct ManifestSkill {
     name: String,
-    #[serde(default)]
     bundle: Option<SkillBundle>,
 }
 
@@ -389,12 +385,13 @@ struct Core<'a> {
 }
 
 impl Core<'_> {
-    fn get(
+    async fn get(
         &self,
         step: &'static str,
         path: &str,
-    ) -> Result<reqwest::RequestBuilder, SyncConfigError> {
-        let headers = crate::core::CoreClient::proof_headers(
+        etag: Option<&str>,
+    ) -> Result<reqwest::Response, SyncConfigError> {
+        let headers = artisan_account::machine_proof_headers(
             self.machine_id,
             self.secret,
             "GET",
@@ -403,10 +400,19 @@ impl Core<'_> {
             now_sec(),
         )
         .map_err(|source| SyncConfigError::Proof { step, source })?;
-        Ok(self
+        let mut request = self
             .http
             .get(format!("{}{path}", self.base))
-            .headers(headers))
+            .headers(headers);
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        request
+            .send()
+            .await
+            .map_err(|source| SyncConfigError::Reach { step, source })?
+            .error_for_status()
+            .map_err(|source| SyncConfigError::Refused { step, source })
     }
 
     async fn report(
@@ -426,7 +432,7 @@ impl Core<'_> {
             status,
             source,
         })?;
-        let headers = crate::core::CoreClient::proof_headers(
+        let headers = artisan_account::machine_proof_headers(
             self.machine_id,
             self.secret,
             "POST",
@@ -461,10 +467,6 @@ impl Core<'_> {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one sync turn from fetching the bundle to reporting it"
-)]
 pub async fn sync_config(
     http: &reqwest::Client,
     core_base_url: &str,
@@ -481,22 +483,14 @@ pub async fn sync_config(
     };
     let file = load_state(hub.store(), data_dir).await?;
     let latest_step = "fetch the latest config bundle";
-    let mut request = core.get(latest_step, CONFIG_BUNDLES_LATEST_PATH)?;
-    if let Some(etag) = file
+    let previous = file
         .applied
         .as_ref()
         .map(|state| state.etag.as_str())
-        .filter(|etag| !etag.is_empty())
-    {
-        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|source| SyncConfigError::Reach {
-            step: latest_step,
-            source,
-        })?;
+        .filter(|etag| !etag.is_empty());
+    let response = core
+        .get(latest_step, CONFIG_BUNDLES_LATEST_PATH, previous)
+        .await?;
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return current(
             &core,
@@ -506,25 +500,21 @@ pub async fn sync_config(
         )
         .await;
     }
-    let response = response
-        .error_for_status()
-        .map_err(|source| SyncConfigError::Refused {
-            step: latest_step,
-            source,
-        })?;
     let etag = response
         .headers()
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let latest: BundleLatest = response
-        .json()
+    let body = response
+        .bytes()
         .await
         .map_err(|source| SyncConfigError::Read {
             step: latest_step,
             source,
         })?;
+    let latest: BundleLatest<'_> =
+        serde_json::from_slice(&body).map_err(SyncConfigError::Latest)?;
     let Some(bundle) = latest.bundle else {
         return current(&core, hub.store(), file, SyncConfigError::NoBundle).await;
     };
@@ -533,50 +523,27 @@ pub async fn sync_config(
     }) {
         return current(&core, hub.store(), file, SyncConfigError::NoBundle).await;
     }
-    let manifest_step = "fetch the bundle's manifest";
-    let mut response = core
-        .get(manifest_step, &config_manifest_path(bundle.version))?
-        .send()
-        .await
-        .map_err(|source| SyncConfigError::Reach {
-            step: manifest_step,
-            source,
-        })?
-        .error_for_status()
-        .map_err(|source| SyncConfigError::Refused {
-            step: manifest_step,
-            source,
-        })?;
-    let too_large = SyncConfigError::ManifestTooLarge {
-        limit: MAX_MANIFEST_BYTES,
-    };
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_MANIFEST_BYTES as u64)
-    {
-        return Err(too_large);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|source| SyncConfigError::Read {
-            step: manifest_step,
-            source,
-        })?
-    {
-        if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
-            return Err(too_large);
+    let copy = match verified_copy(latest.manifest, &bundle.content_hash) {
+        Ok(copy) => copy,
+        Err(error) => {
+            tracing::debug!(
+                bundle = %bundle.id,
+                version = bundle.version,
+                kind = ?error.classify(),
+                "cannot decode inline config, downloading the manifest"
+            );
+            None
         }
-        bytes.extend_from_slice(&chunk);
-    }
+    };
+    drop(body);
+    let manifest = fetch_manifest(&core, &bundle, copy).await?;
     let stamp = Stamp {
         bundle_id: bundle.id.clone(),
         version: bundle.version,
         content_hash: bundle.content_hash.clone(),
         etag,
     };
-    let applied = apply_manifest(hub, &bytes, stamp, &file).await;
+    let applied = apply_manifest(hub, manifest, stamp, &file).await;
     let Committed { file, kept_local } = match applied {
         Ok(applied) => applied,
         Err(source) => {
@@ -619,33 +586,30 @@ async fn deliver_report(
     store: &forge_store::Store,
     mut file: SyncFile,
 ) -> Result<ConfigState, SyncStateError> {
-    let state = file
-        .applied
-        .as_mut()
-        .expect("invariant: only an applied bundle has a report to deliver");
-    let AppliedReport::Pending { changed } = &state.report else {
-        return Ok(state.clone());
-    };
-    match core
-        .report(&state.bundle_id, "applied", &changed.join(","))
-        .await
+    if let Some(state) = &mut file.applied
+        && let AppliedReport::Pending { changed } = &state.report
     {
-        Ok(()) => {
-            state.report = AppliedReport::Delivered;
-            let delivered = state.clone();
-            save_state(store, &file).await?;
-            Ok(delivered)
-        }
-        Err(error) => {
-            tracing::warn!(
-                bundle = %state.bundle_id,
-                version = state.version,
-                error = diagnostics::chain(&error),
-                "applied a config bundle but could not tell Core; telling it on the next sync"
-            );
-            Ok(state.clone())
+        match core
+            .report(&state.bundle_id, "applied", &changed.join(","))
+            .await
+        {
+            Ok(()) => {
+                state.report = AppliedReport::Delivered;
+                save_state(store, &file).await?;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    bundle = %state.bundle_id,
+                    version = state.version,
+                    error = diagnostics::chain(&error),
+                    "applied a config bundle but could not tell Core; telling it on the next sync"
+                );
+            }
         }
     }
+    Ok(file
+        .applied
+        .expect("invariant: only an applied bundle has a report to deliver"))
 }
 
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
@@ -653,22 +617,24 @@ const MAX_BUNDLE_FILES: usize = 4096;
 const MAX_BUNDLE_BYTES: usize = 64 * 1024 * 1024;
 
 fn admit_bundles(manifest: &EditorManifest) -> Result<(), ApplyManifestError> {
-    let files: Vec<&SkillBundleFile> = manifest
+    let bundles = manifest
         .skills
         .iter()
-        .filter_map(|skill| skill.bundle.as_ref())
-        .flat_map(|bundle| &bundle.files)
-        .collect();
-    if files.len() > MAX_BUNDLE_FILES {
+        .filter_map(|skill| skill.bundle.as_ref());
+    let files = bundles
+        .clone()
+        .map(|bundle| bundle.files.len())
+        .sum::<usize>();
+    if files > MAX_BUNDLE_FILES {
         return Err(ApplyManifestError::TooManyFiles {
-            files: files.len(),
+            files,
             limit: MAX_BUNDLE_FILES,
         });
     }
-    let bytes: usize = files
-        .iter()
+    let bytes = bundles
+        .flat_map(|bundle| &bundle.files)
         .map(|file| file.content_base64.len() / 4 * 3 + 3)
-        .sum();
+        .sum::<usize>();
     if bytes > MAX_BUNDLE_BYTES {
         return Err(ApplyManifestError::TooManyBytes {
             bytes,
@@ -678,25 +644,104 @@ fn admit_bundles(manifest: &EditorManifest) -> Result<(), ApplyManifestError> {
     Ok(())
 }
 
+enum Manifest {
+    Revalidated(EditorManifest),
+    Downloaded(Vec<u8>),
+}
+
+fn verified_copy(
+    raw: Option<&serde_json::value::RawValue>,
+    content_hash: &str,
+) -> Result<Option<EditorManifest>, serde_json::Error> {
+    let Some(raw) = raw.filter(|raw| raw.get().len() <= MAX_MANIFEST_BYTES) else {
+        return Ok(None);
+    };
+    let mut value: serde_json::Value = serde_json::from_str(raw.get())?;
+    value.sort_all_objects();
+    let (hash, len) = crate::json::measure(&value);
+    if len > MAX_MANIFEST_BYTES || hash != content_hash {
+        return Ok(None);
+    }
+    serde_json::from_value(value).map(Some)
+}
+
+async fn fetch_manifest(
+    core: &Core<'_>,
+    bundle: &BundleInfo,
+    copy: Option<EditorManifest>,
+) -> Result<Manifest, SyncConfigError> {
+    let manifest_step = "fetch the bundle's manifest";
+    let etag = copy
+        .as_ref()
+        .map(|_| format!("\"{}\"", bundle.content_hash));
+    let mut response = core
+        .get(
+            manifest_step,
+            &config_manifest_path(bundle.version),
+            etag.as_deref(),
+        )
+        .await?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED
+        && let Some(manifest) = copy
+    {
+        return Ok(Manifest::Revalidated(manifest));
+    }
+    drop(copy);
+    let too_large = SyncConfigError::ManifestTooLarge {
+        limit: MAX_MANIFEST_BYTES,
+    };
+    let expected = response
+        .content_length()
+        .unwrap_or(MAX_MANIFEST_BYTES as u64);
+    if expected > MAX_MANIFEST_BYTES as u64 {
+        return Err(too_large);
+    }
+    let expected = usize::try_from(expected)
+        .expect("invariant: a manifest length within the byte limit fits in usize");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|source| SyncConfigError::Read {
+            step: manifest_step,
+            source,
+        })?
+    {
+        let size = bytes.len() + chunk.len();
+        if size > MAX_MANIFEST_BYTES {
+            return Err(too_large);
+        }
+        if size > bytes.capacity() && size <= expected && bytes.capacity() > expected / 2 {
+            bytes.reserve_exact(expected - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Manifest::Downloaded(bytes))
+}
+
 async fn apply_manifest(
     hub: &forge_runs::Hub,
-    bytes: &[u8],
+    manifest: Manifest,
     stamp: Stamp,
     file: &SyncFile,
 ) -> Result<Committed, ApplyManifestError> {
-    if hex::encode(sha2::Sha256::digest(bytes)) != stamp.content_hash {
-        return Err(ApplyManifestError::Hash {
-            expected: stamp.content_hash,
-        });
-    }
-    let manifest: EditorManifest =
-        serde_json::from_slice(bytes).map_err(ApplyManifestError::Parse)?;
+    let manifest = match manifest {
+        Manifest::Revalidated(verified) => verified,
+        Manifest::Downloaded(bytes) => {
+            if hex::encode(sha2::Sha256::digest(&bytes)) != stamp.content_hash {
+                return Err(ApplyManifestError::Hash {
+                    expected: stamp.content_hash,
+                });
+            }
+            serde_json::from_slice(&bytes).map_err(ApplyManifestError::Parse)?
+        }
+    };
     if manifest.format != MANIFEST_FORMAT {
         return Err(ApplyManifestError::Format {
             format: manifest.format,
         });
     }
-    apply(hub, &manifest, stamp, file).await
+    apply(hub, manifest, stamp, file).await
 }
 
 struct Stamp {
@@ -708,15 +753,17 @@ struct Stamp {
 
 async fn apply(
     hub: &forge_runs::Hub,
-    manifest: &EditorManifest,
+    mut manifest: EditorManifest,
     stamp: Stamp,
     file: &SyncFile,
 ) -> Result<Committed, ApplyManifestError> {
-    let destinations = mcp_destinations(&manifest.mcp_servers)?;
-    admit_bundles(manifest)?;
+    let destinations = mcp_destinations(std::mem::take(&mut manifest.mcp_servers))?;
+    admit_bundles(&manifest)?;
     let mut staged = Vec::new();
-    let applied = apply_staged(hub, manifest, destinations, stamp, file, &mut staged).await;
-    drop(tokio::task::spawn_blocking(move || drop(staged)));
+    let applied = apply_staged(hub, &mut manifest, destinations, stamp, file, &mut staged).await;
+    if !staged.is_empty() {
+        drop(tokio::task::spawn_blocking(move || drop(staged)));
+    }
     applied
 }
 
@@ -727,14 +774,14 @@ struct Committed {
 
 async fn apply_staged(
     hub: &forge_runs::Hub,
-    manifest: &EditorManifest,
+    manifest: &mut EditorManifest,
     destinations: Vec<artisan_api::McpServer>,
     stamp: Stamp,
     file: &SyncFile,
     staged: &mut Vec<(String, tempfile::TempDir)>,
 ) -> Result<Committed, ApplyManifestError> {
-    for skill in &manifest.skills {
-        if let Some(bundle) = &skill.bundle {
+    for skill in &mut manifest.skills {
+        if let Some(bundle) = &mut skill.bundle {
             let dir =
                 stage_bundle(bundle)
                     .await
@@ -818,18 +865,14 @@ async fn plan_prompt(
         return Ok(None);
     };
     let current = store
-        .setting("global_prompt")
+        .prompt_snapshot()
         .await
         .map_err(ApplyManifestError::ReadPrompt)?;
-    if current.as_ref().and_then(serde_json::Value::as_str) == Some(text) {
+    if current.text.as_deref() == Some(text) {
         return Ok(None);
     }
-    let base = store
-        .prompt_version()
-        .await
-        .map_err(ApplyManifestError::PromptVersion)?;
     Ok(Some(forge_store::PromptEdit {
-        base,
+        base: current.version,
         text: text.to_owned(),
     }))
 }
@@ -917,18 +960,23 @@ fn catalog_entry<'a>(
         .find(|entry| entry.id == name || entry.name == name || entry.id.ends_with(&suffix))
 }
 
-async fn stage_bundle(bundle: &SkillBundle) -> Result<tempfile::TempDir, InstallBundleError> {
+async fn stage_bundle(bundle: &mut SkillBundle) -> Result<tempfile::TempDir, InstallBundleError> {
+    let entries = std::mem::take(&mut bundle.files);
+    tokio::task::spawn_blocking(move || write_bundle(entries))
+        .await
+        .map_err(InstallBundleError::Worker)?
+}
+
+fn write_bundle(entries: Vec<SkillBundleFile>) -> Result<tempfile::TempDir, InstallBundleError> {
     use base64::Engine as _;
-    let mut files = Vec::with_capacity(bundle.files.len());
-    for file in &bundle.files {
+    let mut files = Vec::with_capacity(entries.len());
+    for file in entries {
         let relative = Path::new(&file.path);
         if !relative
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
         {
-            return Err(InstallBundleError::UnsafePath {
-                path: file.path.clone(),
-            });
+            return Err(InstallBundleError::UnsafePath { path: file.path });
         }
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(&file.content_base64)
@@ -936,14 +984,8 @@ async fn stage_bundle(bundle: &SkillBundle) -> Result<tempfile::TempDir, Install
                 path: file.path.clone(),
                 source,
             })?;
-        files.push((file.path.clone(), bytes));
+        files.push((file.path, bytes));
     }
-    tokio::task::spawn_blocking(move || write_bundle(files))
-        .await
-        .map_err(InstallBundleError::Worker)?
-}
-
-fn write_bundle(files: Vec<(String, Vec<u8>)>) -> Result<tempfile::TempDir, InstallBundleError> {
     let dir = tempfile::tempdir().map_err(InstallBundleError::Stage)?;
     for (relative, bytes) in files {
         let path = dir.path().join(&relative);
@@ -962,7 +1004,7 @@ fn write_bundle(files: Vec<(String, Vec<u8>)>) -> Result<tempfile::TempDir, Inst
 }
 
 fn mcp_destinations(
-    servers: &[ManifestMcpServer],
+    servers: Vec<ManifestMcpServer>,
 ) -> Result<Vec<artisan_api::McpServer>, ApplyMcpError> {
     let mut destinations: Vec<artisan_api::McpServer> = Vec::with_capacity(servers.len());
     for entry in servers {
@@ -970,10 +1012,10 @@ fn mcp_destinations(
             return Err(ApplyMcpError::Unnamed);
         }
         let destination = artisan_api::McpServer {
-            name: entry.name.clone(),
-            command: entry.command.clone().unwrap_or_default(),
-            args: entry.args.clone().unwrap_or_default(),
-            url: entry.url.clone(),
+            name: entry.name,
+            command: entry.command.unwrap_or_default(),
+            args: entry.args.unwrap_or_default(),
+            url: entry.url,
             ..artisan_api::McpServer::default()
         };
         if destination.command.trim().is_empty()
@@ -983,7 +1025,7 @@ fn mcp_destinations(
                 .is_none_or(|url| url.trim().is_empty())
         {
             return Err(ApplyMcpError::TargetMissing {
-                server: entry.name.clone(),
+                server: destination.name,
             });
         }
         if destinations
@@ -991,7 +1033,7 @@ fn mcp_destinations(
             .any(|placed| placed.name == destination.name)
         {
             return Err(ApplyMcpError::Duplicate {
-                server: entry.name.clone(),
+                server: destination.name,
             });
         }
         destinations.push(destination);
@@ -999,6 +1041,7 @@ fn mcp_destinations(
     Ok(destinations)
 }
 
+#[derive(Default)]
 struct McpPlan {
     mutations: Vec<artisan_api::McpMutation>,
     changed: Vec<String>,
@@ -1011,6 +1054,9 @@ async fn plan_mcp(
     destinations: Vec<artisan_api::McpServer>,
     synced_before: &[String],
 ) -> Result<McpPlan, ApplyMcpError> {
+    if destinations.is_empty() && synced_before.is_empty() {
+        return Ok(McpPlan::default());
+    }
     let current: Vec<artisan_api::McpServer> = store
         .setting("mcp_servers")
         .await
@@ -1019,45 +1065,36 @@ async fn plan_mcp(
         .transpose()
         .map_err(ApplyMcpError::Decode)?
         .unwrap_or_default();
-    let mut plan = McpPlan {
-        mutations: Vec::new(),
-        changed: Vec::new(),
-        placed: Vec::new(),
-        kept_local: Vec::new(),
-    };
-    for destination in &destinations {
+    let mut plan = McpPlan::default();
+    for destination in destinations {
         let previous = current
             .iter()
             .find(|server| server.name == destination.name);
         let server = match (previous, synced_before.contains(&destination.name)) {
             (Some(_), false) => {
                 plan.kept_local.push(LocalMcpServerKept {
-                    name: destination.name.clone(),
+                    name: destination.name,
                 });
                 continue;
             }
-            (Some(previous), true) => rebind(previous, destination.clone()),
-            (None, _) => destination.clone(),
+            (Some(previous), true) => rebind(previous, destination),
+            (None, _) => destination,
         };
-        plan.placed.push(destination.name.clone());
+        plan.placed.push(server.name.clone());
         if previous != Some(&server) {
-            plan.changed.push(format!("mcp:{}", destination.name));
+            plan.changed.push(format!("mcp:{}", server.name));
             plan.mutations.push(artisan_api::McpMutation::Upsert {
                 previous: previous.cloned(),
                 server,
             });
         }
     }
-    for server in current.iter().filter(|server| {
-        synced_before.contains(&server.name)
-            && !destinations
-                .iter()
-                .any(|destination| destination.name == server.name)
+    for server in current.into_iter().filter(|server| {
+        synced_before.contains(&server.name) && !plan.placed.contains(&server.name)
     }) {
         plan.changed.push(format!("mcp-removed:{}", server.name));
-        plan.mutations.push(artisan_api::McpMutation::Remove {
-            previous: server.clone(),
-        });
+        plan.mutations
+            .push(artisan_api::McpMutation::Remove { previous: server });
     }
     Ok(plan)
 }

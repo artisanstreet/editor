@@ -1,15 +1,8 @@
 use super::*;
 use axum::Router;
-use axum::extract::State;
 use axum::routing::{get, post};
 
-#[derive(Clone)]
-struct Stub;
-
-async fn enroll(
-    State(_stub): State<Stub>,
-    body: axum::body::Bytes,
-) -> impl axum::response::IntoResponse {
+async fn enroll(body: axum::body::Bytes) -> impl axum::response::IntoResponse {
     let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(request["label"], "server-forge");
     assert!(request["proof"].as_str().is_some());
@@ -22,7 +15,6 @@ async fn enroll(
 }
 
 async fn status(
-    State(_stub): State<Stub>,
     headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl axum::response::IntoResponse {
@@ -51,7 +43,6 @@ async fn status(
 }
 
 async fn confirm(
-    State(_stub): State<Stub>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> impl axum::response::IntoResponse {
@@ -161,14 +152,12 @@ async fn relay_peer(
 }
 
 fn stub_router() -> Router {
-    let stub = Stub;
     Router::new()
         .route("/v1/machines/enrollments", post(enroll))
         .route("/v1/machines/enrollments/{id}/status", get(status))
         .route("/v1/machines/enrollments/confirm", post(confirm))
         .route("/v1/relay/ticket", post(relay_ticket))
         .route("/v1/relay/peer", post(relay_peer))
-        .with_state(stub)
 }
 
 #[tokio::test]
@@ -230,4 +219,9 @@ async fn machine_journey_against_stub_core() {
         matches!(stranger, CoreCallError::Refused { status, .. } if status == reqwest::StatusCode::FORBIDDEN),
         "{stranger:?}"
     );
+    let diagnostic = diagnostics::chain(&stranger);
+    assert!(diagnostic.contains("relay peer"));
+    assert!(diagnostic.contains("403"));
+    assert!(!diagnostic.contains("unknown relay peer"));
+    assert!(!format!("{stranger:?}").contains("unknown relay peer"));
 }

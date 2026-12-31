@@ -1,5 +1,6 @@
 use super::{Part, RealizeRowError, RowFactory, Staleness};
 use crate::conversation::fold::{self, Slot};
+use crate::conversation::view::row_sources::{RowSourceAction, RowSourceActionKind};
 use aqua_ui::collection::BatchedCollectionRow;
 use artisan_api::TextContent;
 use std::cell::RefCell;
@@ -25,6 +26,31 @@ impl RowFactory {
             return Err(RealizeRowError::Stale(stale));
         }
         Ok(retained.row(&self.scope, key, document, view)?)
+    }
+
+    pub(super) fn source_callback<A>(
+        &self,
+        owner: &Rc<super::super::row_cache::RowOwner>,
+        item: &artisan_api::Item,
+        kind: impl Fn(A) -> RowSourceActionKind + 'static,
+    ) -> Rc<dyn Fn(A)> {
+        let services = &self.source_resources;
+        let scope = self.scope.clone();
+        let provider = services.provider.clone();
+        let emit = Rc::clone(&services.emit);
+        let weak = Rc::downgrade(owner);
+        let item_id = item.id.clone();
+        let seq = item.seq;
+        Rc::new(move |action| {
+            emit(RowSourceAction {
+                item: item_id.clone(),
+                seq,
+                scope: scope.clone(),
+                provider: provider.clone(),
+                owner: Weak::clone(&weak),
+                action: kind(action),
+            });
+        })
     }
 
     pub(super) fn slot_source_field(
@@ -61,7 +87,6 @@ impl RowFactory {
         used: &RefCell<std::collections::HashSet<super::super::resources::ResourceKey>>,
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
-        use crate::conversation::view::row_sources::{RowSourceAction, RowSourceActionKind};
         use editor_ui::kit::TextRole;
         let theme = match &field {
             crate::conversation::content::SourceField::Question(_) => {
@@ -158,22 +183,7 @@ impl RowFactory {
         {
             return Err(RealizeRowError::Unavailable(Part::Source));
         }
-        let scope = self.scope.clone();
-        let provider = services.provider.clone();
-        let emit = Rc::clone(&services.emit);
-        let weak = Rc::downgrade(owner);
-        let item_id = item.id.clone();
-        let seq = item.seq;
-        let callback = Rc::new(move |action| {
-            emit(RowSourceAction {
-                item: item_id.clone(),
-                seq,
-                scope: scope.clone(),
-                provider: provider.clone(),
-                owner: Weak::clone(&weak),
-                action: RowSourceActionKind::Content(action),
-            });
-        });
+        let callback = self.source_callback(owner, item, RowSourceActionKind::Content);
         let view = owner
             .sources
             .borrow()

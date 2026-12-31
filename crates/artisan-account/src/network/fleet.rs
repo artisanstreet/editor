@@ -1,7 +1,7 @@
 pub mod outbox;
 
 use super::{CoreMachineClient, CoreSessionClient, NetworkError, SessionToken};
-use artisan_api::{EngineConfig, EngineId, SettingOwner};
+use artisan_api::{EngineConfig, EngineId, SettingOwner, SettingScope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -48,7 +48,7 @@ impl Preferences {
     }
 
     pub fn record(&mut self, key: &str, value: &Value) {
-        if owner(key, value).is_some() {
+        if SharedPreference::named(key).is_some_and(|preference| preference.accepts(value)) {
             self.0.insert(key.to_owned(), value.to_string());
         }
     }
@@ -110,21 +110,16 @@ impl Preferences {
         }
     }
 
-    pub fn remember_group(&mut self, engine: EngineId, group: &artisan_api::ModelGroup) {
-        self.edit_map(artisan_api::MODEL_GROUPS_KEY, |map| {
-            let groups = map
-                .entry(engine.to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            groups[&group.name] = group.open.into();
-        });
-    }
-
     fn edit_map(&mut self, key: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
-        let mut map = self
-            .values(SettingOwner::Forge)
-            .find(|(name, _)| *name == key)
-            .and_then(|(_, value)| value.as_object().cloned())
-            .unwrap_or_else(serde_json::Map::new);
+        let previous = self
+            .0
+            .get(key)
+            .and_then(|encoded| decode(key, encoded, SettingOwner::Forge));
+        let mut map = if let Some(Value::Object(map)) = previous {
+            map
+        } else {
+            serde_json::Map::new()
+        };
         edit(&mut map);
         self.record(key, &Value::Object(map));
     }
@@ -147,16 +142,9 @@ impl Preferences {
     }
 
     pub fn values(&self, target: SettingOwner) -> impl Iterator<Item = (&str, Value)> {
-        self.0
-            .iter()
-            .filter_map(move |(key, encoded)| match serde_json::from_str(encoded) {
-                Ok(value) if owner(key, &value) == Some(target) => Some((key.as_str(), value)),
-                Ok(_) => None,
-                Err(error) => {
-                    tracing::warn!(%key,%error,"invalid fleet preference");
-                    None
-                }
-            })
+        self.0.iter().filter_map(move |(key, encoded)| {
+            decode(key, encoded, target).map(|value| (key.as_str(), value))
+        })
     }
 
     #[must_use]
@@ -185,11 +173,66 @@ pub fn portable(server: &artisan_api::McpServer) -> bool {
         })
 }
 
-fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
-    let valid = match key {
-        "microphone" | artisan_api::ZOOM_KEY => return None,
-        SKILLS => BTreeMap::<String, bool>::deserialize(value).is_ok(),
-        ENDPOINTS => BTreeMap::<String, Option<artisan_api::McpServer>>::deserialize(value)
+fn decode(key: &str, encoded: &str, target: SettingOwner) -> Option<Value> {
+    let preference = SharedPreference::named(key)?;
+    if preference.owner() != target {
+        return None;
+    }
+    match serde_json::from_str(encoded) {
+        Ok(value) => preference.accepts(&value).then_some(value),
+        Err(error) => {
+            tracing::warn!(%key, %error, "invalid fleet preference");
+            None
+        }
+    }
+}
+
+enum SharedPreference {
+    Setting(&'static artisan_api::SettingDecl),
+    Skills,
+    Endpoints,
+    DefaultEngine,
+    Prompt,
+    Configs,
+    Groups,
+}
+
+impl SharedPreference {
+    fn named(key: &str) -> Option<Self> {
+        match key {
+            SKILLS => Some(Self::Skills),
+            ENDPOINTS => Some(Self::Endpoints),
+            DEFAULT_ENGINE => Some(Self::DefaultEngine),
+            PROMPT => Some(Self::Prompt),
+            artisan_api::MODEL_CONFIGS_KEY | artisan_api::HARNESS_CONFIGS_KEY => {
+                Some(Self::Configs)
+            }
+            artisan_api::MODEL_GROUPS_KEY => Some(Self::Groups),
+            _ => artisan_api::setting_decl(key)
+                .filter(|decl| decl.scope == SettingScope::Account)
+                .map(Self::Setting),
+        }
+    }
+
+    fn owner(&self) -> SettingOwner {
+        match self {
+            Self::Setting(decl) => decl.owner,
+            Self::Skills
+            | Self::Endpoints
+            | Self::DefaultEngine
+            | Self::Prompt
+            | Self::Configs
+            | Self::Groups => SettingOwner::Forge,
+        }
+    }
+
+    fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Setting(decl) => decl.check(value).is_ok(),
+            Self::Skills => BTreeMap::<String, bool>::deserialize(value).is_ok(),
+            Self::Endpoints => BTreeMap::<String, Option<artisan_api::McpServer>>::deserialize(
+                value,
+            )
             .is_ok_and(|entries| {
                 entries.iter().all(|(name, server)| {
                     server
@@ -197,20 +240,12 @@ fn owner(key: &str, value: &Value) -> Option<SettingOwner> {
                         .is_none_or(|s| s.name == *name && portable(s))
                 })
             }),
-        DEFAULT_ENGINE => EngineConfig::deserialize(value).is_ok(),
-        PROMPT => value.is_string(),
-        artisan_api::MODEL_CONFIGS_KEY | artisan_api::HARNESS_CONFIGS_KEY => {
-            BTreeMap::<String, EngineConfig>::deserialize(value).is_ok()
+            Self::DefaultEngine => EngineConfig::deserialize(value).is_ok(),
+            Self::Prompt => value.is_string(),
+            Self::Configs => BTreeMap::<String, EngineConfig>::deserialize(value).is_ok(),
+            Self::Groups => BTreeMap::<String, BTreeMap<String, bool>>::deserialize(value).is_ok(),
         }
-        artisan_api::MODEL_GROUPS_KEY => {
-            BTreeMap::<String, BTreeMap<String, bool>>::deserialize(value).is_ok()
-        }
-        _ => {
-            let decl = artisan_api::setting_decl(key)?;
-            return (!decl.needs_approval && decl.check(value).is_ok()).then_some(decl.owner);
-        }
-    };
-    valid.then_some(SettingOwner::Forge)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

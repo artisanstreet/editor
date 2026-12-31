@@ -22,6 +22,7 @@ fn project() -> artisan_api::Project {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     }
 }
 

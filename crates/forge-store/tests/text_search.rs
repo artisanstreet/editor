@@ -107,12 +107,41 @@ async fn a_search_finds_the_message_the_line_and_the_exact_match() {
 }
 
 #[tokio::test]
+async fn indexed_and_short_queries_highlight_the_first_match_after_crlf() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let store = Store::open(dir.path()).unwrap();
+    let home = thread(&store, "Repeated matches", None).await;
+    let reply = "abc\r\nthe NeEdLe and NEEDLE";
+    store
+        .upsert_item(said(&home, reply, Phase::Final))
+        .await
+        .unwrap();
+
+    for (query, offset, matched) in [("nEeDLe", (9, 15), (4, 10)), ("NE", (9, 11), (4, 6))] {
+        let hits = store
+            .text_search(TextSearchQuery {
+                query: query.into(),
+                limit: None,
+            })
+            .await
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit.offset, offset);
+        assert_eq!(hit.snippet, "the NeEdLe and NEEDLE");
+        assert_eq!(hit.matched, matched);
+    }
+}
+
+#[tokio::test]
 async fn a_long_line_is_cut_around_the_match() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
     let home = thread(&store, "Long lines", None).await;
+    let accented = format!("{}e\u{301}", "a".repeat(95));
     let line = format!(
-        "{} the needle sits here {}",
+        "{} the needle sits here {accented} {}",
         "before ".repeat(30),
         "after ".repeat(40)
     );
@@ -121,23 +150,24 @@ async fn a_long_line_is_cut_around_the_match() {
         .await
         .unwrap();
 
-    let hits = store
-        .text_search(TextSearchQuery {
-            query: "needle".into(),
-            limit: None,
-        })
-        .await
-        .unwrap()
-        .hits;
-
-    let hit = &hits[0];
-    assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
-    assert!(hit.snippet.chars().count() <= 122);
-    assert_eq!(
-        hit.snippet
-            .get(hit.matched.0 as usize..hit.matched.1 as usize),
-        Some("needle")
-    );
+    for (query, expected) in [
+        ("needle".to_owned(), "needle"),
+        (format!("{}é", "a".repeat(95)), accented.as_str()),
+    ] {
+        let hits = store
+            .text_search(TextSearchQuery { query, limit: None })
+            .await
+            .unwrap()
+            .hits;
+        let hit = &hits[0];
+        assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
+        assert!(hit.snippet.chars().count() <= 122);
+        assert_eq!(
+            hit.snippet
+                .get(hit.matched.0 as usize..hit.matched.1 as usize),
+            Some(expected)
+        );
+    }
 }
 
 #[tokio::test]
@@ -186,7 +216,7 @@ async fn archived_threads_never_crowd_out_listed_ones() {
     clippy::unwrap_used,
     reason = "test helper; a failure fails the calling test"
 )]
-async fn matches(messages: &[&str], query: &str) -> Vec<(usize, String)> {
+async fn matches(messages: &[&str], cases: &[(&str, &[(usize, &str)])]) {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
     for (index, text) in messages.iter().enumerate() {
@@ -196,68 +226,58 @@ async fn matches(messages: &[&str], query: &str) -> Vec<(usize, String)> {
             .await
             .unwrap();
     }
-    let mut found: Vec<(usize, String)> = store
-        .text_search(TextSearchQuery {
-            query: query.into(),
-            limit: None,
-        })
-        .await
-        .unwrap()
-        .hits
-        .into_iter()
-        .map(|hit| {
-            let index: usize = hit.thread_title.unwrap().parse().unwrap();
-            let text = messages[index];
-            (
-                index,
-                text.get(hit.offset.0 as usize..hit.offset.1 as usize)
-                    .expect("a hit's offsets lie on character boundaries")
-                    .to_owned(),
-            )
-        })
-        .collect();
-    found.sort();
-    found
-}
-
-fn hits<const N: usize>(expected: [(usize, &str); N]) -> Vec<(usize, String)> {
-    expected
-        .into_iter()
-        .map(|(index, text)| (index, text.to_owned()))
-        .collect()
+    for &(query, expected) in cases {
+        let mut found: Vec<(usize, &str)> = store
+            .text_search(TextSearchQuery {
+                query: query.into(),
+                limit: None,
+            })
+            .await
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|hit| {
+                let index: usize = hit.thread_title.unwrap().parse().unwrap();
+                let text = messages[index];
+                (
+                    index,
+                    text.get(hit.offset.0 as usize..hit.offset.1 as usize)
+                        .expect("a hit's offsets lie on character boundaries"),
+                )
+            })
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "query {query:?}");
+    }
 }
 
 #[tokio::test]
 async fn non_ascii_letters_match_in_any_case() {
     let messages = ["Brød og SMØR", "smør på brødet", "Ψωμί και ΒΟΎΤΥΡΟ", "smor"];
-    assert_eq!(
-        matches(&messages, "Smør").await,
-        hits([(0, "SMØR"), (1, "smør")])
-    );
-    assert_eq!(matches(&messages, "βούτυρο").await, hits([(2, "ΒΟΎΤΥΡΟ")]));
-    assert_eq!(matches(&messages, "øR").await, hits([(0, "ØR"), (1, "ør")]));
+    matches(
+        &messages,
+        &[
+            ("Smør", &[(0, "SMØR"), (1, "smør")]),
+            ("βούτυρο", &[(2, "ΒΟΎΤΥΡΟ")]),
+            ("øR", &[(0, "ØR"), (1, "ør")]),
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn sharp_s_matches_double_s_both_ways() {
-    let messages = ["Die Straße ist lang", "DIE STRASSE IST LANG", "Maß"];
-    assert_eq!(
-        matches(&messages, "strasse").await,
-        hits([(0, "Straße"), (1, "STRASSE")])
-    );
-    assert_eq!(
-        matches(&messages, "STRAẞE").await,
-        hits([(0, "Straße"), (1, "STRASSE")])
-    );
-    assert_eq!(
-        matches(&messages, "ss").await,
-        hits([(0, "ß"), (1, "SS"), (2, "ß")])
-    );
-    assert_eq!(
-        matches(&messages, "s").await,
-        hits([(0, "S"), (1, "S")]),
-        "half of ß is not a hit"
-    );
+    let messages = ["Die Straße ist lang", "DIE STRASSE IST LANG", "Maß", "ßS"];
+    matches(
+        &messages,
+        &[
+            ("strasse", &[(0, "Straße"), (1, "STRASSE")]),
+            ("STRAẞE", &[(0, "Straße"), (1, "STRASSE")]),
+            ("ss", &[(0, "ß"), (1, "SS"), (2, "ß"), (3, "ß")]),
+            ("s", &[(0, "S"), (1, "S"), (3, "S")]),
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -267,23 +287,36 @@ async fn composed_and_decomposed_accents_match_each_other() {
         "Et glass på cafe\u{301}en",
         "Kaffe på cafeteria",
     ];
-    assert_eq!(
-        matches(&messages, "CAFÉ").await,
-        hits([(0, "caf\u{e9}"), (1, "cafe\u{301}")])
-    );
-    assert_eq!(
-        matches(&messages, "cafe\u{301}en").await,
-        hits([(0, "caf\u{e9}en"), (1, "cafe\u{301}en")])
-    );
-    assert_eq!(
-        matches(&messages, "cafe").await,
-        hits([(2, "cafe")]),
-        "a bare e never matches an accented one"
-    );
-    assert_eq!(
-        matches(&messages, "\u{e9}").await,
-        hits([(0, "\u{e9}"), (1, "e\u{301}")])
-    );
+    matches(
+        &messages,
+        &[
+            ("CAFÉ", &[(0, "caf\u{e9}"), (1, "cafe\u{301}")]),
+            ("cafe\u{301}en", &[(0, "caf\u{e9}en"), (1, "cafe\u{301}en")]),
+            ("cafe", &[(2, "cafe")]),
+            ("\u{e9}", &[(0, "\u{e9}"), (1, "e\u{301}")]),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_combining_mark_can_disqualify_the_first_ascii_match() {
+    let messages = ["CAFE and café", "CAFE\u{301} and cafe", "CAFE\u{301} only"];
+    matches(&messages, &[("cafe", &[(0, "CAFE"), (1, "cafe")])]).await;
+}
+
+#[tokio::test]
+async fn offsets_follow_expansions_across_multibyte_spans() {
+    let messages = ["Éß東京 \u{212a} ﬁ", "αİß東京の", "ÅS東京"];
+    matches(
+        &messages,
+        &[
+            ("ss東京", &[(0, "ß東京"), (1, "ß東京")]),
+            ("s東京", &[(2, "S東京")]),
+            ("京 k fi", &[(0, "京 \u{212a} ﬁ")]),
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -26,14 +26,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
                 .render_projected_with_code(
                     row,
                     "item",
-                    BodyContext {
-                        theme,
-                        tone: BodyTone::Foreground,
-                        on_link: None,
-                        on_color: None,
-                        scope: None,
-                        images: &[],
-                    },
+                    BodyContext::plain(theme, BodyTone::Foreground),
                     SelectionPlace {
                         document: SelectionDocumentId(1),
                         order: &[1],
@@ -43,7 +36,7 @@ fn rendered_rows(source: &str) -> Vec<Result<(), String>> {
                         glyph: &glyph,
                         invalidate: &invalidate,
                         charts: Some(&services),
-                        code: None,
+                        code: Some(&uncopied_code()),
                     },
                 )
                 .map(drop)
@@ -152,10 +145,9 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
         identities = current;
     }
     assert_eq!(identities.len(), 2);
-    assert_eq!(
-        rendered_rows(reply).len(),
-        streamed.projected_count().expect("projected")
-    );
+    let rows = rendered_rows(reply);
+    assert_eq!(rows.len(), streamed.projected_count().expect("projected"));
+    assert!(rows.iter().all(Result::is_ok), "{rows:?}");
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let rich_only = "Intro.\n\n```artisan-heatmap\n{\"values\":[[1,2],[3,4]]}\n```\n\n- a\n\n```artisan-stats\n{\"tiles\":[{\"label\":\"Stale\",\"value\":\"Regenerate it.\"}]}\n```\n\nDone.\n";
     let mut streamed = MarkdownPresenter::default();
@@ -171,14 +163,7 @@ fn a_reply_prepared_delta_by_delta_matches_one_prepared_whole() {
     streamed
         .render(
             "item",
-            BodyContext {
-                theme,
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(theme, BodyTone::Foreground),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[1],
@@ -198,14 +183,10 @@ fn visible_text(presenter: &MarkdownPresenter) -> String {
     let result = presenter
         .render_projected(
             0,
-            BodyContext {
-                theme: ArtisanTheme::for_mode(ThemeMode::Dark),
-                tone: BodyTone::Foreground,
-                on_link: None,
-                on_color: None,
-                scope: None,
-                images: &[],
-            },
+            BodyContext::plain(
+                ArtisanTheme::for_mode(ThemeMode::Dark),
+                BodyTone::Foreground,
+            ),
             SelectionPlace {
                 document: SelectionDocumentId(1),
                 order: &[1],
@@ -270,25 +251,6 @@ fn finishing_with_unchanged_bytes_restores_literal_unmatched_syntax_and_the_fina
         assert_eq!(visible_text(&presenter).trim_end(), "Keep");
         presenter.prepare(&engine, source).expect("finished");
         assert_eq!(visible_text(&presenter), source);
-    }
-}
-
-#[test]
-fn retired_fences_remain_code_through_streaming_and_do_not_hide_the_next_chart() {
-    let engine = MarkdownEngine::new();
-    let mut presenter = MarkdownPresenter::default();
-    for kind in ["compare", "concentration", "distribution", "funnel"] {
-        let open = format!("```artisan-{kind}\n{{\"values\":[[1]]}}");
-        presenter.prepare(&engine, &open).expect("partial fence");
-        assert!(rich_kinds(&presenter).iter().all(Option::is_none));
-        let complete = format!("{open}\n```\n\n```artisan-heatmap\n{{\"values\":[[2]]}}\n```");
-        presenter
-            .prepare(&engine, &complete)
-            .expect("complete fences");
-        let charts: Vec<_> = rich_kinds(&presenter).into_iter().flatten().collect();
-        assert!(
-            matches!(charts.as_slice(), [(source, true)] if source.trim() == "{\"values\":[[2]]}")
-        );
     }
 }
 

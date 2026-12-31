@@ -152,15 +152,6 @@ enum Refresh {
     All,
 }
 
-impl Refresh {
-    const fn with(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Due, Self::Due) => Self::Due,
-            (Self::All, _) | (_, Self::All) => Self::All,
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 struct Book {
     entries: HashMap<Endpoint, Entry>,
@@ -396,9 +387,7 @@ impl Reachability {
             listing = match event {
                 Woke::Due | Woke::Changed(Change::Missed) => self.reread(&servers, pending).await,
                 Woke::Rescheduled => listing,
-                Woke::Changed(Change::Edited) => {
-                    self.reread(&servers, pending.with(Refresh::All)).await
-                }
+                Woke::Changed(Change::Edited) => self.reread(&servers, Refresh::All).await,
                 Woke::Changed(Change::Closed) => return,
             };
         }
@@ -460,44 +449,43 @@ impl Reachability {
 
     pub(crate) fn answering(
         &self,
-        servers: &[McpServer],
+        mut servers: Vec<McpServer>,
         checks: &FirstChecks,
         thread: &ThreadId,
     ) -> Vec<McpServer> {
         let book = self.book();
+        servers.retain(|server| {
+            let Some(endpoint) = endpoint(server) else {
+                return true;
+            };
+            let known = book
+                .entries
+                .get(&endpoint)
+                .and_then(Entry::known)
+                .filter(|_| !checks.late.contains(&endpoint));
+            let left_out = match known {
+                Some(Reach::Answers) => return true,
+                Some(Reach::Silent) => {
+                    "MCP server did not answer its last check; the turn starts without it"
+                }
+                None if book.removed.contains(&endpoint) => {
+                    "MCP server was removed from the configuration; the turn starts without it"
+                }
+                None => {
+                    "MCP server has no check that finished in time for this turn; the turn starts without it"
+                }
+            };
+            tracing::info!(
+                %thread,
+                server = %server.name,
+                address = %address(&endpoint),
+                "{left_out}"
+            );
+            false
+        });
+        drop(book);
+        servers.shrink_to_fit();
         servers
-            .iter()
-            .filter(|server| {
-                let Some(endpoint) = endpoint(server) else {
-                    return true;
-                };
-                let known = book
-                    .entries
-                    .get(&endpoint)
-                    .and_then(Entry::known)
-                    .filter(|_| !checks.late.contains(&endpoint));
-                let left_out = match known {
-                    Some(Reach::Answers) => return true,
-                    Some(Reach::Silent) => {
-                        "MCP server did not answer its last check; the turn starts without it"
-                    }
-                    None if book.removed.contains(&endpoint) => {
-                        "MCP server was removed from the configuration; the turn starts without it"
-                    }
-                    None => {
-                        "MCP server has no check that finished in time for this turn; the turn starts without it"
-                    }
-                };
-                tracing::info!(
-                    %thread,
-                    server = %server.name,
-                    address = %address(&endpoint),
-                    "{left_out}"
-                );
-                false
-            })
-            .cloned()
-            .collect()
     }
 }
 

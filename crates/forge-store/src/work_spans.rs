@@ -24,8 +24,7 @@ fn worked_kind(kind_type: Option<&str>) -> bool {
 }
 
 enum Neighbour {
-    Edge,
-    Breaker,
+    Boundary,
     Member { position: Seq, run: Option<RunId> },
 }
 
@@ -36,14 +35,14 @@ impl Neighbour {
                 position,
                 run: theirs,
             } if theirs.as_ref() == run => Some(*position),
-            Self::Member { .. } | Self::Edge | Self::Breaker => None,
+            Self::Member { .. } | Self::Boundary => None,
         }
     }
 
     fn position(&self) -> Option<Seq> {
         match self {
             Self::Member { position, .. } => Some(*position),
-            Self::Edge | Self::Breaker => None,
+            Self::Boundary => None,
         }
     }
 }
@@ -58,6 +57,16 @@ struct Span {
 }
 
 impl Span {
+    fn single(position: Seq, run: Option<RunId>, worked: u32) -> Self {
+        Self {
+            first: position,
+            last: position,
+            run,
+            items: 1,
+            worked,
+        }
+    }
+
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             first: row.get(0)?,
@@ -79,6 +88,38 @@ impl Span {
     }
 }
 
+pub(crate) fn appended(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    place: &Place,
+) -> Result<()> {
+    let run = match place {
+        Place::Outside | Place::Breaker => return Ok(()),
+        Place::Member { run, .. } => run,
+    };
+    match neighbour(conn, thread, position, Side::Before)?.member_of(run.as_ref()) {
+        None => insert(
+            conn,
+            thread.id,
+            &Span::single(position, run.clone(), place.worked()),
+        ),
+        Some(last) => {
+            let extended = conn
+                .prepare_cached(include_str!("sql/work_spans/extend.sql"))
+                .at("work_spans/extend.sql")?
+                .execute(params![thread.id.as_str(), last, position, place.worked()])
+                .at("work_spans/extend.sql")?;
+            assert_eq!(
+                extended, 1,
+                "invariant: work in thread {} at {last} ends a span before appending {position}",
+                thread.id
+            );
+            Ok(())
+        }
+    }
+}
+
 pub(crate) fn moved(
     conn: &Connection,
     thread: NumberedThread<'_>,
@@ -89,39 +130,49 @@ pub(crate) fn moved(
     if old == new {
         return Ok(());
     }
-    leave(conn, thread, position, old)?;
-    enter(conn, thread, position, new)
+    if matches!(old, Place::Outside) {
+        let crossing = reaching(conn, thread, position)?.filter(|span| span.last > position);
+        return enter(conn, thread, position, new, crossing);
+    }
+    if let Place::Member { .. } = old {
+        let mut span = reaching(conn, thread, position)?
+            .filter(|span| span.last >= position)
+            .expect("invariant: every work row lies in a stored work span");
+        if span.items > 1 {
+            span.items -= 1;
+            span.worked -= old.worked();
+            return keep_span(conn, thread, position, span, new);
+        }
+        delete(conn, thread.id, span.first)?;
+    }
+    match new {
+        Place::Outside => join_across(conn, thread, position),
+        Place::Breaker => Ok(()),
+        Place::Member { .. } => enter(conn, thread, position, new, None),
+    }
 }
 
-fn leave(conn: &Connection, thread: NumberedThread<'_>, position: Seq, old: &Place) -> Result<()> {
-    match old {
-        Place::Outside => Ok(()),
-        Place::Breaker => join_across(conn, thread, position),
-        Place::Member { .. } => {
-            let span = reaching(conn, thread, position)?
-                .filter(|span| span.last >= position)
-                .expect("invariant: every work row lies in a stored work span");
-            let mut kept = Span {
-                items: span.items - 1,
-                worked: span.worked - old.worked(),
-                ..span.clone()
-            };
-            if kept.items == 0 {
-                delete(conn, thread.id, span.first)?;
-                return join_across(conn, thread, position);
-            }
-            if position == span.first {
-                kept.first = neighbour(conn, thread, position, Side::After)?
-                    .position()
-                    .expect("invariant: a span's later rows follow its first");
-            } else if position == span.last {
-                kept.last = neighbour(conn, thread, position, Side::Before)?
-                    .position()
-                    .expect("invariant: a span's earlier rows precede its last");
-            }
-            replace(conn, thread.id, span.first, &kept)
-        }
+fn keep_span(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    mut span: Span,
+    new: &Place,
+) -> Result<()> {
+    let first = span.first;
+    if position == first {
+        span.first = neighbour(conn, thread, position, Side::After)?
+            .position()
+            .expect("invariant: a span's later rows follow its first");
+    } else if position == span.last {
+        span.last = neighbour(conn, thread, position, Side::Before)?
+            .position()
+            .expect("invariant: a span's earlier rows precede its last");
+    } else if !matches!(new, Place::Outside) {
+        return enter(conn, thread, position, new, Some(span));
     }
+    replace(conn, thread.id, first, &span)?;
+    enter(conn, thread, position, new, None)
 }
 
 fn join_across(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<()> {
@@ -160,14 +211,22 @@ fn join_across(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> 
     )
 }
 
-fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Place) -> Result<()> {
+fn enter(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    new: &Place,
+    crossing: Option<Span>,
+) -> Result<()> {
     let Place::Member { run, .. } = new else {
-        if matches!(new, Place::Breaker) {
-            split_around(conn, thread, position)?;
+        if matches!(new, Place::Breaker)
+            && let Some(span) = crossing
+        {
+            split_around(conn, thread, position, span)?;
         }
         return Ok(());
     };
-    if let Some(span) = reaching(conn, thread, position)?.filter(|span| span.last > position) {
+    if let Some(span) = crossing {
         if &span.run == run {
             return replace(
                 conn,
@@ -180,7 +239,7 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
                 },
             );
         }
-        split_around(conn, thread, position)?;
+        split_around(conn, thread, position, span)?;
     }
     let left = neighbour(conn, thread, position, Side::Before)?
         .member_of(run.as_ref())
@@ -190,13 +249,7 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
         .member_of(run.as_ref())
         .map(|right| starting_at(conn, thread, right))
         .transpose()?;
-    let alone = Span {
-        first: position,
-        last: position,
-        run: run.clone(),
-        items: 1,
-        worked: new.worked(),
-    };
+    let alone = Span::single(position, run.clone(), new.worked());
     match (left, right) {
         (Some(left), Some(right)) => {
             delete(conn, thread.id, right.first)?;
@@ -223,31 +276,82 @@ fn enter(conn: &Connection, thread: NumberedThread<'_>, position: Seq, new: &Pla
                 ..left
             },
         ),
-        (None, Some(right)) => {
-            delete(conn, thread.id, right.first)?;
-            insert(
-                conn,
-                thread.id,
-                &Span {
-                    first: position,
-                    items: right.items + 1,
-                    worked: right.worked + alone.worked,
-                    ..right
-                },
-            )
-        }
+        (None, Some(right)) => replace(
+            conn,
+            thread.id,
+            right.first,
+            &Span {
+                first: position,
+                items: right.items + 1,
+                worked: right.worked + alone.worked,
+                ..right
+            },
+        ),
         (None, None) => insert(conn, thread.id, &alone),
     }
 }
 
-fn split_around(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<()> {
-    let Some(span) = reaching(conn, thread, position)?.filter(|span| span.last > position) else {
-        return Ok(());
+fn split_around(
+    conn: &Connection,
+    thread: NumberedThread<'_>,
+    position: Seq,
+    span: Span,
+) -> Result<()> {
+    let first = thread.key(Lane::Work, span.first).value();
+    let at = thread.key(Lane::Work, position).value();
+    let last = thread.key(Lane::Work, span.last).value();
+    let count_left = at - first <= last - at;
+    let (low, high) = if count_left {
+        (first, at - 1)
+    } else {
+        (at + 1, last)
     };
-    let left = members(conn, thread, span.first, position - 1, span.run.clone())?
-        .expect("invariant: a span split inside keeps its first row");
-    let right = members(conn, thread, position + 1, span.last, span.run.clone())?
-        .expect("invariant: a span split inside keeps its last row");
+    let step = "work_spans/split.sql";
+    let (items, worked, left_end, right_start) = conn
+        .prepare_cached(include_str!("sql/work_spans/split.sql"))
+        .at(step)?
+        .query_row(params![first, at, last, low, high], |row| {
+            Ok((
+                row.get::<_, u32>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .at(step)?;
+    let (Some(left_end), Some(right_start)) = (left_end, right_start) else {
+        unreachable!(
+            "invariant: splitting work in thread {} at {position} leaves a row on each side",
+            thread.id
+        );
+    };
+    assert!(
+        items > 0
+            && items < span.items
+            && worked <= span.worked
+            && span.worked - worked <= span.items - items,
+        "invariant: work counts in thread {} partition at {position}",
+        thread.id
+    );
+    let (left_items, left_worked) = if count_left {
+        (items, worked)
+    } else {
+        (span.items - items, span.worked - worked)
+    };
+    let left = Span {
+        first: span.first,
+        last: EntryKey::stored(left_end).position(),
+        run: span.run.clone(),
+        items: left_items,
+        worked: left_worked,
+    };
+    let right = Span {
+        first: EntryKey::stored(right_start).position(),
+        last: span.last,
+        run: span.run,
+        items: span.items - left_items,
+        worked: span.worked - left_worked,
+    };
     delete(conn, thread.id, span.first)?;
     insert(conn, thread.id, &left)?;
     insert(conn, thread.id, &right)
@@ -266,48 +370,47 @@ fn neighbour(
     side: Side,
 ) -> Result<Neighbour> {
     let at = i64::try_from(position).expect("invariant: an item's position fits its entry key");
-    let nearest = |lane| {
-        let (step, sql, keys) = match side {
-            Side::Before => (
-                "work_spans/before.sql",
-                include_str!("sql/work_spans/before.sql"),
-                thread.between(lane, 0, at),
-            ),
-            Side::After => (
-                "work_spans/after.sql",
-                include_str!("sql/work_spans/after.sql"),
-                thread.between(lane, at, i64::MAX),
-            ),
-        };
-        conn.prepare_cached(sql)
-            .at(step)?
-            .query_row(params![keys.after, keys.before], |row| {
-                Ok((
-                    EntryKey::stored(row.get(0)?).position(),
-                    row.get::<_, Option<String>>(1)?.map(RunId::from),
-                ))
-            })
-            .optional()
-            .at(step)
+    let (step, sql, low, high) = match side {
+        Side::Before => (
+            "work_spans/before.sql",
+            include_str!("sql/work_spans/before.sql"),
+            0,
+            at,
+        ),
+        Side::After => (
+            "work_spans/after.sql",
+            include_str!("sql/work_spans/after.sql"),
+            at,
+            i64::MAX,
+        ),
     };
-    let breaker = nearest(Lane::Visible)?.map(|(position, _run)| position);
-    let member = nearest(Lane::Work)?;
-    Ok(match (breaker, member) {
-        (None, None) => Neighbour::Edge,
-        (Some(_), None) => Neighbour::Breaker,
-        (None, Some((position, run))) => Neighbour::Member { position, run },
-        (Some(breaker), Some((position, run))) => {
-            let member_is_nearer = match side {
-                Side::Before => position > breaker,
-                Side::After => position < breaker,
-            };
-            if member_is_nearer {
-                Neighbour::Member { position, run }
-            } else {
-                Neighbour::Breaker
-            }
-        }
-    })
+    let work = thread.between(Lane::Work, low, high);
+    let visible = thread.between(Lane::Visible, low, high);
+    let found = conn
+        .prepare_cached(sql)
+        .at(step)?
+        .query_row(
+            params![work.after, work.before, visible.after, visible.before],
+            |row| {
+                let position = EntryKey::stored(row.get(0)?).position();
+                let breaker = row
+                    .get::<_, Option<i64>>(2)?
+                    .map(|key| EntryKey::stored(key).position());
+                if breaker.is_some_and(|boundary| match side {
+                    Side::Before => boundary >= position,
+                    Side::After => boundary <= position,
+                }) {
+                    return Ok(Neighbour::Boundary);
+                }
+                Ok(Neighbour::Member {
+                    position,
+                    run: row.get::<_, Option<String>>(1)?.map(RunId::from),
+                })
+            },
+        )
+        .optional()
+        .at(step)?;
+    Ok(found.unwrap_or(Neighbour::Boundary))
 }
 
 fn reaching(conn: &Connection, thread: NumberedThread<'_>, position: Seq) -> Result<Option<Span>> {

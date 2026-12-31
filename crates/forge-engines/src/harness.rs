@@ -61,7 +61,6 @@ pub enum Input {
     InterruptSteer(UserInput),
     Answer { key: String, answer: Answer },
     ClearGoal,
-    SetPermissions(artisan_api::Permissions),
 }
 
 #[expect(
@@ -161,6 +160,7 @@ pub struct Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
     Overloaded,
+    SignedOut,
     UsageLimit { resets_at: Option<Timestamp> },
 }
 
@@ -423,6 +423,12 @@ pub struct SideUsage {
     pub output: u64,
 }
 
+pub(crate) async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
+    for event in events {
+        io.emit(event).await;
+    }
+}
+
 impl RunIo {
     pub async fn emit(&self, event: EngineEvent) {
         let _run_ended = self.events.send(event).await;
@@ -445,6 +451,7 @@ pub enum ReasoningControl {
 pub struct Capabilities {
     pub goal_clear: GoalClear,
     pub early_title_on_session: bool,
+    pub side_queries: bool,
     pub reports_mcp_servers: bool,
     pub reasoning: ReasoningControl,
 }

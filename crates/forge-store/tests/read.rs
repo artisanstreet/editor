@@ -73,6 +73,196 @@ fn labels(summary: &artisan_api::InspectorSummary) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn a_thread_read_distinguishes_a_missing_thread_from_an_empty_one_and_pages_its_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let id = thread(&store).await;
+    let mut query = artisan_api::ItemsQuery {
+        before: None,
+        after: None,
+        limit: Some(1),
+    };
+    assert!(
+        store
+            .thread_transcript(&ThreadId::new(), query.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (empty, page) = store
+        .thread_transcript(&id, query.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(empty.id, id);
+    assert!(page.items.is_empty());
+    assert!(!page.more);
+
+    let first = store
+        .upsert_item(prompt(&id, "first", None, false))
+        .await
+        .unwrap();
+    let second = store
+        .upsert_item(prompt(&id, "second", None, false))
+        .await
+        .unwrap();
+    let (found, page) = store
+        .thread_transcript(&id, query.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, id);
+    query.before = Some(second.position);
+    assert_eq!(page.items, [second]);
+    assert!(page.more);
+    let (_, page) = store.thread_transcript(&id, query).await.unwrap().unwrap();
+    assert_eq!(page.items, [first]);
+    assert!(!page.more);
+}
+
+#[tokio::test]
+async fn the_inspector_keeps_shells_and_workflows_without_a_stored_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    for (id, position, tool) in [
+        (
+            "shell",
+            1,
+            serde_json::json!({"kind": "shell", "command": "cargo check"}),
+        ),
+        (
+            "read",
+            2,
+            serde_json::json!({"kind": "read", "path": "main.rs"}),
+        ),
+        (
+            "workflow",
+            3,
+            serde_json::json!({"kind": "workflow", "name": "review"}),
+        ),
+    ] {
+        let body = serde_json::json!({
+            "id": id, "thread_id": "t", "position": position, "seq": position,
+            "status": "running", "created_at": 1, "updated_at": 1,
+            "kind": {"type": "tool", "tool": tool}
+        });
+        conn.execute(
+            include_str!("schema/insert_legacy_item.sql"),
+            rusqlite::params![id, position, "running", body.to_string()],
+        )
+        .unwrap();
+    }
+    let summary = store.inspector(&ThreadId::from("t")).await.unwrap();
+    assert_eq!(summary.terminals.len(), 1);
+    assert_eq!(summary.terminals[0].command.inline(), Some("cargo check"));
+    assert_eq!(summary.workflows.len(), 1);
+    assert_eq!(summary.workflows[0].name.as_deref(), Some("review"));
+}
+
+#[tokio::test]
+async fn reconnect_finds_legacy_turn_holders_without_decoding_unrelated_running_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    for (id, position, parent) in [("read", 1, None), ("child", 2, Some("read"))] {
+        let body = serde_json::json!({
+            "id": id, "thread_id": "t", "position": position, "seq": position,
+            "parent_id": parent, "status": "running", "created_at": 1, "updated_at": 1,
+            "kind": {"type": "tool", "tool": {"kind": "read", "path": "main.rs"}}
+        });
+        conn.execute(
+            include_str!("schema/insert_legacy_item.sql"),
+            rusqlite::params![id, position, "running", body.to_string()],
+        )
+        .unwrap();
+    }
+    let message = serde_json::json!({
+        "id": "message", "thread_id": "t", "position": 3, "seq": 3,
+        "status": "running", "created_at": 1, "updated_at": 1,
+        "kind": {"type": "assistant_message", "text": "Working", "phase": "unknown"}
+    });
+    conn.execute(
+        include_str!("schema/insert_typed_item.sql"),
+        rusqlite::params!["message", 3, "running", message.to_string()],
+    )
+    .unwrap();
+
+    assert_eq!(
+        store.stream_seed(0).await.unwrap().turn_holders,
+        [artisan_api::PendingItem {
+            id: ItemId::from("read"),
+            thread_id: ThreadId::from("t"),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn replays_report_each_threads_current_edits_only_for_full_items() {
+    use artisan_api::{EditTotals, Envelope, FileChange, FileOp, ThreadEdits, ToolKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let shown = thread(&store).await;
+    let other = thread(&store).await;
+    let start = store.head();
+    store
+        .upsert_item(prompt(&shown, "a", None, false))
+        .await
+        .unwrap();
+    store
+        .upsert_item(prompt(&other, "b", None, false))
+        .await
+        .unwrap();
+    let totals = |changes: Vec<Envelope>| {
+        changes
+            .into_iter()
+            .map(|change| change.edits)
+            .collect::<Vec<_>>()
+    };
+    for (diff, added) in [("", 0), ("@@ -0,0 +1 @@\n+new\n", 1)] {
+        let edit = NewItem {
+            kind: ItemKind::Tool {
+                tool: ToolKind::Edit {
+                    changes: vec![FileChange {
+                        path: "file".into(),
+                        op: FileOp::Modify,
+                        diff: Some(diff.into()),
+                    }]
+                    .into(),
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: None,
+            },
+            ..prompt(&shown, "edit", None, false)
+        };
+        store.upsert_item(edit).await.unwrap();
+        let edited = Some(ThreadEdits::Edited(EditTotals { added, removed: 0 }));
+        let all = store.changes_since(start, 10).await.unwrap().unwrap();
+        let page = store.changes_between(start, store.head()).await.unwrap();
+        assert_eq!(page.changes, all);
+        assert_eq!(
+            totals(all),
+            [edited.clone(), Some(ThreadEdits::Unedited), edited.clone()]
+        );
+
+        let scoped = store
+            .changes_since_scoped(start, 10, true, Some(shown.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        let caught_up = store
+            .changes_between_scoped(start, store.head(), true, Some(shown.clone()))
+            .await
+            .unwrap();
+        assert_eq!(caught_up.changes, scoped);
+        assert_eq!(totals(scoped), [edited.clone(), None, edited]);
+    }
+}
+
+#[tokio::test]
 async fn an_inspector_refresh_resends_the_outline_only_after_a_prompt_changes() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

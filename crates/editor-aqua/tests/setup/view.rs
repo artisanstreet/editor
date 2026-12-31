@@ -3,13 +3,14 @@ use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_ui::element::Key;
 use aqua_ui::tree::hash_key;
 use editor_aqua::setup::InstallError;
-use editor_aqua::setup::model::{Choice, Event, RemoteDesktop, Setup};
+use editor_aqua::setup::model::{Choice, Event, Machine, RemoteDesktop, Setup};
 use editor_aqua::setup::view::{self, Props};
 use editor_aqua::shell::host::ShellResources;
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use test_support::editor::ui::painted_texts;
 
 fn shown(setup: &Setup) -> (UiApp, Rc<RefCell<Vec<Choice>>>) {
     shown_with_motion(setup, false)
@@ -121,10 +122,10 @@ fn every_choice_fits_the_window_and_reports_what_was_clicked() {
     assert_eq!(
         *heard.borrow(),
         [
-            Choice::Selected(2),
+            Choice::Selected(Machine::Wsl("Debian".to_owned())),
             Choice::ChangeLocation,
             Choice::RemoteDesktop(RemoteDesktop::Skip),
-            Choice::Started
+            Choice::Install(Machine::ThisPc)
         ]
     );
 }
@@ -132,25 +133,13 @@ fn every_choice_fits_the_window_and_reports_what_was_clicked() {
 #[test]
 fn a_failure_shows_its_reason_and_offers_another_try() {
     let mut setup = with_three_distros();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     setup.apply(Event::Finished(Err(InstallError::Refused {
         code: Some(1),
         reason: "Forge didn't start: the port is in use".to_owned(),
     })));
     let (mut app, heard) = shown(&setup);
-    let said: Vec<String> = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| match &app.tree().get(node)?.kind {
-            aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-        })
-        .collect();
+    let said = painted_texts(&app);
     assert!(
         said.iter().any(|line| line == "Setup couldn't finish."),
         "the failure is on screen: {said:?}"
@@ -160,7 +149,7 @@ fn a_failure_shows_its_reason_and_offers_another_try() {
         "the reason is a detail, not painted: {said:?}"
     );
     click(&mut app, "artisan-setup-retry");
-    assert_eq!(*heard.borrow(), [Choice::Started]);
+    assert_eq!(*heard.borrow(), [Choice::Retry]);
 }
 
 #[test]
@@ -178,7 +167,13 @@ fn many_distros_still_leave_install_within_reach() {
     let scrolled = scroll_to_the_last_machine(&mut app);
     click_scrolled(&mut app, "artisan-setup-machine-7", scrolled);
     click(&mut app, "artisan-setup-install");
-    assert_eq!(*heard.borrow(), [Choice::Selected(7), Choice::Started]);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            Choice::Selected(Machine::Wsl("Alpine".to_owned())),
+            Choice::Install(Machine::ThisPc)
+        ]
+    );
 }
 
 #[test]
@@ -208,28 +203,19 @@ fn dozens_of_distros_scroll_inside_the_window_and_keep_install_reachable() {
     );
     click(&mut app, "artisan-setup-machine-1");
     click(&mut app, "artisan-setup-install");
-    assert_eq!(*heard.borrow(), [Choice::Selected(1), Choice::Started]);
-}
-
-fn texts(app: &UiApp) -> Vec<String> {
-    app.tree()
-        .traverse()
-        .into_iter()
-        .filter_map(|node| match &app.tree().get(node)?.kind {
-            aqua_ui::tree::NodeKind::Text(text) => Some(text.text().to_owned()),
-            aqua_ui::tree::NodeKind::Box(_)
-            | aqua_ui::tree::NodeKind::Media(_)
-            | aqua_ui::tree::NodeKind::Scroll(_)
-            | aqua_ui::tree::NodeKind::Canvas(_)
-            | aqua_ui::tree::NodeKind::Viewport3D(_) => None,
-        })
-        .collect()
+    assert_eq!(
+        *heard.borrow(),
+        [
+            Choice::Selected(Machine::Wsl("Distro-0".to_owned())),
+            Choice::Install(Machine::ThisPc)
+        ]
+    );
 }
 
 #[test]
 fn a_failed_install_offers_a_way_back_to_the_choices() {
     let mut setup = with_three_distros();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     setup.apply(Event::Finished(Err(InstallError::Refused {
         code: Some(1),
         reason: "the folder is read-only".to_owned(),
@@ -240,7 +226,7 @@ fn a_failed_install_offers_a_way_back_to_the_choices() {
     setup.apply(Event::Chose(Choice::Back));
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Where should agents work?")
     );
@@ -251,7 +237,7 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
     let setup = Setup::fresh("1.2.0", PathBuf::from(r"C:\Artisan Street"), true);
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Looking for WSL distributions…")
     );
@@ -259,12 +245,12 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
     setup.apply(Event::DistrosUnavailable("wsl.exe timed out".to_owned()));
     let (mut app, heard) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Couldn't list WSL distributions.")
     );
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .all(|text| !text.contains("wsl.exe timed out"))
     );
@@ -275,11 +261,11 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
 #[test]
 fn closing_mid_install_says_the_installer_is_stopping() {
     let mut setup = with_three_distros();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     setup.apply(Event::CloseRequested);
     let (app, _) = shown(&setup);
     assert!(
-        texts(&app)
+        painted_texts(&app)
             .iter()
             .any(|text| text == "Stopping the installer…")
     );
@@ -295,7 +281,7 @@ fn spins(app: &mut UiApp) -> bool {
 #[test]
 fn installing_spins_without_rebuilding_and_holds_still_under_reduced_motion() {
     let mut setup = with_three_distros();
-    setup.apply(Event::Chose(Choice::Started));
+    setup.apply(Event::Chose(Choice::Install(Machine::ThisPc)));
     assert!(setup.busy());
     let (mut moving, _) = shown_with_motion(&setup, false);
     assert!(spins(&mut moving));
@@ -314,10 +300,40 @@ fn assistive_tech_hears_the_setup_window_in_english() {
 }
 
 #[test]
+fn an_install_click_stays_bound_to_the_machine_shown_in_setup() {
+    let mut setup = with_three_distros();
+    let (mut app, choices) = shown(&setup);
+    click(&mut app, "artisan-setup-machine-2");
+    setup.apply(Event::DistrosFound(vec![
+        "Debian".to_owned(),
+        "NixOS".to_owned(),
+    ]));
+    setup.apply(Event::Chose(choices.borrow_mut().pop().unwrap()));
+    let (mut app, choices) = shown(&setup);
+    click(&mut app, "artisan-setup-install");
+    setup.apply(Event::DistrosFound(vec!["NixOS".to_owned()]));
+    assert_eq!(
+        setup.apply(Event::Chose(choices.borrow_mut().pop().unwrap())),
+        None
+    );
+
+    let (mut app, choices) = shown(&setup);
+    click(&mut app, "artisan-setup-install");
+    let Some(editor_aqua::setup::model::Effect::Install(arguments)) =
+        setup.apply(Event::Chose(choices.borrow_mut().pop().unwrap()))
+    else {
+        panic!("reconfirming This PC starts a local install");
+    };
+    assert!(arguments.windows(2).any(|args| args == ["--forge", "here"]));
+}
+
+#[test]
 fn choosing_wsl_keeps_the_rows_in_place_and_turns_remote_desktop_off() {
     let mut setup = with_three_distros();
     let (on_this_pc, _) = shown(&setup);
-    setup.apply(Event::Chose(Choice::Selected(1)));
+    setup.apply(Event::Chose(Choice::Selected(Machine::Wsl(
+        "Ubuntu-24.04".to_owned(),
+    ))));
     let (mut in_wsl, heard) = shown(&setup);
     let row = |app: &UiApp| rect(app, "artisan-setup-machine-1");
     assert_eq!(row(&on_this_pc), row(&in_wsl));

@@ -1,14 +1,189 @@
 use super::*;
 #[cfg(unix)]
-use artisan_api::Plan;
+#[cfg(unix)]
 use std::sync::Arc;
 
 const NOW: Timestamp = 1_791_709_200_000;
 
 #[test]
+fn session_pace_uses_the_full_last_hour_of_the_same_reset() {
+    use artisan_api::{ForecastBasis, ForecastLatest};
+    use forecast::HOUR;
+
+    let home = tempfile::tempdir().unwrap();
+    let forecaster = Forecaster::open(&home.path().join("usage.sqlite3")).unwrap();
+    let reset = NOW + 2 * HOUR;
+    let sample = |offset, used_percent, resets_at| UsageLimits {
+        windows: vec![UsageWindow {
+            label: "Session".to_owned(),
+            cadence: UsageCadence::Session,
+            scope: None,
+            used_percent,
+            resets_at: Some(resets_at),
+            forecast: None,
+        }],
+        spend: None,
+        read_at: NOW + offset,
+    };
+    for prior in [
+        sample(-HOUR - 1, 0.0, reset),
+        sample(-HOUR, 20.0, reset),
+        sample(-HOUR / 3, 55.0, reset),
+        sample(-HOUR / 6, 10.0, reset + HOUR),
+        sample(HOUR / 6, 90.0, reset),
+    ] {
+        forecaster.forecast(EngineId::Claude, &prior, NOW).unwrap();
+    }
+    let predictions = forecaster
+        .forecast(EngineId::Claude, &sample(0, 60.0, reset), NOW)
+        .unwrap();
+
+    assert_eq!(
+        predictions,
+        [Some(UsageForecast::RunsOut {
+            basis: ForecastBasis::Pace,
+            likely: NOW + HOUR,
+            earliest: NOW + HOUR,
+            latest: ForecastLatest::RunsOut(NOW + HOUR),
+        })]
+    );
+}
+
+#[test]
+fn forecasts_share_general_activity_and_keep_other_models_separate_after_backfill() {
+    use forecast::HOUR;
+
+    let home = tempfile::tempdir().unwrap();
+    let forecaster = Forecaster::open(&home.path().join("usage.sqlite3")).unwrap();
+    let window = |cadence, scope: Option<&str>| UsageWindow {
+        label: format!("{cadence:?} {scope:?}"),
+        cadence,
+        scope: scope.map(str::to_owned),
+        used_percent: 30.0,
+        resets_at: Some(NOW + HOUR),
+        forecast: None,
+    };
+    let limits = UsageLimits {
+        windows: vec![
+            window(UsageCadence::Session, None),
+            window(UsageCadence::Week, Some("Opus")),
+            window(UsageCadence::Week, None),
+        ],
+        spend: None,
+        read_at: NOW,
+    };
+    let predict = || forecaster.forecast(EngineId::Claude, &limits, NOW).unwrap();
+    assert_eq!(predict(), [None, None, None]);
+    let turn = history::Activity {
+        id: "turn".into(),
+        at: NOW - HOUR,
+        model: "claude-sonnet".into(),
+        weight: 1.0,
+    };
+    forecaster
+        .history
+        .record_scans(
+            EngineId::Claude,
+            &[history::ScannedLog {
+                path: home.path().join("session.jsonl"),
+                offset: 1,
+                activity: vec![turn],
+                readings: Vec::new(),
+            }],
+        )
+        .unwrap();
+    assert!(matches!(predict().as_slice(), [Some(_), None, Some(_)]));
+}
+
+#[test]
 fn claude_usage_text_becomes_windows() {
     let result = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 3% used · resets Oct 11, 11:49am (UTC)\nCurrent week (all models): 34% used · resets Oct 13, 9:59pm (UTC)\nCurrent week (Fable): 0% used · resets Oct 13, 10pm (UTC)\n\nWhat's contributing to your limits usage?\nLast 24h · 3375 requests · 21 sessions\n  62% of your usage came from subagent-heavy sessions\n";
     insta::assert_debug_snapshot!(parse_claude_usage(result, NOW));
+}
+
+#[test]
+fn claude_resets_keep_their_date_across_new_year() {
+    let at = |year, month, day, hour| {
+        chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_hms_opt(hour, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    };
+    let now = at(2026, 12, 29, 22);
+    for (line, expected) in [
+        ("resets Jan 5, 2027, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Jan 5, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Dec 31, 10pm (UTC)", at(2026, 12, 31, 22)),
+    ] {
+        assert_eq!(claude_reset(line, now), Some(expected), "{line}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_is_read_again_as_soon_as_a_window_resets_and_until_the_new_one_shows() {
+    let ttl = Duration::from_mins(5);
+    let second = 1_000;
+    let wait = |resets_at: Timestamp, failed| {
+        let last = Last {
+            good: Some(Reading {
+                limits: UsageLimits {
+                    windows: vec![UsageWindow {
+                        label: "Week".to_owned(),
+                        cadence: UsageCadence::Week,
+                        scope: None,
+                        used_percent: 94.0,
+                        resets_at: Some(resets_at),
+                        forecast: None,
+                    }],
+                    spend: None,
+                    read_at: NOW,
+                },
+                plan: None,
+            }),
+            attempt: Some(Attempt {
+                ended: Instant::now(),
+                ended_at: NOW,
+                failed,
+            }),
+        };
+        last.due_at(ttl) - Instant::now()
+    };
+    for (resets_at, failed, expected, why) in [
+        (
+            NOW + 3_600 * second,
+            false,
+            ttl,
+            "a distant reset keeps the usual pace",
+        ),
+        (
+            NOW + 30 * second,
+            false,
+            Duration::from_secs(35),
+            "a reset pulls the read forward",
+        ),
+        (
+            NOW + 30 * second,
+            true,
+            Duration::from_secs(35),
+            "a failed read still catches the reset",
+        ),
+        (
+            NOW - second,
+            false,
+            RETRY_AFTER,
+            "the old window is still reported",
+        ),
+        (
+            NOW - 7_200 * second,
+            false,
+            ttl,
+            "a window that never renews stops hurrying",
+        ),
+    ] {
+        assert_eq!(wait(resets_at, failed), expected, "{why}");
+    }
 }
 
 #[test]
@@ -28,18 +203,11 @@ fn codex_rate_limits_become_windows() {
 
 #[test]
 fn codex_rate_limits_name_the_chatgpt_plan_from_the_backend() {
-    let pro = json!({
-        "rateLimits": { "limitId": "codex", "planType": "prolite", "primary": null },
-        "rateLimitsByLimitId": { "codex": { "limitId": "codex", "planType": "prolite" } }
-    });
     let bucketed = json!({ "rateLimitsByLimitId": { "codex": { "planType": "promax" } } });
     let unknown = json!({ "rateLimits": { "planType": "unknown" } });
     assert_eq!(
-        [&pro, &bucketed, &unknown].map(parse_codex_plan),
+        [&bucketed, &unknown].map(parse_codex_plan),
         [
-            Some(PlanReading::Known {
-                plan: Plan::ChatgptPro100
-            }),
             Some(PlanReading::Known {
                 plan: Plan::ChatgptPro500
             }),
@@ -223,15 +391,17 @@ async fn overlapping_forced_usage_reads_share_the_same_probe() {
 #[tokio::test]
 async fn a_failed_read_keeps_the_last_good_one() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("Claude home ")
+        .tempdir()
+        .unwrap();
     let fail = dir.path().join("fail");
     let binary = dir.path().join("claude");
     let result = "Current week (all models): 34% used · resets Oct 13, 9:59pm (UTC)";
     std::fs::write(
         &binary,
         format!(
-            "#!/bin/sh\n[ -e {fail} ] && exit 1\necho '{{\"result\":\"{result}\"}}'\n",
-            fail = fail.display()
+            "#!/bin/sh\nif [ -e fail ]; then : > failed; exit 1; fi\necho '{{\"result\":\"{result}\"}}'\n"
         ),
     )
     .unwrap();
@@ -241,6 +411,10 @@ async fn a_failed_read_keeps_the_last_good_one() {
     let good = read(true).await.expect("the first read");
     std::fs::write(&fail, "").unwrap();
     let after = read(true).await;
+    assert!(
+        dir.path().join("failed").exists(),
+        "the second CLI call took its error path"
+    );
     assert_eq!(
         after.as_ref(),
         Some(&good),

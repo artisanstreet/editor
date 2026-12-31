@@ -11,6 +11,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_seq", "SCAN items\n"],
     ),
     (
+        "state/changes_since.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/changes_since.sql")
+        ),
+        "items_seq",
+        &["TEMP B-TREE", "SCAN items"],
+    ),
+    (
         "state/changes_page.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
@@ -32,6 +41,7 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         "items/awaits_user.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/items/waiting.sql"),
             include_str!("../../src/sql/items/awaits_user.sql")
         ),
         "items_live_by_thread",
@@ -45,6 +55,15 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         ),
         "items_native",
         &["items_thread_position", "SCAN items"],
+    ),
+    (
+        "state/active_agents.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/active_agents.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN items"],
     ),
     (
         "items/held_agent_labels.sql",
@@ -65,9 +84,22 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
+        "pending/threads.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/by_sequence.sql"),
+            include_str!("../../src/sql/pending/ready_inputs.sql"),
+            include_str!("../../src/sql/pending/runnable_inputs.sql"),
+            include_str!("../../src/sql/pending/threads.sql")
+        ),
+        "items_pending_inputs",
+        &["items_thread_kind_position", "SCAN pending\n"],
+    ),
+    (
         "pending/running_inputs.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/by_position.sql"),
             include_str!("../../src/sql/pending/ready_inputs.sql"),
             include_str!("../../src/sql/pending/running_inputs.sql")
         ),
@@ -75,10 +107,10 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["items_thread_kind_position", "SCAN items"],
     ),
     (
-        "inspector/questions.sql",
+        "inspector/controls.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/inspector/questions.sql")
+            include_str!("../../src/sql/inspector/controls.sql")
         ),
         "items_live_by_thread",
         &["items_thread_kind_position", "SCAN items"],
@@ -201,6 +233,24 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["SCAN", "TEMP B-TREE"],
     ),
     (
+        "daemon/working.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/daemon/working.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN items"],
+    ),
+    (
+        "daemon/delegated.sql",
+        concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/daemon/delegated.sql")
+        ),
+        "items_live_by_thread",
+        &["items_thread_kind_position", "SCAN task"],
+    ),
+    (
         "inspector/agents.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
@@ -219,18 +269,19 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
         &["SCAN"],
     ),
     (
-        "inspector/max_seq.sql",
+        "inspector/metadata.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
-            include_str!("../../src/sql/inspector/max_seq.sql")
+            include_str!("../../src/sql/inspector/metadata.sql")
         ),
         "runs_thread_seq",
-        &["SCAN items", "SCAN runs"],
+        &["SCAN items", "SCAN runs", "SCAN o", "SCAN e", "SCAN n"],
     ),
     (
         "state/transcript_unchanged.sql",
         concat!(
             "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/state/max_seq.sql"),
             include_str!("../../src/sql/state/transcript_unchanged.sql")
         ),
         "runs_thread_seq",
@@ -307,6 +358,7 @@ fn hot_item_queries_keep_partial_indexes_without_and_with_analyze() {
 
     conn.execute_batch(include_str!("analyze.sql")).unwrap();
     assert_all_plans(&conn, "with ANALYZE");
+    super::waiting_query_tests::assert_waiting_order(&conn);
 }
 
 fn settled_threads_uses_partial_index(conn: &Connection) -> Result<Vec<String>, Vec<String>> {
@@ -358,14 +410,8 @@ fn settled_threads_query_uses_partial_index_and_fails_when_dropped() {
         .unwrap();
     }
 
-    let plan_before_analyze = settled_threads_uses_partial_index(&conn)
+    settled_threads_uses_partial_index(&conn)
         .expect("settled_threads.sql must scan threads_settled before ANALYZE");
-    assert!(
-        plan_before_analyze
-            .iter()
-            .any(|detail| detail.contains("threads_settled")),
-        "{plan_before_analyze:?}"
-    );
 
     conn.execute_batch(include_str!("analyze.sql")).unwrap();
     settled_threads_uses_partial_index(&conn)

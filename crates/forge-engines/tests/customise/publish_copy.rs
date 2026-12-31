@@ -13,13 +13,6 @@ fn body(folder: &Path) -> String {
     fs::read_to_string(folder.join("SKILL.md")).unwrap()
 }
 
-fn names(folder: &Path) -> Vec<String> {
-    fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect()
-}
-
 fn too_deep(folder: &Path) -> PathBuf {
     let mut deepest = folder.to_path_buf();
     for _ in 0..65 {
@@ -46,11 +39,11 @@ fn a_failed_copy_keeps_the_engine_reading_the_previous_copy() {
     assert!(publish_copy(&target, &link, &staging).is_err());
     assert!(body(&link).contains("first"));
     assert!(link.join(COPY_MARKER).is_file());
-    assert_eq!(names(&staging), <[String; 0]>::default());
+    assert!(fs::read_dir(&staging).unwrap().next().is_none());
 
     fs::remove_dir_all(unreadable).unwrap();
     publish_copy(&target, &link, &staging).unwrap();
     assert!(body(&link).contains("second"));
     assert!(copied_skill_matches(&link, &target).unwrap());
-    assert_eq!(names(&staging), <[String; 0]>::default());
+    assert!(fs::read_dir(&staging).unwrap().next().is_none());
 }

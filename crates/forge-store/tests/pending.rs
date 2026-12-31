@@ -1,33 +1,22 @@
-use artisan_api::{
-    BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ProjectId, RunId,
-    SendMessage, ThreadId,
-};
+use artisan_api::{BlobHash, EngineId, ItemId, RunId, SendMessage, ThreadId};
 use forge_store::{Acceptance, Delivered, InputFailure, SendRejected, Store};
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
+fn sparse_image(store: &Store, hash: &BlobHash, bytes: u64) {
+    let folder = store.blob_dir().join(hash.as_str().split_at(2).0);
+    std::fs::create_dir_all(&folder).expect("create image shard");
+    std::fs::File::create(folder.join(hash.as_str()).with_extension("webp"))
+        .expect("create sparse image")
+        .set_len(bytes)
+        .expect("size sparse image");
+}
+
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 fn message(text: String, images: Vec<BlobHash>) -> SendMessage {
@@ -58,6 +47,12 @@ async fn a_bounded_input_batch_attempts_only_the_inputs_it_loaded() {
             .0
             .seq;
     }
+    let commits = store.commits();
+    store
+        .accept_inputs(thread.clone(), RunId::new(), Vec::new(), Delivered::Initial)
+        .await
+        .unwrap();
+    assert_eq!(store.commits(), commits);
     let pending = store.pending_inputs(&thread).await.unwrap();
     assert_eq!(pending.items.len(), 32);
     assert_eq!(pending.cutoff, pending.items.last().unwrap().seq);
@@ -71,6 +66,40 @@ async fn a_bounded_input_batch_attempts_only_the_inputs_it_loaded() {
     assert_eq!(rest.items.len(), 8);
     assert_eq!(rest.cutoff, last);
 }
+#[tokio::test]
+async fn a_late_acceptance_keeps_the_first_delivery_and_ignores_missing_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let input = message("still waiting".into(), Vec::new());
+    let id = input.id.clone();
+    store
+        .send_message(thread.clone(), input, Acceptance::default())
+        .await
+        .unwrap();
+    let run = RunId::new();
+    store
+        .accept_inputs(
+            thread.clone(),
+            run.clone(),
+            vec![ItemId::new(), id.clone(), id.clone()],
+            Delivered::Steer,
+        )
+        .await
+        .unwrap();
+    let accepted = store.item(&id).await.unwrap().unwrap();
+    assert_eq!(accepted.run_id.as_ref(), Some(&run));
+    assert!(matches!(
+        accepted.kind,
+        artisan_api::ItemKind::UserMessage { steer: true, .. }
+    ));
+    store
+        .accept_inputs(thread, RunId::new(), vec![id.clone()], Delivered::Initial)
+        .await
+        .unwrap();
+    assert_eq!(store.item(&id).await.unwrap(), Some(accepted));
+}
+
 #[tokio::test]
 async fn byte_budget_preserves_one_oversized_message_without_truncation() {
     let dir = tempfile::tempdir().unwrap();
@@ -112,10 +141,34 @@ async fn byte_budget_preserves_one_oversized_message_without_truncation() {
 }
 #[tokio::test]
 async fn input_admission_rejects_resource_excess_before_any_write() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let connections = forge_store::Connections::new({
+        let writes = Arc::clone(&writes);
+        move |path| {
+            let mut conn = rusqlite::Connection::open(path)?;
+            let writes = Arc::clone(&writes);
+            conn.update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table == "content" {
+                    writes.fetch_add(1, Ordering::SeqCst);
+                }
+            }))?;
+            Ok(conn)
+        }
+    });
+    let store = Store::open_in(
+        dir.path(),
+        forge_store::Environment {
+            connections,
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
     let thread = thread(&store).await;
     let head = store.head();
+    let before = writes.load(Ordering::SeqCst);
     let too_large = store
         .send_message(
             thread.clone(),
@@ -133,7 +186,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
     let missing = store
         .send_message(
             thread.clone(),
-            message("missing".into(), vec![hash.clone()]),
+            message("x".repeat(65_536), vec![hash.clone()]),
             Acceptance::default(),
         )
         .await
@@ -159,17 +212,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
     let mut hashes = Vec::new();
     for n in 0..5 {
         let hash = BlobHash(format!("{n:064x}"));
-        let path = dir
-            .path()
-            .join("blobs")
-            .join(hash.as_str().split_at(2).0)
-            .join(hash.as_str())
-            .with_extension("webp");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::File::create(path)
-            .unwrap()
-            .set_len(32 * 1024 * 1024)
-            .unwrap();
+        sparse_image(&store, &hash, 32 * 1024 * 1024);
         hashes.push(hash);
     }
     let total = store
@@ -185,6 +228,58 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
         InputFailure::Rejected(SendRejected::ImagesTooLarge { .. })
     ));
     assert_eq!(store.head(), head);
+    assert_eq!(writes.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test]
+async fn a_large_message_retry_must_match_the_original_text_and_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let thread = thread(&store).await;
+    let send = |input| store.send_message(thread.clone(), input, Acceptance::default());
+    let original = message("ä".repeat(16_384), Vec::new());
+    let (saved, created, _) = send(original.clone()).await.unwrap();
+    assert!(created);
+    let head = store.head();
+    let mut changed = original.clone();
+    changed.text.replace_range(..2, "ö");
+    let mut attached = original.clone();
+    attached.images.push(BlobHash("a".repeat(64)));
+    for input in [changed, attached] {
+        let error = send(input).await.unwrap_err();
+        assert!(
+            matches!(*error.cause, InputFailure::Rejected(SendRejected::IdConflict(id)) if id==original.id)
+        );
+    }
+    let (replayed, created, _) = send(original).await.unwrap();
+    assert!(!created);
+    assert_eq!(replayed, saved);
+    assert_eq!(store.head(), head);
+}
+
+#[tokio::test]
+async fn message_ids_are_global_but_a_missing_destination_is_reported_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let first = thread(&store).await;
+    let other = thread(&store).await;
+    let missing = ThreadId::new();
+    let input = message("same text".into(), Vec::new());
+    let send = |destination| store.send_message(destination, input.clone(), Acceptance::default());
+    let (saved, _, _) = send(first).await.unwrap();
+    let head = store.head();
+    let conflict = send(other).await.unwrap_err();
+    assert!(matches!(
+        *conflict.cause,
+        InputFailure::Rejected(SendRejected::IdConflict(id)) if id == input.id
+    ));
+    let absent = send(missing.clone()).await.unwrap_err();
+    assert!(matches!(
+        *absent.cause,
+        InputFailure::Rejected(SendRejected::ThreadNotFound(id)) if id == missing
+    ));
+    assert_eq!(store.item(&input.id).await.unwrap(), Some(saved));
+    assert_eq!(store.head(), head);
 }
 
 #[tokio::test]
@@ -195,17 +290,7 @@ async fn initial_batch_image_metadata_budget_applies_across_messages() {
     let mut last = 0;
     for n in 0..5 {
         let hash = BlobHash(format!("{n:064x}"));
-        let path = dir
-            .path()
-            .join("blobs")
-            .join(hash.as_str().split_at(2).0)
-            .join(hash.as_str())
-            .with_extension("webp");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::File::create(path)
-            .unwrap()
-            .set_len(32 * 1024 * 1024)
-            .unwrap();
+        sparse_image(&store, &hash, 32 * 1024 * 1024);
         last = store
             .send_message(
                 thread.clone(),
@@ -232,16 +317,7 @@ async fn initial_batch_image_metadata_budget_applies_across_messages() {
         .unwrap();
     assert_eq!(store.pending_inputs(&thread).await.unwrap().items.len(), 1);
     let hash = BlobHash("f".repeat(64));
-    let path = dir
-        .path()
-        .join("blobs/ff")
-        .join(hash.as_str())
-        .with_extension("webp");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::File::create(path)
-        .unwrap()
-        .set_len(32 * 1024 * 1024 + 1)
-        .unwrap();
+    sparse_image(&store, &hash, 32 * 1024 * 1024 + 1);
     let error = store
         .send_message(
             thread,

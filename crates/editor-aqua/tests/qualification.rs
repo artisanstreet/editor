@@ -64,9 +64,12 @@ fn preparation_accepts_normalized_fixture_paths_and_produces_verified_requests()
     }
     let fixture_path = root.join("fixture.json");
     std::fs::write(&fixture_path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    #[cfg(unix)]
+    let reservation = test_support::net::PortReservation::loopback();
+    #[cfg(unix)]
+    let address = reservation.address();
+    #[cfg(not(unix))]
+    let address = test_support::net::free_port_pair();
     let request = serde_json::json!({
         "fixture": fixture_path,
         "forge_dir": paths[0],
@@ -94,6 +97,31 @@ fn preparation_accepts_normalized_fixture_paths_and_produces_verified_requests()
         .unwrap();
 }
 
+async fn seeded_snapshot(
+    forge: &std::path::Path,
+    snapshot_dir: &std::path::Path,
+) -> (Fixture, SeedSnapshot) {
+    for dir in [forge, snapshot_dir] {
+        std::fs::create_dir(dir).expect("create a folder for the seed");
+        std::fs::write(
+            dir.join(".artisan-qualification"),
+            b"artisan-qualification-v1\n",
+        )
+        .expect("mark the qualification folder");
+    }
+    let input = fixture();
+    let server = ForgeServer::start(
+        forge.to_owned(),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+    )
+    .await
+    .expect("start Forge");
+    let snapshot = SeedSnapshot::produce(server, &input, forge, snapshot_dir)
+        .await
+        .expect("seed and capture the Forge tree");
+    (input, snapshot)
+}
+
 #[test]
 fn real_forge_seed_snapshot_restores_identical_tree_at_pinned_path() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -105,22 +133,8 @@ fn real_forge_seed_snapshot_restores_identical_tree_at_pinned_path() {
     let root = editor_aqua::qualification::fixture::canonical_path(directory.path()).unwrap();
     let forge = root.join("forge");
     let snapshot_dir = root.join("snapshot");
-    for dir in [&forge, &snapshot_dir] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::write(
-            dir.join(".artisan-qualification"),
-            b"artisan-qualification-v1\n",
-        )
-        .unwrap();
-    }
     runtime.block_on(async {
-        let input = fixture();
-        let server = ForgeServer::start(forge.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let snapshot = SeedSnapshot::produce(server, &input, &forge, &snapshot_dir)
-            .await
-            .unwrap();
+        let (input, snapshot) = seeded_snapshot(&forge, &snapshot_dir).await;
         assert_eq!(
             TreeManifest::capture_stable(&snapshot_dir).unwrap(),
             snapshot.tree
@@ -227,6 +241,56 @@ fn parent_order_rejects_forward_self_and_cyclic_references() {
     ordered.validate().unwrap();
     ordered.threads.swap(0, 1);
     ordered.validate().unwrap_err();
+}
+
+#[tokio::test]
+async fn capture_restores_idle_children_and_their_agent_lineage() {
+    for agent in [None, Some(artisan_api::ItemId::from("item-a"))] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = forge_store::Store::open(directory.path()).unwrap();
+        let mut input = fixture();
+        let child = CreateThread {
+            id: "child".into(),
+            parent_thread_id: Some(input.threads[0].id.clone()),
+            spawned_by: agent.clone(),
+            ..input.threads[0].clone()
+        };
+        let run = test_support::items::claude_run(&child.id, artisan_api::RunStatus::Done);
+        input.items.push(FixtureItem {
+            id: "child-answer".into(),
+            thread_id: child.id.clone(),
+            run_id: Some(run.id.clone()),
+            ..input.items[0].clone()
+        });
+        if agent.is_some() {
+            input.items[0].kind = serde_json::from_value(serde_json::json!({
+                "type": "agent", "description": "Check the numbers", "thread": child.id,
+                "engine": "claude", "background": false
+            }))
+            .unwrap();
+        }
+        input.threads.push(child.clone());
+        input.runs.push(run.clone());
+        let parsed = ImmutableFixture::parse(serde_json::to_vec(&input).unwrap()).unwrap();
+        let snapshot = parsed.fixture().seed(&store).await.unwrap();
+        let restored = snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == child.id)
+            .unwrap();
+        assert_eq!(restored.parent_thread_id, child.parent_thread_id);
+        assert_eq!(restored.spawned_by, agent);
+        assert_eq!(snapshot.items["child"][0].run_id.as_ref(), Some(&run.id));
+        assert_eq!(
+            snapshot
+                .runs
+                .iter()
+                .filter(|saved| saved.id == run.id)
+                .count(),
+            1
+        );
+        snapshot.verify_stable(&store, &input).await.unwrap();
+    }
 }
 
 #[test]
@@ -431,22 +495,8 @@ fn a_restore_that_cannot_clear_the_old_tree_still_leaves_a_complete_forge_folder
     let root = editor_aqua::qualification::fixture::canonical_path(directory.path()).unwrap();
     let forge = root.join("forge");
     let snapshot_dir = root.join("snapshot");
-    for dir in [&forge, &snapshot_dir] {
-        std::fs::create_dir(dir).unwrap();
-        std::fs::write(
-            dir.join(".artisan-qualification"),
-            b"artisan-qualification-v1\n",
-        )
-        .unwrap();
-    }
     runtime.block_on(async {
-        let input = fixture();
-        let server = ForgeServer::start(forge.clone(), "127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let snapshot = SeedSnapshot::produce(server, &input, &forge, &snapshot_dir)
-            .await
-            .unwrap();
+        let (_, snapshot) = seeded_snapshot(&forge, &snapshot_dir).await;
         let locked = forge.join("zz-locked");
         std::fs::create_dir(&locked).unwrap();
         std::fs::write(locked.join("held"), b"held").unwrap();

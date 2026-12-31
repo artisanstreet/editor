@@ -80,15 +80,8 @@ pub enum LaunchError {
     Layout,
     #[error("run the Editor: {message}")]
     Run { message: String },
-    #[error(
-        "could not finish saving drafts: {failed} failed, {timed_out} timed out, {kept_locally} kept on this device, {lost} lost"
-    )]
-    Drafts {
-        failed: usize,
-        timed_out: usize,
-        kept_locally: usize,
-        lost: usize,
-    },
+    #[error("could not finish saving drafts: {failed} failed, {timed_out} timed out")]
+    Drafts { failed: usize, timed_out: usize },
     #[error("could not finish saving settings: {failed} saves failed, {timed_out} timed out")]
     Settings { failed: usize, timed_out: usize },
 }
@@ -113,7 +106,7 @@ fn fixture_configuration() -> Result<(std::path::PathBuf, f64, f64), LaunchError
 }
 
 fn launch_dimensions() -> (f64, f64) {
-    let size = crate::shell::layout::launch_size(None);
+    let size = crate::shell::layout::launch_size();
     (f64::from(size.width), f64::from(size.height))
 }
 
@@ -400,7 +393,7 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
         tokio::join!(
             crate::composer::persistence::drain_pending(
                 crate::composer::persistence::ShutdownLimits {
-                    forge: std::time::Duration::from_secs(5),
+                    sending: std::time::Duration::from_secs(5),
                     device: std::time::Duration::from_secs(5),
                 }
             ),
@@ -420,39 +413,13 @@ fn run(qualifying: bool) -> Result<(), LaunchError> {
     };
     let shutdown = match drafts {
         crate::composer::persistence::ShutdownOutcome::Saved => Ok(()),
-        crate::composer::persistence::ShutdownOutcome::Incomplete {
-            failed,
-            timed_out,
-            kept_locally,
-            lost: 0,
-        } => {
-            tracing::warn!(
-                failed,
-                timed_out,
-                kept_locally,
-                "Editor closed before Forge saved every draft; they are kept on this device until it can"
-            );
-            Ok(())
-        }
-        crate::composer::persistence::ShutdownOutcome::Incomplete {
-            failed,
-            timed_out,
-            kept_locally,
-            lost,
-        } => {
+        crate::composer::persistence::ShutdownOutcome::Incomplete { failed, timed_out } => {
             tracing::error!(
                 failed,
                 timed_out,
-                kept_locally,
-                lost,
-                "Editor closed before all drafts could be saved or kept on this device"
+                "Editor closed before every draft could be kept on this device"
             );
-            Err(LaunchError::Drafts {
-                failed,
-                timed_out,
-                kept_locally,
-                lost,
-            })
+            Err(LaunchError::Drafts { failed, timed_out })
         }
     };
     #[cfg(feature = "qualification")]

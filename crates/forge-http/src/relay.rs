@@ -362,13 +362,11 @@ struct TunnelSink {
 }
 
 impl TunnelSink {
-    fn name(&self) -> String {
-        self.channel.to_string()
-    }
-
     async fn beat(&self, interval: std::time::Duration) {
-        let heartbeat = serde_json::to_vec(&serde_json::json!({"$event": {"stream": self.name()}}))
-            .expect("invariant: a stream heartbeat encodes");
+        let heartbeat = serde_json::to_vec(
+            &serde_json::json!({"$event": {"stream": self.channel.to_string()}}),
+        )
+        .expect("invariant: a stream heartbeat encodes");
         let mut ticks = tokio::time::interval(interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -384,7 +382,7 @@ impl TunnelSink {
     }
 }
 
-fn event_frame(stream: &str, envelope: &str) -> Vec<u8> {
+fn event_frame(stream: ChannelId, envelope: &str) -> Vec<u8> {
     format!(r#"{{"$event":{{"stream":"{stream}","envelope":{envelope}}}}}"#).into_bytes()
 }
 
@@ -393,10 +391,9 @@ impl crate::events::EnvelopeSink for TunnelSink {
         &self,
         envelope: crate::events::Outgoing,
     ) -> Result<(), crate::events::SinkError> {
-        let stream = self.name();
-        let mut bytes = event_frame(&stream, &envelope.json()?);
+        let mut bytes = event_frame(self.channel, &envelope.json()?);
         if bytes.len() > QUEUED_BYTES {
-            bytes = event_frame(&stream, &crate::events::Outgoing::reset().json()?);
+            bytes = event_frame(self.channel, &crate::events::Outgoing::reset().json()?);
         }
         if self
             .outbound
@@ -420,13 +417,9 @@ struct Connection {
     channels: HashMap<ChannelId, Channel>,
     reassembly: Reassembly,
     admissions: tokio::task::JoinSet<Admission>,
+    outside: tokio::task::JoinSet<crate::outside::Reply>,
     outbound: Outbound,
-    machine_secret: [u8; 32],
-    account: String,
-    machine: String,
-    core: crate::core::CoreClient,
-    app: crate::routes::App,
-    stun_server: String,
+    peer: Peer,
 }
 
 impl Connection {
@@ -434,6 +427,13 @@ impl Connection {
         self.channels.remove(&channel);
         self.reassembly.drop_channel(&channel.to_string());
     }
+}
+
+#[derive(serde::Serialize)]
+struct ForgeHello {
+    v: u32,
+    ticket: String,
+    mcp: bool,
 }
 
 pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelError> {
@@ -453,9 +453,10 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
     send_control(
         &mut sink,
         "hello",
-        &HelloFrame {
+        &ForgeHello {
             v: PROTOCOL_VERSION,
             ticket: tunnel.ticket,
+            mcp: true,
         },
     )
     .await?;
@@ -669,16 +670,12 @@ async fn serve_frames(
         channels: HashMap::new(),
         reassembly: Reassembly::new(),
         admissions: tokio::task::JoinSet::new(),
+        outside: tokio::task::JoinSet::new(),
         outbound: Outbound {
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
         },
-        machine_secret: peer.machine_secret,
-        account: peer.account,
-        machine: peer.machine,
-        core: peer.core,
-        app: peer.app,
-        stun_server: peer.stun_server,
+        peer,
     };
     let ping_interval = match carrier {
         Carrier::Relay => Some(RELAY_PING_INTERVAL),
@@ -736,6 +733,10 @@ async fn serve_frames(
                     tracing::debug!(%channel, error = diagnostics::chain(&error), "Relay channel failed");
                     close_channel(channel, "channel-failed", &mut connection, &mut sink).await?;
                 }
+            }
+            Some(answered) = connection.outside.join_next(), if !connection.outside.is_empty() => {
+                let reply = answered.expect("invariant: a connected app's call never panics and is only aborted with its connection");
+                send_control(&mut sink, "mcp_reply", &reply).await?;
             }
             Some(admitted) = connection.admissions.join_next(), if !connection.admissions.is_empty() => {
                 let admission = admitted.expect("invariant: client verification never panics and is only aborted with its connection");
@@ -796,15 +797,15 @@ async fn send_frame(
 async fn handle_control(
     text: &str,
     sink: &mut WsSink,
-    connection: &Connection,
+    connection: &mut Connection,
 ) -> Result<(), ServeChannelError> {
     match ServerFrame::read(text).map_err(ServeChannelError::Control)? {
         ServerFrame::Challenge { nonce } => {
             use base64::Engine as _;
             let signature = artisan_account::sign_relay_admission(
-                &connection.machine_secret,
-                &connection.account,
-                &connection.machine,
+                &connection.peer.machine_secret,
+                &connection.peer.account,
+                &connection.peer.machine,
                 &nonce,
             );
             send_control(
@@ -819,6 +820,23 @@ async fn handle_control(
         }
         ServerFrame::Ready { .. } | ServerFrame::Presence { .. } => Ok(()),
         ServerFrame::Error { code, message } => Err(ServeChannelError::Refused { code, message }),
+        ServerFrame::Mcp {
+            id,
+            connection: app,
+            message,
+        } => {
+            let door = crate::outside::Door {
+                core: connection.peer.core.clone(),
+                app: connection.peer.app.clone(),
+                account: connection.peer.account.clone(),
+                machine: connection.peer.machine.clone(),
+                secret: connection.peer.machine_secret,
+            };
+            connection
+                .outside
+                .spawn(crate::outside::answer(door, id, app, message));
+            Ok(())
+        }
     }
 }
 
@@ -833,8 +851,8 @@ async fn handle_frame(
             let admission = connection.carrier.admission(channel, &frame.payload)?;
             connection.forget(channel);
             let ctx = ChannelCtx {
-                account: connection.account.clone(),
-                machine: connection.machine.clone(),
+                account: connection.peer.account.clone(),
+                machine: connection.peer.machine.clone(),
                 channel: channel.to_string(),
             };
             let noise = NoiseChannel::responder(&fresh_static(channel)?, None, ctx)?;
@@ -922,7 +940,7 @@ async fn handle_channel_bytes(
         Client::Verified { .. } => {}
     }
     let plaintext = channel.noise.receive_data(raw)?;
-    if let Ok(chunk) = serde_json::from_slice::<artisan_api::TunnelChunk>(&plaintext) {
+    if let Ok(chunk) = artisan_api::TunnelChunk::from_slice(&plaintext) {
         if let Some(reassembled) = connection.reassembly.feed(&id.to_string(), &chunk)? {
             dispatch_app_bytes(id, &reassembled, connection, sink).await?;
         }
@@ -938,9 +956,9 @@ fn spawn_admission(
     admission: PeerAdmission,
     connection: &mut Connection,
 ) {
-    let core = connection.core.clone();
-    let machine = connection.machine.clone();
-    let secret = connection.machine_secret;
+    let core = connection.peer.core.clone();
+    let machine = connection.peer.machine.clone();
+    let secret = connection.peer.machine_secret;
     let client_key = *confirm.client_key();
     connection.admissions.spawn(async move {
         let verified = core
@@ -970,16 +988,16 @@ async fn admit(
         return Ok(false);
     };
     let peer = admission.verified?;
-    if peer.account_id != connection.account {
+    if peer.account_id != connection.peer.account {
         return Err(ChannelError::ForeignAccount {
             channel: id,
             admitted: peer.account_id,
-            expected: connection.account.clone(),
+            expected: connection.peer.account.clone(),
         });
     }
     let reply = channel
         .noise
-        .emit_responder_confirm(&connection.machine_secret)?;
+        .emit_responder_confirm(&connection.peer.machine_secret)?;
     channel.client = Client::Verified {
         remote_desktop: peer.remote_desktop,
         account: peer.account_id,
@@ -1037,7 +1055,7 @@ async fn dispatch_app_bytes(
             let auth = crate::routes::TunnelAuth {
                 account: account.clone(),
             };
-            let router = crate::routes::router(connection.app.clone()).layer(axum::Extension(
+            let router = crate::routes::router(connection.peer.app.clone()).layer(axum::Extension(
                 crate::desktop::Access::for_tunnel(
                     connection.carrier == Carrier::Relay,
                     *remote_desktop,
@@ -1076,14 +1094,7 @@ async fn punch(
     connection: &mut Connection,
     sink: &mut WsSink,
 ) -> Result<(), ChannelError> {
-    let peer = Peer {
-        machine_secret: connection.machine_secret,
-        account: connection.account.clone(),
-        machine: connection.machine.clone(),
-        core: connection.core.clone(),
-        app: connection.app.clone(),
-        stun_server: connection.stun_server.clone(),
-    };
+    let peer = connection.peer.clone();
     let channel = connection
         .channels
         .get_mut(&id)
@@ -1102,7 +1113,9 @@ async fn punch(
                 Ok(opened) => {
                     let answer = serde_json::to_value(&opened.answer)
                         .expect("invariant: a punch answer is plain JSON");
-                    tokio::spawn(serve_punched(opened, peer));
+                    let stop = peer.app.shutdown.clone();
+                    let tasks = peer.app.tasks.clone();
+                    tasks.spawn(stop.run_until_cancelled_owned(serve_punched(opened, peer)));
                     artisan_api::TunnelResponse::ok(&request.id, answer)
                 }
                 Err(error) => {
@@ -1257,7 +1270,7 @@ async fn subscribe(
         channel: id,
         outbound: connection.outbound.clone(),
     };
-    let app = connection.app.clone();
+    let app = connection.peer.app.clone();
     let tx = connection.outbound.tx.clone();
     let pump = tokio::spawn(async move {
         tokio::select! {
@@ -1444,8 +1457,9 @@ async fn send_payload(
         return Ok(send_frame(sink, id, FrameKind::Noise, sealed).await?);
     }
     let transfer = format!("{id}:{}", next_transfer_id());
+    let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
     for index in 0..artisan_api::chunk_count(bytes.len()) {
-        let chunk = serde_json::to_vec(&artisan_api::chunk_at(&transfer, bytes, index)).map_err(
+        artisan_api::TunnelChunk::write_json(&mut chunk, &transfer, bytes, index).map_err(
             |source| ChannelError::Encode {
                 channel: id,
                 what: "tunnel chunk",
@@ -1458,11 +1472,14 @@ async fn send_payload(
     Ok(())
 }
 
-async fn dispatch_request(
+pub(crate) async fn dispatch_request(
     request: &artisan_api::TunnelRequest,
     app: &axum::Router,
     auth: crate::routes::TunnelAuth,
 ) -> artisan_api::TunnelResponse {
+    use artisan_api::BYTES_ENVELOPE_KEY;
+    use base64::Engine as _;
+    use serde_json::Value;
     use tower::ServiceExt as _;
     let method = match request.method.as_str() {
         "GET" => axum::http::Method::GET,
@@ -1525,8 +1542,11 @@ async fn dispatch_request(
             );
         }
     };
-    if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && (mime.starts_with("application/json") || body.is_object() || body.is_array())
+    if mime
+        .split(';')
+        .next()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+        && let Ok(body) = serde_json::from_slice::<Value>(&bytes)
     {
         return artisan_api::TunnelResponse {
             id: request.id.clone(),
@@ -1535,20 +1555,22 @@ async fn dispatch_request(
             content_type: None,
         };
     }
+    let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+    let envelope = Value::from_iter([
+        ("content_type", Value::String(mime.clone())),
+        ("b64u", Value::String(b64u)),
+    ]);
     artisan_api::TunnelResponse {
         id: request.id.clone(),
         status,
-        body: serde_json::json!({"$bytes": {
-            "content_type": mime,
-            "b64u": base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &bytes),
-        }}),
+        body: Value::from_iter([(BYTES_ENVELOPE_KEY, envelope)]),
         content_type: Some(mime),
     }
 }
 
 #[cfg(test)]
 #[path = "../tests/relay.rs"]
-mod relay_tests;
+pub(crate) mod relay_tests;
 
 #[cfg(test)]
 #[path = "../tests/relay/unit.rs"]

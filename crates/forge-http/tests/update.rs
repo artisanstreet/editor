@@ -41,30 +41,10 @@ impl Launcher for Recorder {
     }
 }
 
-fn router(launcher: Recorder) -> axum::Router {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = Box::leak(Box::new(dir)).path().to_owned();
-    let store = forge_store::Store::open(&dir).unwrap();
-    let engines = forge_engines::Engines::new(&dir);
-    let hub = forge_runs::Hub::new(store, engines, dir);
-    let browsers =
-        forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
+fn router(dir: &std::path::Path, launcher: Recorder) -> axum::Router {
     crate::routes::router(App {
-        hub,
-        forge_version: "test".into(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tasks: tokio_util::task::TaskTracker::new(),
-        repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
-        icons: Arc::default(),
-        pair_limiter: Arc::default(),
-        folders: Arc::default(),
-        browsers,
         updates: Arc::new(Updates::new(launcher)),
-        settled: Arc::default(),
-        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
-            crate::desktop::place::WindowsComputer::named("Office"),
-        ))),
-        computers: crate::desktop::computer::tests::office(),
+        ..crate::relay::tests::app_in(dir.to_owned())
     })
 }
 
@@ -93,7 +73,8 @@ async fn post_update(router: &axum::Router) -> (StatusCode, serde_json::Value) {
 #[tokio::test]
 async fn an_editor_starts_one_update_at_a_time_and_another_once_it_ends() {
     let launcher = Recorder::default();
-    let router = router(launcher.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let router = router(dir.path(), launcher.clone());
 
     assert_eq!(
         post_update(&router).await,
@@ -118,16 +99,14 @@ async fn an_editor_starts_one_update_at_a_time_and_another_once_it_ends() {
 async fn a_forge_without_ae_refuses_the_update_with_the_reason() {
     let launcher = Recorder::default();
     launcher.refuse.store(true, Ordering::SeqCst);
-    let router = router(launcher.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let router = router(dir.path(), launcher.clone());
 
     let (status, body) = post_update(&router).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["code"], "internal", "{body}");
     assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("ae isn't installed at /nowhere/ae"),
+        body["message"].as_str().unwrap().contains("/nowhere/ae"),
         "{body}"
     );
 

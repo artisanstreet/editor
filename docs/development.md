@@ -2,6 +2,8 @@
 
 See [AGENTS.md](../AGENTS.md) for the PR and release workflow.
 
+Use the [agent tooling evaluation](agent-evaluation.md) to replay a failure or compare a prompt, skill or MCP change on isolated Forges.
+
 ## Prerequisites
 
 - Windows 11 with WSL 2. Forge and `ae` build and run inside WSL; the Aqua Editor is a native Windows executable cross-compiled from WSL.
@@ -58,15 +60,18 @@ Forge's end-to-end tests (`crates/forge-http/tests/replay`) replay engine transc
 
 Released data stays readable: `crates/forge-store/tests/fixtures/released/` holds a database written by the last released Forge (schema 26), which today's Forge must open, migrate, back up and roll back, and `crates/editor-core/tests/core/released_forge/` holds that Forge's answers, which today's Editor must read. Make new ones with the released source, never with today's code.
 
-Outside the workspace:
+Check syntax highlighting for every supported language with the Editor tests.
+
+```sh
+CARGO_TARGET_DIR=target/integration cargo nextest run --locked -p editor-ui -E 'test(markdown::highlight::)'
+```
+
+Run the development, release and Mermaid checks from the repository root.
 
 ```sh
 python3 tests/nix/dev.py
 python3 tests/release.py
-python3 vendor/highlighting/verify.py
 python3 vendor/mermaid-rs-renderer/verify.py
-cargo nextest run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --cargo-profile release
-cargo run --manifest-path vendor/highlighting/validation/Cargo.toml --locked --release --bin check_patterns
 ```
 
 ## iPhone and iPad

@@ -310,28 +310,26 @@ impl Touch {
                 doing,
                 ..
             } => {
+                let mut previous = fingers.map(|finger| finger.at);
                 let Some(finger) = fingers.iter_mut().find(|finger| finger.contact == contact)
                 else {
                     return Vec::new();
                 };
-                let last = std::mem::replace(&mut finger.at, at);
+                finger.at = at;
                 let [a, b] = fingers.map(|finger| finger.at);
-                let (before_a, before_b) = if fingers[0].contact == contact {
-                    (last, b)
-                } else {
-                    (a, last)
-                };
                 let centre = middle(a, b);
-                let before = middle(before_a, before_b);
                 if matches!(doing, Two::Undecided) {
                     let apart = (distance(a, b) - distance(from[0], from[1])).abs();
                     let travelled = distance(centre, middle(from[0], from[1]));
                     if apart >= PINCH_START && apart > travelled {
                         *doing = Two::Magnifying;
+                        previous = *from;
                     } else if travelled >= SCROLL_START && travelled > apart {
                         *doing = Two::Scrolling;
                     }
                 }
+                let [before_a, before_b] = previous;
+                let before = middle(before_a, before_b);
                 let by = (centre.x - before.x, centre.y - before.y);
                 match doing {
                     Two::Undecided => Vec::new(),
@@ -343,7 +341,7 @@ impl Touch {
                     }],
                     Two::Magnifying => vec![
                         Step::Magnify {
-                            around: centre,
+                            around: before,
                             ratio: distance(a, b).max(1.0) / distance(before_a, before_b).max(1.0),
                         },
                         Step::Pan { x: by.0, y: by.1 },

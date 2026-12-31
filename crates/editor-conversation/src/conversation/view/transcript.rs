@@ -209,10 +209,6 @@ impl std::fmt::Debug for TranscriptObservations {
 }
 
 impl TranscriptObservations {
-    #[cfg(feature = "qualification")]
-    pub fn qualification_paint_serial(&self) -> u64 {
-        self.0.borrow().paint_serial
-    }
     pub fn clear(&self) {
         let mut state = self.0.borrow_mut();
         #[cfg(feature = "qualification")]
@@ -224,20 +220,27 @@ impl TranscriptObservations {
         }
     }
 
+    pub fn current_viewport(&self, conversation: &Conversation) -> Option<CollectionViewport> {
+        let state = self.0.borrow();
+        state
+            .previous
+            .filter(|_| state.keys_epoch == Some(conversation.rows_epoch()))
+    }
+
     pub fn restore_reader(&self, conversation: &Conversation, app: &mut aqua::UiApp) {
         let mut state = self.0.borrow_mut();
         if state.reader == Some(ReaderMove::Unspecified) && reading::at_edge(app) {
             state.reading = None;
             return;
         }
-        let previous = state.reader.and(state.previous).map(|v| v.scroll_y);
+        let moved = state.reader.is_some() && state.previous.is_some();
         let position = state.reading.take_if(|p| p.needs_layout(conversation, app));
         let resume = state.waiting.is_some();
-        let reflow = previous.is_some() && state.keys_epoch != Some(conversation.rows_epoch());
+        let reflow = moved && state.keys_epoch != Some(conversation.rows_epoch());
         drop(state);
         if let Some(position) = position
             && reading::reading(conversation)
-            && let Some(origin) = position.restore(conversation, app, previous)
+            && let Some(origin) = position.restore(conversation, app)
         {
             let mut state = self.0.borrow_mut();
             if let Some(last) = &mut state.previous {
@@ -249,7 +252,7 @@ impl TranscriptObservations {
         } else if reflow && let Err(error) = app.layout() {
             tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
         }
-        if previous.is_some() || resume {
+        if moved || resume {
             self.measure_scroll(app);
         }
     }
@@ -812,12 +815,6 @@ pub fn apply_heights(
     changed
 }
 
-#[derive(Clone)]
-struct TranscriptRow {
-    index: usize,
-    key: RowKey,
-}
-
 pub type BatchedRowFactory = Rc<
     dyn Fn(
         usize,
@@ -851,25 +848,10 @@ pub fn layout_batched_list(
     viewport: Rc<dyn Fn(CollectionViewport)>,
     initial_height: InitialHeight,
 ) -> Element {
-    let rows: Vec<_> = conversation
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, (row, _))| TranscriptRow {
-            index,
-            key: row.key(),
-        })
-        .collect();
-    let heights = rows.clone();
-    let epoch = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        conversation.rows_epoch().hash(&mut hasher);
-        rows.len().hash(&mut hasher);
-        rows.first().map(|row| &row.key).hash(&mut hasher);
-        rows.last().map(|row| &row.key).hash(&mut hasher);
-        hasher.finish()
-    };
+    let keys = conversation.rows.clone();
+    let revisions = keys.clone();
+    let rows = keys.clone();
+    let heights = keys.clone();
     let alignment = match conversation
         .view
         .as_ref()
@@ -879,19 +861,17 @@ pub fn layout_batched_list(
         Some(ShortAlignment::Start) | None => aqua_ui::JustifyContent::START,
     };
     let list = List::new()
-        .items(rows)
-        .shape_epoch(epoch)
-        .key(|row: &TranscriptRow| format!("{:?}", row.key))
-        .revision(move |entry: &TranscriptRow| revision(entry.index, &entry.key))
-        .try_batched_row_with_layout(move |entry: &TranscriptRow, layout| {
-            row(entry.index, &entry.key, layout)
-        })
+        .items(0..keys.len())
+        .shape_epoch(keys.revision())
+        .key(move |&index| format!("{:?}", keys[index].0.key()))
+        .revision(move |&index| revision(index, &revisions[index].0.key()))
+        .try_batched_row_with_layout(move |&index, layout| row(index, &rows[index].0.key(), layout))
         .width_class(|width| width.min(TRANSCRIPT_MAX_WIDTH))
         .virtualize()
         .estimated_row_height(Length::Px(estimated_height))
         .overscan(0)
         .overscan_pixels(transcript_overscan_pixels(conversation))
-        .initial_height(move |index| initial_height(index, &heights[index].key))
+        .initial_height(move |index| initial_height(index, &heights[index].0.key()))
         .on_viewport(move |event| viewport(event))
         .style(
             Style::new()

@@ -4,15 +4,13 @@ mod shown;
 use self::nested::Nested;
 use self::shown::Shown;
 use crate::Hub;
-use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed, Relative};
 use crate::scratch::ThreadFolderError;
 use crate::wsl::Machine;
-use artisan_api::{EngineId, ItemId, Thread, ThreadId};
-use forge_engines::claude::permissions::{ReadRefusal, Rules};
+use artisan_api::{ItemId, Thread, ThreadId};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 const MAX_RESOURCE_BYTES: u64 = artisan_api::TUNNEL_BODY_MAX_BYTES as u64;
 
@@ -41,33 +39,6 @@ pub enum ResourceError {
     TooLarge { path: PathBuf, bytes: u64 },
     #[error("{} changed while reading from byte {start}", path.display())]
     Changed { path: PathBuf, start: u64 },
-    #[error("{} is outside the thread's folder", path.display())]
-    Outside { path: PathBuf },
-    #[error("{} isn't a supported image or video, and only those files are shown from outside the thread's folder", path.display())]
-    NotAnImage { path: PathBuf },
-    #[error("{} is reached through a symbolic link", path.display())]
-    Linked {
-        path: PathBuf,
-        #[source]
-        source: OpenBeneathError,
-    },
-    #[error("open the thread's folder to read resources beneath it")]
-    Root {
-        #[source]
-        source: Arc<RootError>,
-    },
-    #[error("open resource {}", path.display())]
-    Open {
-        path: PathBuf,
-        #[source]
-        source: OpenBeneathError,
-    },
-    #[error("{} is not readable on the agent's behalf", path.display())]
-    Refused {
-        path: PathBuf,
-        #[source]
-        source: ReadRefusal,
-    },
     #[error("read resource {}", path.display())]
     Read {
         path: PathBuf,
@@ -90,22 +61,6 @@ pub enum ResourceError {
         thread: ThreadId,
         #[source]
         source: tokio::task::JoinError,
-    },
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RootError {
-    #[error("resolve the thread's folder {}", folder.display())]
-    Resolve {
-        folder: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("open the thread's folder {} without following links", resolved.display())]
-    Open {
-        resolved: PathBuf,
-        #[source]
-        source: OpenRootError,
     },
 }
 
@@ -137,7 +92,7 @@ impl Written {
                 .strip_prefix("~/")
                 .or_else(|| source.strip_prefix("~\\")),
         };
-        Some(home.filter(|_| !has_scheme(source, "file://")).map_or_else(
+        Some(home.map_or_else(
             || Self {
                 path: source.to_owned(),
                 from_home: false,
@@ -404,317 +359,46 @@ pub(crate) fn host_path(
     })
 }
 
-#[derive(Debug)]
-struct Root {
-    directory: Directory,
-    given: PathBuf,
-    resolved: PathBuf,
+fn open_written(written: &Written, folder: &Path, host: &Host) -> Result<Shown, ResourceError> {
+    let unescaped = written.unescaped();
+    let spellings = || std::iter::once(written).chain(unescaped.as_ref());
+    for spelling in spellings() {
+        match open_shown(&host_path(spelling, folder, host)?) {
+            Err(ResourceError::Missing) => {}
+            opened => return opened,
+        }
+    }
+    for spelling in spellings() {
+        match open_nested(spelling, folder, host) {
+            Err(ResourceError::Missing) => {}
+            opened => return opened,
+        }
+    }
+    Err(ResourceError::Missing)
 }
 
-impl Root {
-    fn acquire(folder: &Path) -> Result<Self, RootError> {
-        let resolved = std::fs::canonicalize(folder)
-            .map(|resolved| without_verbatim_prefix(&resolved))
-            .map_err(|source| RootError::Resolve {
-                folder: folder.to_path_buf(),
-                source,
-            })?;
-        let directory = Directory::open(&resolved).map_err(|source| RootError::Open {
-            resolved: resolved.clone(),
-            source,
-        })?;
-        Ok(Self {
-            directory,
-            given: folder.to_path_buf(),
-            resolved,
-        })
+fn open_nested(written: &Written, folder: &Path, host: &Host) -> Result<Shown, ResourceError> {
+    let path = Path::new(&written.path);
+    if written.from_home
+        || path.is_absolute()
+        || host_path(written, folder, host)? != folder.join(path)
+    {
+        return Err(ResourceError::Missing);
     }
-}
-
-pub(crate) struct Located<'a> {
-    root: &'a Root,
-    relative: Relative,
-    object: PathBuf,
-}
-
-pub(crate) struct Access {
-    root: Result<Root, Arc<RootError>>,
-    rules: Rules,
-}
-
-impl Access {
-    #[must_use]
-    pub(crate) fn load(engine_home: &Path, folder: &Path) -> Self {
-        Self {
-            root: Root::acquire(folder).map_err(Arc::new),
-            rules: Rules::load(engine_home, folder),
+    match nested::find(folder, path) {
+        Nested::Only(found) => open_shown(&found),
+        unsettled @ (Nested::Nowhere | Nested::Several | Nested::TooManyFolders) => {
+            tracing::debug!(path = %path.display(), ?unsettled, "no single file in the thread's folder matches the link");
+            Err(ResourceError::Missing)
         }
-    }
-
-    pub(crate) fn locate(&self, live: &Path) -> Result<Located<'_>, ResourceError> {
-        let root = self.root.as_ref().map_err(|source| ResourceError::Root {
-            source: Arc::clone(source),
-        })?;
-        let relative = match beneath::place(live, &[&root.given, &root.resolved]) {
-            Placed::Beneath(relative) => relative,
-            Placed::Root => {
-                return Err(ResourceError::NotRegular {
-                    path: live.to_path_buf(),
-                });
-            }
-            Placed::Outside => {
-                return Err(ResourceError::Outside {
-                    path: live.to_path_buf(),
-                });
-            }
-        };
-        let object = root.resolved.join(relative.path());
-        self.may_read(&object)?;
-        Ok(Located {
-            root,
-            relative,
-            object,
-        })
-    }
-
-    #[cfg_attr(
-        not(windows),
-        expect(
-            clippy::unused_self,
-            reason = "only Windows checks the rules again against the opened handle's final path"
-        )
-    )]
-    pub(crate) fn open(&self, located: &Located<'_>) -> Result<std::fs::File, ResourceError> {
-        let object = &located.object;
-        let file =
-            beneath::open_file(&located.root.directory, &located.relative).map_err(|failure| {
-                match failure {
-                    OpenBeneathError::Linked { .. } => ResourceError::Linked {
-                        path: object.clone(),
-                        source: failure,
-                    },
-                    OpenBeneathError::Open { source, .. }
-                        if source.kind() == std::io::ErrorKind::NotFound =>
-                    {
-                        ResourceError::Missing
-                    }
-                    OpenBeneathError::Open { .. } => ResourceError::Open {
-                        path: object.clone(),
-                        source: failure,
-                    },
-                }
-            })?;
-        #[cfg(windows)]
-        {
-            let opened = beneath::final_path(&file).map_err(|source| ResourceError::Read {
-                path: object.clone(),
-                source,
-            })?;
-            self.may_read(&without_verbatim_prefix(&opened))?;
-        }
-        Ok(file)
-    }
-
-    fn may_read(&self, object: &Path) -> Result<(), ResourceError> {
-        self.rules
-            .may_read(object)
-            .map_err(|source| ResourceError::Refused {
-                path: object.to_path_buf(),
-                source,
-            })
-    }
-
-    fn open_written(
-        &self,
-        written: &Written,
-        folder: &Path,
-        host: &Host,
-    ) -> Result<Shown, ResourceError> {
-        let unescaped = written.unescaped();
-        let spellings = || std::iter::once(written).chain(unescaped.as_ref());
-        for spelling in spellings() {
-            match self.open_shown(&host_path(spelling, folder, host)?) {
-                Err(ResourceError::Missing) => {}
-                opened => return opened,
-            }
-        }
-        for spelling in spellings() {
-            match self.open_nested(spelling, folder, host) {
-                Err(ResourceError::Missing) => {}
-                opened => return opened,
-            }
-        }
-        Err(ResourceError::Missing)
-    }
-
-    fn open_nested(
-        &self,
-        written: &Written,
-        folder: &Path,
-        host: &Host,
-    ) -> Result<Shown, ResourceError> {
-        let path = Path::new(&written.path);
-        if written.from_home
-            || path.is_absolute()
-            || host_path(written, folder, host)? != folder.join(path)
-        {
-            return Err(ResourceError::Missing);
-        }
-        match nested::find(folder, path) {
-            Nested::Only(found) => self.open_shown(&found),
-            unsettled @ (Nested::Nowhere | Nested::Several | Nested::TooManyFolders) => {
-                tracing::debug!(path = %path.display(), ?unsettled, "no single file in the thread's folder matches the link");
-                Err(ResourceError::Missing)
-            }
-        }
-    }
-
-    fn open_shown(&self, live: &Path) -> Result<Shown, ResourceError> {
-        let scoped = self.locate(live).and_then(|located| {
-            self.open(&located)
-                .map(|file| Shown::scoped(file, located.object))
-        });
-        match scoped {
-            Err(ResourceError::Outside { .. } | ResourceError::Linked { .. }) => {
-                self.open_loose_media(live)
-            }
-            result => result,
-        }
-    }
-
-    fn open_loose_media(&self, live: &Path) -> Result<Shown, ResourceError> {
-        let resolved = std::fs::canonicalize(live)
-            .map(|resolved| without_verbatim_prefix(&resolved))
-            .map_err(|error| io_failure(live, error))?;
-        self.may_read(&resolved)?;
-        let file = open_kept(&resolved).map_err(|error| io_failure(&resolved, error))?;
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd as _;
-            let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
-            let opened = std::fs::read_link(&fd_path).map_err(|source| ResourceError::Read {
-                path: resolved.clone(),
-                source,
-            })?;
-            self.may_read(&opened)?;
-        }
-        #[cfg(windows)]
-        {
-            let opened = beneath::final_path(&file).map_err(|source| ResourceError::Read {
-                path: resolved.clone(),
-                source,
-            })?;
-            self.may_read(&without_verbatim_prefix(&opened))?;
-        }
-        Ok(Shown::media(file, resolved))
     }
 }
 
-const ISO_MEDIA_IMAGE_BRANDS: [&[u8; 4]; 10] = [
-    b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1",
-];
-const BMP_HEADER_SIZES: [u32; 7] = [12, 40, 52, 56, 64, 108, 124];
-
-pub(crate) fn is_svg(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(1024)];
-    let text = std::str::from_utf8(head).unwrap_or_else(|error| {
-        std::str::from_utf8(&head[..error.valid_up_to()])
-            .expect("invariant: the prefix up to valid_up_to is UTF-8")
-    });
-    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        if let Some(after) = rest.strip_prefix("<?") {
-            let Some((_, tail)) = after.split_once("?>") else {
-                return false;
-            };
-            rest = tail.trim_start();
-        } else if let Some(after) = rest.strip_prefix("<!--") {
-            let Some((_, tail)) = after.split_once("-->") else {
-                return false;
-            };
-            rest = tail.trim_start();
-        } else if let Some(after) = rest
-            .get(..9)
-            .filter(|prefix| prefix.eq_ignore_ascii_case("<!doctype"))
-            .and_then(|_| rest.get(9..))
-        {
-            let Some((declaration, tail)) = after.split_once('>') else {
-                return false;
-            };
-            let root = declaration.split_whitespace().next().unwrap_or_default();
-            if !root.eq_ignore_ascii_case("svg") {
-                return false;
-            }
-            rest = tail.trim_start();
-        } else {
-            break;
-        }
-    }
-    let Some(after) = rest
-        .get(..4)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("<svg"))
-        .and_then(|_| rest.get(4..))
-    else {
-        return false;
-    };
-    after
-        .as_bytes()
-        .first()
-        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
-}
-
-fn is_video(path: &Path, bytes: &[u8]) -> bool {
-    let Some(extension) = path.extension().and_then(std::ffi::OsStr::to_str) else {
-        return false;
-    };
-    match extension.to_ascii_lowercase().as_str() {
-        "mp4" | "m4v" | "mov" => {
-            bytes.get(4..8) == Some(b"ftyp")
-                && matches!(
-                    bytes.get(8..12),
-                    Some(
-                        b"isom"
-                            | b"iso2"
-                            | b"iso4"
-                            | b"iso5"
-                            | b"iso6"
-                            | b"mp41"
-                            | b"mp42"
-                            | b"avc1"
-                            | b"M4V "
-                            | b"qt  "
-                            | b"dash"
-                    )
-                )
-        }
-        "webm" | "mkv" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
-        "avi" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI "),
-        "ogv" => bytes.starts_with(b"OggS\0"),
-        _ => false,
-    }
-}
-
-fn is_image(bytes: &[u8]) -> bool {
-    let at = |start: usize, length: usize| bytes.get(start..start + length);
-    let le_u16 = |start| at(start, 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let le_u32 = |start| at(start, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.starts_with(b"RIFF") && at(8, 4) == Some(b"WEBP"))
-        || (bytes.starts_with(b"BM")
-            && le_u32(14).is_some_and(|size| BMP_HEADER_SIZES.contains(&size)))
-        || bytes.starts_with(b"II*\0")
-        || bytes.starts_with(b"MM\0*")
-        || (bytes.starts_with(&[0, 0, 1, 0]) && le_u16(4).is_some_and(|count| count > 0))
-        || (at(4, 4) == Some(b"ftyp")
-            && at(8, 4).is_some_and(|brand| {
-                ISO_MEDIA_IMAGE_BRANDS
-                    .iter()
-                    .any(|known| known.as_slice() == brand)
-            }))
-        || is_svg(bytes)
+fn open_shown(live: &Path) -> Result<Shown, ResourceError> {
+    let resolved = std::fs::canonicalize(live)
+        .map(|resolved| without_verbatim_prefix(&resolved))
+        .map_err(|error| io_failure(live, error))?;
+    Shown::open(&resolved)
 }
 
 fn io_failure(path: &Path, error: std::io::Error) -> ResourceError {
@@ -729,7 +413,7 @@ fn io_failure(path: &Path, error: std::io::Error) -> ResourceError {
 }
 
 #[cfg(unix)]
-fn open_kept(path: &Path) -> std::io::Result<std::fs::File> {
+fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
     rustix::fs::open(
         path,
@@ -741,7 +425,7 @@ fn open_kept(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(windows)]
-fn open_kept(path: &Path) -> std::io::Result<std::fs::File> {
+fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     std::fs::File::options()
@@ -787,10 +471,6 @@ pub(crate) fn without_verbatim_prefix(path: &Path) -> PathBuf {
 }
 
 impl Hub {
-    fn resource_access(&self, folder: &Path) -> Access {
-        Access::load(&self.engines().home(EngineId::Claude), folder)
-    }
-
     pub async fn read_resource(
         &self,
         thread: &Thread,
@@ -826,31 +506,31 @@ impl Hub {
                 written.from_home,
             )
         });
-        let keep_at_view = match item {
+        let (keep_at_view, folder) = match item {
             Some(item) => self
                 .store()
-                .resource_kept_at_view(&thread.id, item)
+                .resource_view(thread, item)
                 .await
                 .map_err(ResourceError::KeptAtView)?,
-            None => false,
+            None => (false, None),
         };
-        let folder = self
-            .thread_folder(thread)
-            .await
-            .map_err(ResourceError::Folder)?;
+        let folder = match folder {
+            Some(folder) => folder,
+            None => self
+                .thread_folder(thread)
+                .await
+                .map_err(ResourceError::Folder)?,
+        };
         let written = written.clone();
-        let hub = self.clone();
         tokio::task::spawn_blocking(move || {
             if let Some(kept) = snapshot.as_deref() {
-                match Shown::kept(kept) {
+                match Shown::open(kept) {
                     Ok(opened) => return read(opened),
                     Err(ResourceError::Missing) => {}
                     Err(error) => return Err(error),
                 }
             }
-            let opened = hub
-                .resource_access(&folder)
-                .open_written(&written, &folder, &HOST)?;
+            let opened = open_written(&written, &folder, &HOST)?;
             match snapshot.as_deref().filter(|_| keep_at_view) {
                 Some(target) => read(opened.keep_at_view(target)?),
                 None => read(opened),
@@ -892,7 +572,6 @@ impl Hub {
         };
         let (hub, thread, item) = (self.clone(), thread_id.clone(), item_id.clone());
         let kept = tokio::task::spawn_blocking(move || {
-            let access = hub.resource_access(&folder);
             let targets = shown.into_iter().filter_map(|written| {
                 hub.store()
                     .resource_snapshot_target(&thread, &item, &written.path, written.from_home)
@@ -902,8 +581,7 @@ impl Hub {
                 if target.is_file() {
                     continue;
                 }
-                if let Err(error) = access
-                    .open_written(&written, &folder, &HOST)
+                if let Err(error) = open_written(&written, &folder, &HOST)
                     .and_then(|mut shown| shown.capture(&target))
                 {
                     tracing::debug!(%thread, %item, "resource not kept: {}", diagnostics::chain(&error));

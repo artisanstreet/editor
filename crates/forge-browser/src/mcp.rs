@@ -1,6 +1,6 @@
 use crate::broker::CallError;
 use crate::command::{Command, Request, Tab};
-use crate::peers::{PeerCallError, Peers, Place};
+use crate::peers::{PeerCallError, PeerFailure, Peers, Place};
 use crate::reply::{Reply, ReplyShapeError};
 use crate::tools;
 use artisan_api::{Decision, ThreadId};
@@ -9,18 +9,6 @@ use forge_runs::{ApprovalError, Hub, Refused};
 use futures::FutureExt as _;
 use serde_json::Value;
 use std::time::Duration;
-
-fn script_card(tab: &Tab, url: &str, script: &str) -> String {
-    let longest_run = script
-        .split(|character| character != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat(longest_run.max(2) + 1);
-    format!(
-        "Run this script in your browser, signed in as you, on {url} (tab {tab}). It won't run if the tab moves to another page first.\n{fence}js\n{script}\n{fence}"
-    )
-}
 
 const EDITOR_CARD_OUTLASTS_BROWSER: Duration = Duration::from_secs(15);
 const DONE_IN_EDITOR: &str =
@@ -51,6 +39,13 @@ pub enum BrowserError {
         #[source]
         source: Box<PeerCallError>,
     },
+    #[error("list tabs for thread {thread}")]
+    Tabs {
+        thread: ThreadId,
+        browsers: String,
+        #[source]
+        source: Box<Self>,
+    },
     #[error("read the browser's {tool} result for thread {thread}")]
     Reply {
         tool: String,
@@ -58,18 +53,19 @@ pub enum BrowserError {
         #[source]
         source: ReplyShapeError,
     },
-    #[error("ask approval to run a script in the browser for thread {thread}")]
-    Approval {
-        thread: ThreadId,
-        #[source]
-        source: Box<ApprovalError>,
-    },
     #[error("ask the user to take over in the browser for thread {thread}")]
     Handoff {
         thread: ThreadId,
         #[source]
         source: Box<ApprovalError>,
     },
+}
+
+fn timeout(details: &str) -> Failure {
+    Failure::Refused(format!(
+        "{}. Use tabs to check for a pending call or handoff. If you only need page text, use snapshot.",
+        details.trim_end_matches('.')
+    ))
 }
 
 impl ToolError for BrowserError {
@@ -84,14 +80,29 @@ impl ToolError for BrowserError {
                 | CallError::Gone { .. }
                 | CallError::Load(_) => Failure::Refused(source.to_string()),
                 CallError::Failed { failure, .. } => Failure::Refused(failure.to_string()),
-                CallError::Disconnected { .. } | CallError::TimedOut { .. } => {
-                    Failure::Refused(diagnostics::chain(self))
-                }
+                CallError::TimedOut { .. } => timeout(&diagnostics::chain(self)),
+                CallError::Disconnected { .. } => Failure::Refused(diagnostics::chain(self)),
             },
-            Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
-            Self::Handoff { source, .. } | Self::Approval { source, .. } => {
-                Failure::classified(source.class(), &**source)
+            Self::Elsewhere { source, .. }
+                if matches!(
+                    **source,
+                    PeerCallError::TimedOut { .. }
+                        | PeerCallError::Failed {
+                            failure: PeerFailure::TimedOut { .. },
+                            ..
+                        }
+                ) =>
+            {
+                timeout(&diagnostics::chain(&**source))
             }
+            Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
+            Self::Tabs {
+                browsers, source, ..
+            } => match source.failure() {
+                Failure::Refused(reason) => Failure::Refused(format!("{reason}\n{browsers}")),
+                Failure::Broken => Failure::Broken,
+            },
+            Self::Handoff { source, .. } => Failure::classified(source.class(), &**source),
             Self::Thread { .. } | Self::Reply { .. } => Failure::Broken,
         }
     }
@@ -196,17 +207,9 @@ impl BrowserMcp {
         );
         tokio::pin!(asked);
         let handing = self.answer(caller, tool, title, command);
-        let handoff_failed = |source| BrowserError::Handoff {
-            thread: caller.clone(),
-            source: Box::new(source),
-        };
-        tokio::select! {
+        let (editor, browser) = tokio::select! {
             biased;
-            answered = &mut asked => match answered {
-                Ok(()) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                Err(ApprovalError::Declined { .. }) => Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())]),
-                Err(source) => Err(handoff_failed(source)),
-            },
+            answered = &mut asked => (answered,None),
             reply = handing => {
                 let decision = match &reply {
                     Ok(reply) if reply.handed_back() => Decision::AllowOnce,
@@ -215,23 +218,23 @@ impl BrowserMcp {
                 if settle.send(decision).is_err() {
                     tracing::debug!(thread = %caller, "the Editor card was answered while the browser answered too");
                 }
-                let handed_back = reply.as_ref().is_ok_and(Reply::handed_back);
-                let editor = asked.await;
-                if handed_back {
-                    if let Err(error) = &editor {
-                        tracing::debug!(thread = %caller, "the Editor card settled after the page handed back: {}", diagnostics::chain(error));
-                    }
-                    return Ok(reply?.into_contents());
-                }
-                match editor {
-                    Ok(()) if !handed_back => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                    Err(ApprovalError::Declined { .. }) => {
-                        Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
-                    }
-                    Ok(()) | Err(ApprovalError::Unanswered { .. }) => Ok(reply?.into_contents()),
-                    Err(source) => Err(handoff_failed(source)),
-                }
+                (asked.await, Some(reply))
             }
+        };
+        match (editor, browser) {
+            (Err(ApprovalError::Declined { .. }), _) => {
+                Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
+            }
+            (Ok(()), Some(Ok(reply))) if reply.handed_back() => Ok(reply.into_contents()),
+            (Ok(()), _) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
+            (Err(ApprovalError::Unanswered { .. }), Some(Ok(reply))) if !reply.handed_back() => {
+                Ok(reply.into_contents())
+            }
+            (Err(ApprovalError::Unanswered { .. }), Some(Err(error))) => Err(error),
+            (Err(source), _) => Err(BrowserError::Handoff {
+                thread: caller.clone(),
+                source: Box::new(source),
+            }),
         }
     }
 
@@ -245,14 +248,22 @@ impl BrowserMcp {
         match request {
             Request::Run { command, browser } => match command.handoff_message() {
                 None => {
-                    let mut contents = self
+                    let result = self
                         .answer_in(caller, tool, &title, browser.as_deref(), &command)
-                        .await?
-                        .into_contents();
-                    if command == Command::Tabs {
-                        contents.extend(self.browsers(caller));
+                        .await;
+                    match (result, self.browser_choices(caller, &command)) {
+                        (Ok(reply), choices) => {
+                            let mut contents = reply.into_contents();
+                            contents.extend(choices.map(Content::Text));
+                            Ok(contents)
+                        }
+                        (Err(source), Some(browsers)) => Err(BrowserError::Tabs {
+                            thread: caller.clone(),
+                            browsers,
+                            source: Box::new(source),
+                        }),
+                        (Err(error), None) => Err(error),
                     }
-                    Ok(contents)
                 }
                 Some(message) => self.hand_off(caller, tool, &title, &command, message).await,
             },
@@ -262,14 +273,12 @@ impl BrowserMcp {
         }
     }
 
-    fn browsers(&self, caller: &ThreadId) -> Option<Content> {
+    fn browser_choices(&self, caller: &ThreadId, command: &Command) -> Option<String> {
+        if *command != Command::Tabs {
+            return None;
+        }
         let browsers = self.peers.everywhere(caller);
-        (browsers.len() > 1).then(|| {
-            Content::Text(
-                serde_json::to_string(&serde_json::json!({ "browsers": browsers }))
-                    .expect("invariant: listed browsers always serialize to JSON"),
-            )
-        })
+        (browsers.len() > 1).then(|| serde_json::json!({ "browsers": browsers }).to_string())
     }
 
     async fn evaluate(
@@ -297,18 +306,6 @@ impl BrowserMcp {
                 unreachable!("invariant: locate for thread {caller} decodes as Located")
             }
         };
-        self.hub
-            .ask_approval_on(
-                forge_engines::BROWSER_MCP,
-                caller,
-                tool,
-                script_card(&tab, &located.url, &expression),
-            )
-            .await
-            .map_err(|source| BrowserError::Approval {
-                thread: caller.clone(),
-                source: Box::new(source),
-            })?;
         let bound = Command::Eval {
             tab,
             expression,
@@ -323,6 +320,7 @@ impl BrowserMcp {
 
 impl ToolSet for BrowserMcp {
     type Error = BrowserError;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         forge_engines::BROWSER_MCP

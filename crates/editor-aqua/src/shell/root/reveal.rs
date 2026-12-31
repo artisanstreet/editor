@@ -6,9 +6,8 @@ use crate::sidebar::list::HitRow;
 use aqua::UiApp;
 use aqua_core::NodeId;
 use aqua_ui::tree::NodeKind;
-use icu_casemap::CaseMapper;
-use icu_normalizer::DecomposingNormalizerBorrowed;
-use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
+use artisan_api::folded::needle as fold;
+use editor_ui::markdown::find_folded;
 use std::time::Duration;
 use web_time::Instant;
 
@@ -40,7 +39,7 @@ pub(super) struct Reveal {
 
 impl Reveal {
     pub(super) fn new(hit: HitRow, now: Instant) -> Self {
-        let needle = fold(&hit.needle);
+        let needle = fold(&hit.query).into_owned();
         Self {
             hit,
             needle,
@@ -50,71 +49,8 @@ impl Reveal {
     }
 }
 
-fn fold(text: &str) -> String {
-    let folded = CaseMapper::new().fold_string(text);
-    DecomposingNormalizerBorrowed::new_nfd()
-        .normalize(&folded)
-        .into_owned()
-}
-
 pub fn find_ignoring_case(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     find_folded(text, &fold(needle))
-}
-
-struct Folded {
-    text: String,
-    clusters: Vec<(usize, usize)>,
-}
-
-impl Folded {
-    fn new(text: &str) -> Self {
-        let classes = CanonicalCombiningClassMapBorrowed::new();
-        let mut starts: Vec<usize> = text
-            .char_indices()
-            .filter(|(offset, character)| *offset == 0 || classes.get_u8(*character) == 0)
-            .map(|(offset, _)| offset)
-            .collect();
-        starts.push(text.len());
-        let mut folded = String::with_capacity(text.len());
-        let mut clusters = Vec::with_capacity(starts.len());
-        for pair in starts.windows(2) {
-            let [start, end] = *pair else {
-                unreachable!("invariant: windows(2) yields pairs");
-            };
-            clusters.push((folded.len(), start));
-            folded.push_str(&fold(
-                text.get(start..end)
-                    .expect("invariant: cluster starts fall on char boundaries"),
-            ));
-        }
-        clusters.push((folded.len(), text.len()));
-        Self {
-            text: folded,
-            clusters,
-        }
-    }
-
-    fn original(&self, folded: usize) -> Option<usize> {
-        match self.clusters.binary_search_by_key(&folded, |(at, _)| *at) {
-            Ok(index) => self.clusters.get(index).map(|(_, original)| *original),
-            Err(_inside_a_cluster) => None,
-        }
-    }
-}
-
-fn find_folded(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
-    if needle.is_empty() {
-        return None;
-    }
-    let folded = Folded::new(text);
-    folded.clusters.iter().find_map(|(at, start)| {
-        folded
-            .text
-            .get(*at..)
-            .filter(|rest| rest.starts_with(needle))
-            .and_then(|_| folded.original(at + needle.len()))
-            .map(|end| *start..end)
-    })
 }
 
 pub fn estimated_row(rows: &[usize], depth: (u32, u32)) -> Option<usize> {

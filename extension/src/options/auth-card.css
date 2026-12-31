@@ -1,5 +1,6 @@
 .auth {
   min-height: 100dvh;
+  padding-block: 12px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
@@ -23,6 +24,11 @@
   aspect-ratio: 136.675 / 225.15;
   background-color: currentColor;
   mask: url("../../../crates/editor-assets/svg/artisan/wordmark-stacked.svg") center / contain no-repeat;
+}
+
+@media (max-height: 440px) {
+  .auth header { padding-block: 12px; }
+  .auth .wordmark { height: 44px; }
 }
 
 .auth .inner {

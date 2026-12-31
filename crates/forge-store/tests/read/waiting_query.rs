@@ -1,21 +1,15 @@
-#[test]
-fn waiting_query_uses_its_ordered_partial_index_with_one_hundred_thousand_historical_items() {
-    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    crate::schema::migrate(
-        &mut conn,
-        &crate::schema::Upgrade::of(&crate::Environment::system()),
-    )
-    .unwrap();
-    conn.execute_batch(include_str!("historical_items.sql"))
-        .unwrap();
-    conn.execute(include_str!("waiting_items.sql"), []).unwrap();
-    conn.execute_batch(include_str!("analyze.sql")).unwrap();
-    let mut explain = conn.prepare(include_str!("explain_waiting.sql")).unwrap();
+pub(super) fn assert_waiting_order(conn: &rusqlite::Connection) {
+    let mut explain = conn
+        .prepare(concat!(
+            "EXPLAIN QUERY PLAN ",
+            include_str!("../../src/sql/pending/awaiting_user.sql")
+        ))
+        .expect("prepare waiting plan");
     let details = explain
-        .query_map([], |row| row.get::<_, String>(3))
-        .unwrap()
+        .query_map([super::WAITING_ITEMS], |row| row.get::<_, String>(3))
+        .expect("explain waiting query")
         .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
+        .expect("read waiting plan");
     assert!(
         details
             .iter()
@@ -26,7 +20,7 @@ fn waiting_query_uses_its_ordered_partial_index_with_one_hundred_thousand_histor
         !details.iter().any(|detail| detail.contains("TEMP B-TREE")),
         "waiting identities must not sort historical Items: {details:?}"
     );
-    let pending = super::items_awaiting_user(&conn).unwrap();
+    let pending = super::items_awaiting_user(conn).expect("load pending items");
     assert_eq!(
         pending
             .iter()

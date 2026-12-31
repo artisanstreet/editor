@@ -110,12 +110,12 @@ impl MarkdownPresenter {
                 return false;
             }
             while projected
-                .range(row)
+                .shape.range(row)
                 .is_some_and(|leaf| leaf.end <= range.start)
             {
                 row += 1;
             }
-            if let Some(leaf) = projected.range(row)
+            if let Some(leaf) = projected.shape.range(row)
                 && leaf.start == range.start && leaf.end > range.end
                 && let Some(images) = leaves.get(row).and_then(|leaf| leaf.paragraph())
                 && !has_prose(images)

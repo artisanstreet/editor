@@ -1,7 +1,7 @@
 use crate::Hub;
 use artisan_api::daemon::board::{Activity, Board};
 use artisan_api::daemon::{
-    Availability, Catalog, InvalidProfile, PROFILE, Profile, Role, Selection,
+    Availability, Catalog, ENABLED, InvalidProfile, PROFILE, Profile, Role, Selection,
 };
 use artisan_api::{
     EngineConfig, EngineStatus, Item, ItemKind, ProjectId, RunId, Seq, Thread, ThreadId, Timestamp,
@@ -135,6 +135,12 @@ impl Hub {
                     .await?;
                 Continuation::Overloaded
             }
+            Retry::SignedOut => {
+                self.store()
+                    .update_daemon(move |board| board.cool(engine, model, now, now + 60_000))
+                    .await?;
+                Continuation::Overloaded
+            }
             Retry::UsageLimit { resets_at } => {
                 let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
                 if engine != artisan_api::EngineId::OpenCode {
@@ -153,6 +159,28 @@ impl Hub {
         Ok(Profile::read(
             self.store().setting(PROFILE).await?.as_ref(),
         )?)
+    }
+
+    pub(crate) async fn accepts_daemon_reply(
+        &self,
+        project: &ProjectId,
+        expected: &Profile,
+    ) -> Result<bool, RouteError> {
+        let current = match self.store().setting_pair([ENABLED, PROFILE]).await {
+            Ok((enabled, profile)) => {
+                let switch = artisan_api::switch_decl(ENABLED).switch(enabled.as_ref());
+                crate::side::switch_enabled(ENABLED, switch)
+                    && &Profile::read(profile.as_ref())? == expected
+            }
+            Err(error) => {
+                tracing::debug!(
+                    error = diagnostics::chain(&error),
+                    "retrying the Daemon settings separately"
+                );
+                self.enabled(ENABLED).await && &self.daemon_profile().await? == expected
+            }
+        };
+        Ok(current && !expected.quiet(project, self.store().now()))
     }
 
     pub(super) async fn default_config(&self) -> Result<Option<EngineConfig>, RouteError> {
@@ -198,10 +226,9 @@ impl Hub {
         automatic: bool,
     ) -> Result<Selection, RouteError> {
         let request = self.daemon_request(project, role, false, automatic).await?;
-        let mut board = self.store().daemon_board().await?;
+        let board = self.store().daemon_board().await?;
         request
-            .admit(&mut board, None)
-            .map(|route| route.selection)
+            .select(&board)
             .map_err(|source| RouteError::Blocked {
                 project: project.clone(),
                 role,
@@ -244,7 +271,7 @@ impl Hub {
         );
         let automatic = thread.is_automatic_repair();
         if automatic
-            && (!self.enabled(artisan_api::daemon::ENABLED).await
+            && (!self.enabled(ENABLED).await
                 || self.daemon_profile().await?.initiative(&thread.project_id)
                     != artisan_api::daemon::Initiative::Cracked)
         {
@@ -336,8 +363,8 @@ impl Recovery {
         let Some(model) = model else { return Ok(None) };
         let continuation = hub.cool_down(engine, model, seat, failure).await?;
         let request = hub.daemon_request(project, *role, *images, false).await?;
-        let mut board = hub.store().daemon_board().await?;
-        match request.admit(&mut board, None) {
+        let board = hub.store().daemon_board().await?;
+        match request.select(&board) {
             Ok(_) => Ok(Some(forge_store::Park {
                 continuation,
                 due_at: now,

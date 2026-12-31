@@ -23,7 +23,6 @@ const HEADING: Row = Row::ListHeading;
 const CARD: Surface = Surface::Tooltip(Tooltip::Card);
 const CARD_WIDTH: f32 = 320.0;
 const VALUE_WIDTH: f32 = 150.0;
-const DOT: f32 = 6.0;
 const PULSE_MS: u32 = 1_600;
 const PULSE_FLOOR: f32 = 0.4;
 
@@ -90,15 +89,13 @@ fn static_row(theme: &ArtisanTheme, children: Vec<Element>) -> Element {
 }
 
 fn status_dot(color: Oklch, pulse: Option<u32>) -> Element {
-    let mut style = Style::new().background_paint(aqua::style::BackgroundPaint::Solid(
-        color.to_reference_paint(),
-    ));
+    let mut dot = Row::status_dot(color);
     if let Some(start_ms) = pulse {
-        style = style.quad_pulse(aqua_core::scene::QuadPulse {
+        dot = dot.style(Style::new().quad_pulse(aqua_core::scene::QuadPulse {
             start_ms,
             period_ms: PULSE_MS,
             min_opacity: PULSE_FLOOR,
-        });
+        }));
     }
     let edge = IconSize::Md.px();
     Container::new()
@@ -110,14 +107,7 @@ fn status_dot(color: Oklch, pulse: Option<u32>) -> Element {
                 .align(AlignItems::CENTER)
                 .justify(JustifyContent::CENTER),
         )
-        .child(
-            Container::new()
-                .width(DOT)
-                .height(DOT)
-                .radius(DOT / 2.0)
-                .style(style)
-                .build(),
-        )
+        .child(dot.build())
         .build()
 }
 
@@ -203,16 +193,6 @@ pub fn agent_card(
             format!("{}K", tokens / 1_000)
         };
         settings.push((AssetId::TABLER_ARROWS_HORIZONTAL, label));
-    }
-    if let Some(config) = config {
-        settings.push((
-            AssetId::TABLER_LOCK,
-            match config.permissions {
-                artisan_api::Permissions::Auto => "Auto",
-                artisan_api::Permissions::Full => "Full access",
-            }
-            .into(),
-        ));
     }
     AgentCard {
         engine,

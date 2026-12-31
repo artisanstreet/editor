@@ -2,11 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use aqua::{UiApp, prelude::DisplayItem};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::{
-    element::{Container, Key},
-    style::Length,
-    tree::hash_key,
-};
+use aqua_ui::{element::Container, style::Length};
 use editor_aqua::ui::{
     tab_card::{GeometryCache, TabCard},
     theme::ArtisanTheme,
@@ -43,17 +39,7 @@ fn tab_card_prepaints_measured_tab_before_paint_and_updates_after_layout() {
             .expect("shell emitted on first frame")
     };
     let before = shell(&mut app);
-    let tab_key = hash_key(Key::from("card-tab"));
-    let tab = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|id| {
-            app.tree()
-                .get(*id)
-                .is_some_and(|node| node.key == Some(tab_key))
-        })
-        .unwrap();
+    let tab = test_support::editor::ui::node_with_key(&app, "card-tab");
     let child = app.tree().get(tab).unwrap().children[0];
     let mut style = app.tree().get(child).unwrap().style.clone();
     style.width = aqua_ui::style::Extent::Length(Length::Px(120.0));

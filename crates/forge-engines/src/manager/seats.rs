@@ -85,6 +85,28 @@ impl Engines {
     }
 
     #[must_use]
+    pub fn seat_account(&self, engine: EngineId, seat: &Seat) -> Option<String> {
+        let slot = self.slot(engine);
+        let state = match seat {
+            Seat::Primary => slot.sign_in.state(),
+            Seat::Pooled { account } => {
+                let pooled = lock(&slot.pooled)
+                    .iter()
+                    .find(|pooled| pooled.id == *account)
+                    .cloned()?;
+                pooled.sign_in.state()
+            }
+        };
+        match state {
+            SignInState::SignedIn { account, .. } => account,
+            SignInState::SignedOut
+            | SignInState::Failed { .. }
+            | SignInState::LoggingIn { .. }
+            | SignInState::Unknown => None,
+        }
+    }
+
+    #[must_use]
     pub fn has_seat(&self, engine: EngineId, seat: &Seat) -> bool {
         match seat {
             Seat::Primary => true,
@@ -103,14 +125,7 @@ impl Engines {
         match seat {
             Seat::Primary => Ok(self.home(engine)),
             Seat::Pooled { account } => {
-                let pooled = self
-                    .pooled_accounts(engine)
-                    .into_iter()
-                    .find(|pooled| pooled.id == *account)
-                    .ok_or_else(|| super::UnknownAccount {
-                        engine,
-                        account: account.clone(),
-                    })?;
+                let pooled = self.pooled_account(engine, account)?;
                 if let Err(error) =
                     crate::pool::sync_overlay(engine, &self.home(engine), &pooled.home)
                 {

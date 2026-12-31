@@ -267,8 +267,21 @@ enum Indexed {
     LeftOut,
 }
 
-fn index_item(conn: &Connection, item: &Item) -> Result<Indexed, StorageError> {
-    match super::index(conn, item) {
+fn index_item(
+    conn: &Connection,
+    item: &Item,
+    rowid: i64,
+    stored_id: rusqlite::types::ValueRef<'_>,
+) -> Result<Indexed, StorageError> {
+    let rowid = if stored_id == rusqlite::types::ValueRef::Text(item.id.as_str().as_bytes()) {
+        rowid
+    } else {
+        conn.prepare_cached(include_str!("../sql/recall/rowid.sql"))
+            .at("recall/rowid.sql")?
+            .query_row([item.id.as_str()], |row| row.get(0))
+            .at("recall/rowid.sql")?
+    };
+    match super::index(conn, item, rowid, crate::item_row::Origin::Existing) {
         Ok(()) => Ok(Indexed::Searchable),
         Err(ContentError::Storage(StorageError::Decode { kind, source })) => {
             tracing::warn!(
@@ -342,13 +355,13 @@ pub(crate) fn build_batch(
         let Some(row) = rows.next().at("recall/items.sql").map_err(read)? else {
             break StepEnd::RowsRunOut;
         };
-        let (rowid, body): (i64, String) = (
-            row.get(0).at("recall/items.sql").map_err(read)?,
-            row.get(1).at("recall/items.sql").map_err(read)?,
-        );
+        let rowid = row.get(0).at("recall/items.sql").map_err(read)?;
+        let body = crate::read::json_column::<Item>(row, 1)
+            .at("recall/items.sql")
+            .map_err(read)?;
         read_rows += 1;
         through = rowid;
-        let item = match serde_json::from_str::<Item>(&body) {
+        let item = match body {
             Ok(item) => item,
             Err(error) => {
                 tracing::warn!(row = rowid, %error, "left an item whose body doesn't read out of recall");
@@ -356,7 +369,8 @@ pub(crate) fn build_batch(
                 continue;
             }
         };
-        match index_item(conn, &item) {
+        let stored_id = row.get_ref(2).at("recall/items.sql").map_err(read)?;
+        match index_item(conn, &item, rowid, stored_id) {
             Ok(Indexed::Searchable) => items += 1,
             Ok(Indexed::LeftOut) => skipped += 1,
             Err(source) => {
@@ -462,13 +476,6 @@ fn stop_requested(stop: &std::sync::mpsc::Receiver<()>) -> bool {
     }
 }
 
-fn stopped_while_waiting(stop: &std::sync::mpsc::Receiver<()>, wait: Duration) -> bool {
-    match stop.recv_timeout(wait) {
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
-        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
-    }
-}
-
 impl WriteLock {
     fn held(self, items: u64, error: &StorageError) -> Self {
         match self {
@@ -516,7 +523,7 @@ fn build(
             Reply::WriterStopped => return RecallIndex::Incomplete,
             Reply::LockHeld(error) => {
                 lock = lock.held(items, &error);
-                if stopped_while_waiting(stop, pace.first) {
+                if crate::stopped(stop, pace.first) {
                     return RecallIndex::Incomplete;
                 }
                 continue;
@@ -562,7 +569,7 @@ fn build(
                     error = %diagnostics::chain(&error),
                     "a recall index batch failed; search covers what was indexed and the build carries on from there"
                 );
-                if stopped_while_waiting(stop, retry) {
+                if crate::stopped(stop, retry) {
                     return RecallIndex::Incomplete;
                 }
                 retry = (retry * 2).min(pace.last);
