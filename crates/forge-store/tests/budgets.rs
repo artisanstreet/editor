@@ -1,12 +1,13 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery,
-    ProjectId, Run, RunId, RunOutcome, Status, ThreadId, ThreadsQuery,
+    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery, ProjectId,
+    Run, RunId, RunOutcome, Status, ThreadId, ThreadsQuery,
 };
 use forge_store::{NewItem, Store};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use test_support::items::{assistant_reply as reply, successful_shell, user_message as prompt};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,8 +277,6 @@ fn item(thread: &ThreadId, run: &RunId, kind: ItemKind) -> NewItem {
     }
 }
 
-use test_support::items::{assistant_reply as reply, successful_shell, user_message as prompt};
-
 fn running(thread: &ThreadId, id: RunId) -> Run {
     Run {
         config: None,
@@ -293,6 +292,8 @@ fn running(thread: &ThreadId, id: RunId) -> Run {
         started_at: 1,
         continuation: None,
         seat: artisan_api::Seat::Primary,
+    }
+}
 
 #[tokio::test]
 async fn replay_counts_surviving_changes_and_skips_loading_an_overflowing_backlog() {
@@ -331,8 +332,6 @@ async fn replay_counts_surviving_changes_and_skips_loading_an_overflowing_backlo
         reset_steps * 4 < replay_steps,
         "rejecting the backlog took {reset_steps} SQLite steps against {replay_steps} to replay it"
     );
-}
-    }
 }
 
 #[tokio::test]
