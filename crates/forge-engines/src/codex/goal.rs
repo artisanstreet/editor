@@ -96,7 +96,7 @@ pub(super) async fn call(
         let Some(line) = conn.next_line().await else {
             return Err(CallError::Exited {
                 method: method.to_owned(),
-                ended: conn.ended(),
+                ended: conn.ended().to_string(),
             });
         };
         let frame = serde_json::from_str::<Frame>(&line).map_err(|source| CallError::Decode {
