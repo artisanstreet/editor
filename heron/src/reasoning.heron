@@ -1,0 +1,127 @@
+gives Thought, no_thought, labelled
+
+use std/data/list (flatten, last)
+use std/language/markdown/tree (Block, Inline, read_commonmark)
+use std/text/text (lines, repeat, starts_with, take)
+use event (Event, Target, event_json)
+use text/spacing (cut_to_bytes, is_space, trimmed, words)
+
+Thought = Thought {heard : Text, label : Text}
+
+most_heard_bytes = 16 * 1024
+
+most_read_bytes = 2048
+
+longest_label = 200
+
+no_thought = Thought {heard = "", label = ""}
+
+labelled : Thought × Event → Thought × List Event
+  thought, Live Reasoning words is_added  ↦ relabelled
+      (thought {heard = heard ⧺ cut_to_bytes words (most_heard_bytes - #(bytes heard))})
+      (words = "" ∧ ¬ is_added)
+      where heard = is_added ▷ (True ↦ thought.heard; False ↦ "")
+  thought, event                          ↦ (thought, [event])
+
+relabelled : Thought × Bool → Thought × List Event
+  thought, is_cleared ↦ label = thought.label ∧ ¬ is_cleared ▷ (
+      True  ↦ (thought, []);
+      False ↦ (thought {label}, [Live {target = Reasoning, text = label, is_added = False}]))
+      where label = label_of (lines thought.heard)
+
+label_of : List Text → Text
+  []           ↦ ""
+  line ∷ rest  ↦ is_fence (trimmed line) ▷ (
+      True  ↦ label_of rest;
+      False ↦ plain (first_clause line) ▷ (
+          ""   ↦ label_of rest;
+          said ↦ shortened (trimmed (first_clause said))))
+
+is_fence : Text → Bool
+  line ↦ starts_with line "```" ∨ starts_with line "~~~"
+
+first_clause : Char ⇝¹ Text
+  Between "" 0
+  Between before _         ? ⊣  ! before
+  Between before count     ? c  ⇒ Between (before ⧺ text c) count        when is_space c
+  Between before count     ? c  ⇒ Inside before c (count + 1)
+  Inside before last count ? ⊣  ! until before last count
+  Inside before last count ? c  ! before   when is_space c ∧ closes before last count
+  Inside before last count ? c  ⇒ Between (before ⧺ text last) count ↩   when is_space c
+  Inside before last count ? c  ⇒ Inside (before ⧺ text last) c count
+
+until : Text × Char × ℤ → Text
+  before, last, count  ↦ before   when closes before last count
+  before, last, _      ↦ before ⧺ text last
+
+closes : Text × Char × ℤ → Bool
+  "", _, _       ↦ False
+  _, ',', count  ↦ count ≥ 3
+  _, last, _     ↦ last ∈ ":;—!?."
+
+plain : Text → Text
+  markdown ↦
+      join (words (blocks_text (read_commonmark (cut_to_bytes markdown most_read_bytes)))) " "
+
+blocks_text : List Block → Text
+  blocks ↦ join (map blocks block_text) ""
+
+block_text : Block → Text
+  Paragraph inlines   ↦ inlines_text inlines
+  Heading _ inlines   ↦ inlines_text inlines
+  Quoted blocks       ↦ blocks_text blocks
+  Bullets _ items     ↦ blocks_text (flatten items)
+  Numbered _ _ items  ↦ blocks_text (flatten items)
+  Code _ body         ↦ body
+  _                   ↦ ""
+
+inlines_text : List Inline → Text
+  inlines ↦ join (map inlines inline_text) ""
+
+inline_text : Inline → Text
+  Run body          ↦ body
+  CodeSpan body     ↦ body
+  SoftBreak         ↦ " "
+  HardBreak         ↦ " "
+  Emphasis inside   ↦ inlines_text inside
+  Strong inside     ↦ inlines_text inside
+  Struck inside     ↦ inlines_text inside
+  Link _ _ inside   ↦ inlines_text inside
+  Image _ _ inside  ↦ inlines_text inside
+  _                 ↦ ""
+
+shortened : Text → Text
+  label  ↦ take label (longest_label - 1) ⧺ "…"   when scalars label > longest_label
+  label  ↦ label
+
+law first_clause
+  ∀ line : Text. starts_with line (first_clause line)
+
+law shortened
+  ∀ size : 195‥205. (shortened (repeat "a" size) = repeat "a" size) = (size ≤ longest_label)
+  ∀ size : 201‥210. shortened (repeat "a" size) = repeat "a" (longest_label - 1) ⧺ "…"
+
+law labelled
+  ∀ heard, label. labelled (Thought {heard, label}) (Live Reasoning "" False) ▷ (after, events ↦
+      after = no_thought ∧ map events event_json = [event_json (Live Reasoning "" False)])
+
+law heard_in
+  ∀ chunks : List (0‥9). heard_in chunks ▷ (thought, events ↦
+      thought.label = label_of (lines (join (map chunks sketch) ""))
+          ∧ (last events ▷ (
+              Some shown ↦ event_json shown = event_json (Live Reasoning thought.label False);
+              None       ↦ thought.label = "")))
+
+heard_in : List (0‥9) → Thought × List Event
+  chunks ↦ fold chunks (no_thought, []) ((thought, before), chunk ↦
+      labelled thought (Live Reasoning (sketch chunk) True) ▷ (thought, after ↦
+      (thought, before ⧺ after)))
+
+sketch : 0‥9 → Text
+  chunk ↦ item_at sketches chunk
+
+sketches : Array Text =
+    ["Reading ", "the file", ", then", ": ", "**bold** ", "\n", "```", "`code`.", "\n\n", "- "]
+
+test label_of from "crates/forge-engines/tests/reasoning/unit.rs"
+  ["17*23: breaking it into 17*20 gives 340"] ↦ "17*23"

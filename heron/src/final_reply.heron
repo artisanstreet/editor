@@ -1,0 +1,234 @@
+gives FinalReply, no_reply, normalized, turn_ended, kept_shown, without_marker
+
+use std/data/list (any, every)
+use std/data/map as maps
+use std/text/text (holds, lines, starts_with)
+use final_reply/marker as marker
+use final_reply/marker (without_marker)
+use item
+use event
+use text/spacing (is_blank, trimmed_end)
+
+FinalReply = FinalReply {open : maps.Map Text Open, thread : Scope, agents : maps.Map Text Scope}
+
+Open = Open {parent : Maybe Text, scanner : marker.Scanner, body : Body}
+
+Body = Notes Text ⊎ Reply {key : Text, is_silent : Bool}
+
+Scope = Scope {turn : Turn, shown : List Reply}
+
+Turn = Unmarked ⊎ Marked ⊎ WorkedSince
+
+Reply = Ended {key : Text, text : Text}
+
+Written = Written {
+    key : Text,
+    open : Open,
+    is_replacing : Bool,
+    is_rereading : Bool,
+    is_marked : Bool,
+    said : List Event}
+
+no_scope = Scope {turn = Unmarked, shown = []}
+
+no_reply = FinalReply {open = maps.empty, thread = no_scope, agents = maps.empty}
+
+turn_ended : FinalReply → FinalReply
+  reply ↦ reply {thread = reply.thread {turn = Unmarked}, agents = maps.empty}
+
+kept_shown : FinalReply → FinalReply
+  reply ↦ reply {thread = no_scope, agents = maps.empty}
+
+normalized : FinalReply × Event → FinalReply × List Event
+  reply, event ↦ event ▷ (
+      Live (Words key) words is_added                      ↦ live reply key words is_added;
+      Shown (Item key parent status (Message words phase)) ↦ is_settled status ▷ (
+          True  ↦
+              settled reply (Item {key, parent, status, kind = Message words phase}) words phase;
+          False ↦ (reply {open = maps.put reply.open key (opened parent)}, [event]));
+      Settled key status ↦ is_settled status ▷ (
+          True  ↦ (reply {open = maps.drop reply.open key}, [Settled (shown_key reply key) status]);
+          False ↦ (reply, [event]));
+      Shown (Item _ parent _ (Use _ _ _ _))                ↦ (work_began reply parent, [event]);
+      Shown (Item _ parent _ (Agent _ _ _ _ _ _ _ _))      ↦ (work_began reply parent, [event]);
+      _ ↦ (reply, [event]))
+
+opened : Maybe Text → Open
+  parent ↦ Open {parent, scanner = marker.fresh, body = Notes ""}
+
+shown_key : FinalReply × Text → Text
+  reply, key ↦ maps.find reply.open key ▷ (Some (Open {body = Reply key _}) ↦ key; _ ↦ key)
+
+scope_of : FinalReply × Maybe Text → Scope
+  reply, None        ↦ reply.thread
+  reply, Some agent  ↦ maps.find reply.agents agent ▷ (Some scope ↦ scope; None ↦ no_scope)
+
+with_scope : FinalReply × Maybe Text × Scope → FinalReply
+  reply, None, scope        ↦ reply {thread = scope}
+  reply, Some agent, scope  ↦ reply {agents = maps.put reply.agents agent scope}
+
+work_began : FinalReply × Maybe Text → FinalReply
+  reply, parent ↦ scope.turn = Marked ▷ (
+      True  ↦ with_scope reply parent (scope {turn = WorkedSince});
+      False ↦ reply)
+      where scope = scope_of reply parent
+
+live : FinalReply × Text × Text × Bool → FinalReply × List Event
+  reply, key, chunk, is_added ↦ marker.scanned open.scanner chunk
+      ▷ (scanner, pieces ↦
+          fold pieces
+              (Written {
+                  key,
+                  open = open {scanner},
+                  is_replacing = ¬ is_added,
+                  is_rereading = ¬ is_added ∧ is_reply open.body,
+                  is_marked = False,
+                  said = []})
+              piece_written)
+      ▷ (written ↦ (
+          with_mark (reply {open = maps.put reply.open key written.open}) written,
+          reverse written.said ▷ ([] ↦ emptied written.open key is_added; said ↦ said)))
+      where known = maps.find reply.open key ▷ (Some open ↦ open; None ↦ opened None),
+            open  = is_added ▷ (True ↦ known; False ↦ restarted known)
+
+is_reply : Body → Bool
+  Reply _ _  ↦ True
+  Notes _    ↦ False
+
+restarted : Open → Open
+  open ↦ open {scanner = marker.fresh, body = open.body ▷ (Notes _ ↦ Notes ""; body ↦ body)}
+
+with_mark : FinalReply × Written → FinalReply
+  reply, written  ↦ with_scope reply parent ((scope_of reply parent) {turn = Marked})
+      when written.is_marked
+      where parent = written.open.parent
+  reply, _        ↦ reply
+
+emptied : Open × Text × Bool → List Event
+  _, _, True        ↦ []
+  open, key, False  ↦ [Live {
+      target = Words (open.body ▷ (Notes _ ↦ key; Reply reply _ ↦ reply)),
+      text = "",
+      is_added = False}]
+
+piece_written : Written × marker.Piece → Written
+  written, piece ↦ (piece, written.open.body) ▷ (
+      (marker.Words words, Notes notes)         ↦ written {
+          open = written.open {body = Notes (notes ⧺ words)},
+          is_replacing = False,
+          said = Live (Words written.key) words (¬ written.is_replacing) ∷ written.said};
+      (marker.Words words, Reply key is_silent) ↦ written.is_rereading ▷ (
+          True  ↦ written;
+          False ↦ written {
+              open = written.open {body = Reply {key, is_silent = False}},
+              is_replacing = False,
+              said = Live (Words key) words (¬ is_silent ∧ ¬ written.is_replacing) ∷ written.said});
+      (marker.Marker, Reply _ _)                ↦ written {is_rereading = False};
+      (marker.Marker, Notes notes)              ↦ written {
+          open = written.open {body = Reply {key = reply, is_silent = True}},
+          is_replacing = False,
+          is_marked = True,
+          said = message reply written.open.parent Running "" Final
+              ∷ (reply = written.key ▷ (
+                  True  ↦ written.said;
+                  False ↦ message written.key written.open.parent Done (trimmed_end notes)
+                          Commentary ∷ written.said))}
+          where reply = reply_key written.key notes)
+
+reply_key : Text × Text → Text
+  key, notes ↦ is_blank notes ▷ (True ↦ key; False ↦ key ⧺ ":final")
+
+message : Text × Maybe Text × Status × Text × Phase → Event
+  key, parent, status, words, phase ↦ Shown (Item {
+      key,
+      parent,
+      status,
+      kind = Message {text = words, phase}})
+
+settled : FinalReply × Item × Text × Phase → FinalReply × List Event
+  reply, item, words, phase ↦ marker.split words ▷ (
+      Some (notes, said) ↦ marked closed item notes said is_split when ¬ is_blank said;
+      Some (notes, _)    ↦
+          unmarked closed (scope {turn = Unmarked}) item (trimmed_end notes) phase opened_reply;
+      None               ↦ unmarked closed scope item words phase opened_reply)
+      where opened_key   = shown_key reply item.key,
+            is_split     = opened_key ≠ item.key,
+            opened_reply = is_split ▷ (
+                True  ↦ [message opened_key item.parent item.status "" Final];
+                False ↦ []),
+            closed       = reply {open = maps.drop reply.open item.key},
+            scope        = scope_of reply item.parent
+
+marked : FinalReply × Item × Text × Text × Bool → FinalReply × List Event
+  reply, item, notes, said, is_split ↦ (
+      with_scope reply item.parent
+          (Scope {
+              turn = scope.turn = Unmarked ▷ (True ↦ Marked; False ↦ scope.turn),
+              shown = is_done ▷ (True ↦ [Ended {key, text = said}]; False ↦ scope.shown)}),
+      (key ≠ item.key ∧ ¬ is_split ▷ (
+              True  ↦ [message item.key item.parent item.status (trimmed_end notes) Commentary];
+              False ↦ [])) ⧺ [message key item.parent item.status said Final]
+          ⧺ (is_done ▷ (
+              True  ↦ map scope.shown (old ↦ message old.key item.parent Done old.text Commentary);
+              False ↦ [])))
+      where key     = reply_key item.key notes,
+            scope   = scope_of reply item.parent,
+            is_done = item.status = Done
+
+unmarked : FinalReply × Scope × Item × Text × Phase × List Event → FinalReply × List Event
+  reply, scope, item, words, phase, before ↦ (
+      with_scope reply item.parent (item.status = Done ∧ shown = Final ∧ ¬ is_blank words ▷ (
+          True  ↦ scope {shown = scope.shown ⧺ [Ended {key = item.key, text = words}]};
+          False ↦ scope)),
+      before ⧺ [message item.key item.parent item.status words shown])
+      where shown = scope.turn = WorkedSince ▷ (True ↦ Commentary; False ↦ phase)
+
+law streamed
+  ∀ chunks : List (0‥7).
+      maps.entries (streamed (map chunks sketch)) = maps.entries (streamed [sketched chunks])
+  ∀ chunks : List (0‥7). every (maps.values (streamed (map chunks sketch))) (shown ↦
+      ¬ any (lines shown.words) (line ↦ starts_with line "[[artisan:final]]"))
+      when ¬ holds (sketched chunks) "```"
+
+law told
+  ∀ chunks : List (0‥7). every (maps.entries (told (map chunks sketch))) (key, shown ↦
+      shown.status = Done
+          ∧ (maps.find (streamed (map chunks sketch)) key ▷ (
+              Some live ↦ starts_with shown.words live.words ∨ starts_with live.words shown.words;
+              None      ↦ False)))
+
+Seen = Seen {words : Text, phase : Phase, status : Status}
+
+streamed : List Text → maps.Map Text Seen
+  chunks ↦ screen (streaming chunks ▷ (_, events ↦ events))
+
+told : List Text → maps.Map Text Seen
+  chunks ↦
+      streaming chunks ▷ (reply, events ↦
+      normalized reply (message "m" None Done (join chunks "") Commentary) ▷ (_, last ↦
+      screen (events ⧺ last)))
+
+streaming : List Text → FinalReply × List Event
+  chunks ↦ fold
+      ([message "m" None Running "" Commentary] ⧺ map chunks (chunk ↦ Live (Words "m") chunk True))
+      (no_reply, [])
+      ((reply, before), event ↦ normalized reply event ▷ (reply, after ↦ (reply, before ⧺ after)))
+
+screen : List Event → maps.Map Text Seen
+  events ↦ fold events maps.empty (seen, event ↦ event ▷ (
+      Shown (Item key _ status (Message words phase)) ↦
+          maps.put seen key (Seen {words, phase, status});
+      Live (Words key) words is_added                 ↦ maps.find seen key ▷ (
+          Some shown ↦ maps.put seen key
+              (shown {words = (is_added ▷ (True ↦ shown.words; False ↦ "")) ⧺ words});
+          None       ↦ seen);
+      _ ↦ seen))
+
+sketched : List (0‥7) → Text
+  chunks ↦ join (map chunks sketch) ""
+
+sketch : 0‥7 → Text
+  chunk ↦ item_at sketches chunk
+
+sketches : Array Text =
+    ["[[artisan:final]]", "[[artisan", ":final]]", "\n", "Fixed", " ", "```", "\n\n"]
