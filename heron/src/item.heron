@@ -36,7 +36,8 @@ Subagent = Subagent {
     context_used : Maybe ℤ,
     model : Maybe Text,
     is_background : Bool,
-    result : Maybe Content}
+    result : Maybe Content,
+    label : Maybe Text}
 
 Phase = Commentary ⊎ Final
 
@@ -112,7 +113,8 @@ new_agent = Subagent {
     context_used = None,
     model = None,
     is_background = False,
-    result = None}
+    result = None,
+    label = None}
 
 is_settled : Status → Bool
   Running       ↦ False
@@ -248,7 +250,7 @@ kind_json : Kind → Json
           ⧺ when_some "agent_id" agent.agent_id words_json
           ⧺ when_some "context_used" agent.context_used count_json
           ⧺ when_some "model" agent.model words_json ⧺ when_true "background" agent.is_background
-          ⧺ when_some "result" agent.result content_json)
+          ⧺ when_some "result" agent.result content_json ⧺ when_some "label" agent.label words_json)
   Asked is_blocking questions answers told  ↦ Obj
       ([
               ("type", Str "question"),
