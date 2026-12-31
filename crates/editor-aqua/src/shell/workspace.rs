@@ -2191,11 +2191,8 @@ impl Workspace {
         }
         composer_changed |= self.apply_daemon_quote(core);
         let drafts_changed = self.sync_drafts(core);
-        if let Some((target, thread)) = accepted {
-            if matches!(
-                target,
-                crate::composer::controller::ComposerTarget::NewThread { .. }
-            ) {
+        if let Some((creating, thread)) = accepted {
+            if creating {
                 self.pending.insert(Sync::Composer);
                 core.wake();
             }

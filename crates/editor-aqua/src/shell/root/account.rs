@@ -31,7 +31,8 @@ impl RootViews {
             code_feedback: height(CODE_FEEDBACK),
         };
         let dirty = sign_in.measure(sizes, shell.core.clock().now(), reduced);
-        self.noted.note(Cause::Signing, dirty);
+        self.noted
+            .note(crate::shell::refresh::Cause::Signing, dirty);
         if sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
