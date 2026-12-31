@@ -47,11 +47,12 @@ pub enum HostSwitch {
     YouShouldKnow,
     SummaryTitles,
     ArtisanSystemPrompt,
+    Memories,
     CuratedModels,
 }
 
 impl HostSwitch {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Daemon,
         Self::RetryWhenOverloaded,
         Self::ContinueAfterUsageLimit,
@@ -60,6 +61,7 @@ impl HostSwitch {
         Self::YouShouldKnow,
         Self::SummaryTitles,
         Self::ArtisanSystemPrompt,
+        Self::Memories,
         Self::CuratedModels,
     ];
 
@@ -74,6 +76,7 @@ impl HostSwitch {
             Self::YouShouldKnow => "you_should_know",
             Self::SummaryTitles => "summary_titles",
             Self::ArtisanSystemPrompt => "artisan_system_prompt",
+            Self::Memories => artisan_api::MEMORIES_KEY,
             Self::CuratedModels => artisan_api::CURATED_MODELS_KEY,
         }
     }

@@ -190,6 +190,8 @@ pub const SUBAGENT_LIMIT_KEY: &str = "subagent_limit";
 
 pub const THREAD_RETENTION_DAYS_KEY: &str = "thread_retention_days";
 
+pub const MEMORIES_KEY: &str = "memories";
+
 pub const CURATED_MODELS_KEY: &str = "curated_models";
 
 pub const ZOOM_KEY: &str = "zoom";
@@ -529,6 +531,15 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "System prompt for Artisan Editor",
         description: "Include the built-in Artisan Editor instructions when starting an engine.",
+    },
+    SettingDecl {
+        key: MEMORIES_KEY,
+        owner: SettingOwner::Forge,
+        scope: SettingScope::Device,
+        kind: SettingKind::Bool,
+        default: "true",
+        label: "Use memories",
+        description: "Let agents recall and save memories. Off, saved memories stay here but agents can't reach them.",
     },
     SettingDecl {
         key: "dark_mode",

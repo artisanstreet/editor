@@ -3,8 +3,8 @@ use crate::Refused;
 use crate::error::{self, ErrorClass};
 use crate::mcp_auth::ReadMcpServersError;
 use artisan_api::{
-    CatalogSkill, EngineId, GlobalPrompt, PromptCandidate, PromptEngineState, PromptEngineStatus,
-    ResolvePrompt, SavePrompt, SkillOrigin,
+    CatalogSkill, EngineId, GlobalPrompt, MEMORIES_KEY, PromptCandidate, PromptEngineState,
+    PromptEngineStatus, ResolvePrompt, SavePrompt, SkillOrigin,
 };
 use forge_engines::Engines;
 use forge_engines::{Customisation, PromptApplied};
@@ -506,7 +506,7 @@ pub enum MarketplaceInstallError {
 #[derive(Debug, thiserror::Error)]
 pub enum GlobalPromptError {
     #[error("read the current prompt and system instructions switch")]
-    Projection(#[source] forge_store::ReadPromptSwitchError),
+    Projection(#[source] forge_store::ReadPromptSwitchesError),
     #[error("read the engines' global prompt files")]
     Candidates(#[source] HomesError),
     #[error("take over the engines' global prompt")]
@@ -618,6 +618,7 @@ impl Hub {
         let keys = [
             GLOBAL_PROMPT_KEY,
             ARTISAN_SYSTEM_PROMPT_KEY,
+            MEMORIES_KEY,
             crate::mcp_auth::SERVERS_KEY,
             DISABLED_SKILLS_KEY,
         ];
@@ -643,7 +644,10 @@ impl Hub {
                     .map_err(CustomisationError::Settings)?;
                 prompt.candidates.is_empty().then_some(prompt.text)
             };
-        let system = SystemPrompt::from_setting(settings.get(ARTISAN_SYSTEM_PROMPT_KEY));
+        let system = SystemPrompt::from_switches(
+            [ARTISAN_SYSTEM_PROMPT_KEY, MEMORIES_KEY]
+                .map(|key| artisan_api::switch_decl(key).switch(settings.get(key))),
+        );
         let mut servers =
             crate::mcp_auth::decode_mcp_servers(settings.remove(crate::mcp_auth::SERVERS_KEY))
                 .map_err(CustomisationError::McpServers)?;
@@ -659,6 +663,24 @@ impl Hub {
             .map_err(CustomisationError::Skills)?,
         })
     }
+}
+
+impl Hub {
+    pub async fn memories(&self) -> Result<Memories, ReadSettingError> {
+        let stored = self.store().setting(MEMORIES_KEY).await?;
+        let switch = artisan_api::switch_decl(MEMORIES_KEY).switch(stored.as_ref());
+        Ok(if switch.on() {
+            Memories::On
+        } else {
+            Memories::Off
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memories {
+    Off,
+    On,
 }
 
 impl Extensions {
@@ -1117,12 +1139,12 @@ impl Extensions {
         force: Option<EngineId>,
     ) -> Result<GlobalPrompt, GlobalPromptError> {
         let homes = self.engine_homes();
-        let (mut prompt, switch) = self
+        let (mut prompt, switches) = self
             .store()
-            .prompt_with_switch(ARTISAN_SYSTEM_PROMPT_KEY)
+            .prompt_with_switches([ARTISAN_SYSTEM_PROMPT_KEY, MEMORIES_KEY])
             .await
             .map_err(GlobalPromptError::Projection)?;
-        let system = SystemPrompt::from_switch(switch);
+        let system = SystemPrompt::from_switches(switches);
         if prompt.text.is_none() {
             let found = homes.clone();
             let mut candidates = self
@@ -1319,23 +1341,28 @@ async fn marketplace_staging(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemPrompt {
     Off,
-    On,
+    WithoutMemories,
+    WithMemories,
 }
 
 impl SystemPrompt {
-    fn from_setting(setting: Option<&serde_json::Value>) -> Self {
-        Self::from_switch(artisan_api::switch_decl(ARTISAN_SYSTEM_PROMPT_KEY).switch(setting))
-    }
-
-    fn from_switch(switch: artisan_api::Switch) -> Self {
-        if switch.on() { Self::On } else { Self::Off }
+    const fn from_switches([system, memories]: [artisan_api::Switch; 2]) -> Self {
+        match (system.on(), memories.on()) {
+            (false, _) => Self::Off,
+            (true, false) => Self::WithoutMemories,
+            (true, true) => Self::WithMemories,
+        }
     }
 
     const fn sections(self, engine: EngineId) -> &'static [&'static str] {
         match (self, engine) {
-            (Self::Off, _) => &[],
-            (Self::On, EngineId::Codex) => &[MEMORY_INSTRUCTIONS],
-            (Self::On, EngineId::Claude | EngineId::OpenCode | EngineId::Antigravity) => {
+            (Self::Off, _) | (Self::WithoutMemories, EngineId::Codex) => &[],
+            (Self::WithMemories, EngineId::Codex) => &[MEMORY_INSTRUCTIONS],
+            (
+                Self::WithoutMemories,
+                EngineId::Claude | EngineId::OpenCode | EngineId::Antigravity,
+            ) => &[forge_engines::FINAL_REPLY_INSTRUCTIONS],
+            (Self::WithMemories, EngineId::Claude | EngineId::OpenCode | EngineId::Antigravity) => {
                 &[MEMORY_INSTRUCTIONS, forge_engines::FINAL_REPLY_INSTRUCTIONS]
             }
         }

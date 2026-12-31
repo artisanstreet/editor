@@ -11,7 +11,7 @@ use computers::{Computer, Computers, ThreadLink};
 use config::{Saved, Wanted};
 use forge_mcp::machines::MachinesError;
 use forge_mcp::{Admitted, CallToolError, Content, Failure, Tool, ToolError, ToolSet};
-use forge_runs::{GatewayRefusal, Refused};
+use forge_runs::{GatewayRefusal, Memories, Refused};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -61,6 +61,8 @@ pub(crate) enum OutsideError {
         #[source]
         source: Box<Self>,
     },
+    #[error("check whether agents may use memories")]
+    Memories(#[source] forge_store::ReadSettingError),
     #[error("read the memories")]
     Recall(#[source] CallToolError),
 }
@@ -75,7 +77,7 @@ impl ToolError for OutsideError {
             | Self::Local { .. }
             | Self::Unstarted { .. } => Failure::Refused(diagnostics::chain(self)),
             Self::Recall(error) => error.failure(),
-            Self::Decode { .. } => Failure::Broken,
+            Self::Decode { .. } | Self::Memories(_) => Failure::Broken,
         }
     }
 }
@@ -683,6 +685,22 @@ impl ToolSet for OutsideMcp {
 
     fn tools(&self) -> Vec<Tool> {
         tools::all()
+    }
+
+    async fn listed_tools(&self, _caller: &ConnectedApp) -> Result<Vec<Tool>, OutsideError> {
+        let mut tools = self.tools();
+        match self
+            .computers
+            .app
+            .hub
+            .memories()
+            .await
+            .map_err(OutsideError::Memories)?
+        {
+            Memories::On => {}
+            Memories::Off => tools.retain(|tool| !forge_mcp::is_memory_tool(tool.name)),
+        }
+        Ok(tools)
     }
 
     async fn call(

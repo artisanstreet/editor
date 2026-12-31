@@ -1,6 +1,7 @@
 use artisan_api::ThreadId;
 use forge_runs::{ErrorClass, GatewayCaller, GatewayRefusal};
 use serde_json::{Map, Number, Value, json};
+use std::borrow::Cow;
 use std::future::Future;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -132,6 +133,12 @@ pub trait ToolSet: Send + Sync {
     fn name(&self) -> &'static str;
     fn title(&self) -> &'static str;
     fn instructions(&self) -> &'static str;
+    fn instructions_for(
+        &self,
+        _caller: &Self::Caller,
+    ) -> impl Future<Output = Result<Cow<'static, str>, Self::Error>> + Send {
+        async { Ok(self.instructions().into()) }
+    }
     fn tools(&self) -> Vec<Tool>;
     fn tools_for(&self, _caller: &Self::Caller) -> Vec<Tool> {
         self.tools()
@@ -402,7 +409,13 @@ async fn dispatch<T: ToolSet>(
     method: Method<'_>,
 ) -> Result<Value, (i64, String)> {
     match method {
-        Method::Initialize(params) => Ok(initialize(set, params)),
+        Method::Initialize(params) => {
+            let instructions = set.instructions_for(caller).await.map_err(|error| {
+                tracing::error!(caller = %caller, server = set.name(), "write MCP instructions: {}", diagnostics::chain(&error));
+                (-32603, "Forge couldn't prepare the instructions for this conversation.".to_owned())
+            })?;
+            Ok(initialize(set, params, &instructions))
+        }
         Method::Ping => Ok(json!({})),
         Method::ListTools => {
             let tools = set.listed_tools(caller).await.map_err(|error| {
@@ -523,7 +536,7 @@ fn list(tools: &[Tool]) -> Vec<Value> {
         .collect()
 }
 
-fn initialize<T: ToolSet>(set: &T, params: &Value) -> Value {
+fn initialize<T: ToolSet>(set: &T, params: &Value, instructions: &str) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
@@ -532,6 +545,6 @@ fn initialize<T: ToolSet>(set: &T, params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": set.name(), "title": set.title(), "version": env!("CARGO_PKG_VERSION") },
-        "instructions": set.instructions(),
+        "instructions": instructions,
     })
 }
