@@ -68,7 +68,9 @@ fn the_dialog_heading_and_close_button_stay_visible_while_reading_to_the_end() {
     use test_support::editor::ui::node_with_key;
 
     for stacked in [false, true] {
-        let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+        let fonts = SharedFonts::new();
+        editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+        let mut app = UiApp::new(fonts, SharedRuns::new());
         app.mount(|_| Container::new().width(320.0).height(480.0).build())
             .unwrap();
         app.set_viewport(320.0, 480.0, 1.0);
