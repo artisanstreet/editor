@@ -1,7 +1,8 @@
 use std/text/text (ends_with)
 use claude/decoder (Decoder, fresh)
+use claude/rehearsal as live_claude
 use claude/steps
-use antigravity/rehearsal (rehearsed)
+use antigravity/rehearsal as live_antigravity
 use antigravity/replay as antigravity
 use codex/replay as codex
 use opencode/replay as opencode
@@ -22,12 +23,15 @@ main : List Text → Task ℤ ✗ Text needs line, folder, read, print
         replay_differences said (antigravity.replayed transcript))
   ["rehearse", "antigravity", expected, recordings] ⇒
     ⇒ compare_all expected (Some recordings) (said, recording ↦
-        replay_differences said (rehearsed recording))
+        replay_differences said (live_antigravity.rehearsed recording))
+  ["rehearse", "claude", expected, recordings] ⇒
+    ⇒ compare_all expected (Some recordings) (said, recording ↦
+        replay_differences said (live_claude.rehearsed recording))
   ["compare", expected] ⇒
     ⇒ compare_all expected None differences
   ["compare", expected, transcripts] ⇒
     ⇒ compare_all expected (Some transcripts) differences
-  _ ⇒ ✗ "Give decode, compare EXPECTED [TRANSCRIPTS], compare codex, opencode or antigravity EXPECTED TRANSCRIPTS, or rehearse antigravity EXPECTED RECORDINGS."
+  _ ⇒ ✗ "Give decode, compare EXPECTED [TRANSCRIPTS], compare codex, opencode or antigravity EXPECTED TRANSCRIPTS, or rehearse antigravity or claude EXPECTED RECORDINGS."
 
 decode : Decoder → Task ℤ ✗ Text needs line, print
   decoder ⇒

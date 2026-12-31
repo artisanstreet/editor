@@ -1,0 +1,139 @@
+gives rehearsed
+
+use std/data/list (any, flat_map)
+use std/format/json (Json)
+use claude/decoder (fresh)
+use claude/frame (title_request)
+use claude/run
+use engine/recording
+use event (Outcome, outcome_json)
+use json as json (at, text_at)
+use replay (Step, steps_json)
+
+Rehearsal = Rehearsal {
+    run : Run,
+    now : ℤ,
+    script : List Entry,
+    waiting : List Happening,
+    steps : List Step,
+    faults : List Text,
+    outcome : Maybe Outcome}
+
+rehearsed : Text → List Json
+  recording ↦ fold (segments (entries_in recording)) (None, []) ((session, before), script ↦ (
+          newer (first_text script (frame ↦ text_at frame "session_id")) session,
+          before ⧺ concluded (played (begun script session) (6 * #script + 40))))
+      ▷ (_, steps ↦ steps)
+
+newer : Maybe Text × Maybe Text → Maybe Text
+  Some "", known  ↦ known
+  None, known     ↦ known
+  seen, _         ↦ seen
+
+segments : List Entry → List (List Entry)
+  entries ↦ fold (reverse entries) ([], []) ((script, scripts), entry ↦ entry = Began ▷ (
+          True  ↦ ([], script ∷ scripts);
+          False ↦ (entry ∷ script, scripts)))
+      ▷ (_, scripts ↦ scripts)
+
+begun : List Entry × Maybe Text → Rehearsal
+  script, session ↦ opened (order_in script session) (Anew fresh) ▷ (run, acts ↦
+      performed
+          (Rehearsal {run, now = 0, script, waiting = [], steps = [], faults = [], outcome = None})
+          acts)
+
+order_in : List Entry × Maybe Text → Order
+  script, session ↦ Order {
+      session = asks_title ▷ (True ↦ None; False ↦ session),
+      is_titled = ¬ asks_title,
+      is_woken = False,
+      first = prompt_from (first_text script words_in)}
+      where asks_title = any script (entry ↦ entry ▷ (
+                Sent frame ↦ text_at frame "request_id" = Some title_request;
+                _          ↦ False))
+
+prompt_from : Maybe Text → Prompt
+  words ↦ Prompt {id = "message", words = words ▷ (Some said ↦ said; None ↦ ""), images = []}
+
+words_in : Json → Maybe Text
+  frame ↦ at (at frame "message") "content" ▷ (
+      Arr (block ∷ _) ↦ text_at block "text" when text_at frame "type" = Some "user";
+      _               ↦ None)
+
+concluded : Rehearsal → List Json
+  ended ↦ steps_json ended.steps
+      ⧺ [ended.outcome ▷ (
+          Some outcome ↦ Obj [("outcome", outcome_json outcome)];
+          None         ↦ Str "never ended")]
+      ⧺ map (ended.faults ⧺ map ended.script (_ ↦ "a recorded line was never reached")) (fault ↦
+          Obj [("fault", Str fault)])
+
+played : Rehearsal × ℤ → Rehearsal
+  shrinks _, room ↦ room
+  rehearsal, room  ↦ rehearsal   when room ≤ 0 ∨ rehearsal.outcome ≠ None
+  rehearsal, room  ↦ played (stepped rehearsal) (room - 1)
+
+stepped : Rehearsal → Rehearsal
+  rehearsal ↦ (rehearsal.waiting, rehearsal.script) ▷ (
+      (happening ∷ rest, _)   ↦ after (rehearsal {waiting = rest}) happening;
+      (_, Told line _ ∷ rest) ↦ after (rehearsal {script = rest}) (Heard line);
+      (_, Ended ∷ rest)       ↦ later (after (rehearsal {script = rest}) Silent)
+          (Exited "exited with code 0" "nothing on stderr");
+      (_, Sent frame ∷ rest)  ↦ nudged rehearsal frame rest;
+      (_, _ ∷ rest)           ↦ rehearsal {script = rest};
+      (_, [])                 ↦ rehearsal)
+
+nudged : Rehearsal × Json × List Entry → Rehearsal
+  rehearsal, frame, rest ↦ text_at frame "request_id" ▷ (
+      Some "artisan-interrupt"      ↦ after rehearsal CancelAsked;
+      Some "artisan-tool-interrupt" ↦
+          after rehearsal (Steered (prompt_from (first_text rest words_in)) True);
+      _                             ↦ words_in frame ▷ (
+          Some words ↦ after rehearsal (Steered (prompt_from (Some words)) False);
+          None       ↦ rehearsal {
+              script = rest,
+              faults = rehearsal.faults ⧺ ["never sent " ⧺ json.written frame]}))
+
+after : Rehearsal × Happening → Rehearsal
+  rehearsal, happening ↦ happened rehearsal.run happening rehearsal.now ▷ (run, acts ↦
+      performed (rehearsal {run}) acts)
+
+performed : Rehearsal × List Act → Rehearsal
+  rehearsal, acts ↦ fold acts rehearsal perform
+
+perform : Rehearsal × Act → Rehearsal
+  rehearsal, act ↦ act ▷ (
+      Launch _              ↦ later rehearsal Launched;
+      Load parcel           ↦ later rehearsal (Loaded parcel);
+      Deliver parcel frames ↦ later (fold frames rehearsal sent) (Delivered parcel);
+      AskTitle frame        ↦ sent rehearsal frame;
+      Reply frame           ↦ sent rehearsal frame;
+      Interrupt frame       ↦ sent rehearsal frame;
+      Say event             ↦ noted rehearsal (Shows event);
+      CloseInput            ↦ noted rehearsal (Says (Str "closes input"));
+      Kill                  ↦ noted rehearsal (Says (Str "kills Claude"));
+      Park _ live           ↦
+          noted rehearsal (Says (Obj [("parks", Arr (map live (key ↦ Str key)))]));
+      FindTitle _           ↦ later rehearsal (TitleFound None);
+      End outcome           ↦ rehearsal {outcome = Some outcome})
+
+noted : Rehearsal × Step → Rehearsal
+  rehearsal, step ↦ rehearsal {steps = rehearsal.steps ⧺ [step]}
+
+later : Rehearsal × Happening → Rehearsal
+  rehearsal, happening ↦ rehearsal {waiting = rehearsal.waiting ⧺ [happening]}
+
+sent : Rehearsal × Json → Rehearsal
+  rehearsal, frame ↦ rehearsal.script ▷ (
+      Sent expected ∷ rest ↦ without_session expected = without_session frame ▷ (
+          True  ↦ rehearsal {script = rest};
+          False ↦ rehearsal {
+              script = rest,
+              faults = rehearsal.faults
+                  ⧺ ["sent " ⧺ json.written frame ⧺ " and not " ⧺ json.written expected]});
+      _                    ↦
+          rehearsal {faults = rehearsal.faults ⧺ ["sent early " ⧺ json.written frame]})
+
+without_session : Json → Json
+  Obj fields  ↦ Obj (keep fields (name, _ ↦ name ≠ "session_id"))
+  other       ↦ other
