@@ -1,4 +1,4 @@
-gives FinalReply, no_reply, normalized, turn_ended, kept_shown, without_marker
+gives FinalReply, no_reply, normalized, turn_ended, kept_shown, work_began, without_marker
 
 use std/data/list (any, every)
 use std/data/map as maps

@@ -1,5 +1,5 @@
-gives Rpc, Response ⊎, Refusal ⊎, no_requests, request, replied, refused, responded, refusal_words,
-    invalid_params, method_not_found
+gives Rpc, Response ⊎, Refusal ⊎, no_requests, request, replied, refused, responded, refusal_from,
+    refusal_words, invalid_params, method_not_found
 
 use std/data/map as maps
 use std/format/json (Json)

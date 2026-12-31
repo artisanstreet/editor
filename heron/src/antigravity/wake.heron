@@ -1,0 +1,89 @@
+gives Wake ⊎, Seen ⊎, Hold ⊎, Due ⊎, next_wake, due_at, is_reply_closed, is_after_prompt
+
+Wake = Quiet ⊎ Prompted ℤ ⊎ Open ℤ ⊎ Closed ℤ ⊎ Queued ℤ
+
+Seen = PromptSent
+     ⊎ PromptEnded {lingers : Bool}
+     ⊎ Output
+     ⊎ StepEnded
+     ⊎ Stirred
+     ⊎ Probed {is_queued : Bool}
+     ⊎ Lapsed
+
+Hold = Free ⊎ OnCommands ⊎ OnAgents ⊎ OnSchedule
+
+Due = Probe ⊎ Survey ⊎ Lapse ⊎ Abandon
+
+second = 1000
+
+minute = 60 * second
+
+reply_settle = 3 * second
+
+open_reply_silence = 2 * minute
+
+command_silence = 30 * minute
+
+prompt_silence = 15 * minute
+
+next_wake : Wake × Seen × ℤ → Wake
+  wake, seen, now ↦ (seen, wake) ▷ (
+      (PromptSent, _)                 ↦ Prompted now;
+      (PromptEnded True, Prompted _)  ↦ Closed now;
+      (PromptEnded False, Prompted _) ↦ Quiet;
+      (PromptEnded _, _)              ↦ wake;
+      (Probed True, Closed _)         ↦ Queued now;
+      (Probed False, Closed _)        ↦ Quiet;
+      (Probed _, _)                   ↦ wake;
+      (Lapsed, Prompted _)            ↦ wake;
+      (Lapsed, _)                     ↦ Quiet;
+      (_, Prompted _)                 ↦ Prompted now;
+      (Output, _)                     ↦ Open now;
+      (_, Quiet)                      ↦ Quiet;
+      (StepEnded, _)                  ↦ Closed now;
+      (Stirred, Open _)               ↦ Open now;
+      (Stirred, Closed _)             ↦ Closed now;
+      (Stirred, Queued _)             ↦ Queued now)
+
+due_at : Wake × Hold × Bool → Maybe (ℤ × Due)
+  wake, hold, is_busy ↦ (wake, hold) ▷ (
+      (Quiet, _)           ↦ None;
+      (_, OnSchedule)      ↦ None;
+      (Prompted heard, _)  ↦ is_busy ▷ (
+          True  ↦ None;
+          False ↦ Some (heard + prompt_silence, Abandon));
+      (Closed heard, Free) ↦ Some (heard + reply_settle, Probe);
+      (Open heard, Free)   ↦ Some (heard + open_reply_silence, Lapse);
+      (Queued heard, Free) ↦ Some (heard + open_reply_silence, Lapse);
+      (Open heard, _)      ↦ Some (heard + command_silence, Lapse);
+      (Closed heard, _)    ↦ Some (heard + command_silence, Lapse);
+      (Queued heard, _)    ↦ Some (heard + command_silence, Lapse))
+
+is_reply_closed : Wake → Bool
+  Closed _  ↦ True
+  Queued _  ↦ True
+  _         ↦ False
+
+is_after_prompt : Wake → Bool
+  Quiet       ↦ False
+  Prompted _  ↦ False
+  _           ↦ True
+
+law next_wake
+  ∀ wake : Wake, seen : Seen, now : ℤ. next_wake wake seen now ▷ (
+      Prompted heard ↦ heard = now ∨ next_wake wake seen now = wake;
+      later          ↦
+          ¬ is_after_prompt later ∨ is_after_prompt wake ∨ seen = Output ∨ seen = PromptEnded True)
+  ∀ wake : Wake, now : ℤ. is_reply_closed (next_wake wake Output now) = False
+
+law settles_after
+  ∀ wake : Wake, now : ℤ. settles_after wake now = (wake = Quiet ▷ (
+      True  ↦ True;
+      False ↦ is_after_prompt wake))
+
+settles_after : Wake × ℤ → Bool
+  wake, now ↦ due_at wake Free False ▷ (
+      None            ↦ wake = Quiet;
+      Some (_, Lapse) ↦ next_wake wake Lapsed now = Quiet;
+      Some (_, Probe) ↦ next_wake wake (Probed False) now = Quiet;
+      Some (_, _)     ↦ False)

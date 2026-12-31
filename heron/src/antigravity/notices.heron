@@ -1,0 +1,99 @@
+gives Filter, line_start, shown, held
+
+use std/text/text (
+    characters, drop, ends_with, from_characters, split, split_once, starts_with, take,
+    without_start)
+
+Filter = LineStart ⊎ Prose ⊎ Held Text ⊎ Notification ℤ
+
+End = Found (List Char) ⊎ Matched ℤ
+
+intervention = "USER_INTERVENTION:"
+
+header = "user\nThe following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp="
+
+ending = "</SYSTEM_MESSAGE>"
+
+line_start : Filter = LineStart
+
+held : Filter → Maybe Text
+  Held words  ↦ Some words
+  _           ↦ None
+
+shown : Filter × Text → Filter × Text
+  filter, chunk ↦ fold (line_parts (split chunk "\n")) (filter, "") ((filter, before), part ↦
+      passed filter part ▷ (filter, words ↦ (filter, before ⧺ words)))
+
+line_parts : List Text → List Text
+  []            ↦ []
+  [""]          ↦ []
+  [last]        ↦ [last]
+  line ∷ lines  ↦ (line ⧺ "\n") ∷ line_parts lines
+
+passed : Filter × Text → Filter × Text
+  LineStart, part             ↦ judged part part
+  Held before, part           ↦ judged (before ⧺ part) part
+  Prose, part                 ↦ (after part, part)
+  Notification matched, part  ↦ end_in (characters part) matched ▷ (
+      Found rest ↦ (after part, from_characters rest);
+      Matched n  ↦ (Notification n, ""))
+
+after : Text → Filter
+  part ↦ ends_with part "\n" ▷ (True ↦ LineStart; False ↦ Prose)
+
+judged : Text × Text → Filter × Text
+  words, part ↦ opening_of words ▷ (
+      None       ↦ (Held words, "");
+      Some start ↦ (starts_with start header, starts_with header start) ▷ (
+          (True, _) ↦ (Notification 0, "");
+          (_, True) ↦ (Held words, "");
+          _         ↦ (after part, words)))
+
+opening_of : Text → Maybe Text
+  words ↦ without_start words intervention ▷ (
+      Some line ↦ split_once line "\n" ▷ (Some (_, rest) ↦ Some rest; None ↦ None);
+      None      ↦ starts_with intervention words ▷ (True ↦ None; False ↦ Some words))
+
+end_in : List Char × ℤ → End
+  [], matched             ↦ Matched matched
+  letter ∷ rest, matched  ↦ matched_with letter matched ▷ (now ↦ now = scalars ending ▷ (
+      True  ↦ Found rest;
+      False ↦ end_in rest now))
+
+matched_with : Char × ℤ → ℤ
+  letter, matched  ↦ matched + 1   when starts_with (drop ending matched) (text letter)
+  '<', _           ↦ 1
+  _, _             ↦ 0
+
+law heard_whole
+  ∀ chunks : List (0‥11).
+      heard_whole (map chunks sketch) = heard_whole [join (map chunks sketch) ""]
+
+heard_whole : List Text → Text
+  chunks ↦ fold chunks (LineStart, "") ((filter, before), chunk ↦
+          shown filter chunk ▷ (filter, words ↦ (filter, before ⧺ words)))
+      ▷ (filter, words ↦ words ⧺ (held filter ▷ (Some rest ↦ rest; None ↦ "")))
+
+sketch : 0‥11 → Text
+  place ↦ item_at sketches place
+
+sketches : Array Text = [
+    "\n", "user", "\nThe following is", " a <SYSTEM_MESSAGE> not actually",
+    " sent by the user. It is provided by the system as important information to pay attention to.",
+    "\n\n<SYSTEM_MESSAGE>", "\n[Message] timestamp=", header, "\n</SYSTEM", "_MESSAGE>",
+    "USER_INTERVENTION: wait", "Build <passed>"]
+
+split_notice : ℤ → Text
+  place ↦ heard_whole [take notice place, drop notice place]
+
+notice = "Waiting for the build.\nUSER_INTERVENTION: Wait for the build!\n" ⧺ header
+    ⧺ "2026-12-13T07:03:54Z content=Task finished\nCompiling aqua\n</SYSTEM_MESSAGE>\nBuild passed."
+
+law split_notice
+  ∀ place : 0‥400. split_notice place = "Waiting for the build.\n\nBuild passed."
+
+test heard_whole from "crates/artisan-api/src/antigravity.rs"
+  [header ⧺ "9 content=x</SYSTEM_MESSAGE>Hi"]      ↦ ""
+  [header ⧺ "9 content=x", "</SYSTEM_MESSAGE>Hi"]  ↦ "Hi"
+  ["USER_INTERVENTION: example\nuser\nThe following is a different message.\nuser"]  ↦
+      "USER_INTERVENTION: example\nuser\nThe following is a different message.\nuser"

@@ -1,0 +1,343 @@
+gives Life ⊎, updated, wanted_for, output_in, lifetime_after
+
+use std/data/list (any, first, flat_map)
+use std/format/json (Json)
+use std/text/text (split_once, without_start)
+use antigravity/frame
+use content
+use item
+use json (at, is_true, text_at, written)
+use text/patch (patch)
+use text/spacing (is_blank)
+
+Life = Turn ⊎ Command ⊎ Daemon ⊎ Scheduled
+
+command_keys = ["CommandLine", "commandLine", "command_line", "command"]
+
+folder_keys = ["Cwd", "cwd", "WorkingDirectory", "workingDir", "working_dir"]
+
+path_keys = ["AbsolutePath", "TargetFile", "path", "file_path", "filePath", "File"]
+
+pattern_keys = ["Query", "query", "Pattern", "pattern", "SearchPath"]
+
+url_keys = ["Url", "url", "URL"]
+
+output_keys = ["combinedOutput", "combined_output", "formatted_output", "output"]
+
+largest_code = 2^31 - 1
+
+field : Maybe Json × List Text → Maybe Text
+  None, _            ↦ None
+  Some value, names  ↦
+      first (flat_map names (name ↦ text_at value name ▷ (Some words ↦ [words]; None ↦ []))) ▷ (
+          Some words ↦ Some words when ¬ is_blank words;
+          _          ↦ None)
+
+unless_blank : Maybe Text → Maybe Text
+  Some words  ↦ Some words   when ¬ is_blank words
+  _           ↦ None
+
+updated : Kind × Call × List Text → Kind
+  Use tool title output exit_code approval, call, servers  ↦ tool_after tool call servers ▷ (tool ↦
+      Use {
+          tool,
+          title = title_for call tool ▷ (Some words ↦ Some words; None ↦ title),
+          output = output_in call ▷ (Some words ↦ Some (Inline words); None ↦ output),
+          exit_code = exit_in call ▷ (Some code ↦ code; None ↦ exit_code),
+          approval})
+  kind, _, _  ↦ kind
+
+exit_in : Call → Maybe (Maybe ℤ)
+  call ↦ call.output ▷ (
+      Some output ↦ (at output "exitCode", at output "exit_code") ▷ (
+          (Whole code, _) ↦ Some (small_code code);
+          (_, Whole code) ↦ Some (small_code code);
+          _               ↦ None);
+      None        ↦ None)
+
+small_code : ℤ → Maybe ℤ
+  code  ↦ Some code   when -largest_code - 1 ≤ code ∧ code ≤ largest_code
+  _     ↦ None
+
+tool_after : Tool × Call × List Text → Tool
+  tool, call, _        ↦ tool
+      when call.wire = None ∧ call.input = None ∧ call.paths = None ∧ call.parts = None
+  tool, call, servers  ↦ call.wire ▷ (
+      Some ToRun    ↦ field call.input command_keys ▷ (
+          Some command ↦ Shell {
+              command = Inline command,
+              cwd = field call.input folder_keys,
+              is_background = False,
+              is_watch = False};
+          None         ↦ named_tool call servers);
+      Some ToRead   ↦ path_in call ▷ (
+          Some path ↦ Read {path, range = None};
+          None      ↦ named_tool call servers);
+      Some ToSearch ↦ Search {
+          pattern = field call.input pattern_keys ▷ (Some words ↦ words; None ↦ ""),
+          path = path_in call,
+          mode = Grep};
+      Some ToFetch  ↦ (field call.input url_keys, field call.input pattern_keys) ▷ (
+          (Some url, _)      ↦ WebFetch url;
+          (None, Some words) ↦ WebSearch words;
+          _                  ↦ WebSearch (name_of call));
+      Some ToElse   ↦ is_mcp tool ∧ call.name = None ▷ (
+          True  ↦ tool;
+          False ↦ named_tool call servers);
+      None          ↦ is_mcp tool ∧ call.name ≠ None ∨ is_other tool ▷ (
+          True  ↦ named_tool call servers;
+          False ↦ tool);
+      Some _        ↦ changes_in call ▷ (
+          []      ↦ named_tool call servers;
+          changes ↦ Edit (Rows changes)))
+
+is_mcp : Tool → Bool
+  Mcp _ _ _  ↦ True
+  _          ↦ False
+
+is_other : Tool → Bool
+  Other _ _  ↦ True
+  _          ↦ False
+
+name_of : Call → Text
+  call ↦ unless_blank (call.name ▷ (Some name ↦ Some name; None ↦ call.title)) ▷ (
+      Some name ↦ name;
+      None      ↦ "tool")
+
+named_tool : Call × List Text → Tool
+  call, servers ↦ (call.name ▷ (Some name ↦ server_and_tool name servers; None ↦ None)) ▷ (
+      Some (server, tool) ↦ Mcp {server, tool, input};
+      None                ↦ Other {name = name_of call, input})
+      where input = call.input ▷ (
+                None          ↦ None;
+                Some (Obj []) ↦ None;
+                Some input    ↦ Some (Inline (written input)))
+
+server_and_tool : Text × List Text → Maybe (Text × Text)
+  name, servers ↦ without_start name "mcp_" ▷ (
+      None      ↦ None;
+      Some rest ↦ longest (flat_map servers (server ↦ without_start rest (server ⧺ "_") ▷ (
+              Some tool ↦ [(server, tool)];
+              None      ↦ [])))
+          ▷ (Some found ↦ Some found; None ↦ split_once rest "_")
+          ▷ (Some (server, tool) ↦ Some (server, tool) when server ≠ "" ∧ tool ≠ ""; _ ↦ None))
+
+longest : List (Text × Text) → Maybe (Text × Text)
+  found ↦ fold found None (best, (server, tool) ↦ best ▷ (
+      Some (known, _) ↦ best when #(bytes known) > #(bytes server);
+      _               ↦ Some (server, tool)))
+
+path_in : Call → Maybe Text
+  call ↦ call.paths ▷ (Some (path ∷ _) ↦ Some path; _ ↦ field call.input path_keys)
+
+changes_in : Call → List FileChange
+  call ↦ flat_map (call.parts ▷ (Some parts ↦ parts; None ↦ [])) (part ↦ change_in part op) ▷ (
+      []    ↦ map (call.paths ▷ (Some paths ↦ paths; None ↦ [])) (path ↦
+          FileChange {path, op, patch = None});
+      diffs ↦ diffs)
+      where op = call.wire = Some ToDelete ▷ (True ↦ Delete; False ↦ Modify)
+
+change_in : Part × FileOp → List FileChange
+  Changed path before after, op  ↦ [FileChange {
+      path,
+      op = (before, after) ▷ ((_, None) ↦ Delete; (None, _) ↦ Add; _ ↦ op),
+      patch = Some (Inline (patch (words_or_none before) (words_or_none after)))}]
+  _, _                           ↦ []
+
+words_or_none : Maybe Text → Text
+  Some words  ↦ words
+  None        ↦ ""
+
+title_for : Call × Tool → Maybe Text
+  _, Mcp "artisan" _ _  ↦ None
+  call, Mcp _ _ _       ↦ field call.input ["toolSummary"]
+  call, _               ↦ call.wire = Some ToRun ▷ (
+      False ↦ title;
+      True  ↦ field call.input ["toolSummary"] ▷ (
+          Some summary ↦ Some summary;
+          None         ↦ title = field call.input command_keys ▷ (True ↦ None; False ↦ title)))
+      where title = unless_blank call.title
+
+output_in : Call → Maybe Text
+  call ↦ field call.output output_keys ▷ (
+      Some words ↦ Some (split_once words "Command output:\n" ▷ (
+          Some (_, output) ↦ output;
+          None             ↦ words));
+      None       ↦ flat_map (call.parts ▷ (Some parts ↦ parts; None ↦ [])) (part ↦ part ▷ (
+              Spoken words ↦ [words];
+              _            ↦ []))
+          ▷ ([] ↦ None; texts ↦ Some (join texts "\n")))
+
+wanted_for : Call → Request
+  call ↦ call.wire ▷ (
+      Some ToRun    ↦ RunCommand
+          (Inline (field call.input command_keys ▷ (
+              Some command ↦ command;
+              None         ↦ call.title ▷ (Some title ↦ title; None ↦ "a command"))))
+          (field call.input folder_keys);
+      Some ToEdit   ↦ ChangeFile;
+      Some ToDelete ↦ ChangeFile;
+      Some ToMove   ↦ ChangeFile;
+      _             ↦ Act (Inline (call.title ▷ (
+          Some title ↦ title;
+          None       ↦ "Antigravity wants to use a tool"))))
+
+lifetime_after : Life × Call → Life
+  Scheduled, _  ↦ Scheduled
+  _, call       ↦ Scheduled
+      when call.title = Some "Run schedule" ∨ call.title = Some "Running schedule"
+  life, call    ↦ (call.wire, life, is_daemon) ▷ (
+      (Some ToRun, _, Some True)  ↦ Daemon;
+      (Some ToRun, Turn, _)       ↦ Command;
+      (Some ToRun, _, Some False) ↦ Command;
+      (None, Command, Some True)  ↦ Daemon;
+      (None, Daemon, Some False)  ↦ Command;
+      _                           ↦ life)
+      where is_daemon = call.input ▷ (
+                Some input ↦ Some (is_true input "IsDaemon" ∨ is_true input "isDaemon");
+                None       ↦ None)
+
+named_server : Text × List Text → List Text
+  name, servers ↦ server_and_tool name servers ▷ (Some (server, tool) ↦ [server, tool]; None ↦ [])
+
+test named_server from "crates/forge-engines/tests/antigravity/unit.rs"
+  ("mcp_helium_take_snapshot", ["helium", "artisan"])  ↦ ["helium", "take_snapshot"]
+  ("mcp_artisan_browser_take_snapshot", ["artisan_browser", "artisan"])  ↦
+      ["artisan_browser", "take_snapshot"]
+  ("mcp_other_tool_name", [])   ↦ ["other", "tool_name"]
+  ("mcp_helium_", ["helium"])   ↦ []
+  ("mcp_alone", [])             ↦ []
+  ("update_steps", ["update"])  ↦ []
+
+law named_server
+  ∀ server, tool : Text, others : List Text.
+      named_server ("mcp_" ⧺ server ⧺ "_" ⧺ tool) (server ∷ others) ▷ (
+          [found, _] ↦ #(bytes found) ≥ #(bytes server);
+          _          ↦ False)   when server ≠ "" ∧ tool ≠ "" ∧ ¬ any others (other ↦ other ≠ server)
+
+life_with : Life × Maybe Wire × Maybe Text × Maybe Bool → Life
+  life, wire, title, is_daemon ↦ lifetime_after life (Call {
+      key = "call",
+      name = None,
+      title,
+      wire,
+      status = None,
+      parts = None,
+      paths = None,
+      input = is_daemon ▷ (Some flag ↦ Some (Obj [("IsDaemon", Flag flag)]); None ↦ None),
+      output = None})
+
+test life_with from "crates/forge-engines/src/antigravity/decoder.rs"
+  (Turn, Some ToRun, None, None)                    ↦ Command
+  (Turn, Some ToRun, None, Some False)              ↦ Command
+  (Turn, Some ToRun, None, Some True)               ↦ Daemon
+  (Turn, None, None, Some True)                     ↦ Turn
+  (Turn, Some ToRead, None, Some True)              ↦ Turn
+  (Command, None, None, Some True)                  ↦ Daemon
+  (Command, None, None, None)                       ↦ Command
+  (Command, Some ToRead, None, Some True)           ↦ Command
+  (Daemon, Some ToRun, None, None)                  ↦ Daemon
+  (Daemon, None, None, Some False)                  ↦ Command
+  (Daemon, Some ToRun, None, Some False)            ↦ Command
+  (Turn, Some ToElse, Some "Run schedule", None)    ↦ Scheduled
+  (Command, None, Some "Running schedule", None)    ↦ Scheduled
+  (Scheduled, Some ToRun, Some "Other", Some True)  ↦ Scheduled
+
+tool_from : Wire × Text → Tool
+  wire, name ↦ tool_after (Other {name = "tool", input = None})
+      (Call {
+          key = "call",
+          name = None,
+          title = None,
+          wire = Some wire,
+          status = None,
+          parts = None,
+          paths = None,
+          input = Some (Obj [(name, Str "a")]),
+          output = None})
+      []
+
+test tool_from from "crates/forge-engines/src/antigravity/decoder.rs"
+  (ToRun, "CommandLine")    ↦ Shell {
+      command = Inline "a",
+      cwd = None,
+      is_background = False,
+      is_watch = False}
+  (ToRun, "commandLine")    ↦ Shell {
+      command = Inline "a",
+      cwd = None,
+      is_background = False,
+      is_watch = False}
+  (ToRun, "command_line")   ↦ Shell {
+      command = Inline "a",
+      cwd = None,
+      is_background = False,
+      is_watch = False}
+  (ToRun, "command")        ↦ Shell {
+      command = Inline "a",
+      cwd = None,
+      is_background = False,
+      is_watch = False}
+  (ToRead, "AbsolutePath")  ↦ Read {path = "a", range = None}
+  (ToRead, "TargetFile")    ↦ Read {path = "a", range = None}
+  (ToRead, "path")          ↦ Read {path = "a", range = None}
+  (ToRead, "file_path")     ↦ Read {path = "a", range = None}
+  (ToRead, "filePath")      ↦ Read {path = "a", range = None}
+  (ToRead, "File")          ↦ Read {path = "a", range = None}
+  (ToSearch, "Query")       ↦ Search {pattern = "a", path = None, mode = Grep}
+  (ToFetch, "Query")        ↦ WebSearch "a"
+  (ToSearch, "query")       ↦ Search {pattern = "a", path = None, mode = Grep}
+  (ToFetch, "query")        ↦ WebSearch "a"
+  (ToSearch, "Pattern")     ↦ Search {pattern = "a", path = None, mode = Grep}
+  (ToFetch, "Pattern")      ↦ WebSearch "a"
+  (ToSearch, "pattern")     ↦ Search {pattern = "a", path = None, mode = Grep}
+  (ToFetch, "pattern")      ↦ WebSearch "a"
+  (ToSearch, "SearchPath")  ↦ Search {pattern = "a", path = None, mode = Grep}
+  (ToFetch, "SearchPath")   ↦ WebSearch "a"
+  (ToFetch, "Url")          ↦ WebFetch "a"
+  (ToFetch, "url")          ↦ WebFetch "a"
+  (ToFetch, "URL")          ↦ WebFetch "a"
+
+folder_from : Text → Request
+  name ↦ wanted_for (Call {
+      key = "call",
+      name = None,
+      title = None,
+      wire = Some ToRun,
+      status = None,
+      parts = None,
+      paths = None,
+      input = Some (Obj [(name, Str "/work")]),
+      output = None})
+
+test folder_from from "crates/forge-engines/src/antigravity/decoder.rs"
+  "Cwd"               ↦ RunCommand (Inline "a command") (Some "/work")
+  "cwd"               ↦ RunCommand (Inline "a command") (Some "/work")
+  "WorkingDirectory"  ↦ RunCommand (Inline "a command") (Some "/work")
+  "workingDir"        ↦ RunCommand (Inline "a command") (Some "/work")
+  "working_dir"       ↦ RunCommand (Inline "a command") (Some "/work")
+
+text_from : Text → Maybe Text
+  name ↦ output_in (Call {
+      key = "call",
+      name = None,
+      title = None,
+      wire = None,
+      status = None,
+      parts = None,
+      paths = None,
+      input = None,
+      output = Some (Obj [(name, Str "Ran it.\nCommand output:\nok")])})
+
+test text_from from "crates/forge-engines/src/antigravity/decoder.rs"
+  "combinedOutput"    ↦ Some "ok"
+  "combined_output"   ↦ Some "ok"
+  "formatted_output"  ↦ Some "ok"
+  "output"            ↦ Some "ok"
+  "words"             ↦ None
+
+test small_code from "crates/forge-engines/src/antigravity/decoder.rs"
+  2147483647     ↦ Some 2147483647
+  2147483648     ↦ None
+  (-2147483648)  ↦ Some (-2147483648)
+  (-2147483649)  ↦ None

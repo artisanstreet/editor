@@ -1,0 +1,95 @@
+gives Posed ⊎, asked_in, form_answer, withdrawn
+
+use std/data/list (any, every, try_fold, try_map, zip)
+use std/format/json (Json)
+use std/text/text (without_end)
+use antigravity/frame (property_in)
+use content
+use item (Answer, Choice, Question)
+use json (with_member, written)
+use question (known_answer)
+
+Posed = Posed {question : Question, other : Maybe Text}
+
+suffix = "_other"
+
+withdrawn : Json = Obj [("action", Str "cancel")]
+
+submitted : Json → Json
+  content ↦ Obj [("action", Str "accept"), ("content", content)]
+
+asked_in : List (Text × Json) × Maybe Text → List Posed ✗ Text
+  properties, message ↦ try_map (keep properties (key, _ ↦ ¬ is_other_field key properties))
+          (key, raw ↦ asked key raw message (has properties (key ⧺ suffix)))
+      ▷ ([] ✗ "Antigravity asked a form with no questions"; asked ↦ asked)
+
+has : List (Text × Json) × Text → Bool
+  properties, name ↦ any properties (key, _ ↦ key = name)
+
+is_other_field : Text × List (Text × Json) → Bool
+  key, properties ↦ without_end key suffix ▷ (Some base ↦ has properties base; None ↦ False)
+
+asked : Text × Json × Maybe Text × Bool → Posed ✗ Text
+  key, raw, message, has_other ↦ property_in raw ▷ (
+      ✗ why    ✗ "Antigravity asked field " ⧺ key ⧺ " in a shape Artisan can't show: " ⧺ why;
+      property ↦ Posed {
+          question = Question {
+              id = key,
+              header = None,
+              text = Inline ((property.title, property.description, message) ▷ (
+                  (Some words, _, _)       ↦ words;
+                  (None, Some words, _)    ↦ words;
+                  (None, None, Some words) ↦ words;
+                  _                        ↦ key)),
+              takes_many = property.takes_many,
+              options =
+                  Rows (map property.options (id, label ↦ Choice {id, label, description = None}))},
+          other = has_other ▷ (True ↦ Some (key ⧺ suffix); False ↦ None)})
+
+form_answer : List Posed × List (Maybe Answer) → Json ✗ Text
+  asked, answers  ✗ "The answers don't match Antigravity's questions"   when #asked ≠ #answers
+  _, answers      ↦ withdrawn   when every answers (answer ↦ answer = None)
+  asked, answers  ↦ submitted (try_fold (zip asked answers) (Obj []) (content, (each, answer) ↦
+      known_answer each.question answer ▷ (
+          None        ↦ content;
+          Some answer ↦ with_answer content each answer)))
+
+with_answer : Json × Posed × Answer → Json ✗ Text
+  content, Posed question other, answer ↦ (answer, other) ▷ (
+      (Chosen (Rows ids), _)  ↦ with_member content question.id (question.takes_many ▷ (
+          True  ↦ Arr (map ids (id ↦ Str id));
+          False ↦ Str (ids ▷ (id ∷ _ ↦ id; [] ↦ ""))));
+      (Chosen _, _)           ✗ "submitted choices must be inline";
+      (Typed words, Some key) ↦ with_member content key (Str words);
+      (Typed words, None)     ↦ question.options = Rows [] ▷ (
+          True  ↦ with_member content question.id (Str words);
+          False ✗ "Antigravity only accepts one of the offered answers"))
+
+reply_to : List (Text × Json) × List (Maybe Answer) → Text
+  properties, answers ↦ asked_in properties None ▷ (
+      ✗ why ↦ why;
+      asked ↦ form_answer asked answers ▷ (✗ why ↦ why; answer ↦ written answer))
+
+colours : Json = Obj [
+    ("type", Str "string"),
+    ("oneOf", Arr [Obj [("const", Str "1"), ("title", Str "Red")], Obj [("const", Str "2")]])]
+
+test reply_to from "crates/forge-engines/src/antigravity/decoder.rs"
+  ([("q", colours), ("q_other", Obj [])], [Some (Typed "Green")])  ↦
+      "{\"action\":\"accept\",\"content\":{\"q_other\":\"Green\"}}"
+  ([("q", colours)], [Some (Typed "Green")])                       ↦
+      "Antigravity only accepts one of the offered answers"
+  ([("q", colours)], [Some (Chosen (Rows ["2"]))])                 ↦
+      "{\"action\":\"accept\",\"content\":{\"q\":\"2\"}}"
+  ([("q", colours)], [Some (Chosen (Rows ["3"]))])                 ↦ "unknown question choice"
+  ([("q", colours)], [None])  ↦ "{\"action\":\"cancel\"}"
+  ([("q", colours)], [])  ↦ "The answers don't match Antigravity's questions"
+  (
+      [("q", Obj [("type", Str "array"), ("items", Obj [("enum", Arr [Str "a", Str "b"])])])],
+      [Some (Chosen (Rows ["a", "b"]))])                           ↦
+      "{\"action\":\"accept\",\"content\":{\"q\":[\"a\",\"b\"]}}"
+  ([("name_other", Obj [])], [Some (Typed "Ada")])                 ↦
+      "{\"action\":\"accept\",\"content\":{\"name_other\":\"Ada\"}}"
+  ([("q", Obj [("items", Obj [("enum", Null)])])], [])             ↦
+      "Antigravity asked field q in a shape Artisan can't show: invalid type: null, expected a sequence"
+  ([], [])  ↦ "Antigravity asked a form with no questions"

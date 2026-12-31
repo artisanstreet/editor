@@ -10,6 +10,7 @@ Shape = AnyJson
       ⊎ Truth
       ⊎ Count
       ⊎ Signed
+      ⊎ Decimal
       ⊎ Listed Shape
       ⊎ Mapped Shape
       ⊎ Named {names : List Text, is_open : Bool}
@@ -40,6 +41,8 @@ fitted : Json × Shape → Json ✗ Text
   Whole n, Count                 ✗ "invalid value: integer `" ⧺ decimal n ⧺ "`, expected u64"
   Whole n, Signed                ↦ Whole n   when -(2^63) ≤ n ∧ n < 2^63
   Whole n, Signed                ✗ "invalid value: integer `" ⧺ decimal n ⧺ "`, expected i64"
+  Whole n, Decimal               ↦ Whole n
+  Num digits, Decimal            ↦ Num digits
   Arr items, Listed shape        ↦ Arr (try_map items (item ↦ fitted item shape))
   Obj fields, Mapped shape       ↦ Obj (try_map fields (name, value ↦ (name, fitted value shape)))
   Str name, Named names is_open  ↦ Str (known_name name names is_open)
@@ -102,6 +105,7 @@ expectation : Shape → Text
   Truth              ↦ "a boolean"
   Count              ↦ "u64"
   Signed             ↦ "i64"
+  Decimal            ↦ "f64"
   Listed _           ↦ "a sequence"
   Mapped _           ↦ "a map"
   Named _ _          ↦ "string or map"
