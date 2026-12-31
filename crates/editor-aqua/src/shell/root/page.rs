@@ -475,6 +475,7 @@ impl RootViews {
                         &frame.theme,
                         &shell.core,
                         workspace.unfinished_drafts(),
+                        workspace.draft_pictures(),
                         frame.now,
                     )
                 },

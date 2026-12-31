@@ -228,7 +228,7 @@ enum ConvertAttachmentError {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum LoadPreviewError {
+pub(crate) enum LoadPreviewError {
     #[error("the task reading the kept image stopped")]
     Task(#[source] editor_core::runtime::JoinError),
     #[error("read the kept image")]
@@ -277,9 +277,9 @@ impl SourceImage {
     }
 }
 
-struct RestoredImage {
-    webp: Vec<u8>,
-    permit: tokio::sync::OwnedSemaphorePermit,
+pub(crate) struct RestoredImage {
+    pub(crate) webp: Vec<u8>,
+    pub(crate) permit: tokio::sync::OwnedSemaphorePermit,
     upload: bool,
 }
 
@@ -742,7 +742,7 @@ impl Attachments {
     }
 }
 
-async fn restored(
+pub(crate) async fn restored(
     client: ForgeClient,
     shelf: Shelf,
     hash: BlobHash,

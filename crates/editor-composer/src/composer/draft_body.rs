@@ -176,8 +176,23 @@ impl DraftBody {
     }
 
     #[must_use]
+    pub(crate) fn summarized(&self) -> &Self {
+        match self.follow_ups.first() {
+            Some(waiting)
+                if self.text.trim().is_empty()
+                    && self.images.is_empty()
+                    && self.files.is_empty() =>
+            {
+                waiting.summarized()
+            }
+            Some(_) | None => self,
+        }
+    }
+
+    #[must_use]
     pub fn summary(&self) -> String {
-        if let Some(line) = self
+        let shown = self.summarized();
+        if let Some(line) = shown
             .text
             .lines()
             .map(str::trim)
@@ -185,13 +200,10 @@ impl DraftBody {
         {
             return line.to_owned();
         }
-        match (self.images.len(), self.files.as_slice()) {
+        match (shown.images.len(), shown.files.as_slice()) {
             (_, [file, ..]) => file.path.name().to_owned(),
             (1, []) => "Image".to_owned(),
-            (0, []) => self
-                .follow_ups
-                .first()
-                .map_or_else(|| "Draft".to_owned(), Self::summary),
+            (0, []) => "Draft".to_owned(),
             (count, []) => format!("{count} images"),
         }
     }

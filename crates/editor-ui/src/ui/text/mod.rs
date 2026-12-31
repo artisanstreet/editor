@@ -1,5 +1,6 @@
 mod bidi;
 pub mod editor;
+pub mod illustrated;
 pub(crate) mod metrics;
 pub mod mount;
 pub mod slice;

@@ -1,3 +1,4 @@
+use crate::composer::draft_pictures::DraftPictures;
 use crate::composer::draft_session::DraftHome;
 use crate::composer::persistence::UnfinishedDraft;
 use crate::composer::shelf::DraftId;
@@ -141,11 +142,12 @@ impl SidebarNotices {
         theme: &ArtisanTheme,
         core: &Core,
         drafts: &[UnfinishedDraft],
+        pictures: &DraftPictures,
         now: Instant,
     ) -> Stacks {
         let drafts = drafts
             .iter()
-            .map(|draft| self.draft(theme, core, draft))
+            .map(|draft| self.draft(theme, core, draft, pictures))
             .collect();
         let offline = core
             .hosts()
@@ -158,6 +160,7 @@ impl SidebarNotices {
                 icon: AssetId::TABLER_ALERT_CIRCLE,
                 tint: theme.colors.amber.text,
                 text: crate::sidebar::machines::offline_line(host),
+                pictures: Vec::new(),
                 open: None,
                 trailing: Trailing {
                     icon: AssetId::TABLER_X,
@@ -172,7 +175,13 @@ impl SidebarNotices {
         }
     }
 
-    fn draft(&self, theme: &ArtisanTheme, core: &Core, draft: &UnfinishedDraft) -> Notice {
+    fn draft(
+        &self,
+        theme: &ArtisanTheme,
+        core: &Core,
+        draft: &UnfinishedDraft,
+        pictures: &DraftPictures,
+    ) -> Notice {
         let key = format!("{DRAFTS}-{}", draft.id);
         if self
             .discarding
@@ -184,6 +193,7 @@ impl SidebarNotices {
                 icon: AssetId::TABLER_TRASH,
                 tint: theme.colors.text_muted,
                 text: "Draft discarded".to_owned(),
+                pictures: Vec::new(),
                 open: None,
                 trailing: Trailing {
                     icon: AssetId::TABLER_ARROW_BACK_UP,
@@ -203,6 +213,7 @@ impl SidebarNotices {
             icon: AssetId::TABLER_PENCIL,
             tint: theme.colors.text_muted,
             text: draft.summary.clone(),
+            pictures: pictures.of(draft),
             open: reachable.then(|| self.act(Action::Open(draft.id.clone()))),
             trailing: Trailing {
                 icon: AssetId::TABLER_X,
