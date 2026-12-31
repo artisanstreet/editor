@@ -39,7 +39,10 @@ pub enum ContentError {
     UnknownReference { content: ContentId },
     #[error("content {content} is no longer stored")]
     Missing { content: ContentId },
-    #[error("a range of {limit} bytes is outside 4..65536")]
+    #[error(
+        "a range of {limit} bytes is outside 4..={}",
+        artisan_api::RESOURCE_RANGE_BYTES
+    )]
     RangeLimit { limit: u32 },
     #[error("offset {offset} is past the end of content {content}, which has {total}")]
     OffsetPastEnd {
@@ -358,7 +361,7 @@ pub(crate) fn range(
         });
     }
     let limit = query.limit.unwrap_or(artisan_api::CONTENT_RANGE_BYTES);
-    if !(4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit) {
+    if !(4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)) {
         return Err(ContentError::RangeLimit { limit });
     }
     let Some(total) = stored_bytes(conn, id)? else {

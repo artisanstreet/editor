@@ -1,3 +1,4 @@
+mod content;
 mod error;
 mod resource;
 mod routes;
@@ -115,6 +116,7 @@ impl BodyLimit {
 }
 
 const REFUSAL_BYTES: usize = 64 * 1024;
+const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl ForgeClient {
     #[cfg(not(target_arch = "wasm32"))]
@@ -713,21 +715,34 @@ impl ForgeClient {
         Ok(summary)
     }
 
-    #[expect(
-        clippy::suspicious_operation_groupings,
-        reason = "range totals are checked against the reference's byte count on purpose"
-    )]
     pub(crate) async fn content_range(
         &self,
         source: &artisan_api::ContentRef,
         offset: u64,
         limit: u32,
     ) -> Result<artisan_api::ContentRange, RangeError> {
+        self.content_page(source, offset, limit)
+            .await
+            .map(|(range, _bytes)| range)
+    }
+
+    #[expect(
+        clippy::suspicious_operation_groupings,
+        reason = "range totals are checked against the reference's byte count on purpose"
+    )]
+    async fn content_page(
+        &self,
+        source: &artisan_api::ContentRef,
+        offset: u64,
+        limit: u32,
+    ) -> Result<(artisan_api::ContentRange, usize), RangeError> {
         let source_id = source.id.clone();
         if !source.id.is_valid() {
             return Err(RangeError::InvalidSource { source_id });
         }
-        if offset > source.bytes || !(4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit) {
+        if offset > source.bytes
+            || !(4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize))
+        {
             return Err(RangeError::InvalidRange {
                 source_id,
                 offset,
@@ -760,7 +775,7 @@ impl ForgeClient {
                     });
                 }
                 range.text.shrink_to_fit();
-                Ok(range)
+                Ok((range, bytes.len()))
             },
         )
         .await
@@ -912,10 +927,11 @@ impl ForgeClient {
     ) -> Result<String, CopyContentError> {
         let source_id = source.id.clone();
         let mut text = String::new();
+        let mut transfer = content::Transfer::new(self, source);
         let mut offset = 0;
         while offset < source.bytes {
-            let range = self
-                .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
+            let range = transfer
+                .read(offset)
                 .await
                 .map_err(|source| CopyContentError::Range {
                     source_id: source_id.clone(),
@@ -928,25 +944,33 @@ impl ForgeClient {
                     start: range.start,
                 });
             }
-            text.try_reserve(range.text.len())
-                .map_err(|source| CopyContentError::Allocate {
+            if offset == 0 {
+                text = range.text;
+            } else {
+                let reserve = if range.end == source.bytes {
+                    text.try_reserve_exact(range.text.len())
+                } else {
+                    text.try_reserve(range.text.len())
+                };
+                reserve.map_err(|source| CopyContentError::Allocate {
                     source_id: source_id.clone(),
                     offset,
                     source,
                 })?;
-            text.push_str(&range.text);
+                text.push_str(&range.text);
+            }
             offset = range.end;
         }
         Ok(text)
     }
 
     async fn export_range(
-        &self,
+        transfer: &mut content::Transfer<'_>,
         source: &artisan_api::ContentRef,
         offset: u64,
     ) -> Result<artisan_api::ContentRange, ExportContentError> {
-        let range = self
-            .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
+        let range = transfer
+            .read(offset)
             .await
             .map_err(|error| ExportContentError::Range {
                 source_id: source.id.clone(),
@@ -985,9 +1009,10 @@ impl ForgeClient {
                 path: path.clone(),
                 source,
             })?;
+        let mut transfer = content::Transfer::new(self, source);
         let mut offset = 0;
         while offset < source.bytes {
-            let range = self.export_range(source, offset).await?;
+            let range = Self::export_range(&mut transfer, source, offset).await?;
             offset = range.end;
             file = runtime()
                 .spawn_blocking(move || file.write_all(range.text.as_bytes()).map(|()| file))
@@ -1027,9 +1052,10 @@ impl ForgeClient {
             |name| name.to_string_lossy().into_owned(),
         );
         let parts = js_sys::Array::new();
+        let mut transfer = content::Transfer::new(self, source);
         let mut offset = 0;
         while offset < source.bytes {
-            let range = self.export_range(source, offset).await?;
+            let range = Self::export_range(&mut transfer, source, offset).await?;
             parts.push(&wasm_bindgen::JsValue::from_str(&range.text));
             offset = range.end;
         }
@@ -1395,9 +1421,7 @@ async fn direct_bytes(
     builder: reqwest::RequestBuilder,
     limit: usize,
 ) -> Result<Vec<u8>, CallFailure> {
-    let (client, request) = builder
-        .timeout(std::time::Duration::from_secs(30))
-        .build_split();
+    let (client, request) = builder.timeout(RESPONSE_TIMEOUT).build_split();
     let response = client
         .execute(request.map_err(CallFailure::Build)?)
         .await

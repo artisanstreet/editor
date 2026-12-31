@@ -1315,6 +1315,98 @@ async fn a_direct_client_cannot_speak_relay_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bulk_content_and_legacy_previews_fit_the_same_tunnel() {
+    use artisan_api::{
+        CONTENT_RANGE_BYTES, ContentRange, ContentRef, CreateProject, CreateThread, EngineConfig,
+        EngineId, ItemId, ItemKind, ProjectId, RESOURCE_RANGE_BYTES, Status, TUNNEL_BODY_MAX_BYTES,
+        ThreadId,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_in(dir.path().to_owned());
+    let store = app.hub.store();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/bulk".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = store
+        .create_thread(CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Codex),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
+    let text = "\0".repeat(RESOURCE_RANGE_BYTES);
+    let source = ContentRef::from_text(&text);
+    store
+        .upsert_item(forge_store::NewItem {
+            id: ItemId::new(),
+            thread_id: thread.id,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::AssistantMessage {
+                text: text.clone().into(),
+                phase: artisan_api::Phase::Final,
+            },
+        })
+        .await
+        .unwrap();
+    let core = stub_core(PeerCheck::Direct).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let serving = tokio::spawn(serve_direct(
+        listener,
+        Peer {
+            app,
+            ..direct_test_peer(&core).1
+        },
+        shutdown.clone(),
+    ));
+    let client = tokio::time::timeout(WAIT, direct_client(&core, EndpointKind::Lan, address))
+        .await
+        .unwrap()
+        .unwrap();
+    for (query, size) in [
+        (String::new(), CONTENT_RANGE_BYTES as usize),
+        (
+            format!("?offset=0&limit={CONTENT_RANGE_BYTES}"),
+            CONTENT_RANGE_BYTES as usize,
+        ),
+        (
+            format!("?offset=0&limit={RESOURCE_RANGE_BYTES}"),
+            RESOURCE_RANGE_BYTES,
+        ),
+    ] {
+        let path = format!("/content/{}{query}", source.id);
+        let bytes = client
+            .raw_bytes("GET", &path, None, TUNNEL_BODY_MAX_BYTES)
+            .await
+            .unwrap();
+        let page: ContentRange = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page.id, source.id);
+        assert_eq!(page.total, source.bytes);
+        assert_eq!(page.end, size as u64);
+        assert!(
+            page.text == text.get(..size).unwrap(),
+            "all escaped bytes survive the tunnel"
+        );
+    }
+    client.close_all();
+    shutdown.cancel();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_editor_client_calls_forge_over_a_direct_carrier() {
     let core = stub_core(PeerCheck::Direct).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1331,7 +1423,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
             app,
             stun_server: NO_STUN.to_owned(),
         },
-        shutdown.clone(),
+        shutdown,
     ));
     let client = tokio::time::timeout(WAIT, direct_client(&core, EndpointKind::Lan, address))
         .await
