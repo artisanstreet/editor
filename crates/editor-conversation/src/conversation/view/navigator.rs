@@ -6,13 +6,11 @@ use aqua_ui::collection::List;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
 use artisan_api::{BlobHash, Edge, OutlineEntry, Seq};
-use artisan_mentions::MentionKind;
 use editor_core::host::{BlobImage, BlobImages, BlobView};
 use editor_ui::kit::surface::drawer;
 use editor_ui::kit::{Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
 use editor_ui::media_frame::visibility_probe;
-use editor_ui::text::slice::slice;
-use editor_ui::text::tokens::{PictureSlot, pictured};
+use editor_ui::text::illustrated::illustrated;
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -20,7 +18,6 @@ const PANEL: Surface = Surface::Menu;
 const PANEL_ROW: Row = Row::MenuItem;
 pub const PANEL_WIDTH: f32 = 320.0;
 const DIGIT_WIDTH: f32 = 7.5;
-const GLYPH_IN_EVERY_FONT: char = 'M';
 
 fn number_width(count: usize) -> f32 {
     let digits = count.max(1).ilog10() + 1;
@@ -84,42 +81,6 @@ impl std::fmt::Debug for Services {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slot {
-    at: usize,
-    image: usize,
-}
-
-fn slotted(label: &str, images: usize) -> (String, Vec<Slot>) {
-    let marks = artisan_mentions::image_marks(label, images);
-    let mut text = String::with_capacity(label.len());
-    let mut slots = Vec::new();
-    let mut slot = |text: &mut String, image| {
-        slots.push(Slot {
-            at: text.len(),
-            image,
-        });
-        text.push(GLYPH_IN_EVERY_FONT);
-    };
-    if marks.is_empty() {
-        for image in 0..images {
-            slot(&mut text, image);
-            text.push(' ');
-        }
-    }
-    let mut copied = 0;
-    for mark in marks {
-        let MentionKind::Image(image) = mark.kind else {
-            unreachable!("invariant: image marks only name images");
-        };
-        text.push_str(slice(label, copied..mark.range.start));
-        slot(&mut text, image);
-        copied = mark.range.end;
-    }
-    text.push_str(slice(label, copied..));
-    (text, slots)
-}
-
 fn entry(
     theme: &ArtisanTheme,
     number: usize,
@@ -129,14 +90,7 @@ fn entry(
     pictures: &Pictures,
 ) -> Element {
     let observed = pictures.observe(theme, marker);
-    let (text, slots) = slotted(&marker.label, observed.len());
-    let slots = slots
-        .into_iter()
-        .map(|slot| PictureSlot {
-            range: slot.at..slot.at + GLYPH_IN_EVERY_FONT.len_utf8(),
-            image: observed[slot.image].ready(),
-        })
-        .collect();
+    let images: Vec<_> = observed.iter().map(Observed::ready).collect();
     let role = if current {
         TextRole::LabelStrong
     } else {
@@ -153,7 +107,7 @@ fn entry(
                 .build(),
         )
         .build();
-    let label = pictured(role, theme, &text, slots)
+    let label = illustrated(role, theme, &marker.label, &images)
         .overflow(OverflowMode::EndEllipsis)
         .wrap(false)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
@@ -277,7 +231,3 @@ pub fn panel_scroll_offset(
     let midway = (viewport_height / pitch / 2.0).floor();
     ((active as f32 - midway) * pitch).clamp(0.0, (full - viewport_height).max(0.0))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/conversation/view/navigator.rs"]
-mod tests;

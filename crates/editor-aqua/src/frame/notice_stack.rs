@@ -2,6 +2,7 @@ use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::kit::{
     Finish, HitArea, IconButton, IconButtonSize, IconSize, Space, Spaced, Surface, TextRole,
 };
+use crate::ui::text::illustrated::illustrated;
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{LiveRegion, Role};
 use aqua_ui::AlignItems;
@@ -48,6 +49,7 @@ pub struct Notice {
     pub icon: AssetId,
     pub tint: Oklch,
     pub text: String,
+    pub pictures: Vec<Option<aqua_core::ImageRef>>,
     pub open: Option<Act>,
     pub trailing: Trailing,
 }
@@ -288,6 +290,7 @@ fn notice_card(theme: &ArtisanTheme, notice: Notice) -> Element {
         icon,
         tint,
         text,
+        pictures,
         open,
         trailing,
     } = notice;
@@ -319,8 +322,7 @@ fn notice_card(theme: &ArtisanTheme, notice: Notice) -> Element {
                 .style(Style::new().flex_shrink(0.0)),
         )
         .child(
-            TextRole::Label
-                .text(theme, text.clone())
+            illustrated(TextRole::Label, theme, &text, &pictures)
                 .wrap(false)
                 .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
                 .build()

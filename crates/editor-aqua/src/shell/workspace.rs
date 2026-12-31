@@ -258,6 +258,7 @@ pub struct Workspace {
     )>,
     draft_sessions: crate::composer::persistence::DraftSessions,
     unfinished_drafts: Vec<crate::composer::persistence::UnfinishedDraft>,
+    draft_pictures: crate::composer::draft_pictures::DraftPictures,
     imported_drafts: Option<(
         crate::core::HostInstance,
         crate::composer::draft_session::DraftHome,
@@ -346,6 +347,7 @@ impl Workspace {
         let markdown = Rc::new(RefCell::new(
             crate::conversation::presentation::MarkdownOwners::new(selections.conversation),
         ));
+        let draft_pictures = crate::composer::draft_pictures::DraftPictures::new(&draft_sessions);
         let mut workspace = Self {
             clock: core.clock().clone(),
             selections,
@@ -370,6 +372,7 @@ impl Workspace {
             composer_target: None,
             draft_sessions,
             unfinished_drafts: Vec::new(),
+            draft_pictures,
             imported_drafts: None,
             composer_actions: Rc::new(RefCell::new(VecDeque::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -423,6 +426,11 @@ impl Workspace {
     }
 
     #[must_use]
+    pub(crate) const fn draft_pictures(&self) -> &crate::composer::draft_pictures::DraftPictures {
+        &self.draft_pictures
+    }
+
+    #[must_use]
     pub fn unfinished_drafts(&self) -> &[crate::composer::persistence::UnfinishedDraft] {
         &self.unfinished_drafts
     }
@@ -460,7 +468,7 @@ impl Workspace {
         )
     }
 
-    fn sync_drafts(&mut self, core: &Core) -> bool {
+    fn sync_drafts(&mut self, core: &Core, assets: &aqua::images::ImageAssets) -> bool {
         self.draft_sessions.drain();
         if let Some((target, _)) = &self.composer_target
             && let Some(host) = core.host(target.host()).filter(|host| host.is_live())
@@ -483,7 +491,9 @@ impl Workspace {
         let unfinished = self.draft_sessions.unfinished(shown.as_ref());
         let changed = unfinished != self.unfinished_drafts;
         self.unfinished_drafts = unfinished;
-        changed
+        self.draft_pictures
+            .follow(core, &self.draft_sessions, &self.unfinished_drafts);
+        self.draft_pictures.drain(assets) || changed
     }
 
     pub fn stash_draft(&mut self, core: &Core) -> bool {
@@ -2190,7 +2200,7 @@ impl Workspace {
             composer_changed |= self.route_composer_effects(core, result.effects);
         }
         composer_changed |= self.apply_daemon_quote(core);
-        let drafts_changed = self.sync_drafts(core);
+        let drafts_changed = self.sync_drafts(core, assets);
         if let Some((creating, thread)) = accepted {
             if creating {
                 self.pending.insert(Sync::Composer);

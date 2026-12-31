@@ -1,4 +1,5 @@
 use super::{Action, Request, SidebarNotices, UNDO};
+use crate::composer::draft_pictures::DraftPictures;
 use crate::composer::draft_session::DraftHome;
 use crate::composer::persistence::DraftSessions;
 use crate::composer::shelf::{DraftId, DraftKeeper};
@@ -23,8 +24,17 @@ fn offline() -> ConnectionStatus {
 }
 
 fn shows_offline(notices: &SidebarNotices, core: &Core) -> bool {
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = DraftSessions::open(directory.path(), DraftKeeper::ThisComputer);
+    let pictures = DraftPictures::new(&sessions);
     notices
-        .view(&ArtisanTheme::resolved(), core, &[], core.clock().now())
+        .view(
+            &ArtisanTheme::resolved(),
+            core,
+            &[],
+            &pictures,
+            core.clock().now(),
+        )
         .offline
         .is_some()
 }

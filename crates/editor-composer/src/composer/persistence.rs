@@ -77,6 +77,7 @@ pub struct UnfinishedDraft {
     pub home: DraftHome,
     pub project: Option<ProjectId>,
     pub summary: String,
+    pub images: Vec<BlobHash>,
     pub edited_at: Timestamp,
 }
 
@@ -518,6 +519,7 @@ impl DraftSessions {
                         home: state.home().clone(),
                         project: state.body().project.clone(),
                         summary: state.body().summary(),
+                        images: state.body().summarized().images.clone(),
                         edited_at: state.edited_at(),
                     })
                 })

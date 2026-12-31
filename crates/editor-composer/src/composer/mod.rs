@@ -4,6 +4,7 @@ mod browser_files;
 pub mod controller;
 pub mod draft_body;
 mod draft_import;
+pub mod draft_pictures;
 pub mod draft_session;
 pub mod encode;
 pub mod engine_light;
