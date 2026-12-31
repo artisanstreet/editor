@@ -9,8 +9,8 @@ use artisan_api::{ConfigBinding, ModelSpecification, OptionOrigin};
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
-        Button, ButtonTone, Finish, IconButton, IconButtonSize, IconSize, Inset, KeySize, Lead,
-        Space, Spaced, TextRole, Trigger, TriggerSize,
+        Button, ButtonTone, Divider, Finish, IconButton, IconButtonSize, IconSize, Inset, KeySize,
+        Lead, Space, Spaced, TextRole, Trigger, TriggerSize,
     },
     theme::ArtisanTheme,
 };
@@ -497,10 +497,18 @@ const PROMPT_GUTTER: f32 = TEXT_INSET - editor_ui::tab_card::TAB_CARD_PADDING_PX
     reason = "the extras inset only the sides and top, and the prompt gutter only the sides; the kit pads all four sides alike"
 )]
 pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts) -> Element {
+    let inset = if nested { Inset::Frame.px() } else { 0.0 };
+    let questionnaires = parts.questionnaires.map(|questionnaires| {
+        Container::column()
+            .width(Length::Pct(100.0))
+            .child(questionnaires)
+            .child(Divider::Rule.build(theme, inset))
+            .build()
+    });
     let extras: Vec<Element> = [
         parts.thread_error,
         parts.draft_error,
-        parts.questionnaires,
+        questionnaires,
         parts.attachments,
         parts.dictation,
     ]
@@ -508,7 +516,6 @@ pub(crate) fn composer_card(theme: &ArtisanTheme, nested: bool, parts: CardParts
     .flatten()
     .collect();
     let extras = (!extras.is_empty()).then(|| {
-        let inset = if nested { Inset::Frame.px() } else { 0.0 };
         Container::column()
             .width(Length::Pct(100.0))
             .style(Style::new().padding_insets(aqua_core::Insets {
