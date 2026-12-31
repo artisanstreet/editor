@@ -176,7 +176,17 @@ impl Engines {
         let Some(candidate) = prepared else {
             return Ok(Cycle::Checked);
         };
-        let candidate = Arc::new(candidate);
+        self.activate_when_idle(engine, artifact.feed, releases, Arc::new(candidate))
+            .await
+    }
+
+    async fn activate_when_idle(
+        &self,
+        engine: EngineId,
+        feed: Feed,
+        releases: &impl Releases,
+        candidate: Arc<Candidate>,
+    ) -> Result<Cycle, UpdateError> {
         let mut checked = Instant::now();
         loop {
             let layout = self.inner.layout.clone();
@@ -202,7 +212,7 @@ impl Engines {
             }
             if checked.elapsed() >= INTERVAL {
                 let latest = releases
-                    .latest(artifact.feed)
+                    .latest(feed)
                     .await
                     .map_err(|source| InstallError::Latest { engine, source })?;
                 if latest != candidate.version {

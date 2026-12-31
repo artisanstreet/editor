@@ -32,7 +32,6 @@ pub struct ExpiryWatch {
     host: crate::core::HostId,
     thread: ThreadId,
     run: RunId,
-    cold: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,25 +112,13 @@ pub fn sync_watch(
                 host: host.clone(),
                 thread: thread.clone(),
                 run: run.id.clone(),
-                cold: false,
             });
-            let remaining_ms = u64::try_from(expires_at.saturating_sub(now))
-                .unwrap_or(1)
-                .max(1);
+            let remaining_ms = expires_at.saturating_sub(now).unsigned_abs();
             ExpiryCheck::Schedule(Duration::from_millis(remaining_ms))
         }
         CacheState::Cold { .. } => {
-            let flipped = watch.as_ref().is_some_and(|previous| {
-                !previous.cold
-                    && previous.host == *host
-                    && previous.thread == *thread
-                    && previous.run == run.id
-            });
-            *watch = Some(ExpiryWatch {
-                host: host.clone(),
-                thread: thread.clone(),
-                run: run.id.clone(),
-                cold: true,
+            let flipped = watch.take().is_some_and(|previous| {
+                previous.host == *host && previous.thread == *thread && previous.run == run.id
             });
             if flipped {
                 ExpiryCheck::Expired

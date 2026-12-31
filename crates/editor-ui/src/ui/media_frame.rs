@@ -349,10 +349,6 @@ impl MediaFrame {
         self
     }
 
-    pub(crate) fn thumb_roundness() -> f32 {
-        THUMB.radius_px() / ATTACHMENT_PX
-    }
-
     pub(crate) fn thumb_inner_radius() -> f32 {
         concentric(THUMB.radius_px(), EDGE)
     }

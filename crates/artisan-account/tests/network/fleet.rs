@@ -31,13 +31,6 @@ fn core_accepts_every_setting_the_editor_shares_between_computers() {
     shared.record(DEFAULT_ENGINE, &json!(choice));
     shared.record(PROMPT, &json!("Keep changes small."));
     shared.remember_model(&choice);
-    shared.remember_group(
-        EngineId::Codex,
-        &artisan_api::ModelGroup {
-            name: "Older".into(),
-            open: false,
-        },
-    );
     shared.remember_skills(&[]);
     shared.remember_servers(&[]);
     shared.complete_setup();
@@ -64,6 +57,10 @@ fn remote_preferences_cannot_change_approved_settings_or_forward_credentials() {
         "codex_enabled":"true",
         "microphone":"\"remote device\"",
         "zoom":"175",
+        "notifications":"false",
+        "graphics_vsync":"false",
+        "speech_model":"\"whisper-large-v3-turbo\"",
+        "remote_desktops":"{\"quality\":\"Balanced\"}",
         "mcp_auth":"{}",
         "claude_enabled":"\"yes\"",
         "thread_retention_days":"7",
@@ -188,14 +185,7 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
         "global_prompt",
         &json!("Use a test project.\nKeep changes small."),
     );
-    let desktops = json!({
-        "quality": "Balanced",
-        "actual": true,
-        "limit": "Fifty",
-        "keyboard": "Custom",
-        "bindings": [[{"code":38,"flags":2},{"code":40,"flags":8}]]
-    });
-    preferences.record(artisan_api::desktop::SETTINGS_KEY, &desktops);
+    preferences.record("theme", &json!("dark"));
     let update = Update {
         initialize: true,
         preferences,
@@ -214,11 +204,10 @@ async fn an_enrolled_reader_gets_the_selected_engine_without_the_editors_session
             .preferences
             .values(SettingOwner::Editor)
             .collect::<Vec<_>>(),
-        vec![(artisan_api::desktop::SETTINGS_KEY, desktops)]
+        vec![("theme", json!("dark"))]
     );
     assert_eq!(restored.preferences, published.preferences);
     assert_eq!(restored.preferences, update.preferences);
 }
 
-#[path = "fleet/outbox.rs"]
 mod outbox;

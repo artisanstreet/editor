@@ -8,7 +8,7 @@ use editor_ui::{
 };
 
 #[test]
-fn a_backdrop_blurs_the_title_strip_beside_the_window_controls() {
+fn a_backdrop_blurs_everything_but_the_drawn_window_controls() {
     let blurred = areas(
         Size {
             w: 1200.0,
@@ -33,19 +33,14 @@ fn a_backdrop_blurs_the_title_strip_beside_the_window_controls() {
             },
         ]
     );
-}
-
-#[test]
-fn a_backdrop_blurs_the_whole_window_without_drawn_controls() {
-    let blurred = areas(
-        Size {
-            w: 1200.0,
-            h: 800.0,
-        },
-        Size { w: 0.0, h: 0.0 },
-    );
     assert_eq!(
-        blurred,
+        areas(
+            Size {
+                w: 1200.0,
+                h: 800.0
+            },
+            Size { w: 0.0, h: 0.0 }
+        ),
         vec![Rect {
             x: 0.0,
             y: 0.0,

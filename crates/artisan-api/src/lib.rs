@@ -1,6 +1,7 @@
 pub mod activity;
 mod agent_names;
 pub mod antigravity;
+mod attention;
 mod browser;
 mod clock;
 mod content;
@@ -10,6 +11,8 @@ mod engine;
 mod event;
 mod extensions;
 mod failure;
+#[cfg(feature = "folded")]
+pub mod folded;
 mod ids;
 mod image;
 mod item;
@@ -34,6 +37,7 @@ mod wire;
 mod workflow;
 
 pub use agent_names::{AGENT_NAMES, HeldAgentNames, fallback_agent_name};
+pub use attention::{AttentionPolicy, AttentionReason};
 pub use browser::{
     BrowserConnection, BrowserIcon, BrowserId, BrowserPairCode, Browsers, ListenProblem,
     PairedBrowser,
@@ -45,10 +49,10 @@ pub use content::{
 };
 pub use engine::{
     AccountId, AccountStatus, Capacity, ContextWindow, EffortNote, EngineConfig, EngineId,
-    EngineStatus, ForecastBasis, ForecastLatest, HARNESS_CONFIGS_KEY, InstallState, Integrity,
-    LAST_PROJECT_KEY, MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model, Permissions, Plan, PlanReading,
+    EngineStatus, ForecastBasis, ForecastLatest, FullAccess, HARNESS_CONFIGS_KEY, InstallState,
+    Integrity, LAST_PROJECT_KEY, MODEL_CONFIGS_KEY, MODEL_GROUPS_KEY, Model, Plan, PlanReading,
     Pooling, PublishedVersion, Seat, SignInState, SlashCommand, Speed, SpendLine, UsageCadence,
-    UsageForecast, UsageLimits, UsageSpend, UsageWindow, Variant, model_config_key,
+    UsageForecast, UsageLimits, UsageReset, UsageSpend, UsageWindow, Variant, model_config_key,
     saved_model_config,
 };
 pub use event::{Activity, Envelope, Event, LiveCoverage, LiveTarget};
@@ -57,6 +61,7 @@ pub use extensions::{
     MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart,
     McpSignInStarted, McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus,
     ResolvePrompt, SavePrompt, SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
+    is_displayable_oauth_code,
 };
 pub use failure::{
     AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,
@@ -75,21 +80,21 @@ pub use item::{
 pub use memory::{Memory, MemoryKind, MemoryScope, MemorySummary, ReviseMemory};
 pub use model::{
     Capability, ChoiceSemantic, ConfigBinding, CustomizationScope, DiscoveryState, FieldSource,
-    HIDE_BAD_MODEL_OPTIONS_KEY, MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl,
-    ModelCustomization, ModelCustomizationsError, ModelEvidence, ModelIdentity, ModelSpecification,
-    OptionOrigin, ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel,
-    model_customizations, model_customizations_value, token_label,
+    MODEL_CUSTOMIZATIONS_KEY, ModelAxis, ModelChoice, ModelControl, ModelCustomization,
+    ModelCustomizationsError, ModelEvidence, ModelIdentity, ModelSpecification, OptionOrigin,
+    ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel, curated_model,
+    model_customizations, model_customizations_value, token_label, visible_models,
 };
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
-    Account, AgentState, Answer, BlobRef, CreateProject, CreateThread, DatabaseRollback, DirEntry,
-    DirListing, DraftRevision, DraftSnapshot, DraftWriteResult, EditTotals, ErrorCode,
-    InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal, InspectorWorkflow,
-    ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse, PeerAgent,
-    PeerMessage, PeerRead, PeerWatch, PendingItem, ProjectRepository, SendMessage, SettleThread,
-    Skill, State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState,
-    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile,
-    WorkSpan, WriteDraft,
+    Account, AgentQuestion, AgentState, Answer, BlobRef, CreateProject, CreateThread,
+    DatabaseRollback, DirEntry, DirListing, DraftRevision, DraftSnapshot, DraftWriteResult,
+    EditTotals, ErrorCode, InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal,
+    InspectorWorkflow, ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse,
+    PeerAgent, PeerItemPage, PeerItemRequest, PeerMessage, PeerRead, PeerWatch, PendingItem,
+    ProjectRepository, Queued, QueuedChange, QueuedMessage, SendMessage, SettleThread, Skill,
+    State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
+    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile, WorkSpan, WriteDraft,
 };
 pub use request::{PeerProject, PeerProjects};
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};
@@ -97,10 +102,10 @@ pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SHOW_ALL_MODELS_KEY,
-    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingValueError,
-    SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl,
-    superseded_setting, switch_decl,
+    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, MEMORIES_KEY, SETTINGS,
+    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingScope,
+    SettingValueError, SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values,
+    setting_decl, superseded_setting, switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,

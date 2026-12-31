@@ -2,10 +2,10 @@ use crate::content::ContentError;
 use crate::error::AtStep as _;
 use crate::error::{StorageError, operation_error};
 use crate::item_row::Prior;
-use crate::writer::{ConfigProblem, InputFailure, Tx, WriteFailure, config_problem, saved_item};
+use crate::writer::{InputFailure, Tx, WriteFailure, saved_item};
 use crate::{
-    AnswerRefused, CreateThreadError, NewItem, PendingInputs, SendRejected, Store, collection,
-    content, fresh_item, read,
+    AnswerRefused, CreateThreadError, NewItem, ParentAsked, PendingInputs, SendRejected, Store,
+    collection, content, fresh_item, read,
 };
 use artisan_api::{
     CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, ProjectId, RowsPage,
@@ -159,7 +159,7 @@ pub enum AnswerFailure {
     #[error("the item does not exist")]
     NotFound,
     #[error(transparent)]
-    Refused(AnswerRefused),
+    Refused(#[from] AnswerRefused),
     #[error(transparent)]
     Content(ContentError),
     #[error(transparent)]
@@ -173,12 +173,6 @@ impl From<ContentError> for AnswerFailure {
         } else {
             Self::Content(error)
         }
-    }
-}
-
-impl From<AnswerRefused> for AnswerFailure {
-    fn from(refused: AnswerRefused) -> Self {
-        Self::Refused(refused)
     }
 }
 
@@ -203,6 +197,9 @@ operation_error!(ReopenAgentError(WriteFailure), "reopen agent {item} in run {ru
 operation_error!(InsertMessageError(InputFailure), "insert message {item} into thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(SendMessageError(InputFailure), "send message {item} to thread {thread}", item: ItemId, thread: ThreadId);
 operation_error!(SettleAgentError(InputFailure), "report an agent's end to thread {thread}", thread: ThreadId);
+operation_error!(AskParentError(InputFailure), "bring an agent's question to thread {thread}", thread: ThreadId);
+operation_error!(OpenQuestionsError(ContentError), "read the open questions of thread {thread}", thread: ThreadId);
+operation_error!(CloseQuestionsError(WriteFailure), "close the questions thread {thread} left open", thread: ThreadId);
 operation_error!(SpawnAgentError(SpawnFailure), "spawn agent {agent} of thread {thread}", agent: ItemId, thread: ThreadId);
 operation_error!(AcceptInputsError(WriteFailure), "accept the inputs of thread {thread} into run {run}", thread: ThreadId, run: RunId);
 operation_error!(SetItemStatusError(WriteFailure), "set the status of item {item}", item: ItemId);
@@ -455,6 +452,79 @@ impl Store {
         })
     }
 
+    pub async fn ask_parent(
+        &self,
+        report: crate::AgentReport,
+    ) -> Result<ParentAsked, AskParentError> {
+        let blob_dir = self.inner.blob_dir.clone();
+        let parent = report.thread.clone();
+        let bytes = crate::encoded::len(&report.message);
+        self.write_carrying(bytes, move |tx| {
+            if read::thread(tx, &report.thread)?.is_none_or(|parent| parent.archived) {
+                return Ok(ParentAsked::Archived);
+            }
+            let crate::AgentReport {
+                thread,
+                message,
+                acceptance,
+            } = report;
+            let known = read::item(tx, &message.id)?.is_some();
+            if known {
+                return Ok(ParentAsked::Before);
+            }
+            let (item, _, engine) = tx.send_message(thread, message, acceptance, &blob_dir)?;
+            Ok(ParentAsked::Now(Box::new(item), engine))
+        })
+        .await
+        .map_err(|cause| AskParentError {
+            thread: parent,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn open_questions(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Vec<artisan_api::AgentQuestion>, OpenQuestionsError> {
+        let child = thread.clone();
+        self.read(move |conn| {
+            let mut open = Vec::new();
+            for item in read::open_questions(conn, &child)? {
+                open.extend(read::open_question(conn, item)?);
+            }
+            Ok(open)
+        })
+        .await
+        .map_err(|cause| OpenQuestionsError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn close_questions(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<Vec<artisan_api::AgentQuestion>, CloseQuestionsError> {
+        let child = thread.clone();
+        self.write(move |tx| {
+            let mut closed = Vec::new();
+            for old in read::open_questions(tx, &child)? {
+                closed.extend(read::open_question(tx, old.clone())?);
+                let item = Item {
+                    status: Status::Cancelled,
+                    ..old.clone()
+                };
+                tx.save_item(item, Some(old))?;
+            }
+            Ok(closed)
+        })
+        .await
+        .map_err(|cause| CloseQuestionsError {
+            thread: thread.clone(),
+            cause: Box::new(cause),
+        })
+    }
+
     pub async fn check_agent_capacity(&self, parent: &ThreadId) -> Result<(), SpawnFailure> {
         let parent = parent.clone();
         self.read(move |conn| check_capacity(conn, &parent)).await
@@ -601,11 +671,10 @@ impl Store {
         thread: &ThreadId,
     ) -> Result<Vec<read::Carried>, CarriedItemsError> {
         let asked = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| read::carried(conn, &thread))
+        self.read(move |conn| read::carried(conn, &asked))
             .await
             .map_err(|cause| CarriedItemsError {
-                thread: asked,
+                thread: thread.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -630,11 +699,10 @@ impl Store {
         thread: &ThreadId,
     ) -> Result<Option<artisan_api::Continuation>, ReadContinueError> {
         let asked = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| read::continue_request(conn, &thread))
+        self.read(move |conn| read::continue_request(conn, &asked))
             .await
             .map_err(|cause| ReadContinueError {
-                thread: asked,
+                thread: thread.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -765,11 +833,10 @@ impl Store {
 
     pub async fn continue_pending(&self, thread: &ThreadId) -> Result<bool, ContinuePendingError> {
         let asked = thread.clone();
-        let thread = thread.clone();
-        self.read(move |conn| read::continue_pending(conn, &thread))
+        self.read(move |conn| read::continue_pending(conn, &asked))
             .await
             .map_err(|cause| ContinuePendingError {
-                thread: asked,
+                thread: thread.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -784,19 +851,18 @@ impl Store {
         }
 
         let stopped = run.clone();
-        let run = run.clone();
         self.read(move |conn| {
             read::many::<Work>(
                 conn,
                 "items/cancelled.sql",
                 include_str!("sql/items/cancelled.sql"),
-                [run.as_str()],
+                [stopped.as_str()],
             )
         })
         .await
         .map(|items| items.into_iter().map(|item| item.kind).collect())
         .map_err(|cause| CancelledItemsError {
-            run: stopped,
+            run: run.clone(),
             cause: Box::new(cause),
         })
     }
@@ -934,6 +1000,9 @@ impl Store {
                 }
             }
             let run = tx.settle_run(run, current)?;
+            if run.status() == RunStatus::Done {
+                tx.deliver_next_queued(&run.thread_id)?;
+            }
             Ok((run, parked))
         })
         .await
@@ -966,18 +1035,17 @@ impl Store {
         answers: Vec<Option<artisan_api::QuestionAnswer>>,
     ) -> Result<Vec<Option<artisan_api::QuestionAnswer>>, ValidateAnswersError> {
         let question = id.clone();
-        let id = id.clone();
         self.read(move |conn| {
-            let item = read::item(conn, &id)?.ok_or(AnswerFailure::NotFound)?;
+            let item = read::item(conn, &question)?.ok_or(AnswerFailure::NotFound)?;
             let ItemKind::Question { questions, .. } = item.kind else {
-                return Err(AnswerRefused::NotAQuestion { item: id }.into());
+                return Err(AnswerRefused::NotAQuestion { item: question }.into());
             };
             collection::validate_answers(conn, &questions, &answers)?;
             Ok(answers)
         })
         .await
         .map_err(|cause| ValidateAnswersError {
-            item: question,
+            item: id.clone(),
             cause: Box::new(cause),
         })
     }
@@ -1008,11 +1076,10 @@ impl Store {
 
     pub async fn item(&self, id: &ItemId) -> Result<Option<Item>, ReadItemError> {
         let item = id.clone();
-        let id = id.clone();
-        self.read(move |conn| read::item(conn, &id))
+        self.read(move |conn| read::item(conn, &item))
             .await
             .map_err(|cause| ReadItemError {
-                item,
+                item: id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1084,18 +1151,17 @@ impl Store {
 
     pub async fn native_id(&self, id: &ItemId) -> Result<Option<String>, NativeIdError> {
         let item = id.clone();
-        let id = id.clone();
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/items/native_id.sql"))
                 .at("items/native_id.sql")?
-                .query_row([id.as_str()], |row| row.get::<_, Option<String>>(0))
+                .query_row([item.as_str()], |row| row.get::<_, Option<String>>(0))
                 .optional()
                 .map(Option::flatten)
                 .at("items/native_id.sql")
         })
         .await
         .map_err(|cause| NativeIdError {
-            item,
+            item: id.clone(),
             cause: Box::new(cause),
         })
     }
@@ -1150,12 +1216,11 @@ impl Store {
         address: &str,
     ) -> Result<Option<ItemId>, AgentByAddressError> {
         let (thread, called) = (thread_id.clone(), address.to_owned());
-        let (thread_id, address) = (thread_id.clone(), address.to_owned());
-        self.read(move |conn| read::agent_by_address(conn, &thread_id, &address))
+        self.read(move |conn| read::agent_by_address(conn, &thread, &called))
             .await
             .map_err(|cause| AgentByAddressError {
-                thread,
-                address: called,
+                thread: thread_id.clone(),
+                address: address.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -1166,13 +1231,12 @@ impl Store {
         run: Option<&RunId>,
         native_id: &str,
     ) -> Result<Option<Item>, ItemByNativeError> {
-        let (thread, native) = (thread_id.clone(), native_id.to_owned());
-        let (thread_id, run, native_id) = (thread_id.clone(), run.cloned(), native_id.to_owned());
-        self.read(move |conn| read::item_by_native(conn, &thread_id, run.as_ref(), &native_id))
+        let (thread, run, native) = (thread_id.clone(), run.cloned(), native_id.to_owned());
+        self.read(move |conn| read::item_by_native(conn, &thread, run.as_ref(), &native))
             .await
             .map_err(|cause| ItemByNativeError {
-                thread,
-                native,
+                thread: thread_id.clone(),
+                native: native_id.to_owned(),
                 cause: Box::new(cause),
             })
     }
@@ -1183,11 +1247,10 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, ItemsPageError> {
         let thread = thread_id.clone();
-        let thread_id = thread_id.clone();
-        self.read(move |conn| read::items_page(conn, &thread_id, &query))
+        self.read(move |conn| read::items_page(conn, &thread, &query))
             .await
             .map_err(|cause| ItemsPageError {
-                thread,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1412,11 +1475,10 @@ impl Store {
         query: ItemsQuery,
     ) -> Result<ItemsPage, WorkPageError> {
         let thread = thread_id.clone();
-        let thread_id = thread_id.clone();
-        self.read(move |conn| read::work_page(conn, &thread_id, &query))
+        self.read(move |conn| read::work_page(conn, &thread, &query))
             .await
             .map_err(|cause| WorkPageError {
-                thread,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1493,12 +1555,11 @@ impl Store {
         &self,
         thread_id: &ThreadId,
     ) -> Result<bool, RunnableInputError> {
-        let asked = thread_id.clone();
         let thread = thread_id.clone();
         self.read(move |conn| read::ChildStates::new(conn).has_runnable_input(&thread))
             .await
             .map_err(|cause| RunnableInputError {
-                thread: asked,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1544,13 +1605,12 @@ impl Store {
         &self,
         thread_id: &ThreadId,
     ) -> Result<PendingInputs, PendingInputsError> {
-        let asked = thread_id.clone();
         let thread = thread_id.clone();
         let blob_dir = self.inner.blob_dir.clone();
         self.read(move |conn| read::pending_inputs(conn, &thread, &blob_dir))
             .await
             .map_err(|cause| PendingInputsError {
-                thread: asked,
+                thread: thread_id.clone(),
                 cause: Box::new(cause),
             })
     }
@@ -1755,7 +1815,7 @@ impl Tx<'_> {
             self.set_native_id(&new.id, native_id)?;
             Ok(saved)
         } else {
-            let created_at = self.created_at();
+            let created_at = self.now();
             self.record_item(fresh_item(new, created_at), None, native_id, result)
         }
     }
@@ -1791,7 +1851,7 @@ impl Tx<'_> {
         Ok((thread, target))
     }
 
-    fn send_message(
+    pub(crate) fn send_message(
         &mut self,
         thread_id: ThreadId,
         message: SendMessage,
@@ -1800,6 +1860,7 @@ impl Tx<'_> {
     ) -> Result<(Item, bool, EngineId), InputFailure> {
         let (mut thread, target) = self.message_target(&thread_id, &message)?;
         let engine = thread.config.engine;
+        let from_user = acceptance.from_agent.is_none() && acceptance.sender.is_none();
         let (item, created) = self.admit_input(
             NewItem {
                 id: message.id,
@@ -1812,8 +1873,8 @@ impl Tx<'_> {
                     text: message.text.into(),
                     images: message.images,
                     steer: false,
-                    from_agent: acceptance.from_agent.clone(),
-                    sender: acceptance.sender.clone(),
+                    from_agent: acceptance.from_agent,
+                    sender: acceptance.sender,
                 },
             },
             target,
@@ -1822,21 +1883,21 @@ impl Tx<'_> {
         if created {
             self.answered_daemon(&thread, &item)?;
             if let Some(config) = message.config {
-                match config_problem(&config) {
-                    Some(ConfigProblem::ContextWindow) => {
-                        return Err(SendRejected::InvalidConfig.into());
-                    }
-                    Some(ConfigProblem::TooLarge { bytes }) => {
-                        return Err(SendRejected::ConfigTooLarge { bytes }.into());
-                    }
-                    None => {}
-                }
+                crate::writer::check_config(&config)?;
                 thread.config = config;
             }
             if thread.title.is_none() {
                 thread.title = acceptance.title;
             }
-            self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;
+            if from_user {
+                thread.prompted_at = Some(item.created_at);
+            }
+            self.accept_command(
+                thread,
+                item.seq,
+                acceptance.remember_config,
+                message.draft.as_ref(),
+            )?;
         }
         Ok((item, created, engine))
     }
@@ -1845,7 +1906,6 @@ impl Tx<'_> {
 fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
     if let (
         ItemKind::Agent {
-            label,
             prompt,
             agent_id,
             context_used,
@@ -1853,7 +1913,6 @@ fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
             ..
         },
         ItemKind::Agent {
-            label: old_label,
             prompt: old_prompt,
             agent_id: old_agent_id,
             context_used: old_context,
@@ -1862,11 +1921,7 @@ fn keep_agent_details(kind: &mut ItemKind, old: &ItemKind) {
         },
     ) = (kind, old)
     {
-        for (slot, old) in [
-            (label, old_label),
-            (agent_id, old_agent_id),
-            (model, old_model),
-        ] {
+        for (slot, old) in [(agent_id, old_agent_id), (model, old_model)] {
             if slot.is_none() {
                 slot.clone_from(old);
             }

@@ -134,6 +134,23 @@ fn gradient(edge: Edge, color: Oklch) -> Style {
 }
 
 #[must_use]
+pub fn bottom_backdrop(color: Oklch, bottom: f32, fade: f32) -> Element {
+    Container::new()
+        .fill(color.to_paint())
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(bottom)))
+        .child(
+            gradient_band(Edge::Bottom, color, fade).style(Style::new().absolute_at(
+                Some(0.0),
+                Some(-fade),
+                Some(0.0),
+                None,
+            )),
+        )
+        .build()
+        .exclude_from_hit_testing()
+}
+
+#[must_use]
 pub fn gradient_band(edge: Edge, color: Oklch, height: f32) -> Element {
     let (top, bottom) = match edge {
         Edge::Top => (Some(0.0), None),
@@ -333,6 +350,29 @@ fn hidden_in(ui: &aqua::UiApp, scroller: NodeId) -> Option<Hidden> {
         above: offset.y.max(0.0),
         below: (max - offset.y).max(0.0),
     })
+}
+
+pub fn reveal_focus(ui: &mut aqua::UiApp, focused: NodeId) -> bool {
+    let tree = ui.tree_mut();
+    let mut moved = tree.scroll_into_view(focused);
+    let mut current = focused;
+    while let Some(parent) = tree.get(current).and_then(|node| node.parent) {
+        if let Some(offset) = tree.scroll_offset(parent)
+            && let Some(view) = tree.visual_rect(parent)
+            && let Some(item) = tree.visual_rect(focused)
+            && view.h > item.h
+        {
+            let gap = SCROLL_EDGE_HEIGHT.min((view.h - item.h) * 0.5);
+            let upper = view.y + gap;
+            let lower = (view.bottom() - gap - item.h).max(upper);
+            let shift = item.y - item.y.clamp(upper, lower);
+            if shift != 0.0 {
+                moved |= tree.scroll_to(parent, aqua_core::Point::new(offset.x, offset.y + shift));
+            }
+        }
+        current = parent;
+    }
+    moved
 }
 
 #[must_use]

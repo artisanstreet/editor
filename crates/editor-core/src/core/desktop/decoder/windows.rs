@@ -91,7 +91,7 @@ struct DecodeSession {
     _platform: Platform,
 }
 
-pub(super) struct Decoder(Worker);
+pub(super) type Decoder = Worker;
 
 pub(super) async fn available() -> bool {
     let probe = crate::core::runtime::spawn_blocking(|| {
@@ -116,11 +116,7 @@ fn create() -> Result<IMFTransform, DecodeError> {
 
 impl Decoder {
     pub(super) fn start(extent: Extent) -> Result<Self, DecodeError> {
-        Worker::start(move || DecodeSession::open(extent)).map(Self)
-    }
-
-    pub(super) async fn decode(&self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
-        self.0.decode(access_unit).await
+        Self::spawn(move || DecodeSession::open(extent))
     }
 }
 

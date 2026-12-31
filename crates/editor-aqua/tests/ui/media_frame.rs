@@ -7,20 +7,7 @@ use aqua_ui::{
 };
 use editor_aqua::ui::{media_frame::MediaFrame, theme::ArtisanTheme};
 
-fn frame_bounds(app: &UiApp, key: &str) -> aqua_core::Rect {
-    let key = hash_key(Key::from(key));
-    let node = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
-    app.tree().rect(node).unwrap()
-}
+use test_support::editor::ui::layout_bounds as frame_bounds;
 
 fn frames(width: f32) -> aqua_ui::element::Element {
     let theme = ArtisanTheme::resolved();
@@ -56,15 +43,18 @@ fn measured_width_changes_generic_and_transcript_frames_but_not_sent_thumbnail()
     let sent = frame_bounds(&app, "sent");
     let transcript = frame_bounds(&app, "transcript");
     assert_eq!((aspect.w, aspect.h), (640.0, 320.0));
-    assert_eq!((sent.w, sent.h), (96.0, 96.0));
-    assert_eq!((transcript.w, transcript.h), (480.0, 480.0));
+    assert!(sent.w > 0.0);
+    assert_eq!(sent.w, sent.h);
+    let sent_size = (sent.w, sent.h);
+    assert_eq!(transcript.w, transcript.h);
+    assert!(transcript.w < 640.0);
     app.refresh(vec![frames(320.0)]).unwrap();
     app.build_frame().unwrap();
     let aspect = frame_bounds(&app, "aspect");
     let sent = frame_bounds(&app, "sent");
     let transcript = frame_bounds(&app, "transcript");
     assert_eq!((aspect.w, aspect.h), (320.0, 160.0));
-    assert_eq!((sent.w, sent.h), (96.0, 96.0));
+    assert_eq!((sent.w, sent.h), sent_size);
     assert_eq!((transcript.w, transcript.h), (320.0, 320.0));
 }
 

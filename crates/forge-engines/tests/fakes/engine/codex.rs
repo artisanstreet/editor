@@ -69,6 +69,7 @@ struct AppServer {
     asked: Option<Asked>,
     answered: bool,
     exit_on_resume: bool,
+    mute: bool,
 }
 
 pub(crate) fn app_server() -> ExitCode {
@@ -89,6 +90,7 @@ pub(crate) fn app_server() -> ExitCode {
         asked: None,
         answered: false,
         exit_on_resume: false,
+        mute: false,
     };
     while let Some(line) = read_line() {
         server.handle(&line);
@@ -99,6 +101,9 @@ pub(crate) fn app_server() -> ExitCode {
 impl AppServer {
     fn handle(&mut self, line: &str) {
         append(&self.config.input, &format!("{line}\n"));
+        if self.mute {
+            return;
+        }
         let message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
         let id = &message["id"];
         let method = message["method"].as_str().unwrap_or_default();
@@ -216,6 +221,7 @@ impl AppServer {
         respond(id, &json!({ "turn": { "id": turn } }));
         self.exit_on_resume = text == "then exit on resume";
         match text.as_str() {
+            "mute" => self.mute = true,
             "jam" => {
                 let jam_gate = self
                     .config

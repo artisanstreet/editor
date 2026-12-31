@@ -19,6 +19,8 @@ pub struct Project {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ pub struct Thread {
     pub activity_seq: Seq,
     #[serde(default)]
     pub activity_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompted_at: Option<Timestamp>,
     pub read_seq: Seq,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked_unread: bool,
@@ -49,12 +53,19 @@ pub struct Thread {
     pub parked_until: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<crate::QueuedMessage>,
 }
 
 impl Thread {
     #[must_use]
     pub const fn is_unread(&self) -> bool {
         self.marked_unread || self.activity_seq > self.read_seq
+    }
+
+    #[must_use]
+    pub fn prompted_or_created_at(&self) -> Timestamp {
+        self.prompted_at.unwrap_or(self.created_at)
     }
 }
 
@@ -121,46 +132,29 @@ impl RunOutcome {
     }
 }
 
-impl RunState {
-    #[must_use]
-    const fn status(&self) -> RunStatus {
-        match self {
-            Self::Running => RunStatus::Running,
-            Self::Finished { outcome, .. } => outcome.status(),
-        }
-    }
-
-    #[must_use]
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Running => None,
-            Self::Finished { error, .. } => error.as_deref(),
-        }
-    }
-
-    #[must_use]
-    const fn ended_at(&self) -> Option<Timestamp> {
-        match self {
-            Self::Running => None,
-            Self::Finished { ended_at, .. } => Some(*ended_at),
-        }
-    }
-}
-
 impl Run {
     #[must_use]
     pub const fn status(&self) -> RunStatus {
-        self.state.status()
+        match &self.state {
+            RunState::Running => RunStatus::Running,
+            RunState::Finished { outcome, .. } => outcome.status(),
+        }
     }
 
     #[must_use]
     pub fn error(&self) -> Option<&str> {
-        self.state.error()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { error, .. } => error.as_deref(),
+        }
     }
 
     #[must_use]
     pub const fn ended_at(&self) -> Option<Timestamp> {
-        self.state.ended_at()
+        match &self.state {
+            RunState::Running => None,
+            RunState::Finished { ended_at, .. } => Some(*ended_at),
+        }
     }
 
     #[must_use]

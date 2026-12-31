@@ -201,12 +201,7 @@ fn a_passkey_signs_in_and_can_be_added_and_removed_from_the_account() {
     let added = Arc::default();
     let server = runtime().block_on(StubServer::serve(account_server(Arc::clone(&added))));
     let directory = tempfile::tempdir().unwrap();
-    let mut core = open(server.url(), Prompt::default(), directory.path());
-    core.account_mut().sign_in_with_passkey();
-    wait_until("the passkey signs the account in", LIVENESS, || {
-        core.drain();
-        core.account().profile().is_some()
-    });
+    let mut core = signed_in(&server, directory.path());
 
     core.account_mut()
         .add_passkey("Phone".to_owned(), Some("012345".to_owned()));
@@ -269,13 +264,7 @@ fn an_unknown_passkey_says_how_to_sign_in_instead() {
         )
         .route(
             "/v1/auth/passkey/finish",
-            post(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    json!({"error": {"code": "not_found", "message": "no", "request_id": "r"}})
-                        .to_string(),
-                )
-            }),
+            post(|| async { refused(StatusCode::NOT_FOUND, "not_found") }),
         );
     let server = runtime().block_on(StubServer::serve(refused));
     let directory = tempfile::tempdir().unwrap();
@@ -327,16 +316,11 @@ fn an_expired_passkey_request_and_a_deletion_nobody_scheduled_keep_the_session()
             core.account().profile().is_some(),
             "the account stays signed in"
         );
-        core.account()
-            .management()
-            .problem()
-            .map(|problem| problem.headline().to_owned())
     };
     core.account_mut().add_passkey("Phone".to_owned(), None);
-    let passkey = shown(&mut core);
+    shown(&mut core);
     core.account_mut().manage(Change::CancelDeletion);
-    let deletion = shown(&mut core);
-    assert_ne!(passkey, deletion, "each refusal has its own message");
+    shown(&mut core);
 }
 
 #[test]

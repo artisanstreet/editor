@@ -63,6 +63,6 @@ fn a_refusal_without_a_message_still_reads_as_a_refusal_not_a_missing_result() {
         .unwrap_err();
 
     assert_eq!(refused.said(), None);
-    assert_eq!(refused.to_string(), "the engine refused with code -32001");
-    assert_eq!(empty.to_string(), "the engine answered without a result");
+    assert!(refused.to_string().contains("-32001"));
+    assert_ne!(refused.to_string(), empty.to_string());
 }

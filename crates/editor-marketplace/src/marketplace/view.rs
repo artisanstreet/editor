@@ -7,7 +7,7 @@ use aqua_ui::{
     element::{Container, Element},
     style::{Length, Style},
 };
-use artisan_api::{EngineId, SkillAction, SkillOrigin};
+use artisan_api::{SkillAction, SkillOrigin};
 use editor_assets::AssetId;
 
 use super::{
@@ -697,13 +697,7 @@ fn engine_marks(
     marks: Vec<presentation::EngineMark>,
 ) -> Element {
     let marks = marks.into_iter().map(|mark| {
-        let icon = match mark.engine {
-            EngineId::Claude => AssetId::SVGL_CLAUDE_AI,
-            EngineId::Codex => AssetId::SVGL_OPENAI,
-            EngineId::OpenCode if theme.colors.mode.is_dark() => AssetId::BRANDS_OPENCODE,
-            EngineId::OpenCode => AssetId::BRANDS_OPENCODE_LIGHT,
-            EngineId::Antigravity => AssetId::SVGL_ANTIGRAVITY,
-        };
+        let icon = editor_ui::engine::engine_icon(theme, mark.engine);
         let selector = format!("{}-mark-{}", item.selector(), mark.engine.as_str());
         let tip = mark.label;
         let tooltip_theme = *theme;
@@ -761,7 +755,7 @@ fn item_row(
     };
     let narrow = theme.form == Form::Narrow;
     let heading = if narrow {
-        Container::column().style(Style::new().align(AlignItems::START))
+        Container::column()
     } else {
         Container::new()
             .spaced(Space::S8)

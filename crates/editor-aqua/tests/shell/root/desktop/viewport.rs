@@ -70,6 +70,11 @@ fn zooming_keeps_the_point_under_the_fingers_and_returns_to_fit() {
     view.magnify(size, 2.0, around);
     let after = view.layout(size).nearest(id(), around);
     assert!(before.x.abs_diff(after.x) <= 1 && before.y.abs_diff(after.y) <= 1);
+    view.magnify(size, 0.505, around);
+    assert_eq!(view.zoom, Zoom::Fit);
+    view.magnify(size, 1.01, around);
+    view.magnify(size, 1.0, around);
+    assert!(view.layout(size).scale > 0.5);
     view.magnify(size, 0.2, around);
     assert_eq!(view.zoom, Zoom::Fit);
 }

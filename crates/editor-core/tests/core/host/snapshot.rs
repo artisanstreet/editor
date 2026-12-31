@@ -8,19 +8,11 @@ use test_support::wait::wait_until;
 const SAVED_WITHIN: Duration = Duration::from_secs(10);
 
 fn thread(id: &str, title: &str) -> Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": title,
-        "config": {"engine": "claude"},
-        "activity_seq": 1,
-        "read_seq": 0,
-        "seq": 1,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": false,
-    }))
-    .expect("thread")
+    Thread {
+        title: Some(title.into()),
+        read_seq: 0,
+        ..test_support::editor::forge::thread(id, 1, 1)
+    }
 }
 
 fn project() -> Project {
@@ -28,6 +20,7 @@ fn project() -> Project {
         "id": "project",
         "name": "island-demo",
         "path": "/work/island-demo",
+        "web_url": "https://github.com/artisanstreet/island-demo",
         "seq": 1,
         "created_at": 0,
     }))
@@ -91,6 +84,56 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
             .values()
             .any(|project| project.name == "island-demo")
     );
+    assert_eq!(
+        restarted.repository_url(&artisan_api::ProjectId("project".into())),
+        Some("https://github.com/artisanstreet/island-demo"),
+        "projects stay grouped by repository before the machine answers"
+    );
+}
+
+#[test]
+fn a_thread_list_saved_before_prompt_times_is_read_again_instead_of_resumed() {
+    for (prompted_at, resumes) in [(None, false), (Some(5), true)] {
+        let forge = StubbedHost::start(
+            State {
+                head: 7,
+                projects: vec![project()],
+                threads: vec![Thread {
+                    prompted_at,
+                    ..thread("water", "Photorealistic water")
+                }],
+                ..empty_state()
+            },
+            axum::Router::new(),
+        );
+        let saved = forge.directory.path().join("snapshots/stub-forge.json");
+        wait_until("the thread list reaches disk", SAVED_WITHIN, || {
+            std::fs::read_to_string(&saved).is_ok_and(|text| text.starts_with('"'))
+        });
+        let StubbedHost {
+            core,
+            forge,
+            directory,
+            host,
+        } = forge;
+        drop(core);
+        drop(forge);
+
+        let mut core = reopen_core(directory.path());
+        connect(
+            &mut core,
+            &HostConfig {
+                id: host.clone(),
+                name: "studio-pc".into(),
+                address: "127.0.0.1:1".into(),
+                fingerprint: "0".repeat(64),
+                kind: HostKind::Remote,
+            },
+        );
+        let restarted = core.host(&host).expect("the machine is back in the list");
+        assert_eq!(restarted.threads.len(), 1);
+        assert_eq!(restarted.snapshot_head().is_some(), resumes);
+    }
 }
 
 #[test]

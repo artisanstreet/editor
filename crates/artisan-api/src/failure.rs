@@ -39,6 +39,10 @@ pub enum ThreadFailure {
     NotFound { thread: ThreadId },
     #[error("Item {item} doesn't exist on this Forge.")]
     ItemNotFound { item: ItemId },
+    #[error(
+        "Offset {offset} is not a UTF-8 boundary in item {item}. Use the returned next_offset."
+    )]
+    InvalidItemOffset { item: ItemId, offset: u64 },
     #[error("Thread {thread} names parent thread {parent}, which doesn't exist.")]
     ParentNotFound { thread: ThreadId, parent: ThreadId },
     #[error("The settings of thread {thread} set a context window its engine doesn't offer.")]
@@ -66,6 +70,8 @@ pub enum RunFailure {
     AlreadyWorking { thread: ThreadId },
     #[error("Thread {thread} has no stopped turn to continue.")]
     NothingToContinue { thread: ThreadId },
+    #[error("Message {item} is no longer queued.")]
+    NotQueued { item: ItemId },
     #[error("Thread {thread} has no goal.")]
     NoGoal { thread: ThreadId },
     #[error("The run of thread {thread} is ending; try again in a moment.")]
@@ -289,11 +295,11 @@ pub enum ResourceFailure {
     FileChanged { path: String },
     #[error("{path} isn't a regular file.")]
     NotAFile { path: String },
-    #[error("{path} is outside the thread's folder.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Outside { path: String },
-    #[error("{path} is reached through a symbolic link, which Forge won't follow for the agent.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Linked { path: String },
-    #[error("{path} is covered by a permission rule, so Forge won't read it for the agent.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Refused { path: String },
     #[error("{path} can't be listed.")]
     Unlistable { path: String },
@@ -322,8 +328,10 @@ pub enum Limited {
     SourceIndex,
     #[error("upload")]
     Upload,
-    #[error("folder listing")]
+    #[error("number of folder entries")]
     Listing,
+    #[error("size of the folder listing in bytes")]
+    ListingBytes,
     #[error("file")]
     File,
 }
@@ -425,7 +433,8 @@ impl ThreadFailure {
             Self::NotFound { .. } | Self::ItemNotFound { .. } | Self::ParentNotFound { .. } => {
                 ErrorCode::NotFound
             }
-            Self::InvalidConfig { .. }
+            Self::InvalidItemOffset { .. }
+            | Self::InvalidConfig { .. }
             | Self::ConfigTooLarge { .. }
             | Self::TitleTooLong { .. }
             | Self::SearchTooLong { .. } => ErrorCode::BadRequest,
@@ -438,6 +447,7 @@ impl RunFailure {
         match self {
             Self::AlreadyWorking { .. }
             | Self::NothingToContinue { .. }
+            | Self::NotQueued { .. }
             | Self::NoGoal { .. }
             | Self::Ending { .. }
             | Self::NoSession { .. }

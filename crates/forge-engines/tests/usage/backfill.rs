@@ -281,3 +281,32 @@ fn backfill_resumes_where_it_stopped_and_counts_each_turn_once() {
     );
     assert!(errors.is_empty(), "no log was unreadable: {errors:?}");
 }
+
+#[test]
+fn a_truncate_to_zero_resets_the_cursor_before_the_next_same_size_turn() {
+    let home = tempfile::tempdir().expect("create a home");
+    let history = History::open(&home.path().join("history.sqlite3")).expect("open history");
+    let projects = home.path().join(".claude/projects/repo");
+    std::fs::create_dir_all(&projects).expect("make the project");
+    let session = projects.join("session.jsonl");
+    let scan = || {
+        let batch = backfill(
+            &history,
+            EngineId::Claude,
+            home.path(),
+            SystemTime::UNIX_EPOCH,
+            &mut |error| panic!("scan failed: {error}"),
+        )
+        .expect("store the batch");
+        (batch.files, batch.turns)
+    };
+    for id in ["msg_a", "msg_b"] {
+        let turn = claude_turn(id, "claude-opus-5-5", "2026-12-10T10:10:00Z");
+        std::fs::write(&session, format!("{turn}\n")).expect("write turn");
+        assert_eq!(scan(), (1, 1));
+        assert_eq!(scan(), (0, 0));
+        std::fs::write(&session, []).expect("truncate the log");
+        assert_eq!(scan(), (1, 0));
+        assert_eq!(scan(), (0, 0));
+    }
+}

@@ -92,7 +92,6 @@ async fn query(
     cancel: CancellationToken,
     deadline: Duration,
 ) -> Result<SideReply, SideQueryError> {
-    let thread = turn.session_id.clone();
     let mut conn = server::attach(&turn)
         .await
         .map_err(SideQueryError::Attach)?;
@@ -105,7 +104,7 @@ async fn query(
         usage: SideUsage::default(),
     };
     let answer = tokio::select! {
-        answer = fork.ask(&turn, thread.as_deref()) => answer,
+        answer = fork.ask(&turn)=>answer,
         () = cancel.cancelled() => Err(SideQueryError::Cancelled),
         () = tokio::time::sleep(deadline) => Err(SideQueryError::TimedOut { after: deadline }),
     };
@@ -178,12 +177,8 @@ impl Fork<'_> {
         clippy::too_many_lines,
         reason = "one forked turn and its exhaustive notification loop"
     )]
-    async fn ask(
-        &mut self,
-        turn: &Turn,
-        thread: Option<&str>,
-    ) -> Result<SideReply, SideQueryError> {
-        let (method, forked) = if let Some(thread) = thread {
+    async fn ask(&mut self, turn: &Turn) -> Result<SideReply, SideQueryError> {
+        let (method, forked) = if let Some(thread) = turn.session_id.as_deref() {
             let method = "thread/fork";
             let forked = self
                 .call(
@@ -316,7 +311,7 @@ impl Fork<'_> {
     async fn next(&mut self) -> Result<Frame, SideQueryError> {
         let Some(line) = self.conn.next_line().await else {
             return Err(SideQueryError::Exited {
-                ended: self.conn.ended(),
+                ended: self.conn.ended().to_string(),
             });
         };
         serde_json::from_str::<Frame>(&line).map_err(SideQueryError::Decode)

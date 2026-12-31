@@ -299,6 +299,26 @@ operation_error!(TouchDeviceError(StorageError), "record that device {device} wa
 operation_error!(AddPairCodeError(StorageError), "save a pair code");
 operation_error!(AuthorizeError(StorageError), "check a client certificate");
 
+fn authorize(
+    tx: &crate::writer::Tx<'_>,
+    name: &str,
+    certificate: &DeviceCertificate,
+) -> Result<DeviceId, StorageError> {
+    let id: String = tx
+        .query_row(
+            include_str!("sql/pairing/authorize.sql"),
+            params![
+                DeviceId::new().as_str(),
+                name,
+                certificate.as_str(),
+                tx.now()
+            ],
+            |row| row.get(0),
+        )
+        .at("pairing/authorize.sql")?;
+    Ok(DeviceId(id))
+}
+
 impl Store {
     pub fn subscribe_revocations(&self) -> broadcast::Receiver<DeviceId> {
         self.inner.revocations.subscribe()
@@ -343,24 +363,13 @@ impl Store {
             if !redeemable {
                 return Ok(None);
             }
-            let id: String = tx
-                .query_row(
-                    include_str!("sql/pairing/authorize.sql"),
-                    params![
-                        DeviceId::new().as_str(),
-                        name,
-                        certificate.as_str(),
-                        tx.now()
-                    ],
-                    |row| row.get(0),
-                )
-                .at("pairing/authorize.sql")?;
+            let id = authorize(tx, &name, &certificate)?;
             tx.execute(
                 include_str!("sql/pairing/redeem_code.sql"),
-                params![code.hex(), id],
+                params![code.hex(), id.as_str()],
             )
             .at("pairing/redeem_code.sql")?;
-            Ok(Some(DeviceId(id)))
+            Ok(Some(id))
         })
         .await
         .map_err(|cause| PairDeviceError {
@@ -375,26 +384,12 @@ impl Store {
         certificate: DeviceCertificate,
     ) -> Result<DeviceId, AddDeviceError> {
         let device = name.clone();
-        self.write(move |tx| {
-            let id: String = tx
-                .query_row(
-                    include_str!("sql/pairing/authorize.sql"),
-                    params![
-                        DeviceId::new().as_str(),
-                        name,
-                        certificate.as_str(),
-                        tx.now()
-                    ],
-                    |row| row.get(0),
-                )
-                .at("pairing/authorize.sql")?;
-            Ok(DeviceId(id))
-        })
-        .await
-        .map_err(|cause| AddDeviceError {
-            name: device,
-            cause: Box::new(cause),
-        })
+        self.write(move |tx| authorize(tx, &name, &certificate))
+            .await
+            .map_err(|cause| AddDeviceError {
+                name: device,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn revoke_device(&self, id: &DeviceId) -> Result<bool, RevokeDeviceError> {

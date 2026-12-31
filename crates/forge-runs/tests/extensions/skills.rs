@@ -30,7 +30,7 @@ async fn a_launch_uses_the_saved_prompt_and_excludes_disabled_servers_and_skills
         .unwrap();
 
     let before = store.read_count();
-    let chosen = hub.customisation().await.unwrap();
+    let chosen = hub.customisation(EngineId::Claude).await.unwrap();
     assert_eq!(chosen.prompt.as_deref(), Some("Use the local docs."));
     assert_eq!(chosen.mcp_servers.len(), 1);
     assert_eq!(chosen.mcp_servers[0].name, "docs");
@@ -42,16 +42,7 @@ async fn a_launch_uses_the_saved_prompt_and_excludes_disabled_servers_and_skills
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_disabled_skills_setting_keeps_skills_out_instead_of_enabling_them() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let hub = &fixture.hub;
-    write_skill(
-        &hub.extensions().skills_dir(),
-        "review",
-        "Reviews the diff.",
-    );
-    hub.extensions()
-        .set_skill_enabled("local.review", false)
-        .await
-        .unwrap();
+    let hub = hub_with_review_turned_off(&fixture).await;
     hub.store()
         .set_setting(
             extensions::DISABLED_SKILLS_KEY.to_owned(),

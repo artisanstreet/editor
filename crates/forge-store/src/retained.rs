@@ -210,12 +210,9 @@ pub(crate) fn newest_backup_at_most(
     database: &Path,
     supported: usize,
 ) -> Result<Option<Retained>, RetainedError> {
-    Ok(list(database)?
-        .into_iter()
-        .filter(
-            |retained| matches!(retained.kind, Kind::Backup { version } if version <= supported),
-        )
-        .max_by_key(|retained| retained.kind))
+    Ok(list(database)?.into_iter().rfind(
+        |retained| matches!(retained.kind, Kind::Backup { version } if version <= supported),
+    ))
 }
 
 fn remove_if_present(path: &Path) -> Result<(), RetainedError> {
@@ -440,12 +437,12 @@ pub(crate) fn prune(database: &Path, now: SystemTime) -> Result<(), RetainedErro
     remove_unfinished(database)?;
     let kept = list(database)?;
     let limit = Duration::from_hours(BACKUP_DAYS * 24);
-    let mut backups: Vec<&Retained> = kept
+    for (rank, backup) in kept
         .iter()
+        .rev()
         .filter(|retained| matches!(retained.kind, Kind::Backup { .. }))
-        .collect();
-    backups.reverse();
-    for (rank, backup) in backups.into_iter().enumerate() {
+        .enumerate()
+    {
         if rank >= BACKUPS_KEPT || older_than(&backup.path, limit, now)? {
             tracing::info!(backup = %backup.path.display(), "removed an old database backup");
             discard(&backup.path)?;

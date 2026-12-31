@@ -1,4 +1,4 @@
-use super::focus_ring;
+use super::inset_focus;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::tokens::IconSize;
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -192,7 +192,7 @@ impl CaptionButton {
             .keyboard_activation()
             .hover_style(hover)
             .pressed_style(pressed)
-            .focus_visible_style(focus_ring(&self.theme));
+            .focus_visible_style(inset_focus(&self.theme));
         match self.on_hover {
             Some(handler) => element.on_hover_change(handler),
             None => element,

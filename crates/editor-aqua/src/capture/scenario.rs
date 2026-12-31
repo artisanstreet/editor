@@ -3,6 +3,7 @@ use crate::qualification::fixture::{
     Fixture, ForgeServer, InvalidFixture, PairingError, SeedError, StartForgeError,
 };
 use crate::qualification::sign_in::{ForgeInvite, JoinForgeError, MACHINE_ID, join_forge};
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -69,6 +70,12 @@ pub enum ScenarioError {
 #[derive(Debug, thiserror::Error)]
 #[error("the capture fixture has no thread to show")]
 pub struct NoThread;
+
+#[derive(Debug, thiserror::Error)]
+#[error("the capture fixture has no running machine {id}")]
+pub struct UnknownMachine {
+    id: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
@@ -155,20 +162,38 @@ fn settings_page(name: &str) -> Result<SettingsPage, RouteError> {
     })
 }
 
-fn forge_listen() -> Result<SocketAddr, ScenarioError> {
+fn available_pairs() -> impl Iterator<Item = SocketAddr> {
     FORGE_PORTS
         .step_by(2)
-        .find(|port| {
+        .filter(|port| {
             TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
                 && TcpListener::bind((Ipv4Addr::LOCALHOST, port + 1)).is_ok()
         })
         .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-        .ok_or(ScenarioError::NoForgePorts { ports: FORGE_PORTS })
+}
+
+async fn capture_forge(
+    dir: PathBuf,
+    candidates: impl Iterator<Item = SocketAddr>,
+) -> Result<ForgeServer, ScenarioError> {
+    for address in candidates {
+        match ForgeServer::start(dir.clone(), address).await {
+            Ok(server) => return Ok(server),
+            Err(StartForgeError::Start { source, .. })
+                if matches!(source.as_ref(), forge_http::StartError::Bind(error)
+                    if error.source.kind() == std::io::ErrorKind::AddrInUse) =>
+            {
+                tracing::debug!(%address, %source, "capture port was taken during startup");
+            }
+            Err(error) => return Err(ScenarioError::Start(error)),
+        }
+    }
+    Err(ScenarioError::NoForgePorts { ports: FORGE_PORTS })
 }
 
 pub(crate) struct Served {
     forge: Option<ForgeServer>,
-    machines: Vec<ForgeServer>,
+    machines: BTreeMap<String, ForgeServer>,
 }
 
 impl Served {
@@ -225,9 +250,7 @@ impl Served {
             })?;
         }
         let runtime = crate::core::runtime::runtime();
-        let server = runtime
-            .block_on(ForgeServer::start(forge_dir, forge_listen()?))
-            .map_err(ScenarioError::Start)?;
+        let server = runtime.block_on(capture_forge(forge_dir, available_pairs()))?;
         runtime
             .block_on(fixture.seed(&server.store))
             .map_err(ScenarioError::Seed)?;
@@ -249,7 +272,7 @@ impl Served {
                 .unwrap_or_else(|| "Forge".to_owned()),
             pairing,
         }];
-        let mut machines = Vec::with_capacity(fixture.stage.machines.len());
+        let mut machines = BTreeMap::new();
         for machine in &fixture.stage.machines {
             let machine_dir = root.join(format!("forge-{}", machine.id));
             std::fs::create_dir_all(&machine_dir).map_err(|source| {
@@ -258,9 +281,7 @@ impl Served {
                     source,
                 }
             })?;
-            let server = runtime
-                .block_on(ForgeServer::start(machine_dir, forge_listen()?))
-                .map_err(ScenarioError::Start)?;
+            let server = runtime.block_on(capture_forge(machine_dir, available_pairs()))?;
             runtime
                 .block_on(machine.fixture().seed(&server.store))
                 .map_err(ScenarioError::Seed)?;
@@ -271,7 +292,7 @@ impl Served {
                     .block_on(server.pairing_input())
                     .map_err(ScenarioError::Invite)?,
             });
-            machines.push(server);
+            machines.insert(machine.id.clone(), server);
         }
         let files = EditorFiles {
             dir: editor_dir.to_path_buf(),
@@ -290,14 +311,19 @@ impl Served {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        for server in self.forge.take().into_iter().chain(self.machines.drain(..)) {
-            if let Err(error) = crate::core::runtime::runtime().block_on(server.shutdown()) {
-                tracing::warn!(
-                    error = %::diagnostics::chain(&error),
-                    "could not stop the capture Forge"
-                );
-            }
+        let machines = std::mem::take(&mut self.machines).into_values();
+        for server in self.forge.take().into_iter().chain(machines) {
+            stop(server);
         }
+    }
+}
+
+fn stop(server: ForgeServer) {
+    if let Err(error) = crate::core::runtime::runtime().block_on(server.shutdown()) {
+        tracing::warn!(
+            error = %::diagnostics::chain(&error),
+            "could not stop the capture Forge"
+        );
     }
 }
 
@@ -398,4 +424,18 @@ impl Scenario {
     pub(crate) fn shutdown(&mut self) {
         self.served.shutdown();
     }
+
+    pub(crate) fn stop_machine(&mut self, id: &str) -> Result<(), UnknownMachine> {
+        let server = self
+            .served
+            .machines
+            .remove(id)
+            .ok_or_else(|| UnknownMachine { id: id.to_owned() })?;
+        stop(server);
+        Ok(())
+    }
 }
+
+#[cfg(test)]
+#[path = "../../tests/capture/scenario.rs"]
+mod tests;

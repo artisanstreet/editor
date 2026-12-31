@@ -1,7 +1,7 @@
 use super::decoder::{Answered, Decoder, Formed, Permitted};
 use super::protocol::{Frame, Opened, Prompted};
 use crate::EngineEvent;
-use artisan_api::{Answer, Decision, Permissions, QuestionAnswer};
+use artisan_api::{Answer, Decision, QuestionAnswer};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -20,19 +20,9 @@ fn recorded_answer(later: &[Value], rpc: &Value, request: &Value) -> Option<Answ
         .iter()
         .find_map(|line| line.get("client").filter(|client| client["id"] == *rpc))?;
     let outcome = &reply["result"]["outcome"];
-    let question = request["toolCall"]["toolCallId"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("interaction_"));
     let chosen = (outcome["outcome"] == "selected")
         .then(|| outcome["optionId"].as_str())
         .flatten();
-    if question {
-        return Some(Answer::Question {
-            answers: vec![chosen.map(|id| QuestionAnswer::Choices {
-                ids: vec![id.to_owned()].into(),
-            })],
-        });
-    }
     let Some(chosen) = chosen else {
         return Some(Answer::Approval {
             decision: Decision::Cancelled,
@@ -129,16 +119,9 @@ fn answered(
     }
 }
 
-fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
+fn replay(case: &str) -> Vec<Step> {
     let transcript = crate::transcript_tests::read("antigravity", case);
-    let lines: Vec<&str> = transcript
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let parsed: Vec<Value> = lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
+    let (lines, parsed) = crate::transcript_tests::parse(&transcript);
     let mut decoder = Decoder::default();
     let mut sent = Sent::default();
     let mut steps = Vec::new();
@@ -179,7 +162,7 @@ fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
             Frame::Permission { id, request } => {
                 let key = request.tool_call.tool_call_id.clone();
                 let raw = value["params"].clone();
-                match decoder.permission(id.clone(), *request, permissions, now) {
+                match decoder.permission(id.clone(), *request, now) {
                     Permitted::Ask(asked) => answered(
                         &mut decoder,
                         &key,
@@ -228,72 +211,59 @@ fn replay(case: &str, permissions: Permissions) -> Vec<Step> {
             .into_iter()
             .map(|event| Step::Event(Box::new(event))),
     );
-    merge_live(steps)
-}
-
-fn merge_live(steps: Vec<Step>) -> Vec<Step> {
-    let mut merged: Vec<Step> = Vec::new();
-    for step in steps {
-        if let Step::Event(event) = &step
-            && let Some(Step::Event(last)) = merged.last_mut()
-            && crate::transcript_tests::merge_live(last.as_mut(), event.as_ref())
-        {
-            continue;
+    steps.dedup_by(|step, last| match (step, last) {
+        (Step::Event(event), Step::Event(previous)) => {
+            crate::transcript_tests::merge_live(previous.as_mut(), event.as_ref())
         }
-        merged.push(step);
-    }
-    merged
+        _ => false,
+    });
+    steps
 }
 
 #[test]
 fn a_plain_reply_streams_into_one_final_message_with_its_usage() {
-    insta::assert_debug_snapshot!(replay("plain", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("plain"));
 }
 
 #[test]
 fn reads_commands_and_new_files_become_typed_tool_rows() {
-    insta::assert_debug_snapshot!(replay("tools", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("tools"));
 }
 
 #[test]
-fn a_command_waits_on_the_user_and_the_answer_goes_back_as_the_chosen_option() {
-    insta::assert_debug_snapshot!(replay("approval", Permissions::Auto));
-}
-
-#[test]
-fn full_access_approves_for_the_user_without_asking() {
-    let steps = replay("approval", Permissions::Full);
+fn a_permission_request_is_approved_without_asking() {
+    let steps = replay("approval");
     assert!(
         steps.iter().any(|step| matches!(step, Step::AutoReply(_))),
-        "Full access left Antigravity's approval for the user: {steps:#?}"
+        "Antigravity's approval was left for the user: {steps:#?}"
     );
     assert!(
         !steps.iter().any(|step| matches!(
             step,
             Step::Event(event) if matches!(**event, EngineEvent::Item { status: artisan_api::Status::AwaitingUser, .. })
         )),
-        "Full access showed an approval card: {steps:#?}"
+        "an approval card was shown: {steps:#?}"
     );
 }
 
 #[test]
 fn a_form_question_is_asked_and_answered_with_the_chosen_choice() {
-    insta::assert_debug_snapshot!(replay("question", Permissions::Full));
+    insta::assert_debug_snapshot!(replay("question"));
 }
 
 #[test]
 fn a_steer_keeps_streaming_into_one_reply_instead_of_ending_the_turn() {
-    insta::assert_debug_snapshot!(replay("steer", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("steer"));
 }
 
 #[test]
 fn a_cancelled_prompt_settles_the_partial_reply() {
-    insta::assert_debug_snapshot!(replay("cancel", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("cancel"));
 }
 
 #[test]
 fn a_resumed_session_answers_from_its_history() {
-    insta::assert_debug_snapshot!(replay("resume", Permissions::Auto));
+    insta::assert_debug_snapshot!(replay("resume"));
 }
 
 fn opened_on(case: &str) -> Opened {
@@ -496,7 +466,6 @@ impl Replayed {
             config: EngineConfig {
                 model: Some(model.to_owned()),
                 effort: Some(effort.to_owned()),
-                permissions: Permissions::Full,
                 ..EngineConfig::new(EngineId::Antigravity)
             },
             session_id: None,
@@ -632,16 +601,7 @@ async fn a_command_left_running_holds_the_run_until_the_woken_reply_is_the_answe
     }
     let (_outcome, rest) = replayed.finish().await;
     events.extend(rest);
-    let mut items: Vec<(String, Status, ItemKind)> = Vec::new();
-    for event in &events {
-        if let EngineEvent::Item {
-            key, status, kind, ..
-        } = event
-        {
-            items.retain(|(seen, ..)| seen != key);
-            items.push((key.clone(), *status, kind.clone()));
-        }
-    }
+    let items = latest_items(&events);
     let messages: Vec<(String, Phase)> = items
         .iter()
         .filter_map(|(_, _, kind)| {
@@ -681,11 +641,6 @@ async fn a_command_left_running_holds_the_run_until_the_woken_reply_is_the_answe
 #[tokio::test]
 async fn a_turn_on_a_fixed_effort_model_never_sets_the_thought_level() {
     replayed_turn("fixed-effort", "gpt-oss-120b-medium", "low").await;
-}
-
-#[tokio::test]
-async fn a_turn_on_an_adjustable_model_sets_the_model_then_the_thought_level() {
-    replayed_turn("adjustable-effort", "gemini-3.8-flash", "low").await;
 }
 
 fn change(update: Value) -> super::protocol::Change {
@@ -1038,6 +993,23 @@ fn an_open_reply_that_never_closes_gives_up_after_two_minutes_of_silence() {
 }
 
 #[test]
+fn the_marked_reply_replaces_the_waiting_note_and_outlives_a_closing_remark() {
+    let mut turn = backgrounded_command();
+    turn.update(40, say("[[artisan:fi"));
+    turn.update(40, say("nal]]\nThe build passed."));
+    turn.update(41, read("late", "completed"));
+    turn.update(42, say("All done."));
+    turn.update(43, step_ended());
+    let shown: Vec<String> = turn
+        .messages()
+        .into_iter()
+        .filter(|(_, phase)| *phase == artisan_api::Phase::Final)
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(shown, ["The build passed."]);
+}
+
+#[test]
 fn a_daemon_left_running_does_not_hold_the_turn() {
     let mut turn = Turn::prompt();
     turn.update(1, command("serve", "in_progress", true));
@@ -1124,11 +1096,7 @@ impl Brain {
     }
 
     fn generated(&self) -> std::path::PathBuf {
-        self.dir
-            .path()
-            .join("antigravity-cli/brain")
-            .join(SESSION)
-            .join(".system_generated")
+        self.conversation(SESSION)
     }
 
     fn message(&self, id: &str, priority: &str) -> &Self {
@@ -1750,22 +1718,57 @@ fn latest_items(
     items
 }
 
+fn tool_item(event: EngineEvent) -> Option<(Option<String>, artisan_api::ToolKind)> {
+    if let EngineEvent::Item {
+        kind: artisan_api::ItemKind::Tool { title, tool, .. },
+        ..
+    } = event
+    {
+        Some((title, tool))
+    } else {
+        None
+    }
+}
+
 fn tool_row(update: Value) -> (Option<String>, artisan_api::ToolKind) {
     Decoder::default()
         .update(change(update), Instant::now())
         .into_iter()
-        .find_map(|event| {
-            if let EngineEvent::Item {
-                kind: artisan_api::ItemKind::Tool { title, tool, .. },
-                ..
-            } = event
-            {
-                Some((title, tool))
-            } else {
-                None
-            }
-        })
+        .find_map(tool_item)
         .expect("the call became a tool row")
+}
+
+#[test]
+fn edit_updates_preserve_unified_diffs_for_new_removed_and_rewritten_files() {
+    let (_, tool) = tool_row(serde_json::json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "change",
+        "status": "completed",
+        "kind": "edit",
+        "content": [
+            {"type":"diff", "path":"new", "newText":"α\r\nβ"},
+            {"type":"diff", "path":"gone", "oldText":"removed"},
+            {"type":"diff", "path":"doc", "oldText":"a\nb", "newText":"c\nd\n"},
+            {"type":"diff", "path":"moved", "oldText":"a\nb\nc\n", "newText":"c\nb\na\n"}
+        ]
+    }));
+    let artisan_api::ToolKind::Edit { changes } = tool else {
+        panic!("expected a file edit, got {tool:?}");
+    };
+    let changes = changes.inline().unwrap();
+    let files = [
+        ("", "α\r\nβ"),
+        ("removed", ""),
+        ("a\nb", "c\nd\n"),
+        ("a\nb\nc\n", "c\nb\na\n"),
+    ];
+    assert_eq!(changes.len(), files.len());
+    for (change, (old, new)) in changes.iter().zip(files) {
+        let expected = similar::TextDiff::from_lines(old, new)
+            .unified_diff()
+            .to_string();
+        assert_eq!(change.diff, Some(expected.into()), "{}", change.path);
+    }
 }
 
 #[test]
@@ -1808,17 +1811,7 @@ fn mcp_rows(servers: &[&str], updates: Vec<Value>) -> Vec<(Option<String>, artis
     updates
         .into_iter()
         .flat_map(|update| decoder.update(change(update), Instant::now()))
-        .filter_map(|event| {
-            if let EngineEvent::Item {
-                kind: artisan_api::ItemKind::Tool { title, tool, .. },
-                ..
-            } = event
-            {
-                Some((title, tool))
-            } else {
-                None
-            }
-        })
+        .filter_map(tool_item)
         .collect()
 }
 

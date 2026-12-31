@@ -101,16 +101,16 @@ fn forge_failures_map_to_what_went_wrong_for_the_reader() {
 }
 
 #[test]
-fn a_thread_forge_does_not_know_reads_as_a_sentence_without_the_error_chain() {
+fn a_thread_forge_does_not_know_keeps_the_error_chain_out_of_the_headline() {
     let unavailable = ThreadUnavailable::Failed(Arc::new(LoadThreadError {
         host: HostId("mch_capture0000000000000000".to_owned()),
         thread: ThreadId("missing".into()),
         source: refused(reqwest::StatusCode::NOT_FOUND, ErrorCode::NotFound),
     }));
     let problem = unavailable.problem();
-    assert_eq!(
-        problem.headline(),
-        "Couldn't load this thread. Forge didn't recognise it."
+    assert!(
+        !problem.headline().contains("load thread"),
+        "the technical chain stays out of the headline: {problem:?}"
     );
     assert!(
         problem

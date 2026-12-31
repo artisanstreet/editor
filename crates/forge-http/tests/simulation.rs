@@ -13,7 +13,7 @@ mod plan;
 
 use artisan_api::{
     CreateProject, CreateThread, DraftSnapshot, DraftWriteResult, EngineConfig, EngineId, Item,
-    ItemId, ItemKind, Permissions, ProjectId, RunStatus, SendMessage, State, ThreadId, WriteDraft,
+    ItemId, ItemKind, ProjectId, RunStatus, SendMessage, State, ThreadId, WriteDraft,
 };
 use client::{Editor, Outcome};
 use forge::Forge;
@@ -152,8 +152,7 @@ impl Session {
                     .await,
                 "create the project",
             );
-            let mut config = EngineConfig::new(EngineId::Claude);
-            config.permissions = Permissions::Auto;
+            let config = EngineConfig::new(EngineId::Claude);
             let thread = CreateThread {
                 id: ThreadId::new(),
                 project_id: project,

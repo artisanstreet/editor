@@ -178,18 +178,19 @@ fn parse_object(
     serde_json::from_str(raw.expose()).map_err(|source| AccessError::Decode { engine, source })
 }
 
-fn claude_oauth_from_json(raw: &Secret) -> Result<Option<ClaudeOAuth>, AccessError> {
+fn claude_field<T: serde::de::DeserializeOwned>(
+    raw: &Secret,
+    key: &str,
+) -> Result<Option<T>, AccessError> {
     let engine = EngineId::Claude;
-    let mut map = parse_object(raw, engine)?;
-    let Some(value) = map.remove("claudeAiOauth") else {
+    let Some(value) = parse_object(raw, engine)?.remove(key) else {
         return Ok(None);
     };
-    if value.is_null() {
-        return Ok(None);
-    }
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(|source| AccessError::Decode { engine, source })
+    serde_json::from_value(value).map_err(|source| AccessError::Decode { engine, source })
+}
+
+fn claude_oauth_from_json(raw: &Secret) -> Result<Option<ClaudeOAuth>, AccessError> {
+    claude_field(raw, "claudeAiOauth")
 }
 
 fn load_claude_account(home: &Path) -> Result<Option<ClaudeAccount>, AccessError> {
@@ -197,16 +198,7 @@ fn load_claude_account(home: &Path) -> Result<Option<ClaudeAccount>, AccessError
     let Some(raw) = read_capped(home, CLAUDE_STATE, engine, CLAUDE_STATE_MAX_BYTES)? else {
         return Ok(None);
     };
-    let mut map = parse_object(&raw, engine)?;
-    let Some(value) = map.remove("oauthAccount") else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(|source| AccessError::Decode { engine, source })
+    claude_field(&raw, "oauthAccount")
 }
 
 fn claude_oauth(home: &Path) -> Result<Option<ClaudeOAuth>, AccessError> {

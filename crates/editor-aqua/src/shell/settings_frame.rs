@@ -70,7 +70,13 @@ pub fn settings_panel(
     )
 }
 
-pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: Element) -> Element {
+pub(crate) fn settings_rail(
+    theme: &ArtisanTheme,
+    search: Element,
+    navigation: Element,
+    edges: Option<&crate::ui::scroll_edge::ScrollEdges>,
+) -> Element {
+    use crate::ui::scroll_edge::Edge;
     let carve = Carve::of(theme);
     let title = Type::sans(22.0, 26.4, 500)
         .text(theme, carve.ink, "Settings")
@@ -142,6 +148,10 @@ pub(crate) fn settings_rail(theme: &ArtisanTheme, search: Element, navigation: E
             Container::new()
                 .style(Style::new().flex_grow(1.0).min_height(Length::Pct(0.0)))
                 .child(navigation)
+                .children(edges.map(|edges| edges.band("settings-nav-top", Edge::Top, carve.frame)))
+                .children(
+                    edges.map(|edges| edges.band("settings-nav-bottom", Edge::Bottom, carve.frame)),
+                )
                 .build(),
         )
         .build()

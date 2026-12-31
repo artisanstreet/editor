@@ -1,13 +1,10 @@
-use editor_core::{EditorFiles, HostConfig, HostId, HostKind};
+use editor_core::{EditorFiles, HostConfig};
 use std::sync::Barrier;
 
 fn host(id: &str) -> HostConfig {
     HostConfig {
-        id: HostId(id.to_owned()),
         name: id.to_owned(),
-        address: "127.0.0.1:1".to_owned(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Remote,
+        ..test_support::editor::core::remote_host(id)
     }
 }
 

@@ -8,13 +8,18 @@ use openh264::{decoder::Decoder, formats::YUVSource as _};
 use std::sync::Arc;
 
 fn image(width: u32, height: u32, shade: u8) -> Image {
-    let size = Size::new(width, height).unwrap();
+    let size = Size::new(width, height).expect("a valid video size");
     let pixels = [shade, shade, shade, 0].repeat((width * height) as usize);
-    Image(Arc::new(Surface::new(size, pixels).unwrap()))
+    Image(Arc::new(
+        Surface::new(size, pixels).expect("pixels fill the frame"),
+    ))
 }
 
 fn brightness(decoder: &mut Decoder, bytes: &[u8]) -> (usize, usize, u8) {
-    let picture = decoder.decode(bytes).unwrap().unwrap();
+    let picture = decoder
+        .decode(bytes)
+        .expect("decode a video frame")
+        .expect("one picture per frame");
     let (width, height) = picture.dimensions();
     (width, height, picture.y()[0])
 }

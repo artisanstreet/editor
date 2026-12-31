@@ -27,32 +27,16 @@ async fn images_saved_before_extensions_are_found_by_agents_as_webp_files() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collection_never_deletes_an_image_a_message_just_referenced() {
-    use artisan_api::{
-        CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ProjectId, SendMessage,
-        ThreadId,
-    };
+    use artisan_api::{EngineId, ItemId, SendMessage};
     use std::time::{Duration, SystemTime};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/app", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id;
     for round in 0..64u8 {
         let image = webp::Encoder::from_rgb(&[round, 7, 7], 1, 1)

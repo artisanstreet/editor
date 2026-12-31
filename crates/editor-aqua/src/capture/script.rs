@@ -51,12 +51,13 @@ pub enum Step {
     Type(String),
     Key(Keystroke),
     Settle(Duration),
+    ExpectVisible(String),
     Capture(PathBuf),
     Film(PathBuf),
     Hold(u32),
     Glide(Point, u32),
     Cut,
-    StopForge,
+    StopForge(Option<String>),
     Quit,
 }
 
@@ -126,6 +127,7 @@ fn parse_step(line: &str) -> Result<Step, StepError> {
             }
             _ => return arguments("an optional <timeout milliseconds>"),
         },
+        "expect-visible" if !rest.trim().is_empty() => Step::ExpectVisible(rest.trim().to_owned()),
         "capture" if !rest.trim().is_empty() => Step::Capture(PathBuf::from(rest.trim())),
         "film" if !rest.trim().is_empty() => Step::Film(PathBuf::from(rest.trim())),
         "hold" => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -140,7 +142,9 @@ fn parse_step(line: &str) -> Result<Step, StepError> {
             _ => return arguments("<x> <y> <frames>"),
         },
         "cut" => Step::Cut,
-        "stop-forge" => Step::StopForge,
+        "stop-forge" => {
+            Step::StopForge(Some(rest.trim().to_owned()).filter(|machine| !machine.is_empty()))
+        }
         "quit" => Step::Quit,
         _ => return Err(StepError::Unknown),
     })

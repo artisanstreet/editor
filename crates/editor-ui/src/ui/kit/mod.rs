@@ -1,3 +1,4 @@
+pub use crate::ui::badge::shortcut;
 pub mod button;
 pub mod control;
 pub mod divider;
@@ -18,7 +19,7 @@ pub use control::link::{Link, LinkTone};
 pub use control::tab_list::{Orientation, TabList};
 pub use control::trigger::{Lead, Trigger, TriggerSize};
 pub use divider::Divider;
-pub use hover::{Highlight, Hover, live};
+pub use hover::{Highlight, live};
 pub use problem::ProblemNotice;
 pub use row::{Density, Pad, Row, RowItem, RowKind};
 pub use surface::{Media, Picker, Surface, Tone, Tooltip, Underlay};

@@ -463,32 +463,36 @@ impl Test {
     }
 
     pub fn recognize(&self, path: PathBuf, language: Option<Language>) -> Result<(), StartError> {
-        {
-            let mut state = self.feed.lock();
-            if !matches!(state.reading.model, ModelState::Missing) || !state.reading.phase.active()
-            {
-                return Ok(());
-            }
-            state.reading.model = ModelState::Loading;
-            state.changed = true;
+        self.start_recognition(|feed| {
+            thread::Builder::new()
+                .name("speech-recognition".into())
+                .spawn(move || {
+                    let result = feed.recognize(path, language);
+                    if !feed.0.cancel.is_cancelled() {
+                        feed.update(|reading| {
+                            if let Err(error) = result {
+                                reading.model = ModelState::Failed(Arc::new(error));
+                            }
+                            if matches!(reading.phase, Phase::Finishing) {
+                                reading.phase = Phase::Stopped;
+                            }
+                        });
+                    }
+                })
+        })
+    }
+
+    fn start_recognition(
+        &self,
+        spawn: impl FnOnce(Feed) -> std::io::Result<thread::JoinHandle<()>>,
+    ) -> Result<(), StartError> {
+        let mut state = self.feed.lock();
+        if !matches!(state.reading.model, ModelState::Missing) || !state.reading.phase.active() {
+            return Ok(());
         }
-        let feed = self.feed.clone();
-        thread::Builder::new()
-            .name("speech-recognition".into())
-            .spawn(move || {
-                let result = feed.recognize(path, language);
-                if !feed.0.cancel.is_cancelled() {
-                    feed.update(|reading| {
-                        if let Err(error) = result {
-                            reading.model = ModelState::Failed(Arc::new(error));
-                        }
-                        if matches!(reading.phase, Phase::Finishing) {
-                            reading.phase = Phase::Stopped;
-                        }
-                    });
-                }
-            })
-            .map_err(StartError::Recognition)?;
+        spawn(self.feed.clone()).map_err(StartError::Recognition)?;
+        state.reading.model = ModelState::Loading;
+        state.changed = true;
         Ok(())
     }
 
@@ -573,3 +577,7 @@ impl std::fmt::Debug for Feed {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/voice/start.rs"]
+mod tests;

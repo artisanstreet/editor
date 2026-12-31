@@ -1,4 +1,5 @@
 pub use super::browser_view::PairingDialog;
+pub use super::computers_view::RenameDialog;
 #[cfg(not(target_arch = "wasm32"))]
 pub use super::microphone::{KeptAction, VoiceSetup};
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,7 +57,12 @@ pub enum ViewAction {
     EngineUse(artisan_api::EngineId, String),
     EngineCode(artisan_api::EngineId),
     PooledCode(artisan_api::EngineId, artisan_api::AccountId),
+    ChooseAccount,
     AddAccount(artisan_api::EngineId),
+    DismissEngineAccount(
+        artisan_api::EngineId,
+        editor_ui::dialog::DialogDismissReason,
+    ),
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
@@ -75,6 +81,10 @@ pub enum ViewAction {
     ForgeOpen(String),
     ForgeConnect(String),
     ForgeRemove(String),
+    RenameComputer(String),
+    ComputerNameEdited,
+    SaveComputerRename,
+    CancelComputerRename,
     SubagentLimit(
         editor_core::HostId,
         editor_core::HostInstance,
@@ -138,9 +148,6 @@ pub enum ViewAction {
     SetFont(&'static str),
     SetDarkMode(bool),
     SetTheme(editor_core::ThemePreference),
-    SetShowAllModels(bool),
-    SetHideBadModelOptions(bool),
-    SetCuratedModels(bool),
     SetHighContrast(bool),
     MotionMenu(bool),
     SetReducedMotion(Option<bool>),
@@ -195,6 +202,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             | ViewAction::MemoryPresentationChanged
             | ViewAction::AccountPresentationChanged
             | ViewAction::EnginePresentationChanged
+            | ViewAction::ComputerNameEdited
     ) {
         return true;
     }
@@ -254,7 +262,17 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             return true;
         }
         ViewAction::OpenApiKey => controller.engines.open_api_key(),
-        ViewAction::CancelApiKey => controller.engines.api_key = None,
+        ViewAction::ChooseAccount => {
+            controller
+                .engines
+                .errors
+                .remove(&artisan_api::EngineId::Codex);
+            controller.engines.adding = Some(super::engines::Adding::Choosing);
+        }
+        ViewAction::DismissEngineAccount(engine, reason) => {
+            super::engine_view::dismiss_account(controller, core, engine, reason);
+        }
+        ViewAction::CancelApiKey => controller.engines.adding = None,
         ViewAction::SaveApiKey => {
             if let Some(key) = controller.engines.take_api_key() {
                 controller.engine_action(
@@ -288,6 +306,11 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                     .and_then(|host| host.engines.get(&engine)),
             );
             controller.engine_action(core, engine, command);
+            controller.engines.adding = controller
+                .engines
+                .busy
+                .contains(&engine)
+                .then_some(super::engines::Adding::Starting(engine));
         }
         ViewAction::Manage(action) => {
             let wake = controller.wake_mailbox().sender();
@@ -308,6 +331,18 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         }),
         ViewAction::ForgeConnect(machine) => core.connect_machine(&machine),
         ViewAction::ForgeRemove(machine) => core.account_mut().remove_machine(machine),
+        ViewAction::RenameComputer(machine) => {
+            controller.open_rename(core, machine);
+            return true;
+        }
+        ViewAction::SaveComputerRename => {
+            controller.save_rename(core);
+            return true;
+        }
+        ViewAction::CancelComputerRename => {
+            controller.renaming = None;
+            return true;
+        }
         ViewAction::SubagentMenu(open) => controller.reported_menus.report(Menu::Subagents, open),
         ViewAction::SubagentLimit(host, instance, limit) => controller.set_host_setting_for(
             core,
@@ -366,6 +401,7 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::ReloadMemories => controller.reload_memories(core),
         ViewAction::EngineEdited
         | ViewAction::EnginePresentationChanged
+        | ViewAction::ComputerNameEdited
         | ViewAction::AccountEdited
         | ViewAction::AccountBrowser(_)
         | ViewAction::AccountPresentationChanged
@@ -450,21 +486,8 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
         ViewAction::SetDarkMode(enabled) => {
             controller.set_editor_setting(core, "dark_mode", enabled.into());
         }
-        ViewAction::SetShowAllModels(enabled) => {
-            controller.set_editor_setting(core, artisan_api::SHOW_ALL_MODELS_KEY, enabled.into());
-        }
-        ViewAction::SetHideBadModelOptions(enabled) => {
-            controller.set_editor_setting(
-                core,
-                artisan_api::HIDE_BAD_MODEL_OPTIONS_KEY,
-                enabled.into(),
-            );
-        }
         ViewAction::SetTheme(choice) => {
             controller.set_editor_setting(core, "theme", choice.as_str().into());
-        }
-        ViewAction::SetCuratedModels(curated) => {
-            controller.set_editor_setting(core, artisan_api::CURATED_MODELS_KEY, curated.into());
         }
         ViewAction::SetHighContrast(choice) => {
             controller.set_editor_setting(core, "high_contrast", choice.into());
@@ -531,6 +554,7 @@ pub fn search_editor(
                 emit(ViewAction::SearchChanged);
             }
             EditorEvent::Submitted
+            | EditorEvent::ShiftSubmitted
             | EditorEvent::SelectionChanged { .. }
             | EditorEvent::List(_)
             | EditorEvent::PastedFiles { .. } => {}
@@ -608,13 +632,7 @@ pub fn build_with_account(
         controller,
         theme,
         content,
-        if page == SettingsPage::Section(SettingsSection::ModelOptions)
-            && controller.model_options.is_some()
-        {
-            "settings-edit-model-option".to_owned()
-        } else {
-            format!("settings-screen-{page:?}")
-        },
+        format!("settings-screen-{page:?}"),
         fit,
     )
 }
@@ -679,6 +697,16 @@ impl Scene<'_> {
         let SettingsPage::Engine(engine) = page.parent() else {
             return None;
         };
+        if self
+            .core
+            .active_host()
+            .and_then(|host| host.engines.get(&engine))
+            .is_some_and(|status| {
+                super::engine_view::shows_add_account_form(self.controller, status)
+            })
+        {
+            return None;
+        }
         self.controller.engines.errors.get(&engine).map(|problem| {
             ui::problem(self.theme, format!("engine-error-{engine}"), problem).build()
         })
@@ -878,7 +906,7 @@ impl Scene<'_> {
             ],
             SettingsPage::Memory => super::memory_view::sections(controller, host, theme, emit),
             SettingsPage::Section(S::ModelOptions) => {
-                super::model_options::sections(controller, host, theme, emit)
+                super::model_options::sections(host, theme, emit)
             }
             SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
                 .into_iter()
@@ -1024,7 +1052,7 @@ fn with_footer(body: Element, footer: Option<Element>) -> Element {
 pub(super) fn section_view(theme: &ArtisanTheme, section: Section<Element>) -> Element {
     let body = match section.body {
         Body::Rows(rows) => rows_card(theme, rows),
-        Body::Whole(content) | Body::Editing(content) => content,
+        Body::Whole(content) => content,
     };
     let body = with_footer(body, section.footer);
     match section.title {
@@ -1074,7 +1102,7 @@ fn found_section(
             }
             ui::card(theme, blocks)
         }
-        Body::Whole(content) | Body::Editing(content) => content,
+        Body::Whole(content) => content,
     };
     let open = Rc::clone(emit);
     let heading = ui::found_heading(
@@ -1354,6 +1382,7 @@ fn about(
     let heading = ui::stack_gap(3.0)
         .child(
             ui::inline(8.0)
+                .style(Style::new().wrap(true))
                 .child(ui::typed(theme, ABOUT_TITLE, Ink::Plain, "Artisan Editor"))
                 .child(ui::inset_tag(
                     theme,
@@ -1372,7 +1401,11 @@ fn about(
                 .build(),
         )
         .build();
-    let identity = ui::inline(14.0).child(mark).child(heading).build();
+    let identity = ui::inline(14.0)
+        .width(Length::Pct(100.0))
+        .child(mark)
+        .child(heading)
+        .build();
     let hero = ui::about_hero(
         identity,
         ui::typed(theme, ui::DESC, Ink::Muted, build.description()),
@@ -1681,7 +1714,7 @@ fn subagents(
     )
 }
 
-fn host_switch(
+pub(super) fn host_switch(
     theme: &ArtisanTheme,
     host: &HostData,
     switch: HostSwitch,
@@ -1849,6 +1882,7 @@ fn prompt_card(
             EditorEvent::PresentationChanged => notify(ViewAction::PromptPresentationChanged),
             EditorEvent::SelectionChanged { .. }
             | EditorEvent::Submitted
+            | EditorEvent::ShiftSubmitted
             | EditorEvent::List(_)
             | EditorEvent::PastedFiles { .. } => {}
         },
@@ -2286,17 +2320,9 @@ fn interface_rows(
         move |value| emit(ViewAction::SetCacheWarnings(value))
     })
     .build();
-    let curated = Switch::new(
-        "settings-switch-models",
-        *theme,
-        preferences.curated_models(),
-        "Curated models",
-    )
-    .on_change({
-        let emit = Rc::clone(&emit);
-        move |value| emit(ViewAction::SetCuratedModels(value))
-    })
-    .build();
+    let curated = core
+        .active_host()
+        .map(|host| curated_models_row(theme, core, host, &emit));
     [
         (!core.daemon_enabled()).then(|| streaming_row(controller, theme, core, Rc::clone(&emit))),
         Some(artwork_row(controller, theme, core, Rc::clone(&emit))),
@@ -2312,7 +2338,7 @@ fn interface_rows(
                 cache_warnings,
             )
         }),
-        Some(Row::setting("Curated models", "picker show all", curated)),
+        curated,
         Some(Row::setting(
             "Model options",
             "customize customizations rules picker labels reasoning speed visibility",
@@ -2333,6 +2359,33 @@ fn interface_rows(
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn curated_models_row(
+    theme: &ArtisanTheme,
+    core: &Core,
+    host: &HostData,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Row<Element> {
+    let send = Rc::clone(emit);
+    let id = host.id.clone();
+    let instance = host.instance();
+    let control = Switch::new(
+        "settings-switch-models",
+        *theme,
+        core.curated_models(host),
+        "Curated models",
+    )
+    .on_change(move |curated| {
+        send(ViewAction::SetHostSetting(
+            id.clone(),
+            instance,
+            HostSwitch::CuratedModels.key(),
+            curated,
+        ));
+    })
+    .build();
+    Row::setting("Curated models", "picker show all", control)
 }
 
 fn font_entries() -> Vec<SelectEntry<&'static str>> {
@@ -2554,7 +2607,7 @@ struct ViewSnapshot {
     engine_cancelling: std::collections::BTreeSet<artisan_api::EngineId>,
     engine_errors: std::collections::HashMap<artisan_api::EngineId, Problem>,
     engine_versions: std::collections::HashSet<artisan_api::EngineId>,
-    api_key_open: bool,
+    engine_adding: Option<std::mem::Discriminant<super::engines::Adding>>,
     skill_pending: std::collections::HashSet<String>,
     skill_error: Option<Problem>,
     engine_codes: std::collections::HashMap<artisan_api::EngineId, String>,
@@ -2577,7 +2630,7 @@ type BrowserSnapshot = (
 );
 
 type ShownPreferences = (
-    [bool; 7],
+    [bool; 5],
     Option<bool>,
     editor_core::ThemePreference,
     u32,
@@ -2592,8 +2645,6 @@ fn shown(preferences: &editor_core::EditorPreferences) -> ShownPreferences {
             preferences.cache_warnings.on(),
             preferences.lower_refresh_rate.on(),
             preferences.graphics_vsync.on(),
-            preferences.hide_bad_model_options.on(),
-            preferences.show_all_models.on(),
             preferences.high_contrast.on(),
         ],
         preferences.reduced_motion,
@@ -2619,6 +2670,8 @@ impl ViewSnapshot {
             "you_should_know",
             "summary_titles",
             "artisan_system_prompt",
+            artisan_api::MEMORIES_KEY,
+            artisan_api::CURATED_MODELS_KEY,
             artisan_api::THREAD_RETENTION_DAYS_KEY,
         ];
         let host_keys = host_keys
@@ -2680,7 +2733,11 @@ impl ViewSnapshot {
             engine_cancelling: controller.engines.cancelling.clone(),
             engine_errors: controller.engines.errors.clone(),
             engine_versions: controller.engines.choosing_version.clone(),
-            api_key_open: controller.engines.api_key.is_some(),
+            engine_adding: controller
+                .engines
+                .adding
+                .as_ref()
+                .map(std::mem::discriminant),
             skill_pending: controller.skill_pending.clone(),
             skill_error: controller.skill_error.clone(),
             engine_codes: controller
@@ -2749,25 +2806,30 @@ pub fn gear_menu(
     let entries = match &gear {
         Gear::Computer(id) => {
             let open = core.machine_live(id).then(|| {
-                [
-                    Entry::Item(MenuItem::new(
-                        ViewAction::ForgeOpen(id.clone()),
-                        "Open computer",
-                        Icon::Laptop,
-                    )),
-                    Entry::Separator,
-                ]
+                [Entry::Item(MenuItem::new(
+                    ViewAction::ForgeOpen(id.clone()),
+                    "Open computer",
+                    Icon::Laptop,
+                ))]
             });
             open.into_iter()
                 .flatten()
-                .chain([Entry::Item(
-                    MenuItem::new(
-                        ViewAction::ForgeRemove(id.clone()),
-                        "Delete computer",
-                        Icon::Trash,
-                    )
-                    .danger(),
-                )])
+                .chain([
+                    Entry::Item(MenuItem::new(
+                        ViewAction::RenameComputer(id.clone()),
+                        "Rename computer",
+                        Icon::Pencil,
+                    )),
+                    Entry::Separator,
+                    Entry::Item(
+                        MenuItem::new(
+                            ViewAction::ForgeRemove(id.clone()),
+                            "Delete computer",
+                            Icon::Trash,
+                        )
+                        .danger(),
+                    ),
+                ])
                 .collect()
         }
         Gear::Mcp(server) => {
@@ -2819,9 +2881,7 @@ pub fn gear_menu(
             })
             .into_iter()
             .collect(),
-        Gear::Account(_) | Gear::PooledAccount(..) | Gear::AddAccount(_) => {
-            super::engine_view::gear_entries(&gear)
-        }
+        Gear::Account(_) | Gear::PooledAccount(..) => super::engine_view::gear_entries(&gear),
     };
     let pick = Rc::clone(&emit);
     Some((
@@ -2878,11 +2938,4 @@ pub fn setup_appearance(
         .collect()
 }
 
-pub fn setup_account(
-    controller: &SettingsController,
-    status: &artisan_api::EngineStatus,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    super::engine_view::setup(controller, status, theme, emit)
-}
+pub use super::engine_view::setup as setup_account;

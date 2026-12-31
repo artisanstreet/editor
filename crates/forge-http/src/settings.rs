@@ -236,6 +236,9 @@ impl Sync {
 
     async fn reconcile(&mut self, mut snapshot: AccountSettings) -> Result<Round, SyncError> {
         for attempt in 1..=MAX_ROUNDS {
+            if attempt == MAX_ROUNDS {
+                snapshot.cursor = None;
+            }
             match self.round(snapshot).await? {
                 round @ (Round::Agreed(_) | Round::Waiting) => return Ok(round),
                 Round::Conflicted if attempt == MAX_ROUNDS => break,

@@ -1,7 +1,10 @@
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Tag};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+const LINEAR_LOOKUPS: usize = 32;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Definition {
     pub(crate) label: String,
     pub(crate) start: usize,
@@ -10,28 +13,59 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
-    fn resolves_like(&self, other: &Self) -> bool {
-        self.label == other.label
-            && self.destination == other.destination
-            && self.title == other.title
+    fn resolution(&self) -> (&str, &str, &str) {
+        (&self.label, &self.destination, &self.title)
     }
 }
 
-pub(crate) fn folded(text: &str) -> String {
-    let mut folded = String::with_capacity(text.len());
-    for word in text.split_whitespace() {
-        if !folded.is_empty() {
-            folded.push(' ');
-        }
-        for character in word.chars() {
-            if character == 'ı' {
-                folded.push(character);
-            } else {
-                folded.extend(character.to_uppercase().flat_map(char::to_lowercase));
-            }
-        }
+pub(crate) fn merged(known: &[Definition], found: Vec<Definition>) -> Arc<[Definition]> {
+    if found.is_empty() {
+        return Arc::from(known);
     }
-    folded
+    if known.is_empty() && found.len() == 1 {
+        return found.into();
+    }
+    let (unique, added) = {
+        let find = lookup(known, found.len());
+        let mut seen = HashSet::with_capacity(found.len());
+        let unique: Vec<_> = found
+            .iter()
+            .map(|entry| {
+                (known.is_empty() || find(&entry.label).is_none())
+                    && seen.insert(entry.label.as_str())
+            })
+            .collect();
+        (unique, seen.len())
+    };
+    if known.is_empty() && added == found.len() {
+        return found.into();
+    }
+    let mut entries = Vec::with_capacity(known.len() + added);
+    entries.extend_from_slice(known);
+    entries.extend(
+        found
+            .into_iter()
+            .zip(unique)
+            .filter_map(|(entry, first)| first.then_some(entry)),
+    );
+    entries.into()
+}
+
+pub(crate) fn folded(text: &str) -> String {
+    unicase::UniCase::new(text).to_folded_case()
+}
+
+fn lookup<'a>(known: &'a [Definition], queries: usize) -> impl Fn(&str) -> Option<&'a Definition> {
+    let by_label = (queries > LINEAR_LOOKUPS).then(|| {
+        known
+            .iter()
+            .map(|entry| (entry.label.as_str(), entry))
+            .collect::<HashMap<_, _>>()
+    });
+    move |label| match &by_label {
+        Some(index) => index.get(label).copied(),
+        None => known.iter().find(|entry| entry.label == label),
+    }
 }
 
 pub(crate) fn resolve<'a>(
@@ -76,10 +110,12 @@ pub(crate) fn as_defined(mut event: Event<'_>) -> Event<'_> {
 }
 
 pub(crate) fn redefined(known: &[Definition], found: &[Definition]) -> bool {
+    if known.is_empty() || found.is_empty() {
+        return false;
+    }
+    let find = lookup(known, found.len());
     found.iter().any(|definition| {
-        known
-            .iter()
-            .any(|other| other.label == definition.label && !other.resolves_like(definition))
+        find(&definition.label).is_some_and(|other| other.resolution() != definition.resolution())
     })
 }
 
@@ -87,10 +123,28 @@ pub(crate) fn changed_labels<'a>(
     before: &'a [Definition],
     after: &'a [Definition],
 ) -> Vec<&'a str> {
+    let shared = before
+        .iter()
+        .zip(after)
+        .take_while(|(old, new)| old.resolution() == new.resolution())
+        .count();
     let missing = |from: &'a [Definition], other: &'a [Definition]| {
-        from.iter()
-            .filter(|definition| !other.iter().any(|known| known.resolves_like(definition)))
-            .map(|definition| definition.label.as_str())
+        let entries = from.split_at(shared).1;
+        let present = (entries.len() > LINEAR_LOOKUPS).then(|| {
+            other
+                .iter()
+                .map(Definition::resolution)
+                .collect::<HashSet<_>>()
+        });
+        entries
+            .iter()
+            .filter(move |entry| match &present {
+                Some(set) => !set.contains(&entry.resolution()),
+                None => !other
+                    .iter()
+                    .any(|known| known.resolution() == entry.resolution()),
+            })
+            .map(|entry| entry.label.as_str())
     };
     missing(before, after)
         .chain(missing(after, before))
@@ -101,8 +155,13 @@ pub(crate) fn may_refer(text: &str, labels: &[&str], nested: bool) -> bool {
     if labels.is_empty() || !text.contains('[') {
         return false;
     }
-    let text = folded(text);
-    labels
-        .iter()
-        .any(|label| nested && label.contains(' ') || text.contains(label))
+    let text = folded(text.trim());
+    labels.iter().any(|label| {
+        text.contains(label)
+            || label.contains('|') && text.contains("\\|")
+            || label.contains(' ')
+                && (nested
+                    || text.contains("  ")
+                    || text.contains(['\t', '\n', '\r', '\u{000b}', '\u{000c}']))
+    })
 }

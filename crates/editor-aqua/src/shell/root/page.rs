@@ -142,7 +142,7 @@ impl RootViews {
                 if duo.is_some() {
                     self.hold_transcript_end(&workspace.conversation, ui, card_width);
                 }
-                if workspace.conversation.host_is_current(&shell.core) {
+                let content = if workspace.conversation.host_is_current(&shell.core) {
                     self.thread_content(
                         workspace,
                         &shell.core,
@@ -166,7 +166,8 @@ impl RootViews {
                         reduced,
                         "thread-waiting",
                     ))
-                }
+                };
+                view::thread_workspace(content)
             }
             Screen::NewThread { host, .. } => {
                 if shell.core.host(host).is_none() {
@@ -181,8 +182,6 @@ impl RootViews {
                     view::ComposerParts {
                         questionnaires,
                         attachments,
-                        mention_overlay: None,
-                        thread_error: None,
                         shift: self.navigation_views.composer_glide.shift(now),
                         measurement: Rc::clone(&self.composer_measurement),
                         above: None,
@@ -196,16 +195,6 @@ impl RootViews {
             Screen::Settings(_) => {
                 unreachable!("invariant: the Settings screen is drawn as Home behind its sheet")
             }
-        };
-        let center = match &screen {
-            Screen::Thread { .. } => view::thread_workspace(center),
-            Screen::Home
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Computers
-            | Screen::RemoteDesktop { .. }
-            | Screen::Usage => center,
         };
         aqua_core::checkpoint::reach();
         if !matches!(screen, Screen::Thread { .. }) {
@@ -380,6 +369,10 @@ impl RootViews {
         )
     }
 
+    pub(super) fn header_tool(&self, theme: &ArtisanTheme) -> Option<Element> {
+        self.header_tool.as_ref().map(|build| build(theme))
+    }
+
     pub(super) fn header(&self, shell: &Shell, frame: &Frame<'_>) -> Option<Element> {
         let Frame {
             window,
@@ -436,10 +429,13 @@ impl RootViews {
                     .collect::<Vec<_>>()
             });
         let form = self.sidebar_views.sidebar.form();
-        let untitled = tabs.is_empty() && self.sidebar_views.sidebar.has_control_bar();
+        let untitled = tabs.is_empty()
+            && self.header_tool.is_none()
+            && self.sidebar_views.sidebar.has_control_bar();
         let strip = (form.phone() && !self.sidebar_views.sidebar.has_control_bar())
             .then(|| crate::frame::view::menu_button(theme, self.sidebar_views.sidebar.emit()))
             .into_iter()
+            .chain(self.header_tool(theme))
             .chain(crate::frame::strip::strip(
                 theme,
                 &tabs,
@@ -470,7 +466,19 @@ impl RootViews {
             &workspace.titles,
             &shell.core,
             frame.theme,
-            self.sidebar_views.sidebar.inbox(&shell.core, frame.now),
+            crate::frame::inbox::Layers {
+                pane: self.sidebar_views.sidebar.inbox(&shell.core, frame.now),
+                notices: if self.sidebar_views.sidebar.searching() {
+                    crate::frame::notice_stack::Stacks::default()
+                } else {
+                    self.sidebar_notices.view(
+                        &frame.theme,
+                        &shell.core,
+                        workspace.unfinished_drafts(),
+                        frame.now,
+                    )
+                },
+            },
             frame.reduced,
             &self.tree_emit(workspace),
         ))

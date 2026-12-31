@@ -108,7 +108,6 @@ pub enum Gear {
     Browser(artisan_api::BrowserId),
     Account(EngineId),
     PooledAccount(EngineId, artisan_api::AccountId),
-    AddAccount(EngineId),
 }
 
 impl Gear {
@@ -129,7 +128,6 @@ impl Gear {
             Self::PooledAccount(engine, account) => {
                 format!("settings-gear-account-{engine}-{account}")
             }
-            Self::AddAccount(engine) => format!("settings-add-account-{engine}"),
         }
     }
 }
@@ -190,6 +188,7 @@ pub struct SettingsController {
         std::collections::HashSet<(SettingsPage, Option<std::borrow::Cow<'static, str>>)>,
     searched: String,
     pub(crate) gear: Option<Gear>,
+    pub(crate) renaming: Option<super::computers_view::Renaming>,
     pub(crate) management: super::management::Form,
     pub sign_in: super::sign_in::SignInForm,
     pub(crate) archive: ArchiveForm,
@@ -203,7 +202,9 @@ pub struct SettingsController {
     pub(crate) memory_body: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
+    pub navigation_edges: editor_ui::scroll_edge::ScrollEdges,
     pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
+    pub list_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) open_licence: Option<usize>,
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
     pub(crate) skill_pending: std::collections::HashSet<String>,
@@ -275,6 +276,7 @@ impl Default for SettingsController {
             expanded: std::collections::HashSet::new(),
             searched: String::new(),
             gear: None,
+            renaming: None,
             management: super::management::Form::default(),
             sign_in: super::sign_in::SignInForm::default(),
             archive: ArchiveForm::default(),
@@ -290,7 +292,9 @@ impl Default for SettingsController {
                 Editor::new("", Mode::SingleLine).clearing_on_escape(),
             )),
             scroll_edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            navigation_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            list_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             open_licence: None,
             diagnostics_result: None,
             skill_pending: std::collections::HashSet::new(),
@@ -365,6 +369,11 @@ impl SettingsController {
             self.expanded.clear();
             self.sync(core);
         }
+    }
+
+    #[must_use]
+    pub fn account_field(&self) -> Option<Rc<RefCell<Editor>>> {
+        self.management.field.clone()
     }
 
     pub fn clear_search(&self) -> bool {
@@ -480,8 +489,8 @@ impl SettingsController {
         }));
         editors.extend(
             self.engines
-                .api_key
-                .iter()
+                .api_key()
+                .into_iter()
                 .map(|editor| ("settings-codex-api-key".to_owned(), Rc::clone(editor))),
         );
         editors.extend(self.daemon.editor());
@@ -566,7 +575,7 @@ impl SettingsController {
             | Screen::Computers
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => {
-                self.engines.api_key = None;
+                self.engines.adding = None;
                 self.clear_search();
                 return;
             }
@@ -577,8 +586,14 @@ impl SettingsController {
             host.load_prompt(false);
         }
         let searching = self.searching();
-        if page.parent() != SettingsPage::Engine(EngineId::Codex) && !searching {
-            self.engines.api_key = None;
+        if !searching
+            && self
+                .engines
+                .adding
+                .as_ref()
+                .is_some_and(|adding| page.parent() != SettingsPage::Engine(adding.engine()))
+        {
+            self.engines.adding = None;
         }
         let shown_engines: Vec<EngineId> = EngineId::ALL
             .into_iter()
@@ -696,10 +711,10 @@ impl SettingsController {
             return;
         }
         let instance = self.active_instance;
-        let field = self.engines.api_key.take();
+        let adding = self.engines.adding.take();
         self.sync(core);
         if instance == self.active_instance {
-            self.engines.api_key = field;
+            self.engines.adding = adding;
         }
     }
 
@@ -762,6 +777,7 @@ impl SettingsController {
                 ThreadChange::Config
                 | ThreadChange::Reading
                 | ThreadChange::Parked
+                | ThreadChange::Queued
                 | ThreadChange::BackgroundWork
                 | ThreadChange::Usage
                 | ThreadChange::Waiting
@@ -823,6 +839,7 @@ impl SettingsController {
                 .set_text(&memory.summary.description);
             self.memory_body.borrow_mut().set_text(&memory.body);
         }
+        self.unsynced |= matches!(self.memory.listing, super::memory::Listing::Stale);
     }
 
     pub(crate) fn reload_memories(&mut self, core: &Core) {
@@ -1268,6 +1285,22 @@ impl SettingsController {
             EngineCommand::CancelLogin {} | EngineCommand::CancelAccountLogin { .. } => {
                 self.engines.begin_cancel(engine)
             }
+            EngineCommand::RemoveAccount { ref account }
+                if core
+                    .active_host()
+                    .and_then(|host| host.engines.get(&engine))
+                    .is_some_and(|status| {
+                        status.accounts.iter().any(|pooled| {
+                            pooled.id == *account
+                                && matches!(
+                                    pooled.sign_in,
+                                    artisan_api::SignInState::LoggingIn { .. }
+                                )
+                        })
+                    }) =>
+            {
+                self.engines.begin_cancel(engine)
+            }
             EngineCommand::Install {}
             | EngineCommand::Update {}
             | EngineCommand::Rollback {}
@@ -1277,6 +1310,7 @@ impl SettingsController {
             | EngineCommand::LoginCode { .. }
             | EngineCommand::Logout {}
             | EngineCommand::Refresh {}
+            | EngineCommand::RefreshUsage {}
             | EngineCommand::Versions {}
             | EngineCommand::AddAccount {}
             | EngineCommand::AccountLoginCode { .. }
@@ -1517,6 +1551,7 @@ fn engine_verb(action: &EngineCommand) -> &'static str {
         EngineCommand::RemoveAccount { .. } => "remove an account from",
         EngineCommand::SetPooling { .. } => "change the account pool of",
         EngineCommand::Refresh {} => "refresh",
+        EngineCommand::RefreshUsage {} => "check the usage of",
     }
 }
 

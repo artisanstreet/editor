@@ -35,7 +35,7 @@ fn a_burst_notifies_each_live_target_once_without_mixing_hosts_or_threads() {
 }
 
 #[test]
-fn lifecycle_barriers_flush_before_terminal_or_navigation_events() {
+fn lifecycle_events_pass_through_and_leave_the_live_update_pending() {
     let item = ItemId::new();
     for barrier in [
         CoreEvent::ScreenChanged,
@@ -47,24 +47,19 @@ fn lifecycle_barriers_flush_before_terminal_or_navigation_events() {
     ] {
         let mut batch = LiveBatch::default();
         assert!(batch.push(live("host", "thread", &item)).is_none());
-        let barrier = batch.push(barrier).unwrap();
-        let mut delivered = batch.take();
-        delivered.push(barrier);
-        assert_eq!(delivered.len(), 2);
-        assert!(matches!(
-            &delivered[0],
-            CoreEvent::Host {
-                event: HostEvent::Live { .. },
-                ..
-            }
-        ));
-        assert!(!matches!(
-            &delivered[1],
-            CoreEvent::Host {
-                event: HostEvent::Live { .. },
-                ..
-            }
-        ));
+        let returned = batch
+            .push(barrier.clone())
+            .expect("pass through the lifecycle event");
+        assert!(
+            matches!(
+                (&barrier, &returned),
+                (CoreEvent::ScreenChanged, CoreEvent::ScreenChanged)
+                    | (CoreEvent::HostsChanged, CoreEvent::HostsChanged)
+            ) || matches!((&barrier,&returned),(CoreEvent::Host{host:a,event:HostEvent::Reset},CoreEvent::Host{host:b,event:HostEvent::Reset}) if a==b)
+        );
+        assert!(
+            matches!(batch.take().as_slice(),[CoreEvent::Host{event:HostEvent::Live{target:LiveTarget::Text{item_id},..},..}] if *item_id==item)
+        );
         assert!(batch.push(live("host", "thread", &item)).is_none());
         assert_eq!(batch.take().len(), 1);
     }
@@ -130,7 +125,7 @@ fn coalescing_notifications_never_drops_the_underlying_text_appends() {
 )]
 fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
     use artisan_api::{
-        EngineConfig, EngineId, Event, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
+        EngineId, Event, ProjectId, Run, RunId, RunOutcome, RunState, Thread, Usage,
     };
     use editor_aqua::core::{Attention, EntryGate, Screen};
     use editor_aqua::shell::native_notifications::activation;
@@ -140,23 +135,8 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
 
     let thread_id = ThreadId("notified-thread".into());
     let thread = Thread {
-        id: thread_id.clone(),
         project_id: ProjectId::scratch(),
-        title: Some("Fix the build".into()),
-        config: EngineConfig::new(EngineId::Claude),
-        activity_seq: 2,
-        activity_at: 0,
-        read_seq: 1,
-        marked_unread: false,
-        settled_seq: 0,
-        seq: 2,
-        created_at: 0,
-        updated_at: 0,
-        archived: false,
-        parent_thread_id: None,
-        spawned_by: None,
-        parked_until: None,
-        background_work: false,
+        ..withdrawal::thread(&thread_id)
     };
     let run = Run {
         config: None,
@@ -266,29 +246,15 @@ fn signing_out_clears_the_badge_and_withdraws_the_notifications_it_posted() {
 
 #[test]
 fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread() {
-    use artisan_api::{EngineConfig, EngineId, PendingItem, Project, ProjectId, Thread};
+    use artisan_api::{PendingItem, Project, ProjectId, Thread};
     use editor_aqua::core::{Attention, Badge};
     use test_support::editor::forge::{StubForge, empty_state};
     use test_support::editor::shell::{Motion, ThreadShell};
 
     let unread = |id: &str| Thread {
-        id: ThreadId(id.into()),
         project_id: ProjectId::scratch(),
         title: Some(id.into()),
-        config: EngineConfig::new(EngineId::Claude),
-        activity_seq: 2,
-        activity_at: 0,
-        read_seq: 1,
-        marked_unread: false,
-        settled_seq: 0,
-        seq: 2,
-        created_at: 0,
-        updated_at: 0,
-        archived: false,
-        parent_thread_id: None,
-        spawned_by: None,
-        parked_until: None,
-        background_work: false,
+        ..withdrawal::thread(&ThreadId(id.into()))
     };
     let mut state = empty_state();
     state.projects.push(Project {
@@ -298,6 +264,7 @@ fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     state
         .threads
@@ -377,7 +344,7 @@ mod withdrawal {
         }
     }
 
-    fn thread(id: &ThreadId) -> Thread {
+    pub(super) fn thread(id: &ThreadId) -> Thread {
         Thread {
             id: id.clone(),
             project_id: ProjectId("project".into()),
@@ -385,6 +352,7 @@ mod withdrawal {
             config: EngineConfig::new(EngineId::Claude),
             activity_seq: 2,
             activity_at: 0,
+            prompted_at: Some(0),
             read_seq: 1,
             marked_unread: false,
             settled_seq: 0,
@@ -396,11 +364,28 @@ mod withdrawal {
             spawned_by: None,
             parked_until: None,
             background_work: false,
+            queued: Vec::new(),
         }
     }
 
-    fn finished(thread: &ThreadId) -> Run {
-        ended(thread, RunOutcome::Done)
+    fn completed(
+        id: &ThreadId,
+        outcome: RunOutcome,
+        continue_after_restart: bool,
+    ) -> (FakeHost, Notifications) {
+        let mut host = FakeHost {
+            id: HostId("host".into()),
+            threads: HashMap::from([(id.clone(), thread(id))]),
+            runs: HashMap::new(),
+            working: HashSet::from([id.clone()]),
+            deleted: HashSet::new(),
+            continue_after_restart,
+        };
+        let mut notifications = Notifications::default();
+        notifications.reset(&host);
+        host.working.clear();
+        host.runs.insert(id.clone(), ended(id, outcome));
+        (host, notifications)
     }
 
     fn ended(thread: &ThreadId, outcome: RunOutcome) -> Run {
@@ -428,18 +413,7 @@ mod withdrawal {
     #[test]
     fn deleting_a_notified_thread_withdraws_its_notification() {
         let id = ThreadId("thread".into());
-        let mut host = FakeHost {
-            id: HostId("host".into()),
-            threads: HashMap::from([(id.clone(), thread(&id))]),
-            runs: HashMap::new(),
-            working: HashSet::from([id.clone()]),
-            deleted: HashSet::new(),
-            continue_after_restart: true,
-        };
-        let mut notifications = Notifications::default();
-        notifications.reset(&host);
-        host.working.clear();
-        host.runs.insert(id.clone(), finished(&id));
+        let (mut host, mut notifications) = completed(&id, RunOutcome::Done, true);
         let posted = notifications.thread_changed(&host, &id, None, true);
         assert_eq!(
             posted.show.map(|shown| shown.body).as_deref(),
@@ -456,19 +430,8 @@ mod withdrawal {
 
     fn shut_down(continue_after_restart: bool) -> Option<String> {
         let id = ThreadId("thread".into());
-        let mut host = FakeHost {
-            id: HostId("host".into()),
-            threads: HashMap::from([(id.clone(), thread(&id))]),
-            runs: HashMap::new(),
-            working: HashSet::from([id.clone()]),
-            deleted: HashSet::new(),
-            continue_after_restart,
-        };
-        let mut notifications = Notifications::default();
-        notifications.reset(&host);
-        host.working.clear();
-        host.runs
-            .insert(id.clone(), ended(&id, RunOutcome::Interrupted));
+        let (host, mut notifications) =
+            completed(&id, RunOutcome::Interrupted, continue_after_restart);
         notifications
             .thread_changed(&host, &id, None, true)
             .show

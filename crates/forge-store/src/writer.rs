@@ -9,8 +9,8 @@ use crate::{
     SendRejected, SynchronizeError,
 };
 use artisan_api::{
-    Continuation, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project, Run, RunOutcome,
-    RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
+    BlobHash, Continuation, CreateThread, Envelope, Event, Item, ItemId, ItemKind, Project, Run,
+    RunOutcome, RunStatus, Seq, Status, Thread, ThreadId, Timestamp, UpdateThread,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
@@ -126,6 +126,30 @@ pub(crate) fn config_problem(config: &artisan_api::EngineConfig) -> Option<Confi
             artisan_api::EngineId::Claude | artisan_api::EngineId::Codex
         ) && config.context_window_override().is_some());
     (!offered).then_some(ConfigProblem::ContextWindow)
+}
+
+pub(crate) fn check_config(config: &artisan_api::EngineConfig) -> Result<(), SendRejected> {
+    match config_problem(config) {
+        Some(ConfigProblem::ContextWindow) => Err(SendRejected::InvalidConfig),
+        Some(ConfigProblem::TooLarge { bytes }) => Err(SendRejected::ConfigTooLarge { bytes }),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn check_input(
+    bytes: u64,
+    images: &[BlobHash],
+    blob_dir: &std::path::Path,
+) -> Result<(), InputFailure> {
+    check_text(bytes)?;
+    crate::blobs::input_images(blob_dir, images).map(drop)
+}
+
+pub(crate) fn check_text(bytes: u64) -> Result<(), InputFailure> {
+    if bytes > MAX_MESSAGE_TEXT_BYTES {
+        return Err(SendRejected::TextTooLarge { bytes }.into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -255,6 +279,8 @@ impl Writer {
         let snapshot = conn.transaction().at("begin a read snapshot")?;
         let publisher = Publisher::new(&snapshot, publishing)?;
         snapshot.commit().at("finish a read snapshot")?;
+        conn.execute_batch(include_str!("retention/index.sql"))
+            .at("retention/index.sql")?;
         Ok(Self {
             conn,
             publisher,
@@ -517,7 +543,7 @@ impl Tx<'_> {
             });
         }
         self.check_lineage(&request, saved)?;
-        let created_at = self.created_at();
+        let created_at = self.now();
         let thread = request.id.clone();
         let created = Thread {
             id: request.id,
@@ -526,6 +552,7 @@ impl Tx<'_> {
             config: request.config,
             activity_seq: 0,
             activity_at: created_at,
+            prompted_at: Some(created_at),
             read_seq: 0,
             marked_unread: false,
             settled_seq: 0,
@@ -537,6 +564,7 @@ impl Tx<'_> {
             spawned_by: request.spawned_by,
             parked_until: None,
             background_work: false,
+            queued: Vec::new(),
         };
         self.write_thread(created, None)
             .map_err(|source| CreateThreadError::Storage { thread, source })
@@ -597,7 +625,7 @@ impl Tx<'_> {
         &mut self,
         id: &ThreadId,
         update: UpdateThread,
-    ) -> Result<Option<(Thread, artisan_api::Permissions)>, UpdateThreadFailure> {
+    ) -> Result<Option<Thread>, UpdateThreadFailure> {
         match update.config.as_ref().and_then(config_problem) {
             Some(ConfigProblem::ContextWindow) => return Err(UpdateThreadFailure::InvalidConfig),
             Some(ConfigProblem::TooLarge { bytes }) => {
@@ -631,8 +659,7 @@ impl Tx<'_> {
                 thread.marked_unread = false;
             }
         }
-        let saved = self.save_thread_edit(&original, thread)?;
-        Ok(Some((saved, original.config.permissions)))
+        Ok(Some(self.save_thread_edit(&original, thread)?))
     }
 
     pub(crate) fn upsert_run(
@@ -650,14 +677,6 @@ impl Tx<'_> {
         } else {
             Ok(saved.run)
         }
-    }
-
-    pub(crate) fn created_at(&self) -> Timestamp {
-        self.clock.now()
-    }
-
-    fn updated_at(&self) -> Timestamp {
-        self.clock.now()
     }
 
     pub(crate) fn stamped(&self) -> crate::content::Stamped<'_> {
@@ -754,7 +773,7 @@ impl Tx<'_> {
             thread.activity_seq = thread.seq;
             thread.read_seq = thread.seq;
         }
-        thread.updated_at = self.updated_at();
+        thread.updated_at = self.now();
         if previous_activity.is_none_or(|seq| thread.activity_seq > seq) {
             thread.activity_at = thread.updated_at;
         }
@@ -846,7 +865,7 @@ impl Tx<'_> {
             }
         };
         item.seq = self.next_seq();
-        item.updated_at = self.updated_at();
+        item.updated_at = self.now();
         if previous.is_none() {
             item.position = item.seq;
         }
@@ -950,20 +969,10 @@ impl Tx<'_> {
             }
         };
         if let ItemKind::UserMessage { text, images, .. } = &new.kind {
-            if text.byte_len() > MAX_MESSAGE_TEXT_BYTES {
-                return Err(SendRejected::TextTooLarge {
-                    bytes: text.byte_len(),
-                }
-                .into());
-            }
-            crate::blobs::input_images(blob_dir, images)?;
+            check_input(text.byte_len(), images, blob_dir)?;
         }
-        let item = self.record_item(
-            crate::fresh_item(new, self.created_at()),
-            insert,
-            None,
-            saved_item,
-        )?;
+        let item =
+            self.record_item(crate::fresh_item(new, self.now()), insert, None, saved_item)?;
         Ok((item, true))
     }
 
@@ -972,30 +981,40 @@ impl Tx<'_> {
         mut thread: Thread,
         seq: Seq,
         remember_config: bool,
-        draft: Option<artisan_api::DraftRevision>,
+        draft: Option<&artisan_api::DraftRevision>,
     ) -> Result<(), WriteFailure> {
         let previous = thread.activity_seq;
         thread.activity_seq = seq;
         if remember_config {
-            let default_key = "default_engine_config";
-            let harness_key = artisan_api::HARNESS_CONFIGS_KEY;
-            let [default, harnesses, models] = if thread.config.model.is_some() {
-                read::setting_values(
-                    self,
-                    [default_key, harness_key, artisan_api::MODEL_CONFIGS_KEY],
-                )?
-            } else {
-                let [default, harnesses] = read::setting_values(self, [default_key, harness_key])?;
-                [default, harnesses, None]
-            };
-            self.save_setting_over(
-                default_key.to_owned(),
-                to_value(&thread.config)?,
-                default.as_ref(),
-            )?;
-            self.remember_model_config_over(&thread.config, ModelSettings { harnesses, models })?;
+            self.remember_config(&thread.config)?;
         }
         self.write_thread(thread, Some(previous))?;
+        self.clear_draft(draft)
+    }
+
+    pub(crate) fn remember_config(
+        &mut self,
+        config: &artisan_api::EngineConfig,
+    ) -> Result<(), WriteFailure> {
+        let default_key = "default_engine_config";
+        let harness_key = artisan_api::HARNESS_CONFIGS_KEY;
+        let [default, harnesses, models] = if config.model.is_some() {
+            read::setting_values(
+                self,
+                [default_key, harness_key, artisan_api::MODEL_CONFIGS_KEY],
+            )?
+        } else {
+            let [default, harnesses] = read::setting_values(self, [default_key, harness_key])?;
+            [default, harnesses, None]
+        };
+        self.save_setting_over(default_key.to_owned(), to_value(config)?, default.as_ref())?;
+        self.remember_model_config_over(config, ModelSettings { harnesses, models })
+    }
+
+    pub(crate) fn clear_draft(
+        &self,
+        draft: Option<&artisan_api::DraftRevision>,
+    ) -> Result<(), WriteFailure> {
         if let Some(draft) = draft {
             self.sql
                 .prepare_cached(include_str!("sql/settings/clear_draft.sql"))
@@ -1094,9 +1113,10 @@ impl Tx<'_> {
             ])
             .at("runs/save.sql")?;
         if stopping
-            && thread
-                .as_ref()
-                .is_some_and(|thread| !thread.background_work)
+            && thread.as_ref().is_some_and(|thread| {
+                !thread.background_work
+                    && (run.status() != RunStatus::Done || thread.queued.is_empty())
+            })
         {
             self.notify_stopped(&run);
         }

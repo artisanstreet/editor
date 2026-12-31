@@ -312,8 +312,8 @@ async fn choosing_a_model_repairs_remembered_configs_that_are_not_an_object() {
 }
 
 #[tokio::test]
-async fn setup_changes_access_without_discarding_the_chosen_model_or_its_tuning() {
-    use artisan_api::{EngineId, Model, Permissions};
+async fn changing_the_default_engine_keeps_the_chosen_model_and_its_tuning() {
+    use artisan_api::{EngineId, Model};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let model = Model {
@@ -330,17 +330,10 @@ async fn setup_changes_access_without_discarding_the_chosen_model_or_its_tuning(
         .set_model_config(config.clone(), &model)
         .await
         .unwrap();
-    let fresh = store
-        .set_default_access(EngineId::Codex, Permissions::Auto)
-        .await
-        .unwrap();
+    let fresh = store.set_default_engine(EngineId::Codex).await.unwrap();
     assert_eq!(fresh.engine, EngineId::Codex);
     assert_eq!(fresh.model, None);
-    config.permissions = Permissions::Full;
-    let restored = store
-        .set_default_access(EngineId::Claude, Permissions::Full)
-        .await
-        .unwrap();
+    let restored = store.set_default_engine(EngineId::Claude).await.unwrap();
     assert_eq!(restored, config);
     assert_eq!(
         store
@@ -357,7 +350,7 @@ async fn choosing_a_model_uses_its_remembered_config_and_keeps_one_this_forge_ca
     let store = Store::open(dir.path()).unwrap();
     let mut opus = artisan_api::EngineConfig::new(artisan_api::EngineId::Claude);
     opus.model = Some("opus".into());
-    opus.permissions = artisan_api::Permissions::Full;
+    opus.effort = Some("high".into());
     let unreadable = serde_json::json!({"engine": "a-newer-engine", "model": "x"});
     let other =
         serde_json::json!({"engine":"claude", "model":"other", "options":{"nested":[1,2,3]}});
@@ -379,13 +372,14 @@ async fn choosing_a_model_uses_its_remembered_config_and_keeps_one_this_forge_ca
             artisan_api::EngineId::Claude,
             artisan_api::Model {
                 id: "opus".into(),
+                efforts: vec!["high".into()],
                 ..artisan_api::Model::default()
             },
         )
         .await
         .expect("choose the default model");
 
-    assert_eq!(chosen.permissions, artisan_api::Permissions::Full);
+    assert_eq!(chosen.effort.as_deref(), Some("high"));
     let remembered = store
         .setting(artisan_api::MODEL_CONFIGS_KEY)
         .await
@@ -404,8 +398,7 @@ async fn choosing_a_model_keeps_its_remembered_config_that_this_forge_cannot_rea
     let newer = serde_json::json!({
         "engine": "claude",
         "model": "opus",
-        "effort": null,
-        "permissions": "a-newer-permission-mode",
+        "effort": { "a_newer_kind_of_effort": "high" },
     });
     store
         .set_setting(
@@ -460,6 +453,35 @@ async fn a_snapshot_covers_every_setting_it_holds_with_its_head() {
         state.head, committed_elsewhere,
         "the snapshot's head is read with its settings, so a client resuming from it does not replace the value with an older acknowledgement"
     );
+}
+
+#[tokio::test]
+async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let initial = store.prompt_snapshot().await.unwrap();
+    assert_eq!((initial.text, initial.version), (None, 0));
+    let write = async {
+        for revision in 1..=24 {
+            store
+                .save_prompt_version(revision - 1, revision.to_string())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    };
+    let read = async {
+        for _ in 0..24 {
+            let snapshot = store.prompt_snapshot().await.unwrap();
+            assert_eq!(
+                snapshot.text,
+                (snapshot.version > 0).then(|| snapshot.version.to_string())
+            );
+        }
+    };
+    tokio::join!(write, read);
+    let saved = store.prompt_snapshot().await.unwrap();
+    assert_eq!((saved.text, saved.version), (Some("24".into()), 24));
 }
 
 #[tokio::test]

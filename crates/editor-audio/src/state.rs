@@ -59,7 +59,7 @@ impl Inner {
     }
 
     pub(crate) fn begin(&mut self, track: PathBuf) -> u64 {
-        self.reset();
+        self.stop();
         self.track = Some(track);
         self.state = PlaybackState::Loading;
         self.generation
@@ -189,10 +189,6 @@ impl Inner {
         self.sync_output();
     }
 
-    pub(crate) fn stop(&mut self) {
-        self.reset();
-    }
-
     pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             track: self.track.clone(),
@@ -307,7 +303,7 @@ impl Inner {
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.track = None;
         self.state = PlaybackState::Idle;

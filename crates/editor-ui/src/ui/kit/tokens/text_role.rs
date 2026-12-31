@@ -100,6 +100,18 @@ impl TextRole {
     }
 
     #[must_use]
+    pub fn strong_style(self, theme: &ArtisanTheme) -> TextStyle {
+        let mut style = self.style(theme);
+        style.weight = Self::Title.spec().weight;
+        style
+    }
+
+    #[must_use]
+    pub fn strong_text(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
+        self.text(theme, words).text_style(self.strong_style(theme))
+    }
+
+    #[must_use]
     pub fn text(self, theme: &ArtisanTheme, words: impl TextSource) -> Text {
         self.inheriting_color(theme, words)
             .hsl_color(theme.colors.text.to_reference_text_color())

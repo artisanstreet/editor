@@ -307,24 +307,65 @@ fn a_reset_counts_down_in_its_two_largest_units() {
     }
 }
 
-#[test]
-fn a_pool_counts_down_to_the_next_reset_still_ahead() {
-    let now = 1_800_000_000_000;
-    let pooled = Pool {
-        counted: 2,
-        uncounted: 0,
-        used_credits: 20.0,
-        total_credits: 40,
-        resets: vec![now - HOUR, now + 2 * DAY + 6 * HOUR],
-    };
-    let text: String = pool_explanation(&pooled, now)
+fn text(phrases: Vec<Phrase>) -> String {
+    phrases
         .into_iter()
         .map(|phrase| match phrase {
-            Phrase::Muted(text) | Phrase::Strong(text) => text,
+            Phrase::Strong(text) | Phrase::Muted(text) => text,
         })
-        .collect();
-    assert_eq!(
-        text,
-        "You have used 50% of the weekly pooled usage. Your next reset lands in 2 days and 6 hours."
-    );
+        .collect()
+}
+
+#[test]
+fn a_pool_keeps_saying_when_it_resets_through_the_reset_itself() {
+    let now = 1_800_000_000_000;
+    let ahead = now + 2 * DAY + 6 * HOUR;
+    for (resets, expected) in [
+        (
+            vec![now - HOUR, ahead],
+            "Your next reset lands in 2 days and 6 hours.",
+        ),
+        (
+            vec![now - MINUTE, ahead],
+            "Your next reset lands right about now.",
+        ),
+        (vec![now, now], "Your next reset lands right about now."),
+        (vec![now - HOUR], "It has reset since the last check."),
+    ] {
+        let pooled = Pool {
+            counted: 2,
+            uncounted: 0,
+            used_credits: 20.0,
+            total_credits: 40,
+            resets,
+        };
+        assert_eq!(
+            text(pool_explanation(&pooled, now)),
+            format!("You have used 50% of the weekly pooled usage. {expected}")
+        );
+    }
+}
+
+#[test]
+fn one_account_keeps_saying_when_it_resets_through_the_reset_itself() {
+    let now = 1_800_000_000_000;
+    for (resets_at, expected) in [
+        (now + MINUTE, "It resets in 1 minute."),
+        (now, "It resets right about now."),
+        (now - HOUR + 1, "It resets right about now."),
+        (now - HOUR, "It has reset since the last check."),
+    ] {
+        let limit = Limit {
+            label: "Weekly".into(),
+            cadence: UsageCadence::Week,
+            scope: None,
+            used_percent: 94.0,
+            resets_at: Some(resets_at),
+            accounts: Accounts::One,
+        };
+        assert_eq!(
+            text(explanation(&limit, EngineId::Claude, now)),
+            format!("You have used 94% of your weekly usage for Claude Code. {expected}")
+        );
+    }
 }

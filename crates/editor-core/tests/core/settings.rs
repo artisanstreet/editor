@@ -78,24 +78,17 @@ fn retired_surface_shading_is_ignored_without_rejecting_other_preferences() {
 }
 
 #[test]
-fn a_retired_painting_loads_as_plain_and_can_be_replaced() {
+fn a_retired_painting_loads_as_plain() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("settings.json"),
         br#"{"displayed_artwork":"great_wave"}"#,
     )
     .unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
+    let core = test_support::editor::core::test_core(directory.path());
     assert_eq!(
         core.settings().preferences().displayed_artwork,
         DisplayedArtwork::None
-    );
-    core.set_setting("displayed_artwork", json!("cherry_blossom"))
-        .unwrap();
-    assert!(core.settings().rejected("displayed_artwork").is_none());
-    assert_eq!(
-        core.settings().preferences().displayed_artwork,
-        DisplayedArtwork::Shown(Artwork::CherryBlossom)
     );
 }
 

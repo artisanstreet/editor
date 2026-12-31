@@ -35,6 +35,34 @@ pub(crate) struct FlatInline {
     pub(crate) colors: Vec<InlineColor>,
 }
 
+pub(super) const WRAP: &str = "\u{200b}";
+
+pub(super) fn wrap_offsets(starts: impl Iterator<Item = usize>) -> Vec<usize> {
+    starts
+        .enumerate()
+        .map(|(passed, start)| start - passed * WRAP.len())
+        .collect()
+}
+
+pub(super) fn wrapped(wraps: &[usize], range: Range<usize>) -> Range<usize> {
+    range.start + wraps.partition_point(|at| *at <= range.start) * WRAP.len()
+        ..range.end + wraps.partition_point(|at| *at < range.end) * WRAP.len()
+}
+
+#[must_use]
+pub fn find_folded(text: &str, needle: &str) -> Option<Range<usize>> {
+    use artisan_api::folded::Folded;
+    if needle.is_empty() {
+        return None;
+    }
+    if !text.contains(WRAP) || needle.contains(WRAP) {
+        return Folded::new(text).find(needle);
+    }
+    let found = Folded::new(&text.replace(WRAP, "")).find(needle)?;
+    let offsets = wrap_offsets(text.match_indices(WRAP).map(|(start, _)| start));
+    Some(wrapped(&offsets, found))
+}
+
 pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Range<usize>>) {
     use unicode_segmentation::UnicodeSegmentation;
     for word in source.split_inclusive(char::is_whitespace) {
@@ -45,12 +73,19 @@ pub(super) fn wrap_tokens(source: &str, output: &mut String, breaks: &mut Vec<Ra
         for (index, cluster) in word.graphemes(true).enumerate() {
             if index > 0 && index % 6 == 0 && !cluster.starts_with(char::is_whitespace) {
                 let start = output.len();
-                output.push('\u{200b}');
+                output.push_str(WRAP);
                 breaks.push(start..output.len());
             }
             output.push_str(cluster);
         }
     }
+}
+
+#[must_use]
+pub fn wrapping_label(text: &str) -> String {
+    let mut rendered = String::with_capacity(text.len());
+    wrap_tokens(text, &mut rendered, &mut Vec::new());
+    rendered
 }
 
 impl FlatInline {
@@ -312,7 +347,8 @@ fn flatten_link(
     }
 }
 
-pub(super) fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
+#[must_use]
+pub fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     let mut cursor = 0;
     while cursor < text.len() {
@@ -342,11 +378,17 @@ pub(super) fn bare_url_ranges(text: &str) -> Vec<Range<usize>> {
             continue;
         }
         let tail = slice(text, start..);
-        let mut end = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
-            .unwrap_or(tail.len());
+        let mut end = tail.len();
         let mut balance = [0isize; 3];
-        for ch in slice(tail, ..end).chars() {
+        let enclosed = slice(text, ..start).ends_with('(');
+        for (at, ch) in tail.char_indices() {
+            if ch.is_whitespace()
+                || matches!(ch, '<' | '>' | '"' | '\'' | '`')
+                || (enclosed && ch == ')' && balance[0] == 0)
+            {
+                end = at;
+                break;
+            }
             for (index, (open, close)) in [('(', ')'), ('[', ']'), ('{', '}')].iter().enumerate() {
                 if ch == *open {
                     balance[index] -= 1;
@@ -464,6 +506,7 @@ pub(super) fn file_link_path(destination: &str) -> Option<std::path::PathBuf> {
     .then_some(path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn is_drive_path(raw: &str) -> bool {
     matches!(
         raw.as_bytes(),

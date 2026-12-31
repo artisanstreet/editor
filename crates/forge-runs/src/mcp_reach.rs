@@ -152,15 +152,6 @@ enum Refresh {
     All,
 }
 
-impl Refresh {
-    const fn with(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Due, Self::Due) => Self::Due,
-            (Self::All, _) | (_, Self::All) => Self::All,
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 struct Book {
     entries: HashMap<Endpoint, Entry>,
@@ -396,9 +387,7 @@ impl Reachability {
             listing = match event {
                 Woke::Due | Woke::Changed(Change::Missed) => self.reread(&servers, pending).await,
                 Woke::Rescheduled => listing,
-                Woke::Changed(Change::Edited) => {
-                    self.reread(&servers, pending.with(Refresh::All)).await
-                }
+                Woke::Changed(Change::Edited) => self.reread(&servers, Refresh::All).await,
                 Woke::Changed(Change::Closed) => return,
             };
         }

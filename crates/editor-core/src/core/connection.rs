@@ -491,7 +491,7 @@ impl Failure {
             reason: crate::core::Problem::caused_by(
                 fault.map_or_else(
                     || format!("Lost the connection to {}.", client.name()),
-                    |fault| fault.sentence(client.name()),
+                    |fault| fault.sentence(&client.name()),
                 ),
                 error,
             ),
@@ -872,53 +872,25 @@ enum Transport {
     Silent,
 }
 
-impl std::fmt::Display for Transport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read(error) => error.fmt(f),
-            Self::Silent => f.write_str("no heartbeat"),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn with_heartbeat<B: Send + 'static>(
-    bytes: impl futures::Stream<Item = reqwest::Result<B>> + Send + 'static,
-    silence: Silence,
-) -> futures::stream::BoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
-        let cutoff = silence.cutoff();
-        async move {
-            let mut bytes = bytes?;
-            match tokio::time::timeout(cutoff, bytes.next()).await {
-                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-                Ok(None) => None,
-                Err(_elapsed) => Some((Err(Transport::Silent), None)),
-            }
-        }
-    })
-    .boxed()
-}
-
-#[cfg(target_arch = "wasm32")]
 fn with_heartbeat<B: 'static>(
     bytes: impl futures::Stream<Item = reqwest::Result<B>> + 'static,
     silence: Silence,
-) -> futures::stream::LocalBoxStream<'static, Result<B, Transport>> {
-    futures::stream::unfold(Some(Box::pin(bytes)), move |bytes| {
-        let cutoff = silence.cutoff();
-        async move {
-            let mut bytes = bytes?;
-            match artisan_runtime::timeout(cutoff, bytes.next()).await {
-                Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
-                Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
-                Ok(None) => None,
-                Err(_elapsed) => Some((Err(Transport::Silent), None)),
+) -> impl futures::Stream<Item = Result<B, Transport>> + Unpin {
+    Box::pin(futures::stream::unfold(
+        Some(Box::pin(bytes)),
+        move |bytes| {
+            let cutoff = silence.cutoff();
+            async move {
+                let mut bytes = bytes?;
+                match artisan_runtime::timeout(cutoff, bytes.next()).await {
+                    Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(bytes))),
+                    Ok(Some(Err(error))) => Some((Err(Transport::Read(error)), Some(bytes))),
+                    Ok(None) => None,
+                    Err(_elapsed) => Some((Err(Transport::Silent), None)),
+                }
             }
-        }
-    })
-    .boxed_local()
+        },
+    ))
 }
 
 enum Admitted {

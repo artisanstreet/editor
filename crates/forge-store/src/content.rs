@@ -39,7 +39,10 @@ pub enum ContentError {
     UnknownReference { content: ContentId },
     #[error("content {content} is no longer stored")]
     Missing { content: ContentId },
-    #[error("a range of {limit} bytes is outside 4..65536")]
+    #[error(
+        "a range of {limit} bytes is outside 4..={}",
+        artisan_api::RESOURCE_RANGE_BYTES
+    )]
     RangeLimit { limit: u32 },
     #[error("offset {offset} is past the end of content {content}, which has {total}")]
     OffsetPastEnd {
@@ -109,7 +112,7 @@ pub(crate) fn to_usize(value: u64) -> usize {
     usize::try_from(value).expect("invariant: Forge runs on 64-bit targets")
 }
 
-fn damaged(content: &ContentId, damage: Damage) -> ContentError {
+pub(crate) fn damaged(content: &ContentId, damage: Damage) -> ContentError {
     ContentError::Damaged {
         content: content.clone(),
         damage,
@@ -177,7 +180,9 @@ pub(crate) fn normalize(
     })?;
     let encoded = crate::read::to_value(&*item)?;
     validate_metadata(&encoded["kind"], "")?;
-    let encoded_bytes = json_len(&encoded);
+    let encoded_bytes = crate::encoded::try_len(&encoded)
+        .expect("invariant: a JSON value always writes to a counter")
+        as u64;
     if encoded_bytes > MAX_ITEM_BYTES as u64 {
         return Err(ContentError::MetadataTooLarge {
             bytes: encoded_bytes,
@@ -190,23 +195,6 @@ pub(crate) fn normalize(
         return Err(ContentError::DataTooLarge { bytes: total });
     }
     Ok(())
-}
-
-fn json_len(value: &serde_json::Value) -> u64 {
-    struct Count(u64);
-    impl std::io::Write for Count {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 += buf.len() as u64;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, value)
-        .expect("invariant: a JSON value always writes to a counter");
-    count.0
 }
 
 pub(crate) fn validate_metadata(value: &serde_json::Value, key: &str) -> Result<()> {
@@ -373,7 +361,7 @@ pub(crate) fn range(
         });
     }
     let limit = query.limit.unwrap_or(artisan_api::CONTENT_RANGE_BYTES);
-    if !(4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit) {
+    if !(4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)) {
         return Err(ContentError::RangeLimit { limit });
     }
     let Some(total) = stored_bytes(conn, id)? else {

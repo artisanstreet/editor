@@ -72,7 +72,7 @@ operation_error!(SetSettingError(SettingFailure), "save setting {key}", key: Str
 operation_error!(SetSettingsError(SettingFailure), "save {count} settings", count: usize);
 operation_error!(BumpRevisionError(SettingFailure), "bump revision {key}", key: String);
 operation_error!(MutateMcpError(SettingFailure), "change the MCP servers");
-operation_error!(SetDefaultAccessError(SettingFailure), "set the default access for {engine}", engine: EngineId);
+operation_error!(SetDefaultEngineError(SettingFailure), "make {engine} the default engine", engine: EngineId);
 operation_error!(SetDefaultModelError(SettingFailure), "make {model} the default {engine} model", engine: EngineId, model: String);
 operation_error!(SetModelConfigError(SettingFailure), "remember the config of {engine} model {model}", engine: EngineId, model: String);
 operation_error!(SetModelGroupError(WriteFailure), "remember {engine} model group {group}", engine: EngineId, group: String);
@@ -116,12 +116,8 @@ operation_error!(
     "read the global prompt and its version"
 );
 operation_error!(
-    ReadPromptSwitchError(StorageError),
-    "read the global prompt with switch {key}", key: &'static str,
-);
-operation_error!(
-    PromptVersionError(StorageError),
-    "read the global prompt's version"
+    ReadPromptSwitchesError(StorageError),
+    "read the global prompt with switches {keys:?}", keys: [&'static str; 2],
 );
 operation_error!(ReadDraftError(StorageError), "read draft {scope}", scope: String);
 operation_error!(SetDraftError(SettingFailure), "save draft {scope}", scope: String);
@@ -325,13 +321,7 @@ impl Store {
         &self,
         mutation: artisan_api::McpMutation,
     ) -> Result<McpChange, MutateMcpError> {
-        self.mutate_mcp_together(vec![mutation]).await
-    }
-
-    async fn mutate_mcp_together(
-        &self,
-        mutations: Vec<artisan_api::McpMutation>,
-    ) -> Result<McpChange, MutateMcpError> {
+        let mutations = vec![mutation];
         let bytes = crate::encoded::len(&mutations);
         self.write_carrying(bytes, move |tx| change_servers(tx, mutations))
             .await
@@ -340,11 +330,10 @@ impl Store {
             })
     }
 
-    pub async fn set_default_access(
+    pub async fn set_default_engine(
         &self,
         engine: EngineId,
-        permissions: artisan_api::Permissions,
-    ) -> Result<artisan_api::EngineConfig, SetDefaultAccessError> {
+    ) -> Result<artisan_api::EngineConfig, SetDefaultEngineError> {
         self.write(move |tx| {
             let [default, harnesses] = read::setting_values(
                 tx,
@@ -366,7 +355,6 @@ impl Store {
             {
                 config = saved;
             }
-            config.permissions = permissions;
             tx.save_setting_over(
                 "default_engine_config".into(),
                 read::to_value(&config)?,
@@ -376,7 +364,7 @@ impl Store {
             Ok(config)
         })
         .await
-        .map_err(|cause| SetDefaultAccessError {
+        .map_err(|cause| SetDefaultEngineError {
             engine,
             cause: Box::new(cause),
         })
@@ -606,22 +594,14 @@ impl Store {
             })
     }
 
-    pub async fn prompt_with_switch(
+    pub async fn prompt_with_switches(
         &self,
-        key: &'static str,
-    ) -> Result<(PromptSnapshot, artisan_api::Switch), ReadPromptSwitchError> {
-        self.read(move |conn| read::prompt_with_switch(conn, key))
+        keys: [&'static str; 2],
+    ) -> Result<(PromptSnapshot, [artisan_api::Switch; 2]), ReadPromptSwitchesError> {
+        self.read(move |conn| read::prompt_with_switches(conn, keys))
             .await
-            .map_err(|cause| ReadPromptSwitchError {
-                key,
-                cause: Box::new(cause),
-            })
-    }
-
-    pub async fn prompt_version(&self) -> Result<u64, PromptVersionError> {
-        self.read(read::prompt_version)
-            .await
-            .map_err(|cause| PromptVersionError {
+            .map_err(|cause| ReadPromptSwitchesError {
+                keys,
                 cause: Box::new(cause),
             })
     }

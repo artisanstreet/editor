@@ -40,6 +40,7 @@ pub(crate) struct App {
     pub settled: Arc<events::SettledThreads>,
     pub desktop: Arc<crate::desktop::place::Desktop>,
     pub computers: forge_computer::Computers,
+    pub machines: forge_mcp::machines::Machines,
 }
 
 #[derive(Clone)]
@@ -140,8 +141,10 @@ pub(crate) fn router(app: App) -> Router {
         .route("/threads/{id}/inspector", get(inspector))
         .route("/threads/{id}/resource", get(resource))
         .route("/threads/{id}/messages", post(send_message))
+        .merge(queue_routes())
         .route("/threads/{id}/peer-messages", post(send_from_peer))
         .route("/threads/{id}/read", post(read_for_peer))
+        .route("/threads/{id}/read-item", post(read_item_for_peer))
         .route("/threads/{id}/agent-watch", post(watch_for_peer))
         .route("/threads/{id}/cancel", post(cancel))
         .route("/threads/{id}/restarts/{run}/{due}", delete(cancel_restart))
@@ -155,23 +158,10 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .merge(daemon_routes())
-        .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
-        .route(
-            "/mcp/sign-in/start",
-            post(crate::extensions::mcp_sign_in_start),
-        )
-        .route(
-            "/mcp/sign-in/finish",
-            post(crate::extensions::mcp_sign_in_finish),
-        )
-        .route(
-            "/mcp/sign-in/cancel",
-            post(crate::extensions::mcp_sign_in_cancel),
-        )
-        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
+        .merge(mcp_routes())
         .route("/engines/{engine}/default-model", put(set_default_model))
-        .route("/engines/{engine}/default-access", put(set_default_access))
+        .route("/engines/{engine}/default-access", put(set_default_engine))
         .route("/engines/{engine}/model-config", put(set_model_config))
         .route("/engines/{engine}/model-groups", put(set_model_group))
         .route("/drafts/{scope}", get(draft).put(set_draft))
@@ -218,6 +208,35 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn mcp_routes() -> Router<App> {
+    Router::new()
+        .route("/mcp", patch(mutate_mcp))
+        .route(
+            "/mcp/sign-in/start",
+            post(crate::extensions::mcp_sign_in_start),
+        )
+        .route(
+            "/mcp/sign-in/finish",
+            post(crate::extensions::mcp_sign_in_finish),
+        )
+        .route(
+            "/mcp/sign-in/cancel",
+            post(crate::extensions::mcp_sign_in_cancel),
+        )
+        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
+}
+
+fn queue_routes() -> Router<App> {
+    Router::new()
+        .route("/threads/{id}/queue", post(queue_message))
+        .route(
+            "/threads/{id}/queue/{item}",
+            get(queued_message)
+                .patch(change_queued)
+                .delete(remove_queued),
+        )
 }
 
 fn desktop_routes() -> Router<App> {
@@ -312,6 +331,8 @@ pub(crate) enum Missing {
     Project(ProjectId),
     #[error("item {0} not found")]
     Item(ItemId),
+    #[error("message {0} is not queued")]
+    Queued(ItemId),
     #[error("agent {0} not found")]
     Agent(ItemId),
     #[error("agent {agent} in thread {thread} not found")]
@@ -335,6 +356,9 @@ impl Missing {
                 project: project.clone(),
             }),
             Self::Item(item) => Failure::Thread(ThreadFailure::ItemNotFound { item: item.clone() }),
+            Self::Queued(item) => {
+                Failure::Run(artisan_api::RunFailure::NotQueued { item: item.clone() })
+            }
             Self::Agent(agent) => Failure::Agent(AgentFailure::NotFound {
                 agent: agent.clone(),
             }),
@@ -495,8 +519,10 @@ pub(crate) enum ListDirectoryError {
         #[source]
         source: std::io::Error,
     },
-    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries or {LISTING_BYTES} bytes", path.display())]
-    TooLarge { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries", path.display())]
+    TooManyEntries { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_BYTES} bytes", path.display())]
+    TooManyBytes { path: PathBuf },
 }
 
 impl ListDirectoryError {
@@ -512,11 +538,17 @@ impl ListDirectoryError {
             Self::Inspect { entry, .. } => Failure::Resource(ResourceFailure::Unlistable {
                 path: entry.clone(),
             }),
-            Self::TooLarge { .. } => Failure::Resource(ResourceFailure::TooLarge {
+            Self::TooManyEntries { .. } => Failure::Resource(ResourceFailure::TooLarge {
                 subject: Limited::Listing,
                 actual: None,
                 limit: u64::try_from(LISTING_ENTRIES)
                     .expect("invariant: the listing entry limit fits in u64"),
+            }),
+            Self::TooManyBytes { .. } => Failure::Resource(ResourceFailure::TooLarge {
+                subject: Limited::ListingBytes,
+                actual: None,
+                limit: u64::try_from(LISTING_BYTES)
+                    .expect("invariant: the listing byte limit fits in u64"),
             }),
         }
     }
@@ -710,10 +742,7 @@ route_errors! {
     Unpark(forge_store::UnparkError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
-    CreateThread(forge_store::CreateEditorThreadError) => |error| match error {
-        forge_store::CreateEditorThreadError::Create(source) => wire::create_thread(source),
-        forge_store::CreateEditorThreadError::Remember(source) => wire::setting(&source.cause),
-    },
+    CreateThread(forge_store::CreateThreadError) => wire::create_thread,
     Inspector(forge_store::InspectorError) => |error| wire::content(&error.cause),
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
@@ -725,7 +754,7 @@ route_errors! {
     ReadProjects(forge_store::ReadProjectsError) => internal,
     ReadThread(forge_store::ReadThreadError) => internal,
     RemoveProject(forge_store::RemoveProjectError) => internal,
-    SetDefaultAccess(forge_store::SetDefaultAccessError) => |error| wire::setting(&error.cause),
+    SetDefaultEngine(forge_store::SetDefaultEngineError) => |error| wire::setting(&error.cause),
     SetDefaultModel(forge_store::SetDefaultModelError) => |error| wire::setting(&error.cause),
     SetDraft(forge_store::SetDraftError) => |error| wire::draft(&error.scope, &error.cause),
     SetModelConfig(forge_store::SetModelConfigError) => |error| wire::setting(&error.cause),
@@ -757,9 +786,13 @@ route_errors! {
     McpStore(forge_runs::McpStoreError) => forge_runs::McpStoreError::wire,
     McpSignInStart(forge_runs::McpSignInStartError) => forge_runs::McpSignInStartError::wire,
     McpSignInFinish(forge_runs::McpSignInFinishError) => forge_runs::McpSignInFinishError::wire,
+    ReadQueued(forge_store::ReadQueuedError) => internal,
+    ChangeQueued(forge_store::ChangeQueuedError) => |error| wire::input(&error.cause),
+    RemoveQueued(forge_store::RemoveQueuedError) => |error| wire::input(&error.cause),
     Send(forge_runs::SendError) => forge_runs::SendError::wire,
     SendFromPeer(forge_runs::SendFromPeerError) => forge_runs::SendFromPeerError::wire,
     ReadForPeer(forge_mcp::CallToolError) => internal,
+    ReadItemForPeer(forge_mcp::ReadItemError) => forge_mcp::ReadItemError::wire,
     WatchForPeer(forge_runs::WatchThreadError) => forge_runs::WatchThreadError::wire,
     Answer(forge_runs::AnswerError) => forge_runs::AnswerError::wire,
     Continue(forge_runs::ContinueError) => forge_runs::ContinueError::wire,
@@ -998,6 +1031,7 @@ async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
                 platform: artisan_api::platform::Platform::current(),
                 head: snapshot.head,
                 protocol: artisan_api::PROTOCOL_VERSION,
+                queues_messages: true,
                 forge_version: app.forge_version.clone(),
                 desktop: artisan_api::desktop::Support::Unreported,
                 desktop_place: artisan_api::desktop::shared::Place::Unreported,
@@ -1058,6 +1092,7 @@ async fn workspace(app: &App, wire: WireMode) -> Result<Json<WorkspaceState>> {
                 .advertised(wire.desktop_approval),
             desktop_place: app.desktop.place().await,
             protocol: artisan_api::PROTOCOL_VERSION,
+            queues_messages: true,
             projects: snapshot.projects,
             threads: snapshot.threads,
             threads_next: snapshot.threads_next,
@@ -1152,7 +1187,11 @@ async fn create_project(
     if !path.is_dir() {
         return Err(Rejected::NotADirectory { path: request.path }.into());
     }
-    Ok(Json(app.hub.store().create_project(request).await?))
+    let project = app.hub.store().create_project(request).await?;
+    let id = project.id.clone();
+    let tasks = app.tasks.clone();
+    tasks.spawn(async move { app.learn_repository(&id).await });
+    Ok(Json(project))
 }
 
 async fn remove_project(
@@ -1201,11 +1240,17 @@ async fn project_icon(
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             continue;
         }
-        let source = metadata.modified().ok().map(|modified| IconSource::File {
-            path: path.clone(),
-            modified,
-            len: metadata.len(),
-        });
+        let source = match metadata.modified() {
+            Ok(modified) => Some(IconSource::File {
+                path: path.clone(),
+                modified,
+                len: metadata.len(),
+            }),
+            Err(error) => {
+                tracing::debug!(project = %id, path = %path.display(), %error, "load project icon without caching");
+                None
+            }
+        };
         match source
             .as_ref()
             .and_then(|source| app.icons.get(source, store))
@@ -1229,6 +1274,9 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");
+                if !error.cause.invalid_image() {
+                    continue;
+                }
                 Icon::Unusable
             }
         };
@@ -1239,11 +1287,12 @@ async fn project_icon(
             return Ok(Json(Some(blob)));
         }
     }
-    let root = PathBuf::from(&project.path);
-    let Some(avatar) = app.repositories.avatar(&root).await else {
-        return Ok(Json(None));
-    };
-    let (source, bytes) = avatar.into_parts();
+    Ok(Json(project_avatar(&app, &id, root).await))
+}
+
+async fn project_avatar(app: &App, id: &ProjectId, root: &std::path::Path) -> Option<BlobRef> {
+    let (source, bytes) = app.repositories.avatar(root).await?.into_parts();
+    let store = app.hub.store();
     let icon = if let Some(icon) = app.icons.get(&source, store) {
         icon
     } else {
@@ -1251,16 +1300,72 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");
+                if !error.cause.invalid_image() {
+                    return None;
+                }
                 Icon::Unusable
             }
         };
         app.icons.insert(source, icon.clone());
         icon
     };
-    Ok(Json(match icon {
+    match icon {
         Icon::Blob(blob) => Some(blob),
         Icon::Unusable => None,
-    }))
+    }
+}
+
+impl App {
+    async fn keep_web_url(
+        &self,
+        id: &ProjectId,
+        repository: Option<&artisan_api::ProjectRepository>,
+    ) {
+        let web_url = repository.and_then(|repository| repository.web_url.clone());
+        if let Err(error) = self.hub.store().set_project_web_url(id, web_url).await {
+            tracing::warn!(
+                error = diagnostics::chain(&error),
+                "keep a project's repository address"
+            );
+        }
+    }
+
+    async fn learn_repository(&self, id: &ProjectId) {
+        match self.hub.store().project(id).await {
+            Ok(Some(project)) if !project.removed => {
+                let repository = self
+                    .repositories
+                    .read(std::path::Path::new(&project.path))
+                    .await;
+                self.keep_web_url(id, repository.as_ref()).await;
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                error = diagnostics::chain(&error),
+                "read a project before finding its repository"
+            ),
+        }
+    }
+
+    pub(crate) async fn learn_repositories(&self) {
+        use futures::StreamExt as _;
+        let projects = match self.hub.store().projects().await {
+            Ok(projects) => projects,
+            Err(error) => {
+                tracing::warn!(
+                    error = diagnostics::chain(&error),
+                    "list the projects before finding their repositories"
+                );
+                return;
+            }
+        };
+        futures::stream::iter(projects)
+            .filter(|project| std::future::ready(!project.removed && !project.id.is_scratch()))
+            .for_each_concurrent(4, |project| async move {
+                self.learn_repository(&project.id).await;
+            })
+            .await;
+    }
 }
 
 async fn project_repository(
@@ -1273,9 +1378,10 @@ async fn project_repository(
         .store()
         .project(&id)
         .await?
-        .ok_or(Missing::Project(id))?;
+        .ok_or_else(|| Missing::Project(id.clone()))?;
     let path = PathBuf::from(project.path);
     let repository = app.repositories.read(&path).await;
+    app.keep_web_url(&id, repository.as_ref()).await;
     Ok(Json(repository))
 }
 
@@ -1505,7 +1611,7 @@ async fn content_range(
     if !id.is_valid()
         || !query
             .limit
-            .is_none_or(|limit| (4..=artisan_api::CONTENT_RANGE_BYTES).contains(&limit))
+            .is_none_or(|limit| (4..=artisan_api::RESOURCE_RANGE_BYTES).contains(&(limit as usize)))
     {
         return Err(Rejected::ContentQuery { content: id }.into());
     }
@@ -1631,6 +1737,41 @@ async fn send_message(
     Ok(Json(app.hub.send_message(&ThreadId(id), message).await?))
 }
 
+async fn queue_message(
+    AppState(app): AppState<App>,
+    Path(id): Path<ThreadId>,
+    Json(message): Json<SendMessage>,
+) -> Result<Json<artisan_api::Queued>> {
+    Ok(Json(app.hub.queue_message(&id, message).await?))
+}
+
+async fn queued_message(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<Json<SendMessage>> {
+    match app.hub.store().queued_message(&thread, &item).await? {
+        Some(message) => Ok(Json(message)),
+        None => Err(Missing::Queued(item).into()),
+    }
+}
+
+async fn remove_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+) -> Result<StatusCode> {
+    app.hub.store().remove_queued(thread, item).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_queued(
+    AppState(app): AppState<App>,
+    Path((thread, item)): Path<(ThreadId, ItemId)>,
+    Json(change): Json<artisan_api::QueuedChange>,
+) -> Result<StatusCode> {
+    app.hub.store().change_queued(thread, item, change).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn send_from_peer(
     AppState(app): AppState<App>,
     Path(id): Path<String>,
@@ -1652,6 +1793,16 @@ async fn read_for_peer(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn read_item_for_peer(
+    AppState(app): AppState<App>,
+    Path(thread): Path<ThreadId>,
+    Json(request): Json<artisan_api::PeerItemRequest>,
+) -> Result<Json<artisan_api::PeerItemPage>> {
+    Ok(Json(
+        forge_mcp::read_item_for_peer(&app.hub, Some(&thread), request).await?,
+    ))
 }
 
 async fn watch_for_peer(
@@ -1789,17 +1940,11 @@ async fn mutate_mcp(
     Ok(Json(servers))
 }
 
-async fn set_default_access(
+async fn set_default_engine(
     AppState(app): AppState<App>,
     Path(engine): Path<EngineId>,
-    Json(permissions): Json<artisan_api::Permissions>,
 ) -> Result<Json<artisan_api::EngineConfig>> {
-    Ok(Json(
-        app.hub
-            .store()
-            .set_default_access(engine, permissions)
-            .await?,
-    ))
+    Ok(Json(app.hub.store().set_default_engine(engine).await?))
 }
 
 async fn set_default_model(
@@ -1958,6 +2103,60 @@ async fn engine_commands(
     Json(app.hub.engines().commands(engine))
 }
 
+fn until_shutdown(
+    app: &App,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let stop = app.shutdown.clone();
+    app.tasks.spawn(async move {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = work => {}
+        }
+    })
+}
+
+async fn change_version(hub: Hub, engine: EngineId, command: artisan_api::EngineCommand) {
+    use artisan_api::EngineCommand as Command;
+    let engines = hub.engines();
+    let label = command.as_str();
+    let result = match command {
+        Command::Install {} => engines.install(engine).await.map(drop),
+        Command::Update {} => engines.update(engine).await.map(drop),
+        Command::Rollback {} => engines.rollback(engine).await.map(drop),
+        Command::Use { version } => engines.use_version(engine, &version).await,
+        Command::Login { .. }
+        | Command::LoginApiKey { .. }
+        | Command::LoginCode { .. }
+        | Command::CancelLogin { .. }
+        | Command::Logout { .. }
+        | Command::Refresh { .. }
+        | Command::RefreshUsage { .. }
+        | Command::Versions { .. }
+        | Command::AddAccount { .. }
+        | Command::AccountLoginCode { .. }
+        | Command::CancelAccountLogin { .. }
+        | Command::RemoveAccount { .. }
+        | Command::SetPooling { .. } => {
+            unreachable!("only installation commands spawn a worker")
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(error) = hub.extensions().reconcile_global_prompt().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
+            }
+            if let Err(error) = hub.extensions().reconcile_skills().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
+            }
+            engines.refresh(engine).await;
+        }
+        Err(error) => {
+            tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
+        }
+    }
+}
+
 async fn engine_action(
     AppState(app): AppState<App>,
     Path(engine): Path<EngineId>,
@@ -1971,48 +2170,10 @@ async fn engine_action(
     }
     match command {
         Command::Install {} | Command::Update {} | Command::Rollback {} | Command::Use { .. } => {
-            let stop = app.shutdown.clone();
-            let hub = app.hub.clone();
-            app.tasks.spawn(async move {
-                let label = command.as_str();
-                let result = tokio::select! {
-                    () = stop.cancelled() => return,
-                    result = async { match command {
-                        Command::Install {} => engines.install(engine).await.map(drop),
-                        Command::Update {} => engines.update(engine).await.map(drop),
-                        Command::Rollback {} => engines.rollback(engine).await.map(drop),
-                        Command::Use { version } => engines.use_version(engine, &version).await,
-                        Command::Login { .. }
-                        | Command::LoginApiKey { .. }
-                        | Command::LoginCode { .. }
-                        | Command::CancelLogin { .. }
-                        | Command::Logout { .. }
-                        | Command::Refresh { .. }
-                        | Command::Versions { .. }
-                        | Command::AddAccount { .. }
-                        | Command::AccountLoginCode { .. }
-                        | Command::CancelAccountLogin { .. }
-                        | Command::RemoveAccount { .. }
-                        | Command::SetPooling { .. } => {
-                            unreachable!("only installation commands spawn a worker")
-                        }
-                    } } => result,
-                };
-                match result {
-                    Ok(()) => {
-                        if let Err(error) = hub.extensions().reconcile_global_prompt().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
-                        }
-                        if let Err(error) = hub.extensions().reconcile_skills().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
-                        }
-                        engines.refresh(engine).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
-                    }
-                }
-            });
+            drop(until_shutdown(
+                &app,
+                change_version(app.hub.clone(), engine, command),
+            ));
         }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
@@ -2055,7 +2216,17 @@ async fn engine_action(
             engines.remove_account(engine, &account)?;
         }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
-        Command::Refresh {} => engines.refresh(engine).await,
+        Command::Refresh {} => {
+            let refresh = until_shutdown(&app, async move { engines.refresh(engine).await });
+            if let Err(error) = refresh.await {
+                tracing::warn!(%engine, %error, "refreshing an engine");
+            }
+        }
+        Command::RefreshUsage {} => {
+            drop(until_shutdown(&app, async move {
+                engines.refresh_all_usage(engine).await;
+            }));
+        }
         Command::Versions {} => {
             engines.list_versions(engine).await?;
         }
@@ -2085,6 +2256,29 @@ async fn list_dir(Query(query): Query<ListQuery>) -> Result<Json<DirListing>> {
     Ok(Json(listing))
 }
 
+fn listing_size(
+    path: &std::path::Path,
+    previous_entries: usize,
+    previous_bytes: usize,
+    name: &str,
+    entry_path: &str,
+) -> std::result::Result<usize, ListDirectoryError> {
+    if previous_entries >= LISTING_ENTRIES {
+        return Err(ListDirectoryError::TooManyEntries {
+            path: path.to_owned(),
+        });
+    }
+    let bytes = previous_bytes
+        .saturating_add(name.len())
+        .saturating_add(entry_path.len());
+    if bytes > LISTING_BYTES {
+        return Err(ListDirectoryError::TooManyBytes {
+            path: path.to_owned(),
+        });
+    }
+    Ok(bytes)
+}
+
 fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, ListDirectoryError> {
     let reader = std::fs::read_dir(path).map_err(|source| ListDirectoryError::Read {
         path: path.to_owned(),
@@ -2099,14 +2293,7 @@ fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, Lis
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let entry_path = entry.path().to_string_lossy().into_owned();
-        bytes = bytes
-            .saturating_add(name.len())
-            .saturating_add(entry_path.len());
-        if entries.len() >= LISTING_ENTRIES || bytes > LISTING_BYTES {
-            return Err(ListDirectoryError::TooLarge {
-                path: path.to_owned(),
-            });
-        }
+        bytes = listing_size(path, entries.len(), bytes, &name, &entry_path)?;
         let is_dir = entry
             .file_type()
             .map_err(|source| ListDirectoryError::Inspect {
@@ -2158,3 +2345,7 @@ async fn pair(
     };
     Ok(Json(PairResponse { device_id }))
 }
+
+#[cfg(test)]
+#[path = "../tests/routes/listing.rs"]
+mod listing;

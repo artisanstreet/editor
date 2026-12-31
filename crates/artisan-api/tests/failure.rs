@@ -20,7 +20,8 @@ fn an_older_forge_refusal_without_a_failure_decodes_as_legacy_keeping_its_code()
 }
 
 #[test]
-fn a_failure_this_editor_does_not_know_decodes_as_legacy_instead_of_failing() {
+fn an_unknown_failure_falls_back_to_legacy_and_logs_the_unknown_variant() {
+    let (log, _guard) = test_support::logs::capture();
     let refusal: ApiError = serde_json::from_value(json!({
         "code": "conflict",
         "message": "something new",
@@ -33,17 +34,6 @@ fn a_failure_this_editor_does_not_know_decodes_as_legacy_instead_of_failing() {
             code: ErrorCode::Conflict
         }
     );
-}
-
-#[test]
-fn a_failure_this_editor_does_not_know_leaves_why_in_the_log() {
-    let (log, _guard) = test_support::logs::capture();
-    let _refusal: ApiError = serde_json::from_value(json!({
-        "code": "conflict",
-        "message": "something new",
-        "failure": { "family": "run", "kind": "something_new", "thread": "t1" },
-    }))
-    .expect("an unknown variant still decodes");
     let text = log.text();
     assert!(
         text.contains("Conflict") && text.contains("something_new"),

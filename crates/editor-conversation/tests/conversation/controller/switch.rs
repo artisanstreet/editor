@@ -672,3 +672,31 @@ fn a_restart_shows_the_previous_conversation_before_its_conditional_refresh_retu
             && std::fs::read_to_string(&saved).is_ok_and(|text| text == "null")
     });
 }
+
+#[test]
+fn a_queued_page_cannot_consume_the_next_switch_on_the_same_host() {
+    let (_directory, _listener, mut core, mut conversation) = fixture();
+    land(&mut conversation, &mut core, "first");
+    conversation.open_thread(&mut core, HostId(HOST.into()), ThreadId("second".into()));
+    let stale = held(&conversation);
+    let sender = conversation.delivery.sender();
+    runtime()
+        .block_on(sender.send(page_for(stale.clone(), Fetch::Tail, "second")))
+        .unwrap();
+    runtime()
+        .block_on(sender.send(Completion::Held { origin: stale }))
+        .unwrap();
+    conversation.open_thread(&mut core, HostId(HOST.into()), ThreadId("third".into()));
+    let current = held(&conversation);
+    conversation.drain(&mut core);
+    assert_eq!(shown(&conversation), "first");
+    assert_eq!(held(&conversation), current);
+    deliver(
+        &mut conversation,
+        &mut core,
+        page_for(current, Fetch::Tail, "third"),
+    );
+    assert_eq!(shown(&conversation), "third");
+    assert!(holds(&conversation, "third"));
+    assert!(!holds(&conversation, "second"));
+}

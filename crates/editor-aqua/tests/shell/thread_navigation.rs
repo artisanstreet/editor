@@ -151,11 +151,13 @@ fn enter_jumps_to_the_turn_under_the_cursor() {
 }
 
 #[test]
-fn a_closed_outline_leaves_the_keys_alone() {
+fn the_closed_outline_ignores_keys_and_recentres_when_reopened() {
     let mut navigation = opened(vec![10, 20, 30], 1);
     navigation.close(Instant::now(), true);
     assert_eq!(navigation.interaction.steer(Step::Down), Steer::Ignored);
     assert!(!navigation.key(&press(NamedKey::Down, aqua_core::Modifiers::NONE)));
+    navigation.toggle(Instant::now(), true);
+    assert!(navigation.interaction.recentre);
 }
 
 #[test]
@@ -168,14 +170,6 @@ fn only_bare_navigation_keys_steer_the_outline() {
         None
     );
     assert_eq!(step(&press(NamedKey::Escape, bare)), None);
-}
-
-#[test]
-fn opening_puts_the_cursor_on_the_turn_being_read() {
-    let mut navigation = opened(vec![10, 20, 30], 2);
-    navigation.close(Instant::now(), true);
-    navigation.toggle(Instant::now(), true);
-    assert!(navigation.interaction.recentre);
 }
 
 #[test]
@@ -192,7 +186,6 @@ fn clicks_close_the_outline_only_outside_the_drawer_and_chevron() {
         w: 16.0,
         h: 16.0,
     });
-    assert!(!outside(Point::new(100.0, 580.0), drawer, chevron));
     assert!(!outside(Point::new(405.0, -25.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), None, None));
@@ -217,28 +210,24 @@ fn the_cursor_scrolls_the_panel_only_when_it_leaves_the_view() {
 }
 
 #[test]
-fn jump_to_latest_pops_in_slower_than_it_leaves() {
+fn jump_to_latest_glides_in_and_out() {
     let now = Instant::now();
     let at = |ms| now + Duration::from_millis(ms);
     let mut latest = LatestPresence::default();
     latest.show(true, now, false);
     test_support::assert_near!(latest.value(now), 0.0);
+    let before = latest.value(at(100));
+    latest.show(true, at(100), false);
+    test_support::assert_near!(latest.value(at(100)), before);
     assert!(latest.value(at(149)) < 1.0);
+    assert!(
+        !latest.shown.settle(now + POP_IN.duration).running(),
+        "rebuilding a visible button must not restart its glide"
+    );
     test_support::assert_near!(latest.value(at(250)), 1.0);
     latest.show(false, at(250), false);
     assert!(latest.value(at(300)) > 0.0);
     test_support::assert_near!(latest.value(at(400)), 0.0);
-}
-
-#[test]
-fn jump_to_latest_keeps_its_glide_while_visibility_holds() {
-    let now = Instant::now();
-    let mut latest = LatestPresence::default();
-    latest.show(true, now, false);
-    let midway = now + Duration::from_millis(100);
-    let before = latest.value(midway);
-    latest.show(true, midway, false);
-    test_support::assert_near!(latest.value(midway), before);
 }
 
 #[test]
@@ -298,13 +287,67 @@ fn clicking_beside_the_open_drawer_closes_it_and_clicking_inside_does_not() {
 }
 
 #[test]
+fn opening_the_turn_list_never_slices_through_a_row() {
+    let markers: Vec<_> = (0..32)
+        .map(|position| OutlineEntry {
+            id: ItemId::from(format!("entry-{position}")),
+            position,
+            label: format!("question {position}"),
+        })
+        .collect();
+    let mut navigation = opened((0..32).collect(), 0);
+    let mut app = mounted_drawer(1.0);
+    navigation.fit(&app, None);
+    let panel = navigator::panel(
+        &markers,
+        None,
+        None,
+        &ArtisanTheme::resolved(),
+        navigator::PANEL_WIDTH,
+        1.0,
+        std::rc::Rc::new(|_| {}),
+    );
+    assert!(
+        app.refresh_subtree(OVERLAY_KEY, navigation.interaction.place(panel))
+            .unwrap()
+    );
+    app.build_frame().unwrap();
+    let list = keyed(&app, "turn-navigator-list").unwrap();
+    let scroll = scroll_descendant(&app, list).unwrap();
+    for active in [31, 15, 0] {
+        navigation.interaction.reveal = Some(Reveal::Center(active, markers.len()));
+        navigation.sync(&mut app, Instant::now());
+        app.build_frame().unwrap();
+        let viewport = app.tree().visual_rect(scroll).unwrap();
+        for (i, marker) in markers.iter().enumerate() {
+            let row = keyed(&app, &format!("navigator-row-hit-{}", marker.id))
+                .and_then(|id| app.tree().visual_rect(id));
+            if i == active || row.is_some_and(|row| row.intersect(viewport).h > 0.0) {
+                let row = row.unwrap();
+                assert!(
+                    row.y >= viewport.y && row.bottom() <= viewport.bottom(),
+                    "turn {i} cut at {row:?} inside {viewport:?} when opening at {active}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_open_drawer_tracks_the_lip_and_stays_inside_the_conversation() {
     let app = mounted_drawer(1.0);
     let mut navigation = opened(vec![10, 20], 0);
-    for width in [184.0, 471.2, 1040.0, 240.0] {
-        let lip = Some(Rect::from_edges(0.0, 4.0, width, 42.0));
+    for (left, width) in [
+        (0.0, 184.0),
+        (39.0, 184.0),
+        (0.0, 471.2),
+        (39.0, 1040.0),
+        (0.0, 240.0),
+    ] {
+        let lip = Some(Rect::from_edges(left, 4.0, left + width, 42.0));
         assert!(navigation.fit(&app, lip));
-        test_support::assert_near!(navigation.interaction.width, width.min(900.0));
+        assert_eq!(navigation.interaction.stepped, left > 0.0);
+        test_support::assert_near!(navigation.interaction.width, (left + width).min(900.0));
         assert!(!navigation.fit(&app, lip));
     }
 }

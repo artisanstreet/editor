@@ -3,10 +3,13 @@ use crate::machines::{Machines, Target};
 use crate::tools::{CallToolError, args, editor_hosts};
 use artisan_account::ReachableMachine;
 use artisan_api::{
-    AgentState, CreateThread, Item, ItemId, PeerAgent, PeerMessage, PeerRead, Project, ProjectId,
-    Sender, SenderMachine, Thread, ThreadId,
+    AgentQuestion, AgentState, CreateThread, Item, ItemId, PeerAgent, PeerMessage, PeerRead,
+    Project, ProjectId, Sender, SenderMachine, Thread, ThreadId,
 };
-use forge_runs::{AgentChild, AgentInfo, Hub, RemoteAgent, WatchedAgent, error::Refused};
+use forge_runs::{
+    AgentChild, AgentInfo, GivenAnswer, Hub, RemoteAgent, RemoteObservation, WatchedAgent,
+    error::Refused,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -38,7 +41,7 @@ pub(crate) fn thread_ref(value: &str) -> ThreadRef {
     }
 }
 
-fn thread_link(machine: &str, thread: &ThreadId) -> String {
+pub(crate) fn thread_link(machine: &str, thread: &ThreadId) -> String {
     format!("{THREAD_LINK}{machine}/{thread}")
 }
 
@@ -77,7 +80,7 @@ pub(crate) async fn call(
                 }
             }
         }
-        "message_agent" | "read_agent" | "cancel_agent" => {
+        "message_agent" | "answer_agent" | "read_agent" | "cancel_agent" => {
             agent_there(hub, machines, caller, name, arguments).await
         }
         "message_thread" => {
@@ -99,13 +102,6 @@ pub(crate) async fn call(
                         object.remove("thread");
                     }
                     let message = MessageThere::parse(arguments, &machine)?;
-                    hub.ask_user(
-                        caller,
-                        name,
-                        format!("Send a message to a thread on {}", machine.label),
-                    )
-                    .await
-                    .map_err(crate::tools::forge("ask the user's approval"))?;
                     message_there(hub, machines, caller, &machine, &thread, message)
                         .await
                         .map(Some)
@@ -168,7 +164,8 @@ async fn agent_there(
         "message_agent" => {
             let message = MessageThere::parse(arguments, &reachable)?;
             message_there(hub, machines, caller, &reachable, &thread, message).await?;
-            moved(hub, &agent, working()).await?;
+            let observation = hub.observe_remote_agent();
+            moved(hub, &agent, observation, working(), Vec::new()).await?;
             machines.follow(
                 hub,
                 WatchedAgent {
@@ -180,6 +177,29 @@ async fn agent_there(
             );
             Ok(Some(format!(
                 "Sent to {}",
+                format::agent(&agent_status(hub, caller, &agent).await?)
+            )))
+        }
+        "answer_agent" => {
+            let answer: AnswerThere = args(arguments)?;
+            let question = ItemId::from(answer.question.as_str());
+            let asked = machines
+                .questions(&reachable, &thread)
+                .await?
+                .into_iter()
+                .find(|asked| asked.id == question)
+                .ok_or_else(|| {
+                    Refused(format!(
+                        "That agent has no open question {question}. It was answered or the agent moved on; use message_agent to tell it something."
+                    ))
+                })?;
+            let answers = forge_runs::chosen_answers(&asked, answer.answers)?;
+            machines.answer(&reachable, &question, answers).await?;
+            let observation = hub.observe_remote_agent();
+            let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
+            moved(hub, &agent, observation, now, questions).await?;
+            Ok(Some(format!(
+                "Answered {}",
                 format::agent(&agent_status(hub, caller, &agent).await?)
             )))
         }
@@ -195,8 +215,9 @@ async fn agent_there(
                     None,
                 )
                 .await?;
-            let now = machines.watch_agent(&reachable, &thread, None, 0).await?;
-            moved(hub, &agent, now).await?;
+            let observation = hub.observe_remote_agent();
+            let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
+            moved(hub, &agent, observation, now, questions).await?;
             Ok(Some(format::agent(
                 &agent_status(hub, caller, &agent).await?,
             )))
@@ -214,7 +235,7 @@ fn take_string(arguments: &mut Value, field: &str) -> Option<String> {
 
 const HERE: &str = "here";
 
-async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
+pub(crate) async fn resolve(hub: &Hub, machines: &Machines, host: &str) -> Result<Target> {
     if host.trim().eq_ignore_ascii_case(HERE) {
         return Ok(Target::Here);
     }
@@ -496,9 +517,16 @@ const fn working() -> PeerAgent {
     }
 }
 
-async fn moved(hub: &Hub, agent: &ItemId, peer: PeerAgent) -> Result<()> {
-    hub.remote_agent_moved(agent, peer)
+async fn moved(
+    hub: &Hub,
+    agent: &ItemId,
+    observation: RemoteObservation,
+    peer: PeerAgent,
+    questions: Vec<AgentQuestion>,
+) -> Result<()> {
+    hub.remote_agent_moved(agent, observation, peer, questions)
         .await
+        .map(drop)
         .map_err(|source| CallToolError::Forge {
             step: "update the agent on another machine",
             source: Box::new(source.into()),
@@ -564,6 +592,12 @@ fn pick_project(projects: &[artisan_api::PeerProject], wanted: &str) -> Option<P
         .filter(|project| !project.removed)
         .find(|project| project.id.as_str() == wanted || project.name.eq_ignore_ascii_case(wanted))
         .map(|project| project.id.clone())
+}
+
+#[derive(Deserialize)]
+struct AnswerThere {
+    question: String,
+    answers: Vec<Option<GivenAnswer>>,
 }
 
 struct MessageThere {

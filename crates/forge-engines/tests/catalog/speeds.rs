@@ -19,10 +19,10 @@ fn legacy_service_tiers_preserve_ultrafast_and_unknown_native_ids() {
     let spec = model.specification(EngineId::Codex, &[]);
     let config = artisan_api::EngineConfig::new(EngineId::Codex);
     let choices = spec.visible_choices(artisan_api::ModelAxis::Speed, &config, false);
-    let superfast = choices
+    let ultrafast = choices
         .iter()
-        .find(|choice| choice.label == "Superfast")
+        .find(|choice| choice.id == "ultrafast")
         .unwrap();
-    assert_eq!(superfast.apply(&config).speed.as_deref(), Some("ultrafast"));
+    assert_eq!(ultrafast.apply(&config).speed.as_deref(), Some("ultrafast"));
     assert!(choices.iter().any(|choice| choice.id == "future-tier"));
 }

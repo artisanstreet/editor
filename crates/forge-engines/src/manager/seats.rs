@@ -125,14 +125,7 @@ impl Engines {
         match seat {
             Seat::Primary => Ok(self.home(engine)),
             Seat::Pooled { account } => {
-                let pooled = self
-                    .pooled_accounts(engine)
-                    .into_iter()
-                    .find(|pooled| pooled.id == *account)
-                    .ok_or_else(|| super::UnknownAccount {
-                        engine,
-                        account: account.clone(),
-                    })?;
+                let pooled = self.pooled_account(engine, account)?;
                 if let Err(error) =
                     crate::pool::sync_overlay(engine, &self.home(engine), &pooled.home)
                 {

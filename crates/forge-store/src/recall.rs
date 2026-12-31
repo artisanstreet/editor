@@ -269,7 +269,7 @@ struct Row {
 impl Row {
     fn new(kind: RecallKind, text: String, paths: String) -> Self {
         let folded = if kind.is_message() {
-            crate::text_search::folded::text(&text)
+            artisan_api::folded::text(&text)
         } else {
             String::new()
         };
@@ -1315,6 +1315,18 @@ fn read_hits(
     Ok(false)
 }
 
+fn path_repeats_in_recent_items(
+    conn: &Connection,
+    path: &str,
+    limit: usize,
+) -> Result<bool, crate::StorageError> {
+    let step = "recall/touching/repeated.sql";
+    conn.prepare_cached(include_str!("sql/recall/touching/repeated.sql"))
+        .at(step)?
+        .query_row((path, sql_limit(limit.max(2))), |row| row.get(0))
+        .at(step)
+}
+
 fn touching_rows(
     conn: &Connection,
     scope: &RecallScope,
@@ -1324,23 +1336,32 @@ fn touching_rows(
     let limit = limit.clamp(1, 200) as usize;
     let (filter, scope_values) = scope.sql(2);
     let path = path.trim();
-    let (condition, needle) = match fts_query(path) {
-        Some(_) => (
-            include_str!("sql/recall/match/indexed.sql").trim_end(),
-            format!("paths : \"{}\"", path.replace('"', "\"\"")),
-        ),
-        None => (
-            include_str!("sql/recall/match/paths.sql").trim_end(),
-            path.to_owned(),
-        ),
+    let indexed = !indexed_words(path).is_empty();
+    let (condition, needle) = if indexed {
+        (
+            include_str!("sql/recall/match/indexed.sql"),
+            format!("paths : {}", phrase(path)),
+        )
+    } else {
+        (include_str!("sql/recall/match/paths.sql"), path.to_owned())
     };
+    let (step, sql) =
+        if indexed && scope.thread.is_none() && path_repeats_in_recent_items(conn, path, limit)? {
+            (
+                "recall/touching/newest.sql",
+                include_str!("sql/recall/touching/newest.sql").replace("__SCOPE__", &filter),
+            )
+        } else {
+            (
+                "recall/touching.sql",
+                include_str!("sql/recall/touching.sql")
+                    .replace("__PATHS__", condition.trim_end())
+                    .replace("__SCOPE__", &filter),
+            )
+        };
     let mut values = vec![rusqlite::types::Value::Text(needle)];
     values.extend(scope_values);
-    let sql = include_str!("sql/recall/touching.sql")
-        .replace("__PATHS__", condition)
-        .replace("__SCOPE__", &filter);
-    let step = "recall/touching.sql";
-    let mut statement = conn.prepare(&sql).at(step)?;
+    let mut statement = conn.prepare_cached(&sql).at(step)?;
     let mut rows = statement
         .query(rusqlite::params_from_iter(values))
         .at(step)?;

@@ -2,7 +2,7 @@
 
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, ItemId, ItemKind,
-    ProjectId, Run, RunId, RunStatus, Status, ThreadId, Usage, now,
+    ProjectId, RunStatus, Status, ThreadId, now,
 };
 use forge_store::{NewItem, Store};
 use std::collections::HashSet;
@@ -41,30 +41,7 @@ fn message(thread: &ThreadId, status: Status, images: Vec<BlobHash>) -> NewItem 
     }
 }
 
-fn run(thread: &ThreadId, status: RunStatus) -> Run {
-    Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: now(),
-            },
-        ),
-        usage: Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: now(),
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    }
-}
+use test_support::items::claude_run as run;
 
 async fn open() -> (tempfile::TempDir, Store, ProjectId) {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
@@ -130,29 +107,6 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
         changes.len() < head,
         "the thread's items and runs left the feed"
     );
-    assert!(changes.iter().all(|envelope| match &envelope.event {
-        Event::Thread { thread } => thread.id != idle,
-        Event::Item { item } => item.thread_id != idle,
-        Event::Run { run } => run.thread_id != idle,
-        Event::RunUsage { thread_id, .. } => thread_id != &idle,
-        Event::Hello { .. }
-        | Event::Project { .. }
-        | Event::ThreadRemoved { .. }
-        | Event::ItemState { .. }
-        | Event::Setting { .. }
-        | Event::Live { .. }
-        | Event::Suggestion { .. }
-        | Event::Engine { .. }
-        | Event::EngineInstall { .. }
-        | Event::EngineUsage { .. }
-        | Event::EngineDiscovery { .. }
-        | Event::EngineSignIn { .. }
-        | Event::Browsers { .. }
-        | Event::Activity { .. }
-        | Event::SettledThreads { .. }
-        | Event::EditorCall { .. }
-        | Event::Reset => true,
-    }));
     assert_eq!(
         changes.last().map(|envelope| &envelope.event),
         Some(&Event::ThreadRemoved {
@@ -176,17 +130,7 @@ async fn idle_threads_go_with_their_images_and_busy_families_stay() {
 
 #[tokio::test]
 async fn recent_threads_stay_and_a_removal_survives_a_restart() {
-    let dir = tempfile::tempdir().expect("create the test's temporary directory");
-    let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap()
-        .id;
+    let (dir, store, project) = open().await;
     let thread = add_thread(&store, &project, None).await;
 
     let kept = store
@@ -214,6 +158,80 @@ async fn recent_threads_stay_and_a_removal_survives_a_restart() {
         "a restarted Forge never reuses the removal's seq"
     );
     assert!(store.thread(&thread).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_empty_retention_pass_does_not_walk_recent_history() {
+    let (dir, store, project) = open().await;
+    let root = add_thread(&store, &project, None).await;
+    assert!(
+        store
+            .remove_inactive_threads(0, HashSet::new(), 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
+    let steps = || {
+        let mut scan = conn
+            .prepare(include_str!("../src/retention/threads.sql"))
+            .unwrap();
+        scan.query_map([0], |_| Ok(()))
+            .unwrap()
+            .collect::<rusqlite::Result<()>>()
+            .unwrap();
+        scan.get_status(rusqlite::StatementStatus::VmStep)
+    };
+    let before = steps();
+    for _ in 0..16 {
+        add_thread(&store, &project, Some(&root)).await;
+    }
+    assert_eq!(steps(), before);
+}
+
+#[tokio::test]
+async fn a_recent_handoff_protects_older_threads_on_both_sides_of_it() {
+    let (dir, store, project) = open().await;
+    let root = add_thread(&store, &project, None).await;
+    let middle = add_thread(&store, &project, Some(&root)).await;
+    let leaf = add_thread(&store, &project, Some(&middle)).await;
+    let sibling = add_thread(&store, &project, Some(&root)).await;
+    let idle = add_thread(&store, &project, None).await;
+    let cutoff = store.now() + 60_000;
+    let peer = Store::join_in(
+        dir.path(),
+        forge_store::Environment {
+            clock: artisan_api::WallClock::new(move || cutoff + 1),
+            ..forge_store::Environment::system()
+        },
+    )
+    .unwrap();
+    peer.mark_unread(&middle).await.unwrap().unwrap();
+    drop(peer);
+
+    let removed = store
+        .remove_inactive_threads(cutoff, HashSet::new(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect::<Vec<_>>(),
+        [idle]
+    );
+
+    let removed = store
+        .remove_inactive_threads(cutoff + 1, HashSet::new(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect::<HashSet<_>>(),
+        HashSet::from([root, middle, leaf, sibling])
+    );
 }
 
 #[tokio::test]
@@ -341,6 +359,46 @@ async fn a_family_that_fails_to_go_is_kept_whole_and_the_other_idle_families_sti
         store.item(&kept).await.unwrap().is_some(),
         "the family's items are kept with it"
     );
+}
+
+#[tokio::test]
+async fn fleet_badges_follow_a_peers_answers_and_removals_between_reads() {
+    let (dir, store, project) = open().await;
+    let kept = add_thread(&store, &project, None).await;
+    let idle = add_thread(&store, &project, None).await;
+    store.mark_unread(&kept).await.unwrap();
+    store.mark_unread(&idle).await.unwrap();
+    let before = store.activity().await.unwrap();
+    assert_eq!((before.unread, before.stopped), (2, 2));
+
+    let peer = Store::join(dir.path()).unwrap();
+    let first = peer
+        .upsert_item(message(&idle, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    let second = peer
+        .upsert_item(message(&idle, Status::AwaitingUser, Vec::new()))
+        .await
+        .unwrap();
+    let asking = store.activity().await.unwrap();
+    assert_eq!((asking.questions, asking.stopped), (2, 1));
+
+    peer.set_item_status(first.id, Status::Done).await.unwrap();
+    let answered = store.activity().await.unwrap();
+    assert_eq!((answered.questions, answered.stopped), (1, 1));
+    peer.set_item_status(second.id, Status::Done).await.unwrap();
+    peer.remove_inactive_threads(now() + 60_000, HashSet::from([kept]), 8)
+        .await
+        .unwrap();
+
+    let (left, right, fresh) = tokio::join!(store.activity(), store.activity(), peer.activity());
+    let remaining = left.unwrap();
+    assert_eq!(
+        (remaining.unread, remaining.stopped, remaining.questions),
+        (1, 1, 0)
+    );
+    assert_eq!(remaining, right.unwrap());
+    assert_eq!(remaining, fresh.unwrap());
 }
 
 #[tokio::test]

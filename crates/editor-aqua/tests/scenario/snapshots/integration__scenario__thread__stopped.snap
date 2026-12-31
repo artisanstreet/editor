@@ -43,4 +43,5 @@ Group "Artisan Editor"
   ScrollView
     MultilineTextInput "Message" [focused]
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Continue where it stopped"

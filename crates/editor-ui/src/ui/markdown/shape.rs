@@ -38,8 +38,18 @@ impl ShapedSource {
     }
 
     fn indexed(&self, index: MarkdownIndex, kept: usize) -> Result<Self, MarkdownIndexError> {
+        let continues = |index: &MarkdownIndex, leaf| {
+            index
+                .view(leaf)
+                .map(|view| view.table_continues)
+                .ok_or(MarkdownIndexError::MissingLeaf { leaf })
+        };
+        let unchanged = match kept.checked_sub(1) {
+            Some(last) if continues(&self.index, last)? != continues(&index, last)? => last,
+            Some(_) | None => kept,
+        };
         let mut signatures = self.signatures.clone();
-        signatures.truncate(kept.saturating_sub(1));
+        signatures.truncate(unchanged);
         for leaf in signatures.len()..index.len() {
             let view = index
                 .view(leaf)

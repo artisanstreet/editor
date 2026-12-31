@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
-expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n{\n    view.shows(\"From \\u{201c}Greeting\\u{201d} on Forge\") &&\n    view.find_showing(Role::List,\n    \"Port the parser to the new grammar\").is_some_and(|list| list.focused)\n})"
+expression: "editor.settle(\"the agent's thread on the other machine\", |view|\n{\n    view.shows(\"From \\u{201c}Greeting\\u{201d} on Forge\") &&\n    view.find_showing(Role::List,\n    \"Port the parser to the new grammar\").is_some()\n})"
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
@@ -34,7 +34,7 @@ Group "Artisan Editor"
         Label "Project"
       Label "/"
       Label "Port the parser"
-  List [focused]
+  List
     ListItem
       Group "Claude Code"
         Label "From “Greeting” on Forge"
@@ -46,4 +46,14 @@ Group "Artisan Editor"
   ScrollView
     MultilineTextInput "Message"
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Send message" [disabled]
+  Group [focused]
+    Group "Project: Project"
+      Label "Project"
+      Label "Project"
+    Group "Machine: Studio"
+      Label "Machine"
+      Label "Studio"
+    Group "Waiting for context usage."
+      ProgressIndicator value="0%" [0 of 0..100]

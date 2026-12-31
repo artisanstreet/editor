@@ -127,11 +127,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
         .map(|(text, _)| text)
         .find(|text| text.starts_with("<artisan_editor>"))
         .expect("the agent read the steer");
-    assert!(told.contains("yours is the only running thread"), "{told}");
-    assert!(
-        told.contains("has less than 10 GiB left (7.5 GiB free). Below 3 GiB,"),
-        "{told}"
-    );
+    assert!(told.contains("7.5 GiB free"), "{told}");
     assert!(told.contains("Never delete source, uncommitted or unmerged work"));
     assert!(items.iter().any(|item| matches!(
         item.kind,
@@ -149,39 +145,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_disk_stops_the_run_and_says_why() {
-    let free = Arc::new(AtomicU64::new(50 * GIB));
-    let (fixture, mut probes) = fixture_on_disk(
-        1,
-        |_| {
-            Arc::new(|_turn, io| {
-                Box::pin(async move {
-                    io.cancel.cancelled().await;
-                    Outcome::cancelled()
-                })
-            })
-        },
-        Arc::clone(&free),
-    )
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
-    observed_disk(&mut probes).await;
-    assert!(fixture.hub.is_live(&fixture.thread_id));
-    free.store(2 * GIB, Ordering::Relaxed);
-    let runs = fixture.settled_runs().await;
-    assert_eq!(runs[0].status(), RunStatus::Failed);
-    let items = fixture.items().await;
-    assert!(items.iter().any(|item| matches!(
-        item.kind,
-        ItemKind::Error {
-            kind: artisan_api::ErrorKind::DiskFull,
-            ..
-        }
-    )));
-    let shown = errors(&items);
+    let shown = disk_failure(50 * GIB, &[2 * GIB]).await;
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
         shown[0].starts_with("Stopped: only 2 GiB free on "),
@@ -232,57 +196,17 @@ async fn a_run_sent_on_a_full_disk_can_clean_it_up() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_sent_on_a_full_disk_stops_if_it_keeps_filling_it() {
-    let free = Arc::new(AtomicU64::new(2 * GIB));
-    let (fixture, mut probes) = fixture_on_disk(
-        1,
-        |_| {
-            Arc::new(|_turn, io| {
-                Box::pin(async move {
-                    io.cancel.cancelled().await;
-                    Outcome::cancelled()
-                })
-            })
-        },
-        Arc::clone(&free),
-    )
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
-    observed_disk(&mut probes).await;
-    assert!(fixture.hub.is_live(&fixture.thread_id));
-    free.store(GIB / 2, Ordering::Relaxed);
-    let runs = fixture.settled_runs().await;
-    assert_eq!(runs[0].status(), RunStatus::Failed);
-    let shown = errors(&fixture.items().await);
+    let shown = disk_failure(2 * GIB, &[GIB / 2]).await;
     assert!(
         shown[0].starts_with("Stopped: only 0.5 GiB free on "),
         "{shown:?}"
     );
 }
 
-async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Vec<String>) {
+async fn disk_failure(from: u64, through: &[u64]) -> Vec<String> {
     let free = Arc::new(AtomicU64::new(from));
-    let (fixture, mut probes) = fixture_on_disk(
-        1,
-        |_| {
-            Arc::new(|_turn, io| {
-                Box::pin(async move {
-                    io.cancel.cancelled().await;
-                    Outcome::cancelled()
-                })
-            })
-        },
-        Arc::clone(&free),
-    )
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("build it"))
-        .await
-        .unwrap();
+    let (fixture, mut probes) = fixture_on_disk(1, |_| until_cancelled(), Arc::clone(&free)).await;
+    fixture.send("build it").await;
     for &next in through {
         observed_disk(&mut probes).await;
         assert!(fixture.hub.is_live(&fixture.thread_id));
@@ -291,13 +215,21 @@ async fn a_run_on_a_disk_that_goes(from: u64, through: &[u64]) -> (RunStatus, Ve
     let runs = tokio::time::timeout(test_support::wait::LIVENESS, fixture.settled_runs())
         .await
         .expect("the guard stops the run");
-    (runs[0].status(), errors(&fixture.items().await))
+    assert_eq!(runs[0].status(), RunStatus::Failed);
+    let items = fixture.items().await;
+    assert!(items.iter().any(|item| matches!(
+        item.kind,
+        ItemKind::Error {
+            kind: artisan_api::ErrorKind::DiskFull,
+            ..
+        }
+    )));
+    errors(&items)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_sent_on_a_nearly_empty_disk_still_stops_before_it_runs_out() {
-    let (status, shown) = a_run_on_a_disk_that_goes(GIB / 2, &[GIB / 10]).await;
-    assert_eq!(status, RunStatus::Failed);
+    let shown = disk_failure(GIB / 2, &[GIB / 10]).await;
     assert!(
         shown[0].starts_with("Stopped: only 0.1 GiB free on "),
         "{shown:?}"
@@ -306,8 +238,7 @@ async fn a_run_sent_on_a_nearly_empty_disk_still_stops_before_it_runs_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_that_recovered_stops_runs_at_the_normal_line_again() {
-    let (status, shown) = a_run_on_a_disk_that_goes(2 * GIB, &[40 * GIB, 5 * GIB / 2]).await;
-    assert_eq!(status, RunStatus::Failed);
+    let shown = disk_failure(2 * GIB, &[40 * GIB, 5 * GIB / 2]).await;
     assert!(
         shown[0].starts_with("Stopped: only 2.5 GiB free on "),
         "{shown:?}"

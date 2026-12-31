@@ -90,6 +90,49 @@ fn click(session: &mut Session, key: &str) {
         .unwrap();
 }
 
+fn options(directory: &Path, logical: (f64, f64)) -> Options {
+    Options {
+        fixture: "tests/qualification/fixtures/capture-computers.json".into(),
+        route: Route::NewThread(None),
+        route_name: "new-thread".into(),
+        logical,
+        scale: 1.0,
+        focused: true,
+        out_dir: std::env::var_os("ARTISAN_AQUA_CAPTURE_DIR")
+            .map_or_else(|| directory.to_owned(), Into::into),
+        latency: None,
+    }
+}
+
+#[test]
+fn capture_progress_omits_unsubmitted_composer_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let (logs, _guard) = test_support::logs::capture();
+    super::run_script(
+        options(directory.path(), (960.0, 720.0)),
+        "type draft-only-input\nquit",
+    )
+    .unwrap();
+    let output = logs.text();
+    assert!(output.contains("script step"));
+    assert!(!output.contains("draft-only-input"));
+}
+
+#[test]
+fn invalid_viewports_fail_before_loading_a_capture_fixture() {
+    let directory = tempfile::tempdir().unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 319.0] {
+        for logical in [(bad, 600.0), (800.0, bad)] {
+            let mut options = options(directory.path(), logical);
+            options.fixture = directory.path().join("absent.json");
+            assert!(matches!(
+                Session::start(options),
+                Err(super::SessionError::Viewport { .. })
+            ));
+        }
+    }
+}
+
 #[test]
 fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
     let remote = image::load_from_memory(include_bytes!(
@@ -99,20 +142,13 @@ fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
     .into_rgba8();
     let (server, clicks) = host(&remote);
     let directory = tempfile::tempdir().unwrap();
-    let mut session = Session::start(Options {
-        fixture: "tests/qualification/fixtures/capture-computers.json".into(),
-        route: Route::NewThread(None),
-        route_name: "new-thread".into(),
-        logical: (
+    let mut session = Session::start(options(
+        directory.path(),
+        (
             f64::from(remote.width()),
             f64::from(remote.height()) + 100.0,
         ),
-        scale: 1.0,
-        focused: true,
-        out_dir: std::env::var_os("ARTISAN_AQUA_CAPTURE_DIR")
-            .map_or_else(|| directory.path().to_owned(), Into::into),
-        latency: None,
-    })
+    ))
     .unwrap();
     let id = session
         .scenario
@@ -139,14 +175,23 @@ fn lossless_desktop_reassembles_tiles_and_maps_clicks_below_the_titlebar() {
             &pixels.rgba[start..start + remote.len()] == remote.as_raw().as_slice()
         },
     );
-    session.capture(Path::new("desktop-live.png")).unwrap();
+    session
+        .run(&super::parse("settle\ncapture desktop-live.png").unwrap())
+        .unwrap();
     session
         .click(Point::new(515.0, offset + 260.0), Button::Left)
         .unwrap();
     assert_eq!(clicks.recv_timeout(LIVENESS).unwrap(), (515, 260));
-    click(&mut session, "desktop-options");
-    session.capture(Path::new("desktop-options.png")).unwrap();
-    click(&mut session, "desktop-back");
+    click(&mut session, "desktop-menu-more");
+    session
+        .run(
+            &super::parse(
+                "settle\nexpect-visible Fit to window\ncapture desktop-options.png\nkey escape",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    click(&mut session, "desktop-disconnect");
     assert_eq!(session.app.shell.core.screen(), &Screen::Computers);
     session.finish();
 }

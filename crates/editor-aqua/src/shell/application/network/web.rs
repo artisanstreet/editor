@@ -1,6 +1,7 @@
+use super::super::listener::Listener as Binding;
 use super::Path;
 use std::cell::RefCell;
-use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::{EventTarget, Window, js_sys};
 
 fn window() -> Window {
@@ -19,23 +20,6 @@ fn interface(target: &EventTarget) -> Option<String> {
         Err(error) => {
             web_sys::console::warn_1(&error);
             None
-        }
-    }
-}
-
-struct Binding {
-    target: EventTarget,
-    event: &'static str,
-    handler: Closure<dyn FnMut()>,
-}
-
-impl Drop for Binding {
-    fn drop(&mut self) {
-        if let Err(error) = self
-            .target
-            .remove_event_listener_with_callback(self.event, self.handler.as_ref().unchecked_ref())
-        {
-            web_sys::console::warn_1(&error);
         }
     }
 }
@@ -72,14 +56,14 @@ impl Listener {
         listener
     }
 
-    fn bind(&mut self, target: &EventTarget, event: &'static str, apply: impl FnMut() + 'static) {
-        let handler: Closure<dyn FnMut()> = Closure::new(apply);
-        match target.add_event_listener_with_callback(event, handler.as_ref().unchecked_ref()) {
-            Ok(()) => self.0.push(Binding {
-                target: target.clone(),
-                event,
-                handler,
-            }),
+    fn bind(
+        &mut self,
+        target: &EventTarget,
+        event: &'static str,
+        mut apply: impl FnMut() + 'static,
+    ) {
+        match Binding::install(target, event, move |_| apply()) {
+            Ok(binding) => self.0.push(binding),
             Err(error) => web_sys::console::warn_1(&error),
         }
     }

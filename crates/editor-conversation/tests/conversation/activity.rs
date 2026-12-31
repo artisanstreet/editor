@@ -70,6 +70,18 @@ fn call(tool: ToolKind, title: Option<&str>) -> Item {
     )
 }
 
+fn clause(items: &[Item]) -> String {
+    let steps: Vec<super::Step> = items
+        .iter()
+        .filter_map(|item| {
+            super::Step::of(item, |id| {
+                (id.as_str() == "agent").then(|| "Ada".to_owned())
+            })
+        })
+        .collect();
+    super::chain_clause(&steps)
+}
+
 #[test]
 fn repeated_calls_across_engine_formats_count_together_and_read_as_words() {
     let mut items = [
@@ -106,10 +118,7 @@ fn repeated_calls_across_engine_formats_count_together_and_read_as_words() {
     for item in &items {
         assert_eq!(sentence(item), "Reading computers");
     }
-    assert_eq!(
-        super::chain_clause(items.iter().filter_map(super::category)),
-        "Made 4 tool calls"
-    );
+    assert_eq!(clause(&items), "Made 4 tool calls");
     for item in &mut items {
         item.status = Status::Running;
     }
@@ -185,12 +194,82 @@ fn memory_calls_name_their_memories_and_count_each_one_read() {
             "Forgetting a memory",
         ]
     );
-    let clause = |items: &[Item]| super::chain_clause(items.iter().filter_map(super::category));
     assert_eq!(
         clause(&items),
         "Checked memory, read 3 memories, made a memory, forgot a memory"
     );
     assert_eq!(clause(&items[1..2]), "Read a memory");
+}
+
+fn titled(tool: &str, title: &str) -> Item {
+    call(
+        ToolKind::Mcp {
+            server: "artisan".into(),
+            tool: tool.into(),
+            input: None,
+        },
+        Some(title),
+    )
+}
+
+#[test]
+fn a_chain_names_the_one_agent_it_dealt_with_and_counts_several() {
+    let spawned = |id: &str, name: &str| Item {
+        id: ItemId(id.into()),
+        kind: ItemKind::Agent {
+            name: None,
+            description: "Port the parser".into(),
+            prompt: None,
+            agent_id: None,
+            context_used: None,
+            model: None,
+            background: true,
+            result: None,
+            label: Some(name.into()),
+            engine: None,
+            thread: None,
+            machine: None,
+        },
+        ..stored_edit(1)
+    };
+    let spawn = mcp("artisan", "spawn_agent", None);
+    for (items, expected) in [
+        (vec![spawn.clone(), spawned("a", "Ada")], "Spawned Ada"),
+        (
+            vec![
+                spawn.clone(),
+                spawned("a", "Ada"),
+                spawn.clone(),
+                spawned("b", "Bo"),
+                titled("message_agent", "Ada"),
+                titled("message_agent", "Ada"),
+                titled("wait_for_agents", "Ada, Bo"),
+                titled("cancel_agent", "Bo"),
+            ],
+            "Spawned 2 agents, messaged Ada, waited for 2 agents, stopped Bo",
+        ),
+        (
+            vec![titled("message_thread", "Fix the seam")],
+            "Messaged \u{201c}Fix the seam\u{201d}",
+        ),
+        (
+            vec![
+                titled("message_thread", "Fix the seam"),
+                titled("message_agent", "Ada"),
+            ],
+            "Messaged 2 threads",
+        ),
+        (
+            vec![mcp("artisan", "message_thread", None)],
+            "Messaged another thread",
+        ),
+        (vec![spawn], "Made a tool call"),
+    ] {
+        assert_eq!(clause(&items), expected);
+    }
+    let mut refused = titled("message_agent", "Ada");
+    refused.status = Status::Failed;
+    assert_eq!(clause(&[refused]), "Made a tool call");
 }
 
 #[test]
@@ -287,13 +366,10 @@ fn a_goal_reads_as_one_more_step_of_the_turn_s_activity() {
         agent("b"),
     ];
     assert_eq!(
-        super::chain_clause(items.iter().filter_map(super::category)),
-        "Set a goal, ran a command, delegated 2 tasks"
+        clause(&items),
+        "Set a goal, ran a command, spawned 2 agents"
     );
-    assert_eq!(
-        super::chain_clause([super::category(&goal).unwrap()].into_iter()),
-        "Set a goal"
-    );
+    assert_eq!(clause(&[goal]), "Set a goal");
 }
 
 #[test]
@@ -316,8 +392,8 @@ fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
         assert_eq!(words(&row), words(&item), "{item:?}");
         assert_eq!(super::category(&row), super::category(&item), "{item:?}");
         assert_eq!(
-            super::chain_clause(super::category(&row).into_iter()),
-            super::chain_clause(super::category(&item).into_iter()),
+            clause(std::slice::from_ref(&row)),
+            clause(std::slice::from_ref(&item)),
             "{item:?}"
         );
         assert_eq!(
@@ -339,4 +415,30 @@ fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
         assert_eq!(row.folds_into_work(), item.folds_into_work());
         assert_eq!(row.holds_the_turn(), item.holds_the_turn());
     }
+}
+
+#[test]
+fn a_goal_transition_keeps_both_verbs_alongside_counted_memory_reads() {
+    use super::{
+        ActivityCategory::{Goal, MemoryRead},
+        GoalEvent,
+    };
+    assert_eq!(
+        super::chain_clause(
+            &[
+                Goal(GoalEvent::Set),
+                MemoryRead { memories: 1 },
+                MemoryRead { memories: 2 },
+                Goal(GoalEvent::Complete)
+            ]
+            .map(super::Step::Counted)
+        ),
+        "Set a goal, read 3 memories, completed the goal"
+    );
+    assert_eq!(
+        super::chain_clause(
+            &[Goal(GoalEvent::Paused), Goal(GoalEvent::Set)].map(super::Step::Counted)
+        ),
+        "Paused the goal, set a goal"
+    );
 }

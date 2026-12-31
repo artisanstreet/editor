@@ -41,6 +41,10 @@ fn an_installed_skill_reaches_every_engine_and_replace_keeps_a_backup() {
     let error = install_skill(&homes, &config, &draft, false).unwrap_err();
     assert!(matches!(error, InstallSkillError::Exists { .. }), "{error}");
     install_skill(&homes, &config, &draft, true).unwrap();
+    assert_eq!(
+        replacement_tests::names(&config.skills_dir),
+        ["release-notes"]
+    );
     let installed = config.skills_dir.join("release-notes/SKILL.md");
     assert!(fs::read_to_string(installed).unwrap().contains("Second"));
     assert_eq!(

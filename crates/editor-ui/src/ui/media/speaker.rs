@@ -113,7 +113,14 @@ impl Speaker {
             IconButtonSize::Lg,
             Finish::Plain,
         )
-        .on_activate(move |_| {
+        .on_activate(move |event| {
+            if matches!(
+                event.source,
+                Some(aqua_ui::tree::ActivationSource::Touch { .. })
+            ) {
+                click.show_volume(!click.open());
+                return;
+            }
             let next = click.output.current().toggle();
             click.set_volume(next);
             click.output.save(next);
@@ -144,11 +151,24 @@ impl Speaker {
             );
         }
         let hover = self.clone();
+        let held = self.clone();
         let keyboard = self.clone();
         anchor
             .build()
             .with_key(format!("{}-speaker", self.key))
             .on_hover_change(move |inside| hover.show_volume(inside))
+            .on_input(InputKind::PointerDown, EventPhase::Capture, move |event| {
+                if matches!(
+                    event.input,
+                    RoutedInput::Native(InputEvent::PointerDown(_, PointerButton::Secondary))
+                ) {
+                    let next = held.output.current().toggle();
+                    held.set_volume(next);
+                    held.output.save(next);
+                    return InputResponse::handled();
+                }
+                InputResponse::default()
+            })
             .on_input(InputKind::KeyDown, EventPhase::Bubble, move |event| {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
                     return InputResponse::default();
@@ -197,6 +217,7 @@ impl Speaker {
             .with_key(format!("{}-volume", self.key))
             .cursor(CursorIcon::Pointer)
             .role(Role::Slider)
+            .debug_selector(crate::ui::touch::VOLUME_RAIL)
             .aria_label(format!("Volume for {}", self.name))
             .aria_range(NumericRangeSemantics {
                 min: 0.0,

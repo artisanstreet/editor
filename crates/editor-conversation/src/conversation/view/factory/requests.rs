@@ -1,7 +1,6 @@
 use super::{Part, RealizeRowError, RowFactory, Staleness};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::rc::Weak;
 
 impl RowFactory {
     pub(super) fn approval_card(
@@ -71,10 +70,6 @@ impl RowFactory {
         Ok(result)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one question collection: options, free text, submission and the answered state"
-    )]
     fn question_collection(
         &self,
         owner: &Rc<super::super::row_cache::RowOwner>,
@@ -84,7 +79,7 @@ impl RowFactory {
         used: &RefCell<std::collections::HashSet<super::super::resources::ResourceKey>>,
     ) -> Result<aqua_ui::element::Element, RealizeRowError> {
         use crate::conversation::view::resources::ResourceKey;
-        use crate::conversation::view::row_sources::{RowSourceAction, RowSourceActionKind};
+        use crate::conversation::view::row_sources::RowSourceActionKind;
         let theme = super::super::request::question_theme(self.theme);
         let services = &self.source_resources;
         if !services.provider.is_available() {
@@ -118,26 +113,13 @@ impl RowFactory {
                 let detail_source = detail.window().source().clone();
                 let identity = detail.identity();
                 let collection = source.clone();
-                let scope = self.scope.clone();
-                let provider = services.provider.clone();
-                let emit = Rc::clone(&services.emit);
-                let weak = Rc::downgrade(owner);
-                let item_id = item.id.clone();
-                let seq = item.seq;
-                let callback: Rc<dyn Fn(editor_sources::ContentAction)> = Rc::new(move |action| {
-                    emit(RowSourceAction {
-                        item: item_id.clone(),
-                        seq,
-                        scope: scope.clone(),
-                        provider: provider.clone(),
-                        owner: Weak::clone(&weak),
-                        action: RowSourceActionKind::QuestionDetail {
-                            collection: collection.clone(),
-                            source: detail_source.clone(),
-                            identity,
-                            action,
-                        },
-                    });
+                let callback = self.source_callback(owner, item, move |action| {
+                    RowSourceActionKind::QuestionDetail {
+                        collection: collection.clone(),
+                        source: detail_source.clone(),
+                        identity,
+                        action,
+                    }
                 });
                 let view = editor_sources::content_view(
                     detail,
@@ -161,22 +143,7 @@ impl RowFactory {
         } else {
             None
         };
-        let scope = self.scope.clone();
-        let provider = services.provider.clone();
-        let emit = Rc::clone(&services.emit);
-        let weak = Rc::downgrade(owner);
-        let item_id = item.id.clone();
-        let seq = item.seq;
-        let callback = Rc::new(move |action| {
-            emit(RowSourceAction {
-                item: item_id.clone(),
-                seq,
-                scope: scope.clone(),
-                provider: provider.clone(),
-                owner: Weak::clone(&weak),
-                action: RowSourceActionKind::Questions(action),
-            });
-        });
+        let callback = self.source_callback(owner, item, RowSourceActionKind::Questions);
         let view = owner
             .questions
             .borrow()

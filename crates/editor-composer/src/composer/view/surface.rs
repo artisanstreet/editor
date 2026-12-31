@@ -1,9 +1,11 @@
+use super::super::draft_session::DraftSession;
 use super::super::swap::{Faces, POLAR_FACE, SOLAR_FACE};
 use super::{
     CardParts, ComposerAction, ComposerFailure, ComposerOwner, ModelMenuFrame, PROMPT_NAME,
-    composer_card, draft_error, goal_label, host_tab, model_menu, model_options, model_trigger,
-    primary, project_tab,
+    Primary, composer_card, draft_error, goal_label, host_tab, model_menu, model_options,
+    model_trigger, primary, project_tab, queue,
 };
+use crate::composer::controller::ComposerTarget;
 use crate::composer::model_hover::ModelTarget;
 use aqua_core::Role;
 use aqua_ui::{
@@ -15,8 +17,9 @@ use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
     form::Form,
-    kit::{Radius, Space, Spaced, TextRole, surface::Depth},
+    kit::{Radius, Space, Spaced, TextRole, TriggerSize, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
+    text::editor::ShiftEnter,
     theme::{ArtisanTheme, Oklch},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -35,7 +38,7 @@ pub(super) fn action_card(
     theme: &ArtisanTheme,
     send: Element,
     solar: f32,
-    voice: Option<Element>,
+    beside: Vec<Element>,
 ) -> Element {
     let faces = Faces::at(solar);
     let background = |paint: fn(aqua_core::Rect, f32, f32) -> aqua_core::DisplayItem,
@@ -59,7 +62,7 @@ pub(super) fn action_card(
                 .radius(Length::Px(ACTION_CARD_RADIUS))
                 .clip(true),
         )
-        .children(voice)
+        .children(beside)
         .child(send)
         .build();
     Container::new()
@@ -144,19 +147,14 @@ fn tabbed_card(
 }
 
 impl ComposerOwner {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
-    )]
     pub fn model_menu(
         &self,
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
         kept_scroll: f32,
-        _assets: &aqua::images::ImageAssets,
         now: web_time::Instant,
-    ) -> Result<Element, aqua::images::ImageAssetError> {
+    ) -> Element {
         use super::super::model_list::ListLayout;
         let controller = self.controller.borrow();
         let picker = &controller.picker;
@@ -167,7 +165,7 @@ impl ComposerOwner {
         if opening {
             self.model_hover.borrow_mut().close();
         }
-        let list_height = model_menu::list_height(viewport.h);
+        let list_height = model_menu::list_height(theme, viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -200,7 +198,7 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        Ok(model_menu(
+        model_menu(
             theme,
             host,
             picker,
@@ -209,7 +207,7 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll,
-                shortfall: model_menu::shortfall(viewport.h),
+                list_height,
                 spied,
                 opened: self.model_hover.borrow().shown().cloned(),
                 passing: Rc::clone(&self.passing),
@@ -217,7 +215,7 @@ impl ComposerOwner {
             },
             (host.instance(), controller.generation()),
             &self.dispatch,
-        ))
+        )
     }
 
     fn opened_model<T>(
@@ -268,14 +266,14 @@ impl ComposerOwner {
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
-    ) -> Option<(crate::composer::picker::Axis, Element)> {
+    ) -> Option<(model_options::Tuning, Element)> {
         let (_, choices) = self.opened_model(host, |picker, target, config, model| {
             let axis = picker.axis?;
             let tuning = model_options::tunings(picker, config, model)
                 .into_iter()
                 .find(|tuning| tuning.axis == axis)?;
             let menu = model_options::choices(theme, target, &tuning, viewport, &self.dispatch);
-            Some((axis, menu))
+            Some((tuning, menu))
         })?;
         Some(choices)
     }
@@ -299,18 +297,24 @@ impl ComposerOwner {
         let suggestion = {
             let composer = self.controller.borrow();
             match &composer.target {
-                super::super::controller::ComposerTarget::Thread { thread, .. }
+                ComposerTarget::Thread { thread, .. }
                     if composer.matches_host(host)
                         && !composer.questionnaire.writing_answer()
                         && !host.is_working(thread) =>
                 {
                     host.suggestion(thread).map(str::to_owned)
                 }
-                super::super::controller::ComposerTarget::Thread { .. }
-                | super::super::controller::ComposerTarget::NewThread { .. } => None,
+                ComposerTarget::Thread { .. } | ComposerTarget::NewThread { .. } => None,
             }
         };
         self.editor.set_suggestion(suggestion);
+        self.editor.state().borrow_mut().set_shift_enter(
+            if self.controller.borrow().can_queue(host) {
+                ShiftEnter::Submit
+            } else {
+                ShiftEnter::Newline
+            },
+        );
         let card = self.card(
             theme,
             host,
@@ -326,13 +330,28 @@ impl ComposerOwner {
         }
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
-            let project = match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
-                    project_tab(theme, &controller, host, Rc::clone(&self.dispatch))
-                }
-                super::super::controller::ComposerTarget::Thread { .. } => None,
+            let place_size = if theme.form == Form::Narrow && hosts.len() > 1 {
+                TriggerSize::Compact
+            } else {
+                TriggerSize::Sm
             };
-            let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
+            let project = match &controller.target {
+                ComposerTarget::NewThread { .. } => Some(project_tab(
+                    theme,
+                    &controller,
+                    host,
+                    place_size,
+                    Rc::clone(&self.dispatch),
+                )),
+                ComposerTarget::Thread { .. } => None,
+            };
+            let machine = host_tab(
+                theme,
+                &controller,
+                hosts,
+                place_size,
+                Rc::clone(&self.dispatch),
+            );
             let model = self.model(theme, &controller, host);
             let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)
             {
@@ -385,7 +404,7 @@ impl ComposerOwner {
             })
         });
         let fallback = match &controller.target {
-            super::super::controller::ComposerTarget::NewThread { .. } => host
+            ComposerTarget::NewThread { .. } => host
                 .settings
                 .default_engine_config()
                 .filter(|selected| {
@@ -394,7 +413,7 @@ impl ComposerOwner {
                         .is_some_and(|config| config.engine == selected.engine)
                 })
                 .map_or("No model", |selected| selected.engine.display_name()),
-            super::super::controller::ComposerTarget::Thread { .. } => "No model",
+            ComposerTarget::Thread { .. } => "No model",
         };
         model_trigger(
             theme,
@@ -404,10 +423,8 @@ impl ComposerOwner {
             fallback,
             Some(Rc::clone(&self.dispatch)),
             match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
-                    theme.form != Form::Narrow
-                }
-                super::super::controller::ComposerTarget::Thread { .. } => true,
+                ComposerTarget::NewThread { .. } => theme.form != Form::Narrow,
+                ComposerTarget::Thread { .. } => true,
             },
         )
     }
@@ -448,16 +465,11 @@ impl ComposerOwner {
         let draft_error = controller
             .session
             .as_ref()
-            .and_then(|session| {
-                session.read(|state| state.error().map(|error| (error, state.conflict())))
-            })
-            .map(|(error, conflict)| {
+            .and_then(|session| session.read(DraftSession::error))
+            .map(|error| {
                 draft_error(
                     theme,
-                    ComposerFailure::Draft {
-                        error: &error,
-                        conflict,
-                    },
+                    ComposerFailure::Draft { error: &error },
                     &self.dispatch,
                 )
             })
@@ -496,6 +508,17 @@ impl ComposerOwner {
             super::super::mentions::image_tokens(text, &thumbnails, muted)
         })));
         drop(pending);
+        let queue = queue::list(
+            theme,
+            &controller.shown_queue(host),
+            &controller.queue,
+            &self.dispatch,
+        );
+        let queue_button = (queue::by_touch(theme)
+            && matches!(face, Primary::Send | Primary::InterruptSteer)
+            && !disabled
+            && controller.can_queue(host))
+        .then(|| queue::button(theme, Rc::clone(&self.dispatch)));
         let edges = self.prompt_edges(theme);
         let prompt = match pending_message {
             Some(_) => self.pending_editor.prompt_with_scroll_key(
@@ -526,6 +549,14 @@ impl ComposerOwner {
             .as_ref()
             .filter(|_| !controller.questionnaire.writing_answer())
             .map(|files| super::attach_button(theme, !controller.draft_editable(), files.opener()));
+        let stash = (!controller.questionnaire.writing_answer()).then(|| {
+            super::stash_button(
+                theme,
+                swap.solar_level(now),
+                !controller.stashable(),
+                Rc::clone(&self.dispatch),
+            )
+        });
         composer_card(
             theme,
             nested,
@@ -541,9 +572,10 @@ impl ComposerOwner {
                     now,
                     disabled,
                     Rc::clone(&self.dispatch),
-                    voice,
+                    stash.into_iter().chain(voice).chain(queue_button).collect(),
                 ),
                 dictation,
+                queue,
                 questionnaires,
                 attachments,
                 mention_overlay,

@@ -5,6 +5,7 @@ use aqua_ui::tree::{NodeKind, hash_key};
 use artisan_api::{ProjectId, ThreadId};
 use editor_aqua::frame::sidebar::Event;
 use editor_aqua::frame::strip::{self, Mark, OUTLINE_CHEVRON, Tab};
+use editor_aqua::ui::form::Form;
 use editor_aqua::ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -15,10 +16,10 @@ struct Placed {
 }
 
 fn layout(outline: Option<f32>) -> Placed {
-    layout_in(1200.0, "Open PR list", outline)
+    layout_in(1200.0, "Open PR list", outline, Form::Desktop)
 }
 
-fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
+fn layout_in(width: f32, title: &'static str, outline: Option<f32>, form: Form) -> Placed {
     let fonts = SharedFonts::new();
     editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
     let mut app = UiApp::new(fonts, SharedRuns::new());
@@ -35,9 +36,11 @@ fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
             outline,
         };
         let emit: Rc<dyn Fn(Event)> = Rc::new(|_| {});
+        let mut theme = ArtisanTheme::resolved();
+        theme.form = form;
         Container::row()
             .width(width)
-            .children(strip::strip(&ArtisanTheme::resolved(), &[tab], &emit))
+            .children(strip::strip(&theme, &[tab], &emit))
             .build()
     })
     .expect("the test view lays out");
@@ -57,12 +60,7 @@ fn layout_in(width: f32, title: &'static str, outline: Option<f32>) -> Placed {
         .collect();
     let chevron_key = hash_key(Key::from(OUTLINE_CHEVRON));
     let chevron = tree
-        .traverse()
-        .into_iter()
-        .find(|id| {
-            tree.get(*id)
-                .is_some_and(|node| node.key == Some(chevron_key))
-        })
+        .find_by_key(chevron_key)
         .and_then(|id| tree.rect(id))
         .map(|rect| (rect.x, rect.right()));
     let title_y = tree
@@ -123,11 +121,26 @@ fn opening_the_drawer_eases_the_header_down_without_reflow() {
 fn a_long_title_shortens_instead_of_running_past_a_narrow_strip() {
     const WIDTH: f32 = 240.0;
     const TITLE: &str = "Compare the glyph path with the reference renderer";
-    let placed = layout_in(WIDTH, TITLE, None);
+    let placed = layout_in(WIDTH, TITLE, None, Form::Desktop);
     let (_, _, right) = placed
         .labels
         .iter()
         .find(|(text, ..)| text == TITLE)
         .expect("the title is laid out");
     assert!(*right < WIDTH, "{right}");
+}
+
+#[test]
+fn a_phone_keeps_the_project_icon_clear_when_the_title_grows() {
+    let title_start = |title| {
+        let placed = layout_in(240.0, title, None, Form::Narrow);
+        placed
+            .labels
+            .iter()
+            .find(|(text, ..)| text == title)
+            .unwrap()
+            .1
+    };
+    let long = "Compare the glyph path with the reference renderer and identify the cause of the line spacing differences";
+    test_support::assert_near!(title_start(long), title_start("Review"));
 }

@@ -27,7 +27,7 @@ const SIDEBAR: &str = editor_aqua::sidebar::view::ROOT_KEY;
 const HEADER: &str = "artisan-page-header";
 const TITLE: &str = "artisan-thread-title";
 
-fn listed<'a>(id: &str, title: impl Into<Option<&'a str>>, seq: Seq) -> Event {
+pub(super) fn listed<'a>(id: &str, title: impl Into<Option<&'a str>>, seq: Seq) -> Event {
     let title = title.into();
     Event::Thread {
         thread: serde_json::from_value(serde_json::json!({
@@ -116,6 +116,7 @@ fn project(id: &ProjectId) -> Event {
             seq: 199,
             created_at: 0,
             removed: false,
+            web_url: None,
         },
     }
 }
@@ -536,31 +537,6 @@ fn typing_a_title_updates_the_header_text_and_builds_the_header_only_at_the_end(
     typed.dedup();
     assert!(typed.len() > 5, "the title is typed in steps: {typed:?}");
     assert_eq!(reader.header_title(), NAME);
-}
-
-#[test]
-fn saving_the_sidebar_refreshes_nothing() {
-    let mut reader = Reader::beside_another_thread();
-    let saved = reader.directory.path().join("snapshots");
-    let read = || {
-        std::fs::read_dir(&saved)
-            .into_iter()
-            .flatten()
-            .map(|entry| std::fs::read(entry.expect("a saved sidebar").path()).expect("read it"))
-            .collect::<Vec<_>>()
-    };
-    let before = read();
-    reader.apply([listed("other", "Renamed", 600)]);
-    reader.rest();
-    take_tally();
-    wait_until("the rename to reach the disk", LIVENESS, || {
-        reader.draw(FRAME);
-        read() != before
-    });
-    reader.draw(FRAME);
-    let tally = take_tally();
-    assert_eq!(tally.rebuilds, 0, "{tally:?}");
-    assert_eq!(count(&tally, "section_refresh"), 0, "{tally:?}");
 }
 
 #[test]

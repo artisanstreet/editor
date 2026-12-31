@@ -32,11 +32,11 @@ impl SourceText {
         self.segments.last().map_or(0, Segment::end)
     }
 
-    fn from(&self, offset: usize) -> impl Iterator<Item = &str> {
+    fn from(&self, offset: usize) -> impl Iterator<Item = Option<&str>> {
         let first = self
             .segments
             .partition_point(|segment| segment.end() <= offset);
-        (first..self.segments.len()).filter_map(move |at| {
+        (first..self.segments.len()).map(move |at| {
             let segment = self.segments.get(at)?;
             segment.text().get(offset.saturating_sub(segment.start)..)
         })
@@ -57,6 +57,7 @@ impl SourceText {
         let mut joined = String::new();
         let mut missing = range.end - range.start;
         for part in self.from(range.start) {
+            let part = part?;
             if missing <= part.len() {
                 let part = part.get(..missing)?;
                 if joined.is_empty() {
@@ -74,7 +75,9 @@ impl SourceText {
     pub(crate) fn tail(&self, offset: usize, appended: &str) -> String {
         let mut tail = String::with_capacity(self.len() - offset + appended.len());
         for part in self.from(offset) {
-            tail.push_str(part);
+            tail.push_str(
+                part.expect("invariant: the indexed tail starts at a character boundary"),
+            );
         }
         tail.push_str(appended);
         tail
@@ -83,6 +86,7 @@ impl SourceText {
     pub(crate) fn line_after(&self, start: usize) -> Option<(Cow<'_, str>, usize)> {
         let mut joined = String::new();
         for part in self.from(start) {
+            let part = part?;
             match part.find('\n') {
                 Some(newline) => {
                     let line = part.get(..newline)?;

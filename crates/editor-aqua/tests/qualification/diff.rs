@@ -1,101 +1,59 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
     path::{Path, PathBuf},
 };
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum DiffError {
+    #[error("capture directories overlap at {path}")]
+    SameDirectory { path: PathBuf },
+    #[error("reading {path}: {source}")]
     Read {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("decoding {path}: {source}")]
     Decode {
         path: PathBuf,
         source: image::ImageError,
     },
+    #[error("encoding {path}: {source}")]
     Encode {
         path: PathBuf,
         source: image::ImageError,
     },
+    #[error("writing {path}: {source}")]
     Write {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("{path}: {source}")]
     Malformed {
         path: PathBuf,
         source: MalformedScreen,
     },
+    #[error("tolerance gate {path}: {source}")]
     Gate {
         path: PathBuf,
         source: serde_json::Error,
     },
-    Manifest {
-        path: PathBuf,
-        line: usize,
-    },
-    FileName {
-        path: PathBuf,
-    },
+    #[error("screen manifest {path} line {line}: no screen name")]
+    Manifest { path: PathBuf, line: usize },
+    #[error("{path}: no screen name")]
+    FileName { path: PathBuf },
 }
 
-impl fmt::Display for DiffError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read { path, source } => write!(f, "reading {}: {source}", path.display()),
-            Self::Decode { path, source } => {
-                write!(f, "decoding {}: {source}", path.display())
-            }
-            Self::Encode { path, source } => {
-                write!(f, "encoding {}: {source}", path.display())
-            }
-            Self::Write { path, source } => write!(f, "writing {}: {source}", path.display()),
-            Self::Malformed { path, source } => write!(f, "{}: {source}", path.display()),
-            Self::Gate { path, source } => {
-                write!(f, "tolerance gate {}: {source}", path.display())
-            }
-            Self::Manifest { path, line } => {
-                write!(
-                    f,
-                    "screen manifest {} line {line}: no screen name",
-                    path.display()
-                )
-            }
-            Self::FileName { path } => write!(f, "{}: no screen name", path.display()),
-        }
-    }
-}
-
-impl std::error::Error for DiffError {}
-
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum MalformedScreen {
-    Empty {
-        width: u32,
-        height: u32,
-    },
+    #[error("empty {width}x{height} screen")]
+    Empty { width: u32, height: u32 },
+    #[error("{bytes} bytes do not fill a {width}x{height} RGBA screen")]
     Length {
         width: u32,
         height: u32,
         bytes: usize,
     },
-}
-
-impl fmt::Display for MalformedScreen {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty { width, height } => write!(f, "empty {width}x{height} screen"),
-            Self::Length {
-                width,
-                height,
-                bytes,
-            } => write!(
-                f,
-                "{bytes} bytes do not fill a {width}x{height} RGBA screen"
-            ),
-        }
-    }
 }
 
 pub(crate) struct Screen {
@@ -476,6 +434,25 @@ pub(crate) fn judge_directory(
     candidate: &Path,
     heat_maps: Option<&Path>,
 ) -> Result<Vec<ScreenReport>, DiffError> {
+    let resolve = |path: &Path| {
+        path.canonicalize().map_err(|source| DiffError::Read {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    let baseline_dir = resolve(reference)?;
+    let candidate_dir = resolve(candidate)?;
+    if baseline_dir == candidate_dir {
+        return Err(DiffError::SameDirectory { path: baseline_dir });
+    }
+    if let Some(heat) = heat_maps
+        && heat.exists()
+    {
+        let path = resolve(heat)?;
+        if path == baseline_dir || path == candidate_dir {
+            return Err(DiffError::SameDirectory { path });
+        }
+    }
     let baselines = png_stems(reference)?;
     let mut reports = Vec::new();
     for name in required.union(&baselines) {

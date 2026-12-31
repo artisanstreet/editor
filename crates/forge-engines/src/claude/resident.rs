@@ -1,4 +1,4 @@
-use super::{ClaudeDecoder, EXIT_GRACE, InputGrace, counted_down};
+use super::{ClaudeDecoder, EXIT_GRACE, InputGrace};
 use crate::process::EngineProcess;
 pub(super) use crate::resident::{
     Claim, Departure, Handover, Heard, Leaving, Opening, Pool, RECOVERY_PROMPT, Stay, Tenancy,
@@ -67,8 +67,7 @@ async fn keep(
 ) {
     let carried = held.decoder.live_keys();
     let mut stay = Stay::Working.after(heard(&held.decoder));
-    let mut settle: Option<BoxFuture<'static, ()>> =
-        (stay == Stay::Settling).then(|| grace.countdown());
+    let mut settle: Option<BoxFuture<'static, ()>> = None;
     held.engine.note(&format!(
         "parked for background work ({})",
         held.decoder.background_summary()
@@ -125,7 +124,7 @@ async fn keep(
                 }
                 stay = next;
             }
-            () = counted_down(&mut settle), if settle.is_some() => break Leaving::Settled,
+            Some(())=futures::future::OptionFuture::from(settle.as_mut())=>break Leaving::Settled,
         }
     };
     let departure = Departure {

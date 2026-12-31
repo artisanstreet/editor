@@ -107,25 +107,32 @@ pub fn keep(target: &Path, bytes: &[u8]) -> Result<bool> {
     PendingSnapshot::copy(target, bytes)?.commit()
 }
 
-fn gc(dir: &Path, threads: &HashSet<String>) -> Result<usize> {
+fn gc(dir: &Path, load_threads: impl FnOnce() -> Result<HashSet<String>>) -> Result<usize> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(io("list", dir)(error)),
     };
-    let mut removed = 0;
+    let mut candidates = Vec::new();
     for entry in entries {
         let entry = entry.map_err(io("list", dir))?;
-        let kept = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| threads.contains(name));
-        let is_dir = entry
+        if entry
             .file_type()
             .map_err(io("read the type of", &entry.path()))?
-            .is_dir();
-        if !kept && is_dir {
-            fs::remove_dir_all(entry.path()).map_err(io("remove", &entry.path()))?;
+            .is_dir()
+        {
+            candidates.push(entry.path());
+        }
+    }
+    let threads = load_threads()?;
+    let mut removed = 0;
+    for path in candidates {
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| threads.contains(name))
+        {
+            fs::remove_dir_all(&path).map_err(io("remove", &path))?;
             removed += 1;
         }
     }
@@ -191,23 +198,24 @@ impl Store {
 
     pub async fn gc_resource_snapshots(&self) -> Result<usize, CollectSnapshotsError> {
         let dir = self.inner.resource_dir.clone();
-        let collected = async {
-            let threads = self
-                .read(|conn| {
-                    conn.prepare_cached(include_str!("sql/state/thread_ids.sql"))
-                        .at("state/thread_ids.sql")?
-                        .query_map([], |row| row.get::<_, String>(0))
-                        .at("state/thread_ids.sql")?
-                        .collect::<rusqlite::Result<HashSet<_>>>()
-                        .at("state/thread_ids.sql")
-                })
-                .await?;
-            tokio::task::spawn_blocking(move || gc(&dir, &threads))
-                .await
-                .map_err(StorageError::Task)?
-        };
-        collected.await.map_err(|cause| CollectSnapshotsError {
+        self.scan(move |conn| {
+            gc(&dir, || {
+                Ok(conn
+                    .prepare_cached(include_str!("sql/state/thread_ids.sql"))
+                    .at("state/thread_ids.sql")?
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .at("state/thread_ids.sql")?
+                    .collect::<rusqlite::Result<HashSet<_>>>()
+                    .at("state/thread_ids.sql")?)
+            })
+        })
+        .await
+        .map_err(|cause| CollectSnapshotsError {
             cause: Box::new(cause),
         })
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/resources/collection.rs"]
+mod collection;

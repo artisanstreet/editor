@@ -100,9 +100,7 @@ fn the_wordmark_sheen_steps_smoothly_and_leaves_no_seams() {
     }
 }
 
-#[test]
-fn the_gear_on_the_loading_screen_opens_settings() {
-    let forge = forge_whose_stream_always_closes();
+fn open_lost(forge: &TlsServer, clock: editor_aqua::core::Clock) -> (HostConfig, ThreadShell) {
     let config = HostConfig {
         id: HostId("studio".into()),
         name: "Forge".into(),
@@ -110,13 +108,12 @@ fn the_gear_on_the_loading_screen_opens_settings() {
         fingerprint: forge.fingerprint().to_owned(),
         kind: HostKind::Remote,
     };
-    let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
-    let mut opened = ThreadShell::open_on_at(
-        config.clone(),
-        "lost-thread",
-        Motion::Reduced,
-        manual.clock(),
-    );
+    let opened = ThreadShell::open_on_at(config.clone(), "lost-thread", Motion::Reduced, clock);
+
+    (config, opened)
+}
+
+fn await_offline(opened: &mut ThreadShell, config: &HostConfig) {
     test_support::wait::wait_until("the host goes offline", Duration::from_secs(10), || {
         opened.shell.core.drain_with(|_, _| {});
         matches!(
@@ -124,24 +121,19 @@ fn the_gear_on_the_loading_screen_opens_settings() {
             Some(ConnectionStatus::Offline { .. })
         )
     });
-    let theme = ArtisanTheme::resolved();
+}
+
+#[test]
+fn the_gear_on_the_loading_screen_opens_settings() {
+    let forge = forge_whose_stream_always_closes();
+    let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
+    let (config, mut opened) = open_lost(&forge, manual.clock());
+    await_offline(&mut opened, &config);
     let mut screen = LostScreen::default();
     let clock = manual.clock();
     screen.advance(&opened.shell.core, clock.now(), true);
     manual.advance(EXPLAIN_AFTER);
-    let now = clock.now();
-    screen.advance(&opened.shell.core, now, true);
-    let cover = screen.cover(
-        &opened.shell.core,
-        &Cover {
-            theme: &theme,
-            scale: 1.0,
-            now,
-            reduced: true,
-        },
-    );
-    let mut app = test_support::editor::ui::mounted(900.0, 700.0, cover);
-    let texts = test_support::editor::ui::painted_texts(&app);
+    let (texts, mut app) = explained_texts(&mut screen, &opened, &clock);
     for expected in [
         "Forge is offline.",
         "We'll reconnect as soon as it's back online.",
@@ -181,20 +173,8 @@ fn the_loading_screen_says_why_the_relay_keeps_a_computer_away() {
     ];
     for (fault, expected) in cases {
         let forge = forge_whose_stream_always_closes();
-        let config = HostConfig {
-            id: HostId("studio".into()),
-            name: "Forge".into(),
-            address: forge.address().to_owned(),
-            fingerprint: forge.fingerprint().to_owned(),
-            kind: HostKind::Remote,
-        };
         let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);
-        let mut opened = ThreadShell::open_on_at(
-            config.clone(),
-            "lost-thread",
-            Motion::Reduced,
-            manual.clock(),
-        );
+        let (config, mut opened) = open_lost(&forge, manual.clock());
         opened
             .shell
             .core
@@ -205,24 +185,11 @@ fn the_loading_screen_says_why_the_relay_keeps_a_computer_away() {
             reason: Problem::new("Lost the connection to Forge."),
             fault: Some(fault),
         };
-        let theme = ArtisanTheme::resolved();
         let mut screen = LostScreen::default();
         let clock = manual.clock();
         screen.advance(&opened.shell.core, clock.now(), true);
         manual.advance(EXPLAIN_AFTER);
-        let now = clock.now();
-        screen.advance(&opened.shell.core, now, true);
-        let cover = screen.cover(
-            &opened.shell.core,
-            &Cover {
-                theme: &theme,
-                scale: 1.0,
-                now,
-                reduced: true,
-            },
-        );
-        let app = test_support::editor::ui::mounted(900.0, 700.0, cover);
-        let texts = test_support::editor::ui::painted_texts(&app);
+        let (texts, _app) = explained_texts(&mut screen, &opened, &clock);
         for line in expected {
             assert!(
                 texts.iter().any(|text| text == line),
@@ -243,13 +210,7 @@ fn a_window_with_no_reachable_machine_shows_only_the_loading_screen() {
         kind: HostKind::Remote,
     };
     let mut opened = ThreadShell::open_on(config.clone(), "first-thread", Motion::Reduced);
-    test_support::wait::wait_until("the host goes offline", Duration::from_secs(10), || {
-        opened.shell.core.drain_with(|_, _| {});
-        matches!(
-            opened.shell.core.host(&config.id).map(|host| &host.status),
-            Some(ConnectionStatus::Offline { .. })
-        )
-    });
+    await_offline(&mut opened, &config);
     let window = opened.window("lost");
     let element = RootViews::default()
         .build(&mut opened.shell, &mut opened.resources.ui, &window)
@@ -657,13 +618,7 @@ fn an_outdated_forge_is_asked_to_update_from_the_loading_screen() {
         Motion::Reduced,
         manual.clock(),
     );
-    test_support::wait::wait_until("the host goes offline", Duration::from_secs(10), || {
-        opened.shell.core.drain_with(|_, _| {});
-        matches!(
-            opened.shell.core.host(&config.id).map(|host| &host.status),
-            Some(ConnectionStatus::Offline { .. })
-        )
-    });
+    await_offline(&mut opened, &config);
     let clock = manual.clock();
     let mut screen = LostScreen::default();
     screen.advance(&opened.shell.core, clock.now(), true);

@@ -73,40 +73,6 @@ fn bounds(node: &SemanticNode) -> Rect {
 }
 
 #[test]
-fn arrowing_past_the_visible_options_scrolls_the_highlighted_option_into_view() {
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    arrow_down(&state, 12);
-    assert_eq!(state.borrow().highlighted(), Some(&12));
-    let app = mounted(menu(&state));
-    let list = bounds(
-        &app.tree()
-            .emit_semantics()
-            .into_iter()
-            .find(|node| node.role == Role::ListBox)
-            .expect("the menu is a list box"),
-    );
-    let option = bounds(&node(&app, Role::Option, "Option 12"));
-    assert!(
-        option.y >= list.y && option.y + option.h <= list.y + list.h,
-        "Option 12 at {option:?} is inside the menu at {list:?}"
-    );
-}
-
-#[test]
-fn a_long_menu_exposes_its_scroll_range_to_assistive_tech() {
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    let app = mounted(menu(&state));
-    let scroll = app
-        .tree()
-        .emit_semantics()
-        .into_iter()
-        .find_map(|node| node.scroll)
-        .expect("the option list is a scroll region");
-    assert!(scroll.y_max > 0.0, "options run past the menu's height");
-    assert!(scroll.y.abs() < f64::EPSILON);
-}
-
-#[test]
 fn the_keyboard_highlighted_option_is_the_triggers_active_descendant() {
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
     arrow_down(&state, 2);
@@ -151,6 +117,14 @@ fn a_screen_reader_scroll_of_the_menu_survives_a_rebuild() {
     use aqua_protocol::{A11yAction, A11yActionData, A11yScroll};
     let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
     let mut app = mounted(menu(&state));
+    let scroll = app
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find_map(|node| node.scroll)
+        .expect("the option list is a scroll region");
+    assert!(scroll.y_max > 0.0, "options run past the menu's height");
+    assert!(scroll.y.abs() < f64::EPSILON);
     assistive_scroll(
         &mut app,
         A11yAction::Scroll(A11yScroll::Down),
@@ -246,17 +220,19 @@ fn at_the_largest_text_size_each_option_is_tall_enough_for_its_label() {
 }
 
 #[test]
-fn at_the_largest_text_size_arrowing_keeps_the_highlighted_option_in_view() {
-    let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
-    arrow_down_in(&largest_text(), &state, 12);
-    assert_eq!(state.borrow().highlighted(), Some(&12));
-    let app = mounted(menu_in(&largest_text(), entries(), &state));
-    let list = list_box(&app);
-    let option = bounds(&node(&app, Role::Option, "Option 12"));
-    assert!(
-        option.y >= list.y - 0.5 && option.y + option.h <= list.y + list.h + 0.5,
-        "Option 12 at {option:?} is inside the menu at {list:?}"
-    );
+fn arrowing_keeps_the_highlighted_option_in_view_at_both_text_sizes() {
+    for theme in [ArtisanTheme::resolved(), largest_text()] {
+        let state = Rc::new(RefCell::new(SelectState::new(Instant::now())));
+        arrow_down_in(&theme, &state, 12);
+        assert_eq!(state.borrow().highlighted(), Some(&12));
+        let app = mounted(menu_in(&theme, entries(), &state));
+        let list = list_box(&app);
+        let option = bounds(&node(&app, Role::Option, "Option 12"));
+        assert!(
+            option.y >= list.y - 0.5 && option.y + option.h <= list.y + list.h + 0.5,
+            "Option 12 at {option:?} is inside the menu at {list:?}"
+        );
+    }
 }
 
 #[test]

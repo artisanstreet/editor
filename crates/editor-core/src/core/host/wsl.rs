@@ -215,9 +215,6 @@ impl HostData {
         }
     }
     fn recover(&mut self) {
-        if self.is_live() {
-            return;
-        }
         let now = self.clock.now();
         let Some(remedy) = self.remedy(now) else {
             return;

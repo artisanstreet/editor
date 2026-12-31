@@ -1,10 +1,10 @@
 use crate::server::Tool;
-use crate::tools::{CallToolError, forge};
+use crate::tools::{CallToolError, args, forge};
 use artisan_api::{ProjectId, Thread};
-use forge_runs::{Hub, Refused};
+use forge_runs::{Hub, Memories, Refused};
 use forge_store::memories::{
-    Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope, NewMemory,
-    RememberFailure, Remembered, Revision,
+    InvalidMemory, Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope,
+    NewMemory, RememberFailure, Remembered, Revision,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,9 +39,9 @@ pub(crate) fn tools() -> Vec<Tool> {
             description: "Save one fact to Artisan memory, shared by every harness. Saving a name that already exists in that scope replaces it. Kinds: user (who the user is), feedback (how they want you to work, with why), project (goals and constraints the code doesn't show), reference (pointers to external resources).",
             properties: || {
                 json!({
-                    "name": { "type": "string", "description": "Short kebab-case slug, unique within the scope" },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern":"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "description": "Use lowercase letters, digits and internal hyphens. Replace dots in versions with hyphens and keep the exact version in the body." },
                     "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
-                    "description": { "type": "string", "maxLength": 200, "description": "One line used to decide relevance from the index" },
+                    "description": { "type": "string", "maxLength": 200, "description": "Write a short index line. Put the details in body." },
                     "inferred": { "type": "boolean", "description": "True for an inference. Leave false for a fact the user stated." },
                     "body": { "type": "string", "description": "The fact. For feedback and project, follow it with Why: and How to apply: lines" },
                     "scope": scope_schema(),
@@ -81,7 +81,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "recall",
-            description: "Without names: the index of memories this thread sees (global ones, then this project's), one line each. With names: their full text. Call it without names at the start of a task.",
+            description: "Call once without names when a new task starts to get the index, global memories first and then this project's. Reuse that index until it changes. Pass names to read the full entries.",
             properties: || {
                 json!({
                     "names": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_RECALLED },
@@ -95,26 +95,47 @@ pub(crate) fn tools() -> Vec<Tool> {
     ]
 }
 
+#[must_use]
+pub fn is_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "remember" | "forget" | "search_memories" | "memory_history" | "recall"
+    )
+}
+
+async fn require_memories(hub: &Hub) -> Result<()> {
+    match hub
+        .memories()
+        .await
+        .map_err(forge("check whether agents may use memories"))?
+    {
+        Memories::On => Ok(()),
+        Memories::Off => Err(Refused(
+            "The user turned memories off in Settings. Carry on without them.".to_owned(),
+        )
+        .into()),
+    }
+}
+
 pub(crate) async fn call(
     hub: &Hub,
     caller: &Thread,
     name: &str,
     arguments: &mut Value,
 ) -> Result<Option<String>> {
+    if !is_tool(name) {
+        return Ok(None);
+    }
+    require_memories(hub).await?;
     let text = match name {
         "remember" => remember(hub, caller, arguments.take()).await?,
         "forget" => forget(hub, &caller.project_id, arguments.take()).await?,
         "search_memories" => search(hub, &caller.project_id, arguments.take()).await?,
         "memory_history" => history(hub, &caller.project_id, arguments.take()).await?,
         "recall" => recall(hub, &caller.project_id, arguments.take()).await?,
-        _ => return Ok(None),
+        _ => unreachable!("invariant: {name} is listed as a memory tool"),
     };
     Ok(Some(text))
-}
-
-fn args<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T> {
-    serde_json::from_value(arguments)
-        .map_err(|error| Refused(format!("Those arguments don't fit: {error}")).into())
 }
 
 fn refuse(error: impl std::fmt::Display) -> CallToolError {
@@ -151,7 +172,18 @@ async fn remember(hub: &Hub, caller: &Thread, arguments: Value) -> Result<String
         &asked.description,
         &asked.body,
     )
-    .map_err(refuse)?;
+    .map_err(|error| {
+        if let InvalidMemory::Name { name } = &error
+            && name.contains('.')
+            && let Ok(slug) = MemoryName::parse(&name.replace('.', "-"))
+        {
+            return Refused(format!(
+                "{error}. Check recall before saving as {slug}. Keep the original version in body."
+            ))
+            .into();
+        }
+        refuse(error)
+    })?;
     let name = memory.entry().name.clone();
     let origin = if asked.inferred {
         MemoryOrigin::Inferred {
@@ -196,12 +228,13 @@ async fn forget(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<Stri
     })
 }
 
-async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
+pub async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Recall {
         #[serde(default)]
         names: Vec<String>,
     }
+    require_memories(hub).await?;
     let asked: Recall = args(arguments)?;
     if asked.names.is_empty() {
         let index = hub

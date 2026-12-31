@@ -28,14 +28,6 @@ pub enum StreamReplayError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum CreateEditorThreadError {
-    #[error(transparent)]
-    Create(#[from] CreateThreadError),
-    #[error(transparent)]
-    Remember(#[from] crate::SetSettingError),
-}
-
-#[derive(Debug, thiserror::Error)]
 pub enum CreateProjectFailure {
     #[error("Forge already has {limit} projects")]
     TooMany { limit: usize },
@@ -48,6 +40,7 @@ pub enum CreateProjectFailure {
 }
 
 operation_error!(CreateProjectError(CreateProjectFailure), "create project {project}", project: ProjectId);
+operation_error!(SetProjectWebUrlError(StorageError), "save the repository address of project {project}", project: ProjectId);
 operation_error!(RemoveProjectError(StorageError), "remove project {project}", project: ProjectId);
 operation_error!(UpdateThreadError(UpdateThreadFailure), "update thread {thread}", thread: ThreadId);
 #[derive(Debug, thiserror::Error)]
@@ -107,6 +100,7 @@ operation_error!(LookupAgentItemError(StorageError), "look up agent by task or t
 operation_error!(LookupAgentItemsError(StorageError), "look up agent items");
 operation_error!(WorkingAgentsError(StorageError), "read the working agents");
 operation_error!(ChildContextError(StorageError), "read configuration and waiting state for child thread {thread}", thread: ThreadId);
+operation_error!(ChildRequestsError(crate::ContentError), "read what child thread {thread} asks for", thread: ThreadId);
 operation_error!(ChildActivityError(StorageError), "read input, latest run and retry state for child thread {thread}", thread: ThreadId);
 operation_error!(ChildResultError(crate::ContentError), "read the run and final reply of child thread {thread}", thread: ThreadId);
 operation_error!(SettlingAgentError(StorageError), "read the task and waiting state for child thread {thread}", thread: ThreadId);
@@ -211,6 +205,13 @@ pub struct SettlingAgent {
     pub item: Item,
     pub config: artisan_api::EngineConfig,
     pub awaits_user: bool,
+    pub open_questions: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildRequests {
+    pub questions: Vec<artisan_api::AgentQuestion>,
+    pub approval: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -428,12 +429,36 @@ impl Store {
                 path: request.path,
                 name,
                 seq: 0,
-                created_at: tx.created_at(),
+                created_at: tx.now(),
                 removed: false,
+                web_url: None,
             })?)
         })
         .await
         .map_err(|cause| CreateProjectError {
+            project,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn set_project_web_url(
+        &self,
+        id: &ProjectId,
+        web_url: Option<String>,
+    ) -> Result<(), SetProjectWebUrlError> {
+        let project = id.clone();
+        let id = id.clone();
+        self.write(move |tx| {
+            if let Some(project) = read::project(tx, &id)?
+                && !project.removed
+                && project.web_url != web_url
+            {
+                tx.write_project(Project { web_url, ..project })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|cause| SetProjectWebUrlError {
             project,
             cause: Box::new(cause),
         })
@@ -463,49 +488,39 @@ impl Store {
     }
 
     pub async fn create_thread(&self, request: CreateThread) -> Result<Thread, CreateThreadError> {
-        self.create_thread_with(request, |_, thread| thread).await
+        self.insert_thread(request, false).await
     }
 
     pub async fn create_editor_thread(
         &self,
         request: CreateThread,
-    ) -> Result<Thread, CreateEditorThreadError> {
-        if request.parent_thread_id.is_some() || request.spawned_by.is_some() {
-            return Ok(self.create_thread(request).await?);
-        }
-        let key = artisan_api::LAST_PROJECT_KEY;
-        let (thread, selected) = self
-            .create_thread_with(request, move |tx, thread| {
-                let selected = read::setting(tx, key).map(|previous| {
-                    previous.as_ref().and_then(serde_json::Value::as_str)
-                        == Some(thread.project_id.as_str())
-                });
-                (thread, selected)
-            })
-            .await?;
-        let current = selected.map_err(|source| crate::SetSettingError {
-            key: key.to_owned(),
-            cause: Box::new(source.into()),
-        })?;
-        if !current {
-            self.set_setting(
-                key.to_owned(),
-                serde_json::Value::String(thread.project_id.as_str().to_owned()),
-            )
-            .await?;
-        }
-        Ok(thread)
+    ) -> Result<Thread, CreateThreadError> {
+        let remember = request.parent_thread_id.is_none() && request.spawned_by.is_none();
+        self.insert_thread(request, remember).await
     }
 
-    async fn create_thread_with<T: Send + 'static>(
+    async fn insert_thread(
         &self,
         request: CreateThread,
-        finish: impl FnOnce(&rusqlite::Connection, Thread) -> T + Send + 'static,
-    ) -> Result<T, CreateThreadError> {
+        remember: bool,
+    ) -> Result<Thread, CreateThreadError> {
         let thread = request.id.clone();
         self.write(move |tx| {
             let created = tx.create_thread(request, None).map_err(Staged::Failed)?;
-            Ok(finish(tx, created))
+            if remember {
+                tx.save_setting(
+                    artisan_api::LAST_PROJECT_KEY.into(),
+                    serde_json::Value::String(created.project_id.as_str().to_owned()),
+                )
+                .map_err(|source| {
+                    Staged::Failed(CreateThreadError::LastProject {
+                        thread: created.id.clone(),
+                        project: created.project_id.clone(),
+                        source: Box::new(source),
+                    })
+                })?;
+            }
+            Ok(created)
         })
         .await
         .map_err(|staged| match staged {
@@ -519,16 +534,6 @@ impl Store {
         id: &ThreadId,
         update: UpdateThread,
     ) -> Result<Option<Thread>, UpdateThreadError> {
-        self.update_thread_with_previous_permissions(id, update)
-            .await
-            .map(|edited| edited.map(|(thread, _)| thread))
-    }
-
-    pub async fn update_thread_with_previous_permissions(
-        &self,
-        id: &ThreadId,
-        update: UpdateThread,
-    ) -> Result<Option<(Thread, artisan_api::Permissions)>, UpdateThreadError> {
         let thread = id.clone();
         let id = id.clone();
         self.write(move |tx| tx.update_thread(&id, update))
@@ -744,21 +749,14 @@ impl Store {
     }
 
     pub async fn activity(&self) -> Result<artisan_api::Activity, ActivityError> {
-        self.read(|conn| {
-            conn.query_row(include_str!("sql/state/activity.sql"), [], |row| {
-                Ok(artisan_api::Activity {
-                    unread: row.get(0)?,
-                    running: row.get(1)?,
-                    questions: row.get(2)?,
-                    stopped: row.get(3)?,
-                })
+        let mut tally = std::sync::Arc::clone(&self.inner.activity)
+            .lock_owned()
+            .await;
+        self.read(move |conn| crate::activity::recount(conn, &mut tally))
+            .await
+            .map_err(|cause| ActivityError {
+                cause: Box::new(cause),
             })
-            .at("state/activity.sql")
-        })
-        .await
-        .map_err(|cause| ActivityError {
-            cause: Box::new(cause),
-        })
     }
 
     pub async fn settled_threads(&self) -> Result<u32, SettledThreadsError> {
@@ -774,12 +772,7 @@ impl Store {
         since: Seq,
         limit: usize,
     ) -> Result<Option<Vec<Envelope>>, ChangesSinceError> {
-        self.read(move |conn| read::changes_since(conn, since, limit, false, None))
-            .await
-            .map_err(|cause| ChangesSinceError {
-                since,
-                cause: Box::new(cause),
-            })
+        self.changes_since_scoped(since, limit, false, None).await
     }
 
     pub async fn stream_replay(
@@ -1248,6 +1241,19 @@ impl Store {
             })
     }
 
+    pub async fn child_requests(
+        &self,
+        thread: &ThreadId,
+    ) -> Result<ChildRequests, ChildRequestsError> {
+        let id = thread.clone();
+        self.read(move |conn| read::child_requests(conn, &id))
+            .await
+            .map_err(|cause| ChildRequestsError {
+                thread: thread.clone(),
+                cause: Box::new(cause),
+            })
+    }
+
     pub async fn child_run_activity(
         &self,
         thread: &ThreadId,
@@ -1288,12 +1294,14 @@ impl Store {
         self.read(move |conn| {
             if let Some(child) = read::thread(conn, &id)?
                 && let Some(task) = child.spawned_by
-                && let Some((item, awaits_user)) = read::settling_task(conn, &task, &id)?
+                && let Some((item, awaits_user, open_questions)) =
+                    read::settling_task(conn, &task, &id)?
             {
                 Ok(Some(Box::new(SettlingAgent {
                     item,
                     config: child.config,
                     awaits_user,
+                    open_questions,
                 })))
             } else {
                 Ok(None)
@@ -1357,19 +1365,12 @@ impl Store {
     pub async fn remote_agents(&self, parent: &ThreadId) -> Result<Vec<Item>, RemoteAgentsError> {
         let thread = parent.clone();
         let parent = parent.clone();
-        self.read(move |conn| {
-            read::items(
-                conn,
-                "state/remote_agents.sql",
-                include_str!("sql/state/remote_agents.sql"),
-                [parent.as_str()],
-            )
-        })
-        .await
-        .map_err(|cause| RemoteAgentsError {
-            thread,
-            cause: Box::new(cause),
-        })
+        self.read(move |conn| read::remote_agents(conn, &parent))
+            .await
+            .map_err(|cause| RemoteAgentsError {
+                thread,
+                cause: Box::new(cause),
+            })
     }
 
     pub async fn last_reply(&self, thread: &ThreadId) -> Result<Option<String>, LastReplyError> {

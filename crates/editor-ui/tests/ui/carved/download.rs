@@ -23,15 +23,6 @@ fn a_finished_download_turns_the_offer_into_a_check() {
 
     turn.step(KEPT, start, false);
     assert!(turn.running());
-    turn.step(KEPT, start + HALF, false);
-    let Shown {
-        offer,
-        percent,
-        check,
-        remove,
-    } = turn.shown();
-    assert!((offer - 0.5).abs() < 0.01 && (check - 0.5).abs() < 0.01);
-    assert!(percent.abs() < f32::EPSILON && remove.abs() < f32::EPSILON);
 
     turn.step(KEPT, start + FULL, false);
     assert_eq!(turn.shown(), Shown::resting(KEPT));

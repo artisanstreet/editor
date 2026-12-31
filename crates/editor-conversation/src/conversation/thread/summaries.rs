@@ -1,14 +1,14 @@
 use super::{Fetch, PAGE, ROWS_PAGE, State, ThreadView};
-use crate::conversation::activity::{ActivityCategory, category};
+use crate::conversation::activity::Step;
 use crate::conversation::fold::Row;
-use artisan_api::{ItemId, ItemKind, Seq, WorkSpan};
+use artisan_api::{Item, ItemId, ItemKind, Seq, WorkSpan};
 
 const MIN_GROUP: usize = 8;
 
 #[derive(Clone, Debug)]
 pub(super) struct Summary {
     before: Seq,
-    categories: Vec<ActivityCategory>,
+    steps: Vec<Step>,
 }
 
 impl ThreadView {
@@ -77,7 +77,7 @@ impl ThreadView {
         {
             return;
         }
-        let mut categories = Vec::with_capacity(group.len());
+        let mut steps = Vec::with_capacity(group.len());
         let mut expected = group.iter();
         let mut last = first;
         for (&position, item) in self.items.range(start..before) {
@@ -90,24 +90,24 @@ impl ThreadView {
                 return;
             }
             if let Some((_, prefix)) = self.summary_before(&item.id) {
-                categories.extend_from_slice(prefix);
+                steps.extend_from_slice(prefix);
             }
-            let Some(kind) = category(item) else { return };
-            categories.push(kind);
+            let Some(step) = self.step(item) else { return };
+            steps.push(step);
             last = position;
         }
         if let Some((at, prefix)) = self.summary_before(next) {
-            categories.extend_from_slice(prefix);
+            steps.extend_from_slice(prefix);
             last = self.work[&at].last;
         }
-        if expected.next().is_some() || categories.len() > PAGE as usize * 4 {
+        if expected.next().is_some() || steps.len() > PAGE as usize * 4 {
             return;
         }
         let span = WorkSpan {
             run_id: following.run_id.clone(),
             first,
             last,
-            count: u32::try_from(categories.len()).unwrap_or(u32::MAX),
+            count: u32::try_from(steps.len()).unwrap_or(u32::MAX),
             worked: true,
         };
         self.work.retain(|at, _| !(first..before).contains(at));
@@ -115,7 +115,7 @@ impl ThreadView {
         self.work.make_mut().insert(first, span);
         self.summaries
             .make_mut()
-            .insert(first, Summary { before, categories });
+            .insert(first, Summary { before, steps });
         for id in group {
             if let Some(item) = self.items.make_mut().remove(&self.positions[id]) {
                 self.forget_item(&item);
@@ -123,13 +123,17 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn summary_before(&self, id: &ItemId) -> Option<(Seq, &[ActivityCategory])> {
+    pub(crate) fn step(&self, item: &Item) -> Option<Step> {
+        Step::of(item, |agent| self.item(agent)?.agent_label())
+    }
+
+    pub(crate) fn summary_before(&self, id: &ItemId) -> Option<(Seq, &[Step])> {
         if self.summaries.is_empty() {
             return None;
         }
         let position = self.position_of(id)?;
         let (&first, summary) = self.summaries.range(..position).next_back()?;
-        (summary.before == position).then_some((first, &summary.categories))
+        (summary.before == position).then_some((first, &summary.steps))
     }
 
     pub(super) fn prune_summaries(&mut self) {
@@ -143,7 +147,7 @@ impl ThreadView {
             + self
                 .summaries
                 .values()
-                .map(|summary| summary.categories.capacity() * size_of::<ActivityCategory>())
+                .map(|summary| summary.steps.capacity() * size_of::<Step>())
                 .sum::<usize>()
     }
 }

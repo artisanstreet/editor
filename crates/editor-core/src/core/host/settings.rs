@@ -47,10 +47,12 @@ pub enum HostSwitch {
     YouShouldKnow,
     SummaryTitles,
     ArtisanSystemPrompt,
+    Memories,
+    CuratedModels,
 }
 
 impl HostSwitch {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Daemon,
         Self::RetryWhenOverloaded,
         Self::ContinueAfterUsageLimit,
@@ -59,6 +61,8 @@ impl HostSwitch {
         Self::YouShouldKnow,
         Self::SummaryTitles,
         Self::ArtisanSystemPrompt,
+        Self::Memories,
+        Self::CuratedModels,
     ];
 
     #[must_use]
@@ -72,6 +76,8 @@ impl HostSwitch {
             Self::YouShouldKnow => "you_should_know",
             Self::SummaryTitles => "summary_titles",
             Self::ArtisanSystemPrompt => "artisan_system_prompt",
+            Self::Memories => artisan_api::MEMORIES_KEY,
+            Self::CuratedModels => artisan_api::CURATED_MODELS_KEY,
         }
     }
 
@@ -246,6 +252,7 @@ pub struct HostSettings {
     switches: BTreeMap<HostSwitch, bool>,
     profile: Profile,
     board: Board,
+    pub(super) curation: super::curation::Handover,
 }
 
 impl HostSettings {
@@ -273,6 +280,7 @@ impl HostSettings {
             switches: BTreeMap::new(),
             profile: Profile::default(),
             board: Board::default(),
+            curation: super::curation::Handover::default(),
         };
         settings.decode_all();
         settings
@@ -281,10 +289,7 @@ impl HostSettings {
     pub fn replace(&mut self, mut values: Map<String, Value>, head: Seq) {
         self.revisions.retain(|_, revision| *revision > head);
         for key in self.revisions.keys() {
-            match self.forge.get(key) {
-                Some(value) => values.insert(key.clone(), value.clone()),
-                None => values.remove(key),
-            };
+            values.insert(key.clone(), self.forge[key.as_str()].clone());
         }
         self.snapshot = head;
         self.forge = values;
@@ -558,11 +563,7 @@ impl HostSettings {
     fn decode(&mut self, key: &str) {
         if let Some(switch) = HostSwitch::of_key(key) {
             let on = self
-                .decoded::<bool>(switch.key())
-                .unwrap_or_else(|error| {
-                    self.damaged(&error);
-                    None
-                })
+                .lenient::<bool>(switch.key())
                 .unwrap_or_else(|| switch.declared());
             self.switches.insert(switch, on);
             return;

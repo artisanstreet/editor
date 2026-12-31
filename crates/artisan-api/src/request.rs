@@ -18,6 +18,8 @@ pub struct State {
     #[serde(default)]
     pub platform: crate::platform::Platform,
     pub protocol: u32,
+    #[serde(default)]
+    pub queues_messages: bool,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,6 +276,27 @@ pub struct PeerRead {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerItemRequest {
+    pub item: ItemId,
+    #[serde(default)]
+    pub offset: u64,
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub include_output: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerItemPage {
+    pub thread: ThreadId,
+    pub item: ItemId,
+    pub offset: u64,
+    pub text: String,
+    pub next_offset: Option<u64>,
+    pub total_bytes: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
@@ -329,6 +352,13 @@ pub struct PeerAgent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQuestion {
+    pub id: ItemId,
+    pub blocking: bool,
+    pub questions: Vec<crate::Question>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerMessage {
     pub id: ItemId,
@@ -342,6 +372,61 @@ pub enum Steer {
     #[default]
     Queue,
     Interrupt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    pub id: ItemId,
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: usize,
+}
+
+impl QueuedMessage {
+    const PREVIEW_CHARS: usize = 200;
+
+    #[must_use]
+    pub fn of(message: &SendMessage) -> Self {
+        let mut preview = String::new();
+        for word in message.text.split_whitespace() {
+            if !preview.is_empty() {
+                preview.push(' ');
+            }
+            preview.push_str(word);
+            if preview.chars().count() > Self::PREVIEW_CHARS {
+                preview = preview.chars().take(Self::PREVIEW_CHARS).collect();
+                preview.push('…');
+                break;
+            }
+        }
+        Self {
+            id: message.id.clone(),
+            preview,
+            images: message.images.len(),
+        }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skips a field through a function that takes a reference"
+)]
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Queued {
+    Waiting { message: QueuedMessage },
+    Sent { item: Box<Item> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum QueuedChange {
+    Text { text: String },
+    Place { before: Option<ItemId> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

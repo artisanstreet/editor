@@ -133,18 +133,8 @@ impl RootViews {
             && let Some(key) = editor.text_key()
         {
             let key = aqua_ui::tree::hash_key(key);
-            let nodes: Vec<_> = ui
-                .tree()
-                .traverse()
-                .into_iter()
-                .filter(|node| {
-                    ui.tree()
-                        .get(*node)
-                        .is_some_and(|record| record.key == Some(key))
-                })
-                .collect();
-            if let [node] = nodes.as_slice()
-                && editor.sync(ui.tree_mut(), *node)
+            if let Some(node) = ui.tree().sole_node_with_key(key)
+                && editor.sync(ui.tree_mut(), node)
             {
                 ctx.request_frame(window, aqua::prelude::FrameReason::INPUT);
             }

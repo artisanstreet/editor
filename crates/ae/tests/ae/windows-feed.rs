@@ -4,20 +4,6 @@ use super::*;
     clippy::unwrap_used,
     reason = "a test fixture; a failure fails the test"
 )]
-fn stage_build(stage: &Path, version: &str) -> Vec<u8> {
-    let os = stage.join(std::env::consts::OS);
-    std::fs::create_dir_all(&os).unwrap();
-    let mut ae = std::fs::read(test_support::built_binary!("ae")).unwrap();
-    ae.extend_from_slice(format!("build {version}").as_bytes());
-    std::fs::write(os.join(App::Ae.binary_name()), &ae).unwrap();
-    std::fs::write(os.join("VERSION"), format!("{version}\n")).unwrap();
-    ae
-}
-
-#[expect(
-    clippy::unwrap_used,
-    reason = "a test fixture; a failure fails the test"
-)]
 fn through_the_editor(home: &Path, stage: &Path, key: &SigningKey, args: &[&str]) -> Output {
     let mut command = ae();
     isolate(&mut command, home);
@@ -25,7 +11,7 @@ fn through_the_editor(home: &Path, stage: &Path, key: &SigningKey, args: &[&str]
         .args(args)
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
+            hex::encode(key.verifying_key().to_bytes()),
         )
         .env("ARTISAN_TEST_CARRIED_AE", test_support::built_binary!("ae"))
         .env("ARTISAN_TEST_CARRIED_STAGE", stage)

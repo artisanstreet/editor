@@ -297,8 +297,7 @@ impl AxisCursor {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PickerState {
-    show_all_models: bool,
-    pub hide_bad_model_options: bool,
+    pub curated: bool,
     pub(crate) customizations: Vec<artisan_api::ModelCustomization>,
     pub menu: Option<Menu>,
     pub(crate) open_serial: u64,
@@ -308,7 +307,7 @@ pub struct PickerState {
     pub(crate) projects: Vec<artisan_api::ProjectId>,
     pub(crate) project_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) model_edges: editor_ui::scroll_edge::ScrollEdges,
-    groups: std::collections::HashMap<(EngineId, String), bool>,
+    groups: editor_core::OpenModelGroups,
 }
 
 impl std::fmt::Debug for PickerState {
@@ -328,9 +327,10 @@ impl PickerState {
         core: &editor_core::Core,
         host: &editor_core::HostData,
     ) {
-        let preferences = core.settings().preferences();
-        self.show_all_models = preferences.show_all_models.on();
-        self.hide_bad_model_options = preferences.hide_bad_model_options.on();
+        self.curated = core.curated_models(host);
+        if &self.groups != core.model_groups() {
+            self.groups.clone_from(core.model_groups());
+        }
         let customizations = host.settings.model_customizations();
         if self.customizations != customizations {
             self.customizations.clear();
@@ -368,7 +368,7 @@ impl PickerState {
                 .map(|speed| speed.id.clone())
         });
         let spec = model.specification(config.engine, &self.customizations);
-        let hide = self.hide_bad_model_options;
+        let hide = self.curated;
         let mut choices = spec.visible_choices(axis, &effective, hide);
         if axis == Axis::Thinking {
             choices.extend(spec.visible_choices(Axis::Special, &effective, hide));
@@ -478,7 +478,7 @@ impl PickerState {
             .collect();
     }
     pub(crate) fn toggle_group(&mut self, engine: EngineId, name: String, open: bool) {
-        self.groups.insert((engine, name), !open);
+        self.groups.entry(engine).or_default().insert(name, !open);
     }
     pub(crate) fn curated_config(
         &self,
@@ -489,10 +489,10 @@ impl PickerState {
             && let Some(status) = host.engines.get(&config.engine)
             && let Some(model) = status.models.iter().find(|model| model.id == id)
         {
-            let selected = if self.show_all_models {
-                model
+            let selected = if self.curated {
+                artisan_api::curated_model(config.engine, &status.models, id).unwrap_or(model)
             } else {
-                super::model_line::curated_model(config.engine, &status.models, id).unwrap_or(model)
+                model
             };
             if selected.id != id {
                 config.model = Some(selected.id.clone());
@@ -506,9 +506,7 @@ impl PickerState {
     }
 
     fn curate_reasoning(&self, model: &Model, config: &mut EngineConfig) {
-        if self.hide_bad_model_options
-            && matches!(config.engine, EngineId::Claude | EngineId::Codex)
-        {
+        if self.curated && matches!(config.engine, EngineId::Claude | EngineId::Codex) {
             model.curate_reasoning(config, &self.customizations);
         }
     }
@@ -593,11 +591,10 @@ impl PickerState {
             return;
         }
         let chosen = chosen.filter(|_| current_engine == Some(engine));
-        let models: Vec<_> =
-            super::model_line::visible_models(engine, &status.models, self.show_all_models)
-                .into_iter()
-                .map(|index| (index, &status.models[index]))
-                .collect();
+        let models: Vec<_> = artisan_api::visible_models(engine, &status.models, !self.curated)
+            .into_iter()
+            .map(|index| (index, &status.models[index]))
+            .collect();
         if models.iter().all(|(_, model)| model.group.is_none()) {
             rows.push(ModelRow::Engine(engine));
             rows.extend(sectioned(engine, &models));
@@ -619,7 +616,8 @@ impl PickerState {
         for (position, (name, members)) in groups.into_iter().enumerate() {
             let open = self
                 .groups
-                .get(&(engine, name.to_owned()))
+                .get(&engine)
+                .and_then(|groups| groups.get(name))
                 .copied()
                 .or_else(|| host.settings.model_group_open(engine, name))
                 .unwrap_or_else(|| selected.unwrap_or(0) == position);

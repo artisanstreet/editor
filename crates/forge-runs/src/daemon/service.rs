@@ -44,8 +44,6 @@ enum ActionError {
     #[error(transparent)]
     Reminder(#[from] ReminderError),
     #[error(transparent)]
-    Update(#[from] UpdateBoardError),
-    #[error(transparent)]
     Briefing(#[from] briefing::BriefingError),
     #[error(transparent)]
     Respond(#[from] stimuli::RespondError),
@@ -456,9 +454,7 @@ async fn postpone(
         ActionError::Respond(_) => {
             "Couldn’t process a project update. Check available models and limits."
         }
-        ActionError::Reminder(_) | ActionError::Update(_) => {
-            "Couldn’t deliver the update. Will retry later."
-        }
+        ActionError::Reminder(_) => "Couldn’t deliver the update. Will retry later.",
     }
     .to_owned();
     hub.store()

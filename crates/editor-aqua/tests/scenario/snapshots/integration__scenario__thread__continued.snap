@@ -1,6 +1,6 @@
 ---
 source: crates/editor-aqua/tests/scenario/thread.rs
-expression: "editor.settle(\"the continued turn to finish\", |view|\n{\n    view.shows(\"Picked the parser refactor back up.\") &&\n    view.find(Role::Button, \"Stop\").is_none()\n})"
+expression: "editor.settle(\"the continued turn to finish\", |view|\n{\n    view.list_showing(\"Picked the parser refactor back up.\", 3).is_some() &&\n    view.find(Role::Button, \"Stop\").is_none()\n})"
 ---
 Group "Artisan Editor"
   Button "Hide sidebar"
@@ -46,4 +46,5 @@ Group "Artisan Editor"
   ScrollView
     MultilineTextInput "Message" [focused]
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Send message" [disabled]

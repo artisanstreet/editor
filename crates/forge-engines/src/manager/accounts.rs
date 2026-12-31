@@ -35,10 +35,26 @@ impl Engines {
         self.check_pooled(engine, true).await;
     }
 
+    pub async fn refresh_all_usage(&self, engine: EngineId) {
+        let host = Host::current();
+        let primary = self
+            .usage_readers(host)
+            .filter(|reader| *reader == engine)
+            .map(|engine| self.refresh_usage(engine, true));
+        let pooled: Vec<_> = self.pooled_usage_readers(engine, host).collect();
+        futures::join!(
+            futures::future::join_all(primary),
+            futures::future::join_all(
+                pooled
+                    .iter()
+                    .map(|account| self.refresh_pooled_usage(engine, account, true)),
+            ),
+        );
+    }
+
     fn usage_readers(&self, host: Host) -> impl Iterator<Item = EngineId> {
         EngineId::ALL.into_iter().filter(move |engine| {
-            crate::has_usage_reader(*engine)
-                && self.binary(*engine).is_some()
+            self.binary(*engine).is_some()
                 && !self.slot(*engine).sign_in.signed_out_claude_on_wsl(host)
         })
     }
@@ -91,12 +107,14 @@ impl Engines {
                 },
             }
             let now = tokio::time::Instant::now();
-            for engine in self.usage_readers(host) {
-                if self.inner.usage.due_at(engine) <= now {
-                    self.refresh_usage(engine, false).await;
-                }
-            }
-            self.refresh_due_pooled_usage(host, now).await;
+            let due = self
+                .usage_readers(host)
+                .filter(|engine| self.inner.usage.due_at(*engine) <= now)
+                .map(|engine| self.refresh_usage(engine, false));
+            futures::join!(
+                futures::future::join_all(due),
+                self.refresh_due_pooled_usage(host, now),
+            );
         }
     }
 

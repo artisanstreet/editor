@@ -115,9 +115,9 @@ impl Computer {
         &self.sync.hub
     }
 
-    async fn sync(&mut self) {
+    async fn sync(&mut self) -> Round {
         let snapshot = self.sync.snapshot().await.unwrap();
-        self.sync.reconcile(snapshot).await.unwrap();
+        self.sync.reconcile(snapshot).await.unwrap()
     }
 
     async fn set(&self, key: &str, value: Value) {
@@ -133,7 +133,7 @@ impl Computer {
     }
 
     async fn write_prompt(&self, text: &str) {
-        let base_version = self.hub().store().prompt_version().await.unwrap();
+        let base_version = self.hub().store().prompt_snapshot().await.unwrap().version;
         self.hub()
             .extensions()
             .save_global_prompt(SavePrompt {
@@ -349,6 +349,32 @@ async fn every_kind_of_setting_reaches_a_new_computer_and_its_changes_come_back(
 }
 
 #[tokio::test]
+async fn applying_an_earlier_sync_plan_cannot_replace_a_newer_local_prompt() {
+    let server = serve(Core::default()).await;
+    let computer = Computer::new(server.url(), 1);
+    computer.write_prompt("Initial").await;
+    let local = Local::read(computer.hub(), &mut Remotes::default(), SyncProjects::All)
+        .await
+        .unwrap();
+    computer.write_prompt("Edited during sync").await;
+    let result = local
+        .apply(
+            computer.hub(),
+            &Item::Prompt,
+            Some(json!("From another computer")),
+        )
+        .await;
+    assert_eq!(
+        computer.setting("global_prompt").await,
+        Some(json!("Edited during sync"))
+    );
+    assert!(matches!(
+        result,
+        Err(local::ApplyError::PromptChanged { .. })
+    ));
+}
+
+#[tokio::test]
 async fn a_memory_revised_on_one_computer_reaches_the_others() {
     let server = serve(Core::default()).await;
     let mut desktop = Computer::new(server.url(), 1);
@@ -391,9 +417,9 @@ async fn a_memory_revised_on_one_computer_reaches_the_others() {
     );
 }
 
-#[tokio::test]
-async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
-    let server = serve(Core::default()).await;
+async fn concurrent_edits() -> (Core, StubServer, Computer, Computer) {
+    let core = Core::default();
+    let server = serve(Arc::clone(&core)).await;
     let mut desktop = Computer::new(server.url(), 1);
     let mut mini = Computer::new(server.url(), 2);
     desktop.set("suggestions", json!(true)).await;
@@ -404,12 +430,39 @@ async fn computers_that_changed_the_same_setting_apart_end_up_agreeing() {
     desktop.set("suggestions", json!(false)).await;
     mini.set("subagent_limit", json!(8)).await;
     desktop.sync().await;
-    mini.sync().await;
+    (core, server, desktop, mini)
+}
+
+#[tokio::test]
+async fn computers_that_changed_the_same_setting_agree_even_after_a_rejected_push() {
+    let (core, _server, mut desktop, mut mini) = concurrent_edits().await;
+    core.lock().unwrap().reject_pushes = true;
+    assert_eq!(mini.sync().await, Round::Conflicted);
+    {
+        let mut account = core.lock().unwrap();
+        account.reject_pushes = false;
+        account.pulls.clear();
+    }
+    assert!(matches!(mini.sync().await, Round::Agreed(_)));
+    assert_eq!(core.lock().unwrap().pulls.len(), 1);
     desktop.sync().await;
     for computer in [&desktop, &mini] {
         assert_eq!(computer.setting("subagent_limit").await, Some(json!(8)));
         assert_eq!(computer.setting("suggestions").await, Some(json!(false)));
     }
+}
+
+#[tokio::test]
+async fn a_computer_that_saved_the_cursor_before_its_failed_push_recovers_on_retry() {
+    let (core, _server, mut desktop, mut mini) = concurrent_edits().await;
+    let advanced = core.lock().unwrap().head;
+    mini.sync
+        .hold(BTreeMap::new(), Some(advanced))
+        .await
+        .unwrap();
+    assert!(matches!(mini.sync().await, Round::Agreed(_)));
+    desktop.sync().await;
+    assert_eq!(desktop.setting("subagent_limit").await, Some(json!(8)));
 }
 
 #[tokio::test]

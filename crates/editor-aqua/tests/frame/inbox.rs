@@ -13,18 +13,14 @@ fn flipping_the_sidebar_commits_or_returns_to_the_current_face() {
     let partial = working.drag(-0.19).settle(0.0, now);
     assert_eq!(partial.advance(rest, false).face(rest), Face::Working);
     assert_eq!(
-        partial.advance(rest, false).placeholder(rest, Some(107)),
+        partial.advance(rest, false).placeholder(rest, None),
         "Search"
     );
     let settled = working.drag(0.6).settle(1.0, now).advance(rest, false);
     assert_eq!(settled.face(rest), Face::Settled);
     assert_eq!(settled.placeholder(rest, None), "Search settled threads");
-    assert_eq!(
-        settled.placeholder(rest, Some(107)),
-        "Search 107 settled threads"
-    );
     let midway = working.drag(0.5);
-    assert_eq!(midway.placeholder(rest, Some(107)), "Search 107 s threads");
+    assert_eq!(midway.placeholder(rest, None), "Search set threads");
     let returned = settled.settle(-1.0, rest).advance(rest, true);
     assert_eq!(returned.face(rest), Face::Working);
 }
@@ -156,11 +152,12 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 seq: 0,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
     }
     for (title, project, activity_seq, settled_seq, activity_at, archived) in [
-        ("New work", "recent", 50, 0, 999_999_000, false),
+        ("New work", "recent", 50, 0, 999_999_500, false),
         ("Old unfinished work", "recent", 12, 11, 700_000_000, false),
         (
             "Older quiet project work",
@@ -206,6 +203,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 config: EngineConfig::new(EngineId::Claude),
                 activity_seq,
                 activity_at,
+                prompted_at: Some(activity_at),
                 read_seq: activity_seq,
                 marked_unread: false,
                 settled_seq,
@@ -217,6 +215,7 @@ fn cube_keeps_recent_and_settled_threads_grouped_and_older_threads_searchable() 
                 spawned_by: None,
                 parked_until: None,
                 background_work: false,
+                queued: Vec::new(),
             },
         );
     }
@@ -372,6 +371,7 @@ fn rendered(
 #[test]
 fn a_failed_message_search_says_so_and_retries() {
     use axum::http::StatusCode;
+    use editor_aqua::frame::inbox::no_search_results;
     use editor_aqua::sidebar::{
         controller::{Sidebar, TextSearchStatus},
         view::{ViewAction, dispatch},
@@ -380,6 +380,10 @@ fn a_failed_message_search_says_so_and_retries() {
     let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.search.borrow_mut().set_text("needle");
+    assert!(
+        no_search_results(&sidebar, &forge.core, true),
+        "the empty live host can show a no-results message"
+    );
     sidebar.search_text(&forge.core);
     assert_eq!(sidebar.text_search_status(), TextSearchStatus::Searching);
     forge.take("GET", "/search/text").fail(
@@ -403,9 +407,8 @@ fn a_failed_message_search_says_so_and_retries() {
         "the failure is not shown as an empty result: {texts:?}"
     );
     assert!(
-        !texts
-            .iter()
-            .any(|text| text.starts_with("No threads match"))
+        !no_search_results(&sidebar, &forge.core, true),
+        "a failed search cannot claim there are no results"
     );
     test_support::editor::ui::click(&mut app, "sidebar-search-retry");
     let retry = actions.borrow_mut().pop().expect("Retry emits an action");
@@ -468,6 +471,7 @@ fn a_failed_project_icon_offers_try_again_which_downloads_it_again() {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     let mut forge = StubbedHost::start(state, axum::Router::new());
     forge
@@ -605,9 +609,7 @@ fn message_search_says_older_messages_may_be_missing_while_forge_indexes() {
 }
 
 #[test]
-fn sidebar_turn_panels_mount_at_every_turn_boundary() {
-    use aqua::style::Style;
-    use aqua_ui::element::Container;
+fn sidebar_shows_two_turn_panels_only_mid_turn() {
     use editor_aqua::frame::sidebar::OPEN_WIDTH;
     use editor_aqua::sidebar::faces::{Face, Turn};
     use std::time::Duration;
@@ -628,17 +630,99 @@ fn sidebar_turn_panels_mount_at_every_turn_boundary() {
     ];
 
     for (turn, at, expected_visible) in cases {
-        let panels: Vec<_> = turn.panels(at, OPEN_WIDTH).into_iter().flatten().collect();
-        assert_eq!(panels.len(), expected_visible, "turn={turn:?}");
-        let children = panels.into_iter().map(|(_, transform, opacity)| {
-            Container::column()
-                .styles([Style::new().transform(transform).opacity(opacity)])
-                .build()
-        });
-        let _app = test_support::editor::ui::mounted(
-            OPEN_WIDTH,
-            600.0,
-            Container::column().children(children).build(),
-        );
+        let visible = turn.panels(at, OPEN_WIDTH).into_iter().flatten().count();
+        assert_eq!(visible, expected_visible, "turn={turn:?}");
     }
+}
+
+#[test]
+fn an_empty_local_chat_waits_for_history_from_a_second_live_computer() {
+    use artisan_api::{
+        Project, ProjectId,
+        daemon::{BOARD, ENABLED, board::Board},
+    };
+    use editor_aqua::core::ConnectionStatus;
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::sidebar::grouping::{conversations, personal_ready};
+    use test_support::editor::{
+        core::{stub_forge, stub_host},
+        forge::thread,
+        shell::{Motion, ThreadShell, headless, mount_open, window_id},
+        ui::painted_texts,
+    };
+
+    let mut editor = ThreadShell::open("local", "old", Motion::Reduced);
+    let studio = stub_forge();
+    let remote = stub_host("studio", "Studio", &studio);
+    editor.connect_live(&remote);
+    let project = ProjectId("project".into());
+    let personal = ProjectId::scratch();
+    let board = |activation| Board {
+        activation,
+        ..Board::default()
+    };
+    let settings = |board: Board| {
+        serde_json::Map::from_iter([
+            (ENABLED.to_owned(), true.into()),
+            (BOARD.to_owned(), serde_json::to_value(board).unwrap()),
+        ])
+    };
+    let core = &mut editor.shell.core;
+    for (config, activation) in [(&editor.host, 1), (&remote, 0)] {
+        let host = core.host_mut(&config.id).unwrap();
+        host.settings.replace(settings(board(activation)), 1);
+        host.projects.insert(
+            project.clone(),
+            Project {
+                id: project.clone(),
+                name: "Project".into(),
+                path: "/work/project".into(),
+                web_url: None,
+                seq: 1,
+                created_at: 0,
+                removed: false,
+            },
+        );
+        for id in [&personal, &project] {
+            let mut chat = thread(id.conversation().as_str(), 1, 1);
+            chat.project_id = id.clone();
+            host.threads.insert(chat.id.clone(), chat);
+        }
+    }
+    core.reconcile_daemon();
+    editor.shell.entry.sync(core);
+    let window = editor.window("Editor");
+    let mut runtime = headless(window.clone());
+    let mut app = mount_open(&editor.directory, editor.resources, editor.shell, &window);
+    app.initial = None;
+    runtime.dispatch_wake(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    let preparing = |ui: &aqua::UiApp| {
+        painted_texts(ui)
+            .iter()
+            .any(|text| text == "Preparing conversations…")
+    };
+    assert!(preparing(app.ui.ui()));
+
+    let core = &mut app.shell.core;
+    assert!(!conversations(core)[0].ready());
+    core.host_mut(&remote.id).unwrap().status = ConnectionStatus::Reconnecting { attempt: 1 };
+    assert!(personal_ready(core, core.daemon_host().unwrap()));
+    assert!(conversations(core)[0].ready());
+    let host = core.host_mut(&remote.id).unwrap();
+    host.status = ConnectionStatus::Live;
+    let mut board = board(2);
+    board.observe_message(&personal, 10);
+    board.observe_message(&project, 11);
+    host.settings.replace(settings(board), 2);
+    assert_eq!(core.daemon_host().unwrap().id, remote.id);
+    let projects = conversations(core);
+    let chosen = &projects[0];
+    assert!(chosen.ready());
+    assert_eq!(chosen.host.id, remote.id);
+    let ui = app.ui.ui_mut();
+    let view = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.refresh(vec![view]).unwrap();
+    ui.build_frame().unwrap();
+    assert!(!preparing(ui));
 }

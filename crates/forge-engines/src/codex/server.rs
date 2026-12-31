@@ -5,7 +5,7 @@ use crate::process::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use tokio::time::Instant;
 const IDLE_UNLOAD: Duration = Duration::from_mins(30);
 const SWEEP: Duration = Duration::from_secs(60);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+const UNANSWERED_SWEEPS: u32 = 5;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const UNCLAIMED_BYTES: usize = 16 * 1024 * 1024;
 const RUN_BACKLOG_BYTES: usize = 32 * 1024 * 1024;
@@ -208,8 +209,7 @@ async fn attach_current(key: u64, window: Option<u64>) -> Option<Result<Attachme
     servers.retain(|server| !server.commands.is_closed());
     let current = servers
         .iter()
-        .find(|server| server.key == key && !server.retired())
-        .cloned()?;
+        .find(|server| server.key == key && !server.retired())?;
     let attached = current.take_run(window);
     drop(servers);
     Some(attached)
@@ -217,7 +217,6 @@ async fn attach_current(key: u64, window: Option<u64>) -> Option<Result<Attachme
 
 fn launch_key(turn: &Turn) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (process::containment(turn) == forge_isolation::Containment::OwnCgroup).hash(&mut hasher);
     turn.binary.hash(&mut hasher);
     turn.home.hash(&mut hasher);
     turn.launch.args.hash(&mut hasher);
@@ -252,7 +251,7 @@ struct Server {
     commands: mpsc::UnboundedSender<Command>,
     retired: AtomicBool,
     loaded: Mutex<HashMap<String, Option<u64>>>,
-    ended: Mutex<String>,
+    ended: Mutex<ServerEnd>,
     next_run: AtomicU64,
 }
 
@@ -302,7 +301,7 @@ impl Server {
             commands,
             retired: AtomicBool::new(false),
             loaded: Mutex::new(HashMap::new()),
-            ended: Mutex::new(String::new()),
+            ended: Mutex::new(ServerEnd::Running),
             next_run: AtomicU64::new(1),
         });
         let actor = Actor {
@@ -311,7 +310,7 @@ impl Server {
             writes: outgoing,
             writer,
             commands: receiver,
-            runs: HashMap::new(),
+            runs: BTreeMap::new(),
             owners: HashMap::new(),
             agents: AgentPaths::default(),
             pending: HashMap::new(),
@@ -321,8 +320,8 @@ impl Server {
             unclaimed: HashMap::new(),
             unclaimed_order: VecDeque::new(),
             unclaimed_bytes: 0,
-            outbox: Vec::new(),
             reading: Reading::Codex,
+            silence: Silence::Heard,
         };
         tokio::spawn(actor.run());
         Ok(server)
@@ -452,7 +451,7 @@ impl Attachment {
             .map_err(|_unsent| Ended)
     }
 
-    pub(super) fn ended(&self) -> String {
+    pub(super) fn ended(&self) -> ServerEnd {
         self.server
             .ended
             .lock()
@@ -561,7 +560,7 @@ struct Actor {
     writes: mpsc::UnboundedSender<Outgoing>,
     writer: tokio_util::task::AbortOnDropHandle<Result<(), WriteError>>,
     commands: mpsc::UnboundedReceiver<Command>,
-    runs: HashMap<u64, AttachedRun>,
+    runs: BTreeMap<u64, AttachedRun>,
     owners: HashMap<String, u64>,
     agents: AgentPaths,
     pending: HashMap<u64, (u64, Value)>,
@@ -571,8 +570,45 @@ struct Actor {
     unclaimed: HashMap<String, Vec<String>>,
     unclaimed_order: VecDeque<String>,
     unclaimed_bytes: usize,
-    outbox: Vec<Value>,
     reading: Reading,
+    silence: Silence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ServerEnd {
+    Running,
+    Exited(String),
+    Unresponsive(String),
+}
+
+impl std::fmt::Display for ServerEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Running => Ok(()),
+            Self::Exited(why) | Self::Unresponsive(why) => f.write_str(why),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Silence {
+    Heard,
+    Quiet,
+    Asked { sweeps: u32 },
+    Unresponsive,
+}
+
+impl Silence {
+    const fn after_sweep(self) -> Self {
+        match self {
+            Self::Heard => Self::Quiet,
+            Self::Quiet => Self::Asked { sweeps: 0 },
+            Self::Asked { sweeps } if sweeps + 1 < UNANSWERED_SWEEPS => {
+                Self::Asked { sweeps: sweeps + 1 }
+            }
+            Self::Asked { .. } | Self::Unresponsive => Self::Unresponsive,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -632,8 +668,8 @@ impl Actor {
                 () = until_drained(behind.as_deref()), if behind.is_some() => {}
                 line = self.process.next_line(), if behind.is_none() => match line {
                     Ok(Some(line)) => {
+                        self.silence = Silence::Heard;
                         self.route(line);
-                        self.flush();
                     }
                     Ok(None) => break "ChatGPT app-server exited".to_owned(),
                     Err(error) => break format!("reading the ChatGPT app-server: {}", diagnostics::chain(&error)),
@@ -647,7 +683,18 @@ impl Actor {
                     let Some(command) = command else { break "every handle is gone".to_owned() };
                     self.command(command);
                 }
-                _ = sweep.tick() => self.unload_idle(),
+                _ = sweep.tick() => {
+                    self.unload_idle();
+                    self.listen();
+                    if self.silence == Silence::Unresponsive {
+                        let why = format!(
+                            "ChatGPT stopped answering: nothing came back for {} minutes",
+                            (SWEEP * (UNANSWERED_SWEEPS + 1)).as_secs() / 60
+                        );
+                        self.end(&why, ServerEnd::Unresponsive).await;
+                        return;
+                    }
+                }
             }
             if self.runs.is_empty() && (self.server.retired() || self.idle.is_empty()) {
                 let mut servers = SERVERS.lock().await;
@@ -659,12 +706,26 @@ impl Actor {
                 } else {
                     "no runs and no loaded threads"
                 };
-                self.end(why).await;
+                self.end(why, ServerEnd::Exited).await;
                 servers.retain(|server| !Arc::ptr_eq(server, &self.server));
                 return;
             }
         };
-        self.end(&ended).await;
+        self.end(&ended, ServerEnd::Exited).await;
+    }
+
+    fn listen(&mut self) {
+        if self.runs.is_empty() || self.reading != Reading::Codex {
+            self.silence = Silence::Heard;
+            return;
+        }
+        self.silence = self.silence.after_sweep();
+        if self.silence == (Silence::Asked { sweeps: 0 }) {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.pending.insert(id, (SERVER_RUN, json!(id)));
+            self.write(json!({ "id": id, "method": "thread/loaded/list", "params": {} }));
+        }
     }
 
     fn behind(&self) -> Option<(u64, Arc<Backlog>)> {
@@ -695,7 +756,7 @@ impl Actor {
         }
     }
 
-    async fn end(&mut self, why: &str) {
+    async fn end(&mut self, why: &str, end: fn(String) -> ServerEnd) {
         let stderr = self.process.stderr();
         let ended = format!("{why}; {stderr}");
         tracing::info!(
@@ -707,7 +768,7 @@ impl Actor {
             .server
             .ended
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = ended;
+            .unwrap_or_else(PoisonError::into_inner) = end(ended);
         self.server.retired.store(true, Ordering::Relaxed);
         self.process.note(&format!("ending: {why}"));
         self.process.kill().await;
@@ -832,12 +893,6 @@ impl Actor {
         }
     }
 
-    fn flush(&mut self) {
-        for message in std::mem::take(&mut self.outbox) {
-            self.write(message);
-        }
-    }
-
     fn response(&mut self, id: Option<&Value>, result: Option<ResultHead>, line: &str) {
         let Some((run, theirs)) = id
             .and_then(Value::as_u64)
@@ -892,7 +947,6 @@ impl Actor {
     fn frame(&mut self, method: &str, id: Option<Value>, params: Params, line: String) {
         let thread = params
             .thread_id
-            .clone()
             .or_else(|| params.thread.as_ref().map(|thread| thread.id.clone()));
         let Some(thread) = thread else {
             self.unthreaded(method, id, line);
@@ -961,12 +1015,12 @@ impl Actor {
         Some(child.clone())
     }
 
-    fn unthreaded(&mut self, method: &str, id: Option<Value>, line: String) {
+    fn unthreaded(&self, method: &str, id: Option<Value>, line: String) {
         let Some(id) = id else {
             self.deliver_all(&line);
             return;
         };
-        if let Some(run) = self.runs.keys().min().copied() {
+        if let Some(run) = self.runs.keys().next().copied() {
             self.deliver(run, line);
         } else {
             tracing::debug!(
@@ -974,7 +1028,7 @@ impl Actor {
                 "declining a ChatGPT request made with no run attached"
             );
             let message = format!("no Artisan run is attached to answer {method}");
-            self.outbox.push(json!({ "id": id, "error": { "code": crate::rpc::METHOD_NOT_FOUND, "message": message } }));
+            self.write(json!({ "id": id, "error": { "code": crate::rpc::METHOD_NOT_FOUND, "message": message } }));
         }
     }
 
@@ -1011,8 +1065,7 @@ impl Actor {
     }
 
     fn deliver_all(&self, line: &str) {
-        let runs: Vec<u64> = self.runs.keys().copied().collect();
-        for run in runs {
+        for &run in self.runs.keys() {
             self.deliver(run, line.to_owned());
         }
     }
@@ -1038,3 +1091,7 @@ async fn until_drained(behind: Option<&Backlog>) {
 #[cfg(test)]
 #[path = "../../tests/codex/server/agent_paths.rs"]
 mod agent_paths_tests;
+
+#[cfg(test)]
+#[path = "../../tests/codex/server/silence.rs"]
+mod silence_tests;

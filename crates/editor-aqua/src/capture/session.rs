@@ -24,7 +24,9 @@ const FILM_FRAME: Duration = Duration::from_nanos(16_666_667);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    #[error("a {width}x{height} capture is below the Editor's minimum size")]
+    #[error(
+        "invalid capture size {width}x{height}, both dimensions must be finite and at least 320"
+    )]
     Viewport { width: f64, height: f64 },
     #[error("capture scale {scale} is not positive")]
     Scale { scale: f64 },
@@ -36,8 +38,12 @@ pub enum SessionError {
     Screen(#[source] NoThread),
     #[error("configure the Editor layout at scale {scale}")]
     Layout { scale: f64 },
+    #[error("stop one computer")]
+    StopMachine(#[source] super::scenario::UnknownMachine),
     #[error("render the window")]
     Surface(#[source] SurfaceError),
+    #[error("the expected label {label:?} is outside the captured viewport or missing")]
+    MissingLabel { label: String },
     #[error("the window did not settle within {timeout:?}")]
     Unsettled { timeout: Duration },
     #[error("the capture path {} has no file name", path.display())]
@@ -163,7 +169,10 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
 
 impl Session {
     fn start(options: Options) -> Result<Self, SessionError> {
-        if options.logical.0 < 320.0 || options.logical.1 < 320.0 {
+        if [options.logical.0, options.logical.1]
+            .into_iter()
+            .any(|value| !value.is_finite() || value < 320.0)
+        {
             return Err(SessionError::Viewport {
                 width: options.logical.0,
                 height: options.logical.1,
@@ -555,6 +564,31 @@ impl Session {
             Step::Type(text) => self.type_text(text)?,
             Step::Key(keystroke) => self.key(keystroke)?,
             Step::Settle(timeout) => self.settle(*timeout)?,
+            Step::ExpectVisible(label) => {
+                let (width, height) = self.options.logical;
+                let visible = self
+                    .app
+                    .ui
+                    .ui()
+                    .tree()
+                    .emit_semantics()
+                    .into_iter()
+                    .any(|node| {
+                        node.label == *label
+                            && node.bounds.is_some_and(|rect| {
+                                !rect.is_empty()
+                                    && rect.x >= 0.0
+                                    && rect.y >= 0.0
+                                    && f64::from(rect.x + rect.w) <= width
+                                    && f64::from(rect.y + rect.h) <= height
+                            })
+                    });
+                if !visible {
+                    return Err(SessionError::MissingLabel {
+                        label: label.clone(),
+                    });
+                }
+            }
             Step::Capture(path) => self.capture(path)?,
             Step::Film(dir) => self.roll(dir)?,
             Step::Hold(frames) => {
@@ -564,7 +598,11 @@ impl Session {
             }
             Step::Glide(to, frames) => self.glide(*to, *frames)?,
             Step::Cut => self.cut()?,
-            Step::StopForge => self.scenario.shutdown(),
+            Step::StopForge(None) => self.scenario.shutdown(),
+            Step::StopForge(Some(machine)) => self
+                .scenario
+                .stop_machine(machine)
+                .map_err(SessionError::StopMachine)?,
             Step::Quit => return Ok(false),
         }
         Ok(true)
@@ -572,7 +610,7 @@ impl Session {
 
     fn run(&mut self, steps: &[Step]) -> Result<(), SessionError> {
         for (index, step) in steps.iter().enumerate() {
-            tracing::info!(step = index + 1, ?step, "script step");
+            tracing::info!(step = index + 1, "script step");
             if !self.perform(step).map_err(|source| SessionError::Step {
                 step: index + 1,
                 source: Box::new(source),
@@ -592,12 +630,9 @@ impl Session {
         Ok(())
     }
 
-    fn records(&self) -> &[CaptureRecord] {
-        &self.records
-    }
-
-    fn finish(mut self) {
+    fn finish(mut self) -> Vec<CaptureRecord> {
         self.scenario.shutdown();
+        self.records
     }
 }
 
@@ -608,8 +643,7 @@ pub(crate) fn run_script(
     let steps = parse(script).map_err(SessionError::Script)?;
     let mut session = Session::start(options)?;
     let result = session.run(&steps);
-    let records = session.records().to_vec();
-    session.finish();
+    let records = session.finish();
     result.map(|()| records)
 }
 

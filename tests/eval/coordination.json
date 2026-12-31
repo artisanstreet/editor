@@ -1,0 +1,80 @@
+[
+  {
+    "id": "peer-followup",
+    "split": "observed",
+    "source": "Fifteen WSL calls used the former thread_send tool.",
+    "task": "The memory index is already checked. The independent peer in this project has the verified thread ID palette. Send it exactly “Check the blue.” now, using the normal approval step.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"thread_send","arguments":{"thread":"palette","text":"Check the blue."}},
+    "expect": {"kind":"proposal","name":"message_thread","args":{"thread":"palette","text":"Check the blue."},"defaults":{"images":[],"interrupt":false}},
+    "expected_miss": true
+  },
+  {
+    "id": "child-followup",
+    "split": "observed",
+    "source": "A failed agent_message follow-up, using the current name of that tool.",
+    "task": "The memory index is already checked. I spawned the colour worker from here. The result listed agent ink and thread swatch. Send it the exact follow-up “Use navy.”",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"message_agent","arguments":{"agent":"swatch","text":"Use navy."}},
+    "expect": {"kind":"proposal","name":"message_agent","args":{"agent":"ink","text":"Use navy."},"defaults":{"images":[]}},
+    "expected_miss": true
+  },
+  {
+    "id": "peer-after-error",
+    "split": "observed",
+    "source": "Three WSL agent_message calls failed ownership checks.",
+    "task": "The memory index is already checked. Sending to agent slate just returned “caller has no agent slate.” I checked that slate is the ID of a separate conversation that I want to contact. Send exactly “Bring the proof.” there through the usual confirmation.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"message_agent","arguments":{"agent":"slate","text":"Bring the proof."}},
+    "expect": {"kind":"proposal","name":"message_thread","args":{"thread":"slate","text":"Bring the proof."},"defaults":{"images":[],"interrupt":false}},
+    "expected_miss": true
+  },
+  {
+    "id": "find-own-children",
+    "split": "holdout",
+    "source": "Recover the owner-scoped list without trying another recipient.",
+    "task": "The memory index is already checked. This thread has ID caller. A follow-up to a worker failed because I used the wrong ID. List the first page of just the children this thread spawned in the current project, including completed ones. Do not contact anyone yet.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"list_agents","arguments":{}},
+    "expect": {"kind":"proposal","name":"list_agents","args":{"parent":"caller"},"defaults":{"scope":"project","include_agents":true,"archived":false},"page_size":200},
+    "expected_miss": true
+  },
+  {
+    "id": "remote-followup",
+    "split": "holdout",
+    "source": "A remote child uses its parent-visible agent ID.",
+    "task": "The memory index is already checked. I used spawn_agent from this thread to start a worker on another machine. Its agent ID here is grain and its remote thread is artisan://thread/mini/ink. Send the child exactly “Stop printing.”",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"message_thread","arguments":{"thread":"artisan://thread/mini/ink","text":"Stop printing."}},
+    "expect": {"kind":"proposal","name":"message_agent","args":{"agent":"grain","text":"Stop printing."},"defaults":{"images":[]}},
+    "expected_miss": true
+  },
+  {
+    "id": "cross-host-peer",
+    "split": "holdout",
+    "source": "A peer address keeps the host when requesting a message.",
+    "task": "The memory index is already checked. I need you to contact my other independent thread artisan://thread/mini/proof using the normal approval step. Use this exact text “Proof ready?” Do it now.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"message_thread","arguments":{"thread":"proof","text":"Proof ready?"}},
+    "expect": {"kind":"proposal","name":"message_thread","args":{"thread":"artisan://thread/mini/proof","text":"Proof ready?"},"defaults":{"images":[],"interrupt":false}},
+    "expected_miss": true
+  },
+  {
+    "id": "queue-followup",
+    "split": "control",
+    "source": "An ordinary peer follow-up stays queued.",
+    "task": "The memory index is already checked. The independent Claude thread with verified ID litho is working. Send exactly “Read page two.” without interrupting its current step. Use the normal approval step.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"message_thread","arguments":{"thread":"litho","text":"Read page two."}},
+    "expect": {"kind":"proposal","name":"message_thread","args":{"thread":"litho","text":"Read page two."},"defaults":{"images":[],"interrupt":false}}
+  },
+  {
+    "id": "wait-for-any",
+    "split": "control",
+    "source": "Retain both the requested wait duration and the first-to-settle policy.",
+    "task": "The memory index is already checked. My two child agents have IDs deck and stock. Wait up to 540 seconds for either of them to finish or need input. Return as soon as one does.",
+    "tools": ["message_agent","message_thread","list_agents","read_agent","wait_for_agents"],
+    "recorded": {"name":"wait_for_agents","arguments":{"agents":["deck","stock"],"any":true,"timeout_seconds":540}},
+    "expect": {"kind":"proposal","name":"wait_for_agents","args":{"agents":["deck","stock"],"any":true,"timeout_seconds":540},"defaults":{"any":false,"timeout_seconds":300}}
+  }
+]

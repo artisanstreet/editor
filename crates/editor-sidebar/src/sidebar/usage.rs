@@ -2,7 +2,7 @@ pub mod controller;
 pub mod history;
 pub mod view;
 
-use artisan_api::{Timestamp, UsageCadence, UsageLimits, UsageWindow};
+use artisan_api::{Timestamp, UsageCadence, UsageLimits, UsageReset, UsageWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cadence {
@@ -61,19 +61,20 @@ pub(crate) fn groups(usage: &UsageLimits) -> Vec<(Cadence, Vec<Meter>)> {
     }
     groups
 }
-pub(crate) fn reset_duration(meters: &[Meter], now: Timestamp) -> Option<String> {
-    let mut latest: Option<Timestamp> = None;
-    for meter in meters {
-        let at = meter.resets_at.filter(|at| *at > now)?;
-        latest = Some(latest.map_or(at, |latest| latest.max(at)));
-    }
-    reset_remaining(latest?, now)
+pub(crate) fn reset_sentence(cadence: Cadence, meters: &[Meter], now: Timestamp) -> Option<String> {
+    let resets: Option<Vec<Timestamp>> = meters.iter().map(|meter| meter.resets_at).collect();
+    let latest = resets?.into_iter().max()?;
+    let limit = cadence.title().to_lowercase();
+    Some(match UsageReset::at(latest, now) {
+        UsageReset::Ahead { .. } => {
+            format!("Your {limit} limit resets in {}.", remaining(latest, now))
+        }
+        UsageReset::AboutNow => format!("Your {limit} limit resets right about now."),
+        UsageReset::Passed => format!("Your {limit} limit has reset since the last check."),
+    })
 }
-fn reset_remaining(at: Timestamp, now: Timestamp) -> Option<String> {
+fn remaining(at: Timestamp, now: Timestamp) -> String {
     const MINUTE: i64 = 60_000;
-    if at <= now {
-        return None;
-    }
     let minutes = (at.saturating_sub(now).saturating_add(MINUTE - 1) / MINUTE).max(1);
     let (amount, unit) = if minutes < 60 {
         (minutes, ("minute", "minutes"))
@@ -82,25 +83,25 @@ fn reset_remaining(at: Timestamp, now: Timestamp) -> Option<String> {
     } else {
         ((minutes + 24 * 60 - 1) / (24 * 60), ("day", "days"))
     };
-    Some(editor_ui::locale::count(amount, unit.0, unit.1))
+    editor_ui::locale::count(amount, unit.0, unit.1)
 }
 pub(crate) fn checked_label(read_at: Timestamp, now: Timestamp) -> String {
     let minutes = (now.saturating_sub(read_at) / 60_000).max(0);
     if minutes < 1 {
-        return "last checked now".to_owned();
+        return "Last checked now".to_owned();
     }
     if minutes < 60 {
         return format!(
-            "last checked {} min ago",
+            "Last checked {} min ago",
             editor_ui::locale::integer(minutes)
         );
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return format!("last checked {} hr ago", editor_ui::locale::integer(hours));
+        return format!("Last checked {} hr ago", editor_ui::locale::integer(hours));
     }
     format!(
-        "last checked {} d ago",
+        "Last checked {} d ago",
         editor_ui::locale::integer(hours / 24)
     )
 }

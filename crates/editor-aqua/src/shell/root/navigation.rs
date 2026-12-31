@@ -13,7 +13,7 @@ impl RootViews {
         now: web_time::Instant,
     ) -> bool {
         let _tm = crate::shell::application::Tm::new("v.navigation");
-        let lip = self.sidebar_views.seam.borrow().destination();
+        let lip = self.sidebar_views.seam.borrow().destination_in_sheet();
         let resized = self.navigation_views.navigation.fit(ui, lip);
         let frame = self.navigation_views.navigation.sync(ui, now);
         if resized || frame.changed || frame.animating {

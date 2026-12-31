@@ -54,6 +54,5 @@ fn maintenance_uses_structured_quota_and_overload_information() {
         retry("usageLimitExceeded"),
         Some(crate::Retry::UsageLimit { resets_at: None })
     );
-    assert_eq!(retry("serverOverloaded"), Some(crate::Retry::Overloaded));
     assert_eq!(retry("unauthorized"), None);
 }

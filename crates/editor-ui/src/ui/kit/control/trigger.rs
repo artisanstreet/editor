@@ -1,9 +1,9 @@
 use super::focus_ring;
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::tokens::{IconSize, Radius, Space, TextRole};
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{CursorIcon, Insets, Role};
 use aqua_text::{StyledSpan, overflow::OverflowMode};
 use aqua_ui::AlignItems;
@@ -15,6 +15,7 @@ use editor_assets::AssetId;
 pub enum TriggerSize {
     Md,
     Sm,
+    Compact,
 }
 
 impl TriggerSize {
@@ -22,7 +23,7 @@ impl TriggerSize {
     const fn height(self) -> f32 {
         match self {
             Self::Md => 32.0,
-            Self::Sm => 28.0,
+            Self::Sm | Self::Compact => 28.0,
         }
     }
 }
@@ -41,7 +42,6 @@ pub struct Trigger {
     detail: Option<String>,
     lead: Option<Lead>,
     open: bool,
-    disabled: bool,
     on_activate: Option<Box<dyn Fn()>>,
 }
 
@@ -70,7 +70,6 @@ impl Trigger {
             detail: None,
             lead: None,
             open: false,
-            disabled: false,
             on_activate: None,
         }
     }
@@ -164,8 +163,12 @@ impl Trigger {
         let mut button = if select {
             crate::ui::select::select_button(&theme, lead, words)
         } else {
-            let pad = Space::S8.px();
-            let mut button = bare_button().gap(Space::S8.px()).style(
+            let pad = match self.size {
+                TriggerSize::Compact => Space::S4,
+                TriggerSize::Sm | TriggerSize::Md => Space::S8,
+            }
+            .px();
+            let mut button = bare_button().gap(pad).style(
                 Style::new()
                     .height(Length::Px(self.size.height()))
                     .min_width(Length::Px(0.0))
@@ -178,26 +181,24 @@ impl Trigger {
                     })
                     .radius(Length::Px(Radius::Field.px())),
             );
-            if !self.disabled {
-                button = button.child(live::layer(
-                    Hover::Neutral,
-                    &theme,
-                    Radius::Field.px(),
-                    self.open,
-                ));
-            }
+            button = button.child(live::layer(&theme, Radius::Field.px(), self.open));
             if let Some(lead) = lead {
-                button = button.child(lead);
+                button = button.child(match self.size {
+                    TriggerSize::Compact => lead.style(Style::new().flex_shrink(0.0)),
+                    TriggerSize::Md | TriggerSize::Sm => lead,
+                });
             }
-            button.child(words).child(source_asset_glyph(
-                AssetId::TABLER_CHEVRON_DOWN,
-                IconSize::Sm.px(),
-                theme.colors.text_muted.to_reference_paint(),
-            ))
+            let labeled = button.child(words);
+            match self.size {
+                TriggerSize::Compact => labeled,
+                TriggerSize::Sm | TriggerSize::Md => labeled.child(source_asset_glyph(
+                    AssetId::TABLER_CHEVRON_DOWN,
+                    IconSize::Sm.px(),
+                    theme.colors.text_muted.to_reference_paint(),
+                )),
+            }
         };
-        if self.disabled {
-            button = button.opacity(Opacity::Disabled.alpha());
-        } else if let Some(handler) = self.on_activate {
+        if let Some(handler) = self.on_activate {
             button = button.on_activate(handler);
         }
         let element = button
@@ -207,11 +208,8 @@ impl Trigger {
             .aria_label(self.label)
             .aria_expanded(self.open)
             .keyboard_activation()
-            .disabled(self.disabled)
-            .focusable(!self.disabled);
-        if self.disabled {
-            return element;
-        }
+            .disabled(false)
+            .focusable(true);
         live::track(
             element
                 .cursor(CursorIcon::Pointer)

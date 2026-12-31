@@ -1,8 +1,3 @@
-#![expect(
-    clippy::float_cmp_const,
-    reason = "layout offsets and light levels are exact sums of fixed metrics, so equality is the contract"
-)]
-
 use super::*;
 
 #[test]
@@ -22,6 +17,12 @@ fn changing_face_swaps_from_the_previous_icon() {
         swap.progress(now + DURATION / 2)
             .is_some_and(|frame| frame.progress > 0.0 && frame.progress < 1.0)
     );
+    let hidden = start.incoming();
+    assert_eq!(hidden.opacity, 0.0);
+    assert!(hidden.scale < 1.0 && hidden.blur > 0.0);
+    assert_eq!(Layer::outgoing(1.0), hidden);
+    let shown = Layer::incoming(1.0);
+    assert_eq!((shown.opacity, shown.scale, shown.blur), (1.0, 1.0, 0.0));
     assert_eq!(swap.progress(now + DURATION), None);
 }
 
@@ -135,17 +136,6 @@ fn queued_send_requests_a_card_refresh_even_without_another_engine_event() {
         );
         assert!(!swap.feedback_elapsed(deadline));
     }
-}
-
-#[test]
-fn layers_cross_blur_and_scale() {
-    assert_eq!(Layer::incoming(0.0), Layer::outgoing(1.0));
-    let start = Layer::incoming(0.0);
-    assert_eq!(start.opacity, 0.0);
-    assert_eq!(start.blur, BLUR);
-    assert!(start.scale < 1.0);
-    let end = Layer::incoming(1.0);
-    assert_eq!((end.opacity, end.scale, end.blur), (1.0, 1.0, 0.0));
 }
 
 #[test]

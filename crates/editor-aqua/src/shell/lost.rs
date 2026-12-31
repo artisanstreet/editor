@@ -5,7 +5,7 @@ use crate::core::{
     ConnectionStatus, Core, HostData, HostId, Outage, Problem, Screen, SettingsPage,
 };
 use crate::ui::chrome::glide::CubicBezier;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::{Button, ButtonTone, HitArea, IconSize, Space, Spaced, TextRole};
 use crate::ui::shimmer_text::ShimmerText;
 use crate::ui::theme::{ArtisanTheme, Oklch};
@@ -157,13 +157,7 @@ impl Phase {
     #[must_use]
     fn gear(self, now: Instant, reduced: bool) -> f32 {
         match self {
-            Self::Away { since } if reduced => {
-                if now >= since + EXPLAIN_AFTER {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
+            Self::Away { .. } if reduced => self.explained(now, reduced),
             Self::Away { since } => {
                 eased(ARRIVING, now, since + EXPLAIN_AFTER + GEAR_DELAY, GEAR_FADE)
             }
@@ -534,7 +528,7 @@ impl LostScreen {
             )
             .child(live::track(
                 HitArea::new(GEAR, theme, Role::Button, "Settings")
-                    .child(live::layer(Hover::Neutral, theme, 10.0, false))
+                    .child(live::layer(theme, 10.0, false))
                     .child(
                         Container::new()
                             .style(

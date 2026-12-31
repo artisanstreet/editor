@@ -39,36 +39,14 @@ fn cumulative_native_metadata_is_an_explicit_error_not_a_truncated_catalog() {
         )
         .unwrap();
     }
-    let error = skill_catalog(
-        &[(EngineId::Claude, Some(home))],
-        &settings(&folder.path().join("managed")),
-    )
-    .unwrap_err();
-    assert!(matches!(error, ReadSkillsError::Paging { .. }), "{error}");
-    assert!(native.join("skill-99/SKILL.md").exists());
-}
-#[test]
-fn selecting_native_folder_avoids_hashing_unrelated_catalogs() {
-    let folder = tempfile::tempdir().unwrap();
-    let home = folder.path().join("home");
-    let native = home.join(".claude/skills");
-    for name in ["selected", "unrelated"] {
-        let skill = native.join(name);
-        fs::create_dir_all(&skill).unwrap();
-        fs::write(
-            skill.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Native\n---\n"),
-        )
-        .unwrap();
-    }
-    fs::write(
-        native.join("unrelated/content.bin"),
-        b"unselected native content",
-    )
-    .unwrap();
     let homes = [(EngineId::Claude, Some(home))];
-    assert_eq!(discovered(&homes, None, &[], false, None).unwrap().len(), 2);
-    let selected = discovered(&homes, None, &[], false, Some("selected")).unwrap();
+    let error = skill_catalog(&homes, &settings(&folder.path().join("managed"))).unwrap_err();
+    assert!(matches!(error, ReadSkillsError::Paging { .. }), "{error}");
+    assert!(matches!(
+        discovered(&homes, None, &[], false, None),
+        Err(ReadSkillsError::Paging { .. })
+    ));
+    let selected = discovered(&homes, None, &[], false, Some("skill-99")).unwrap();
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].folder_name, "selected");
+    assert_eq!(selected[0].folder_name, "skill-99");
 }

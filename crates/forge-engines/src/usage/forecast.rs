@@ -370,17 +370,12 @@ fn intervals(readings: &[Reading]) -> impl Iterator<Item = Interval> {
         if after.at <= before.at || after.at - before.at > READING_GAP_LIMIT {
             return None;
         }
-        let reset_between = match (before.resets_at, after.resets_at) {
-            (Some(old), Some(new)) => new > old + HOUR && old < after.at,
-            (None | Some(_), None) | (None, Some(_)) => false,
-        };
-        if reset_between {
-            let reset = before
-                .resets_at
-                .expect("invariant: a reset between readings has an old reset time");
-            let from = reset.max(before.at);
-            return (from < after.at).then_some(Interval::Used {
-                from,
+        if let (Some(reset), Some(next)) = (before.resets_at, after.resets_at)
+            && next > reset.saturating_add(HOUR)
+            && reset < after.at
+        {
+            return Some(Interval::Used {
+                from: reset.max(before.at),
                 until: after.at,
                 used: after.used_percent,
             });

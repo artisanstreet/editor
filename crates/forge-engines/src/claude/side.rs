@@ -233,11 +233,7 @@ fn reply_of(frame: &Value) -> Result<SideReply, SideQueryError> {
         text: if reached_for_a_tool {
             String::new()
         } else {
-            frame["result"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
+            crate::final_reply::without_marker(frame["result"].as_str().unwrap_or_default().trim())
         },
         usage: SideUsage {
             cost: frame["total_cost_usd"]

@@ -17,8 +17,7 @@ pub(super) struct Typing {
 
 impl Typing {
     pub(super) fn new() -> Self {
-        let mut field = Editor::new(PADDING, Mode::SingleLine);
-        field.set_text(PADDING);
+        let field = Editor::new(PADDING, Mode::SingleLine);
         Self {
             field: Rc::new(RefCell::new(field)),
             sticky: Modifiers::NONE,

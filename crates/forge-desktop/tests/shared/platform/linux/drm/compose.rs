@@ -71,6 +71,10 @@ fn a_layer_over_the_edge_is_cut_not_moved() {
         height: 2,
     };
     let mut plain = canvas();
+    for target in [at(-3, 0), at(4, 0), at(0, -3), at(0, 4)] {
+        assert!(plain.draw(&layer(*b"XR24", TWO, target), &numbered(4)));
+        assert_eq!(blues(&plain), [0; 9]);
+    }
     assert!(plain.draw(&layer(*b"XR24", TWO, at(-1, 2)), &numbered(4)));
     assert_eq!(blues(&plain), [0, 0, 0, 0, 0, 0, 2, 0, 0]);
     let mut blended = canvas();

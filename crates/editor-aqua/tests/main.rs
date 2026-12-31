@@ -15,7 +15,6 @@ mod conversation;
 mod core;
 #[path = "frame.rs"]
 mod frame;
-#[path = "gallery.rs"]
 mod gallery;
 #[path = "heatmap.rs"]
 mod heatmap;
@@ -23,7 +22,6 @@ mod heatmap;
 mod hierarchy;
 #[path = "inspector.rs"]
 mod inspector;
-#[path = "logging.rs"]
 mod logging;
 #[path = "markdown.rs"]
 mod markdown;

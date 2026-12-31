@@ -11,6 +11,11 @@ pub fn time(at: Timestamp) -> Option<String> {
 }
 
 #[must_use]
+pub fn date(at: Timestamp) -> Option<String> {
+    date_and_clock(at).map(|(date, _)| date)
+}
+
+#[must_use]
 pub fn date_and_time(at: Timestamp) -> Option<String> {
     let (date, time) = date_and_clock(at)?;
     Some(format!("{date} at {time}"))

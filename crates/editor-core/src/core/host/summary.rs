@@ -8,23 +8,12 @@ use artisan_api::{
 };
 use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ThreadSummary {
     pub value: Option<Arc<InspectorSummary>>,
     pub outline: Arc<[OutlineEntry]>,
     pub loading: bool,
     pub error: Option<crate::core::Problem>,
-}
-
-impl Default for ThreadSummary {
-    fn default() -> Self {
-        Self {
-            value: None,
-            outline: Arc::from([]),
-            loading: false,
-            error: None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -668,11 +657,8 @@ impl HostData {
             | Event::SettledThreads { .. }
             | Event::Reset => None,
         };
-        let facts: Vec<Fact> = fact
-            .into_iter()
-            .chain(edits.clone().map(Fact::Edits))
-            .collect();
-        let (false, Some(seq), Some(thread)) = (facts.is_empty(), *seq, event.thread_id()) else {
+        let empty = fact.is_none() && edits.is_none();
+        let (false, Some(seq), Some(thread)) = (empty, *seq, event.thread_id()) else {
             return;
         };
         let Some(summary) = self
@@ -683,7 +669,7 @@ impl HostData {
             return;
         };
         let before = summary.view.shown();
-        for fact in facts {
+        for fact in fact.into_iter().chain(edits.clone().map(Fact::Edits)) {
             summary.learn(seq, fact);
         }
         let changes = summary.view.changes_since(&before);

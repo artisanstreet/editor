@@ -18,11 +18,17 @@ pub struct Management {
 }
 
 impl Management {
-    pub(super) fn close(&mut self) {
+    pub(super) fn forget(&mut self) {
         *self = Self {
             generation: self.generation + 1,
             ..Self::default()
         };
+    }
+
+    fn close(&mut self) {
+        let settings = self.settings.take();
+        self.forget();
+        self.settings = settings;
     }
 
     #[must_use]
@@ -107,7 +113,6 @@ impl Account {
 
     fn management_saved(&mut self) {
         self.management.revision += 1;
-        self.management.settings = None;
         self.refresh();
         self.manage(Change::Reload);
     }

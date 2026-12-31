@@ -1,7 +1,7 @@
 use super::image_marks;
 use artisan_api::{BlobHash, EngineConfig, ProjectId};
+use editor_core::HostId;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct DraftBody {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host: Option<HostId>,
     pub(crate) path: DraftPath,
     #[serde(default)]
     pub(crate) folder: bool,
@@ -78,46 +80,6 @@ impl TryFrom<PathBuf> for DraftPath {
             Err(path) => Err(NonUnicodePath { path: path.into() }),
         }
     }
-}
-
-#[derive(Debug)]
-pub(crate) enum RemoteBody {
-    Readable(Box<DraftBody>),
-    Unreadable(serde_json::Error),
-}
-
-pub(crate) static EMPTY_BODY: DraftBody = DraftBody {
-    text: String::new(),
-    images: Vec::new(),
-    files: Vec::new(),
-    config: None,
-    project: None,
-    follow_ups: Vec::new(),
-};
-
-fn reconcile<'a, T: PartialEq + ?Sized>(base: &T, local: &'a T, remote: &'a T) -> Option<&'a T> {
-    if local == base {
-        Some(remote)
-    } else if remote == base || local == remote {
-        Some(local)
-    } else {
-        None
-    }
-}
-
-fn merge_attachments<T: Clone + Eq>(base: &[T], local: &[T], remote: &[T]) -> Option<Vec<T>> {
-    if let Some(items) = reconcile(base, local, remote) {
-        return Some(items.to_vec());
-    }
-    let additions = local.strip_prefix(base)?;
-    remote.strip_prefix(base)?;
-    let mut merged = remote.to_vec();
-    for item in additions {
-        if !merged.contains(item) {
-            merged.push(item.clone());
-        }
-    }
-    Some(merged)
 }
 
 struct Edit<'a> {
@@ -178,82 +140,7 @@ pub(super) fn move_positions<'a>(
     }
 }
 
-fn merge_text(base: &str, local: &str, remote: &str) -> Option<String> {
-    if let Some(text) = reconcile(base, local, remote) {
-        return Some(text.to_owned());
-    }
-    let mut edits = [changed_span(base, local), changed_span(base, remote)];
-    edits.sort_unstable_by_key(|edit| edit.start);
-    let [first, second] = edits;
-    let gap = base.get(first.end..second.start)?;
-    if !gap.contains(char::is_whitespace) {
-        return None;
-    }
-    Some(
-        [
-            base.get(..first.start)
-                .expect("invariant: an edit starts on a char boundary of the base"),
-            first.replacement,
-            gap,
-            second.replacement,
-            base.get(second.end..)
-                .expect("invariant: an edit ends on a char boundary of the base"),
-        ]
-        .concat(),
-    )
-}
-
-struct NamedImages<'a>(Vec<&'a BlobHash>);
-
-impl<'a> NamedImages<'a> {
-    fn of(bodies: [&'a DraftBody; 3]) -> Self {
-        let mut names = Vec::new();
-        for hash in bodies.into_iter().flat_map(|body| &body.images) {
-            if !names.contains(&hash) {
-                names.push(hash);
-            }
-        }
-        Self(names)
-    }
-
-    fn marks(&self, images: &[BlobHash]) -> Vec<char> {
-        images
-            .iter()
-            .map(|image| {
-                let name = self
-                    .0
-                    .iter()
-                    .position(|hash| *hash == image)
-                    .expect("invariant: a merged draft only holds images of the merged bodies");
-                image_marks::mark(name as u64)
-            })
-            .collect()
-    }
-
-    fn draw(&self, body: &DraftBody) -> String {
-        let marks: Vec<_> = self.marks(&body.images).into_iter().map(Some).collect();
-        image_marks::drawn(&body.text, &marks)
-    }
-}
-
 impl DraftBody {
-    pub(crate) fn merge(&self, local: &Self, remote: &Self) -> Option<Self> {
-        if local.project != remote.project {
-            return None;
-        }
-        let images = merge_attachments(&self.images, &local.images, &remote.images)?;
-        let named = NamedImages::of([self, local, remote]);
-        let text = merge_text(&named.draw(self), &named.draw(local), &named.draw(remote))?;
-        Some(Self {
-            text: image_marks::written(&text, &named.marks(&images)),
-            images,
-            files: merge_attachments(&self.files, &local.files, &remote.files)?,
-            config: reconcile(&self.config, &local.config, &remote.config)?.clone(),
-            project: local.project.clone(),
-            follow_ups: reconcile(&self.follow_ups, &local.follow_ups, &remote.follow_ups)?.clone(),
-        })
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
             && self.images.is_empty()
@@ -263,11 +150,49 @@ impl DraftBody {
             && self.follow_ups.is_empty()
     }
 
-    pub(crate) fn to_wire(&self) -> Value {
-        if self.is_empty() {
-            Value::Null
-        } else {
-            serde_json::to_value(self).expect("invariant: a draft body serializes to JSON")
+    #[must_use]
+    pub fn has_content(&self) -> bool {
+        !self.text.trim().is_empty()
+            || !self.images.is_empty()
+            || !self.files.is_empty()
+            || !self.follow_ups.is_empty()
+    }
+
+    pub(crate) fn image_hashes(&self) -> Box<dyn Iterator<Item = &BlobHash> + '_> {
+        Box::new(
+            self.images
+                .iter()
+                .chain(self.follow_ups.iter().flat_map(Self::image_hashes)),
+        )
+    }
+
+    pub(crate) fn belongs_to(&mut self, host: &HostId) {
+        for file in &mut self.files {
+            file.host.get_or_insert_with(|| host.clone());
+        }
+        for waiting in &mut self.follow_ups {
+            waiting.belongs_to(host);
+        }
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> String {
+        if let Some(line) = self
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+        {
+            return line.to_owned();
+        }
+        match (self.images.len(), self.files.as_slice()) {
+            (_, [file, ..]) => file.path.name().to_owned(),
+            (1, []) => "Image".to_owned(),
+            (0, []) => self
+                .follow_ups
+                .first()
+                .map_or_else(|| "Draft".to_owned(), Self::summary),
+            (count, []) => format!("{count} images"),
         }
     }
 
@@ -279,51 +204,3 @@ impl DraftBody {
         self.images.len() - 1
     }
 }
-
-impl RemoteBody {
-    pub(crate) fn from_wire(body: Value) -> Self {
-        match body {
-            Value::Null => Self::Readable(Box::default()),
-            body @ (Value::Bool(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::Array(_)
-            | Value::Object(_)) => match serde_json::from_value(body) {
-                Ok(body) => Self::Readable(Box::new(body)),
-                Err(error) => Self::Unreadable(error),
-            },
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        match self {
-            Self::Readable(body) => body.is_empty(),
-            Self::Unreadable(_) => false,
-        }
-    }
-
-    pub(crate) fn matches(&self, local: &DraftBody) -> bool {
-        match self {
-            Self::Readable(body) => **body == *local,
-            Self::Unreadable(_) => false,
-        }
-    }
-
-    pub(crate) const fn unreadable(&self) -> Option<&serde_json::Error> {
-        match self {
-            Self::Readable(_) => None,
-            Self::Unreadable(error) => Some(error),
-        }
-    }
-
-    pub(crate) fn shown(&self) -> DraftBody {
-        match self {
-            Self::Readable(body) => (**body).clone(),
-            Self::Unreadable(_) => DraftBody::default(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "../../tests/composer/draft_body.rs"]
-mod tests;

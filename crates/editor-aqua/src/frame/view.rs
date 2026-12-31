@@ -159,16 +159,7 @@ pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32)
     let dismiss = Rc::clone(&sidebar.emit);
     let escape = Rc::clone(&sidebar.emit);
     let dim = Container::new()
-        .style(
-            cover()
-                .opacity(progress)
-                .background_paint(aqua_core::BackgroundPaint::Solid(aqua_core::Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: dim_strength,
-                })),
-        )
+        .style(crate::ui::kit::surface::scrim(dim_strength).opacity(progress))
         .build()
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
             if matches!(
@@ -222,7 +213,7 @@ pub(crate) fn drawer_view(theme: &ArtisanTheme, sidebar: Sidebar, progress: f32)
 
 #[must_use]
 pub(crate) fn search_anchor() -> crate::frame::search::Anchor {
-    let rail = crate::frame::search::rail_width();
+    let rail = crate::frame::search::RAIL_EDGE;
     let left = (COLLAPSED_WIDTH - rail) / 2.0;
     crate::frame::search::Anchor {
         left,
@@ -372,7 +363,7 @@ fn rail_view(
     let anchor = search_anchor();
     let bottom = shortcuts.as_ref().map(|_| anchor.bottom);
     let rail = Container::column()
-        .width(crate::frame::search::rail_width())
+        .width(crate::frame::search::RAIL_EDGE)
         .spaced(Space::S16)
         .style(
             Style::new()
@@ -419,6 +410,8 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
     let focus = Rc::clone(&sidebar.emit);
     let toggle = Rc::clone(&sidebar.emit);
     let rows = wordmark_ink(theme, &sidebar.wordmark, theme.colors.text);
+    let inset = Space::S6;
+    let pad = inset.px();
     let label = if sidebar.open {
         "Hide sidebar"
     } else {
@@ -429,9 +422,15 @@ fn wordmark(theme: &ArtisanTheme, sidebar: &Sidebar) -> Element {
         .height(WORDMARK_HEIGHT)
         .child(
             HitArea::new(WORDMARK, theme, Role::Button, label)
-                .child(rows)
+                .child(Container::new().padded(inset).child(rows).build())
                 .on_activate(move || toggle(Event::Toggle))
                 .build()
+                .style(
+                    Style::new()
+                        .absolute_at(Some(-pad), Some(-pad), None, None)
+                        .width(Length::Px(pad.mul_add(2.0, WORDMARK_WIDTH)))
+                        .height(Length::Px(pad.mul_add(2.0, WORDMARK_HEIGHT))),
+                )
                 .debug_selector(WORDMARK)
                 .tab_index(0)
                 .on_hover_change(move |inside| hover(Event::Hover(inside)))

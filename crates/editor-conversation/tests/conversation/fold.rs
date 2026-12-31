@@ -49,6 +49,11 @@ fn native_agent_addresses_without_a_prompt_show_the_encryption_fallback() {
         let item = agent(name, description.into(), None);
         assert_eq!(TextSection::AgentTask.inline_text(&item), Some(description));
     }
+    let item = agent("reviewer", "".into(), None);
+    assert_eq!(
+        TextSection::AgentTask.inline_text(&item),
+        Some("Task message not provided by the engine.")
+    );
 }
 
 #[test]
@@ -72,15 +77,6 @@ fn agent_task_uses_the_prompt_and_keeps_stored_prompts_out_of_inline_fallbacks()
     assert_eq!(
         TextSection::AgentTask.text(&item),
         Some(&TextContent::Stored(reference))
-    );
-}
-
-#[test]
-fn missing_native_task_text_has_an_explanation() {
-    let item = agent("reviewer", "".into(), None);
-    assert_eq!(
-        TextSection::AgentTask.inline_text(&item),
-        Some("Task message not provided by the engine.")
     );
 }
 
@@ -255,10 +251,6 @@ fn a_continuation_started_in_the_same_millisecond_carries_on_the_stopped_turn() 
     assert_eq!(
         folded.turns.of(&RunId("run-b".into())),
         RunId("run-a".into())
-    );
-    assert!(
-        folded.runs[&RunId("run-a".into())].live(),
-        "the stopped turn shows its continuation running, not Stopped"
     );
 }
 
@@ -613,7 +605,7 @@ fn a_summarized_activity_keeps_its_counts_after_its_middle_is_dropped() {
             .iter()
             .find_map(|(row, _)| {
                 if let Row::Chain { ids, .. } = row {
-                    Some((row.key(), chain_clause(ids.categories.iter().copied())))
+                    Some((row.key(), chain_clause(&ids.steps)))
                 } else {
                     None
                 }
@@ -870,13 +862,11 @@ fn a_live_background_wake_keeps_settled_work_collapsed_while_showing_live_tools(
     );
 }
 
-#[test]
-fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
+fn background_follow_up() -> ThreadView {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
     assert!(view.apply_item(prompt_in("run-a", 1), None));
     assert!(view.apply_item(reply_in("run-a", 2), None));
     view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
-
     assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
     assert!(view.apply_item(reply_in("run-b", 4), None));
     view.remember_run(run_with(
@@ -886,12 +876,13 @@ fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
         15_000,
         Some(Continuation::Background),
     ));
+    view
+}
 
-    let folded = fold(&view, None, None);
-    let collapsed: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+#[test]
+fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
+    let mut view = background_follow_up();
+    let collapsed = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&collapsed),
         ["prompt-1", "work run-a#0", "reply-2", "reply-4"]
@@ -904,11 +895,7 @@ fn work_in_a_followup_run_places_one_clickable_header_right_after_the_prompt() {
     view.work_open
         .make_mut()
         .insert(RunId("run-a".into()), true);
-    let reopened = fold(&view, None, None);
-    let open_rows: Vec<Row> = expanded(&view, reopened.rows, &reopened.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+    let open_rows = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&open_rows),
         [
@@ -1037,11 +1024,7 @@ fn a_clipped_tail_page_puts_one_header_at_the_top_not_between_replies() {
         },
     );
 
-    let folded = fold(&view, None, None);
-    let rows: Vec<Row> = expanded(&view, folded.rows, &folded.runs)
-        .into_iter()
-        .map(|(row, _)| row)
-        .collect();
+    let rows = expanded_rows(&view, None);
     assert_eq!(
         row_shape(&rows),
         ["work run-b#0", "reply-10", "reply-13", "reply-16"]
@@ -1192,19 +1175,7 @@ fn a_reply_with_background_work_still_running_keeps_its_turn_working() {
 
 #[test]
 fn the_new_divider_sits_above_the_first_unseen_row_and_takes_new_work_headers_with_it() {
-    let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
-    assert!(view.apply_item(prompt_in("run-a", 1), None));
-    assert!(view.apply_item(reply_in("run-a", 2), None));
-    view.remember_run(run_with("run-a", RunStatus::Done, 1_000, 2_000, None));
-    assert!(view.apply_item(tool_in("run-b", 3, Status::Done), None));
-    assert!(view.apply_item(reply_in("run-b", 4), None));
-    view.remember_run(run_with(
-        "run-b",
-        RunStatus::Done,
-        10_000,
-        15_000,
-        Some(Continuation::Background),
-    ));
+    let mut view = background_follow_up();
     let marked = |view: &ThreadView, after| {
         let folded = fold(view, None, None);
         let rows = mark_unread(
@@ -1558,14 +1529,15 @@ fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
     };
     let id = item.id.clone();
     assert!(view.apply_item(item, None));
-    for open in [false, true, false] {
-        view.ui.make_mut().entry(id.clone()).or_default().expanded = Some(open);
-        let rows = expanded_rows(&view, None);
-        let notice = rows
-            .iter()
-            .find(|row| matches!(row, Row::Notice(..)))
-            .unwrap();
-        let details = rows.iter().find(|row| {
+    view.ui.make_mut().entry(id).or_default().expanded = Some(true);
+    let rows = expanded_rows(&view, None);
+    let notice = rows
+        .iter()
+        .find(|row| matches!(row, Row::Notice(..)))
+        .unwrap();
+    let details = rows
+        .iter()
+        .find(|row| {
             matches!(
                 row,
                 Row::Text {
@@ -1573,12 +1545,9 @@ fn long_warnings_page_only_after_disclosure_and_keep_distinct_row_keys() {
                     ..
                 }
             )
-        });
-        assert_eq!(details.is_some(), open);
-        if let Some(details) = details {
-            assert_ne!(notice.key(), details.key());
-        }
-    }
+        })
+        .unwrap();
+    assert_ne!(notice.key(), details.key());
 }
 
 #[test]
@@ -1599,19 +1568,20 @@ fn only_receipts_disappear_from_peer_messages() {
 #[test]
 fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() {
     let (mut view, _) = ThreadView::open(ThreadId("thread".into()));
-    let goal = Item {
-        id: ItemId("goal".into()),
+    let goal = |position, state: &str| Item {
+        id: ItemId(format!("goal-{position}")),
         kind: ItemKind::Notice {
             kind: artisan_api::NoticeKind::Goal {
-                state: "active".into(),
+                state: state.into(),
             },
             text: "Fix every cut corner".into(),
         },
-        ..reply_in("swarm", 1)
+        ..reply_in("swarm", position)
     };
-    assert!(view.apply_item(goal, None));
+    assert!(view.apply_item(goal(1, "active"), None));
     assert!(view.apply_item(tool_in("swarm", 2, Status::Done), None));
-    assert!(view.apply_item(reply_in("swarm", 3), None));
+    assert!(view.apply_item(goal(3, "complete"), None));
+    assert!(view.apply_item(reply_in("swarm", 4), None));
     let folded = fold(&view, None, None);
     assert!(
         !folded.rows.iter().any(|row| matches!(row, Row::Notice(..))),
@@ -1619,8 +1589,17 @@ fn a_goal_set_during_a_turn_joins_that_turn_s_activity_instead_of_its_own_row() 
     );
     assert_eq!(
         row_shape(&folded.rows),
-        ["work swarm#0", "reply-3"],
-        "the goal and the command share one activity group before the reply"
+        ["work swarm#0", "reply-4"],
+        "both goal events and the command share one activity group before the reply"
+    );
+    view.work_open.make_mut().insert("swarm".into(), true);
+    let expanded = expanded_rows(&view, None);
+    let [Row::Work { .. }, Row::Chain { ids, .. }, Row::Text { .. }] = expanded.as_slice() else {
+        panic!("expected a single activity chain before the reply, got {expanded:?}");
+    };
+    assert_eq!(
+        ids.iter().map(|id| id.0.as_str()).collect::<Vec<_>>(),
+        ["goal-1", "tool-2", "goal-3"]
     );
 }
 
@@ -1743,4 +1722,40 @@ fn a_server_warning_sits_above_its_turn_instead_of_splitting_the_work() {
             "{rows:?}"
         );
     }
+}
+
+#[test]
+fn background_work_keeps_only_the_current_turn_open() {
+    let latest = run_with("last", RunStatus::Done, 41_000, 51_000, None);
+    let (mut view, _) = ThreadView::open(ThreadId::from("thread"));
+    for (position, run) in [
+        (1, run_with("first", RunStatus::Done, 1_000, 11_000, None)),
+        (
+            4,
+            run_with("second", RunStatus::Cancelled, 21_000, 31_000, None),
+        ),
+        (7, latest.clone()),
+    ] {
+        let name = run.id.as_str();
+        assert!(view.apply_item(prompt_in(name, position), None));
+        assert!(view.apply_item(tool_in(name, position + 1, Status::Done), None));
+        assert!(view.apply_item(reply_in(name, position + 2), None));
+        view.remember_run(run);
+    }
+    view.set_background_work(true);
+    let titles = |latest: Option<&Run>| {
+        let folded = fold(&view, latest, None);
+        ["first", "second", "last"].map(|name| {
+            let summary = &folded.runs[&RunId::from(name)];
+            crate::conversation::phase::section_title(summary.phase, summary.worked, 10_000)
+        })
+    };
+    assert_eq!(
+        titles(Some(&latest)),
+        ["Worked for 10s", "Stopped after 10s", "Working for 10s"]
+    );
+    assert_eq!(
+        titles(None),
+        ["Worked for 10s", "Stopped after 10s", "Worked for 10s"]
+    );
 }

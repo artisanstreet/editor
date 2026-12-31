@@ -104,6 +104,13 @@ fn the_picker_finishes_its_last_jump_frame_and_yields_to_a_reader_interrupting_i
         panic!("a jump should move the list without replacing its rows");
     };
     assert!(middle > 0.0 && middle < target);
+    let mut forward = scroll;
+    let reader = middle + 40.0;
+    test_support::assert_near!(
+        forward.offset(reader, reader + 100.0, now + JUMP_DURATION / 2, false),
+        reader
+    );
+    assert!(!forward.jumping());
     let mut interrupted = scroll;
     let end = now + JUMP_DURATION;
     assert_eq!(

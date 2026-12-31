@@ -2,30 +2,17 @@ use crate::Hub;
 use crate::Refused;
 use crate::error::{self, ErrorClass};
 use artisan_api::{
-    Approval, ApprovalRequest, Decision, ItemId, ItemKind, Permissions, Status, ThreadId, ToolKind,
+    Approval, ApprovalRequest, Decision, ItemId, ItemKind, Status, ThreadId, ToolKind,
 };
-use forge_store::{NewItem, ReadThreadError, UpsertItemError};
+use forge_store::{NewItem, UpsertItemError};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 const ANSWER_WITHIN: Duration = Duration::from_mins(9);
 
-#[derive(Debug)]
-struct OwnApproval {
-    thread: ThreadId,
-    permission: bool,
-    answer: oneshot::Sender<Decision>,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
-    #[error("read the thread's access to ask approval for {tool}")]
-    ReadThread {
-        tool: String,
-        #[source]
-        source: ReadThreadError,
-    },
     #[error("show the approval card for {tool}")]
     ShowCard {
         tool: String,
@@ -60,7 +47,6 @@ impl ApprovalError {
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {
-            Self::ReadThread { .. } => ErrorClass::Internal,
             Self::ShowCard { source, .. } | Self::SettleCard { source, .. } => {
                 error::write(&source.cause)
             }
@@ -70,45 +56,6 @@ impl ApprovalError {
 }
 
 impl Hub {
-    pub async fn ask_approval(
-        &self,
-        thread: &ThreadId,
-        tool: &str,
-        description: String,
-    ) -> Result<(), ApprovalError> {
-        self.ask_approval_on(forge_engines::ARTISAN_MCP, thread, tool, description)
-            .await
-    }
-
-    pub async fn ask_user(
-        &self,
-        thread: &ThreadId,
-        tool: &str,
-        description: String,
-    ) -> Result<(), ApprovalError> {
-        self.ask_user_on(forge_engines::ARTISAN_MCP, thread, tool, description)
-            .await
-    }
-
-    pub async fn ask_approval_on(
-        &self,
-        server: &str,
-        thread: &ThreadId,
-        tool: &str,
-        description: String,
-    ) -> Result<(), ApprovalError> {
-        self.show_card(
-            server,
-            thread,
-            tool,
-            description,
-            true,
-            ANSWER_WITHIN,
-            std::future::pending(),
-        )
-        .await
-    }
-
     pub async fn ask_user_on(
         &self,
         server: &str,
@@ -121,7 +68,6 @@ impl Hub {
             thread,
             tool,
             description,
-            false,
             ANSWER_WITHIN,
             std::future::pending(),
         )
@@ -142,24 +88,18 @@ impl Hub {
             thread,
             tool,
             description,
-            false,
             within,
             answered_elsewhere,
         )
         .await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "every way of asking shares one card lifecycle"
-    )]
     async fn show_card(
         &self,
         server: &str,
         thread: &ThreadId,
         tool: &str,
         description: String,
-        permission: bool,
         within: Duration,
         answered_elsewhere: impl Future<Output = Decision>,
     ) -> Result<(), ApprovalError> {
@@ -170,27 +110,7 @@ impl Hub {
             || (None, CancellationToken::new()),
             |run| (Some(run.id.clone()), run.cancel.child_token()),
         );
-        let mut waiting = Waiting::register(
-            self,
-            id.clone(),
-            OwnApproval {
-                thread: thread.clone(),
-                permission,
-                answer,
-            },
-        );
-        if permission
-            && store
-                .thread(thread)
-                .await
-                .map_err(|source| ApprovalError::ReadThread {
-                    tool: tool.to_owned(),
-                    source,
-                })?
-                .is_some_and(|thread| thread.config.permissions == Permissions::Full)
-        {
-            return Ok(());
-        }
+        let mut waiting = Waiting::register(self, id.clone(), answer);
         let card = |status, decision| NewItem {
             id: id.clone(),
             thread_id: thread.clone(),
@@ -262,24 +182,22 @@ impl Hub {
     pub(crate) fn answer_own_approval(&self, item: &ItemId, decision: Decision) -> bool {
         self.inner.approvals.answer(item, decision)
     }
-
-    pub(crate) fn allow_own_approvals(&self, thread: &ThreadId) {
-        self.inner.approvals.allow_permissions(thread);
-    }
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct OwnApprovals(std::sync::Mutex<std::collections::HashMap<ItemId, OwnApproval>>);
+pub(crate) struct OwnApprovals(std::sync::Mutex<OpenCards>);
+
+type OpenCards = std::collections::HashMap<ItemId, oneshot::Sender<Decision>>;
 
 impl OwnApprovals {
-    fn cards(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<ItemId, OwnApproval>> {
+    fn cards(&self) -> std::sync::MutexGuard<'_, OpenCards> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn open(&self, id: ItemId, card: OwnApproval) {
-        self.cards().insert(id, card);
+    fn open(&self, id: ItemId, answer: oneshot::Sender<Decision>) {
+        self.cards().insert(id, answer);
     }
 
     fn withdraw(&self, id: &ItemId) {
@@ -287,29 +205,13 @@ impl OwnApprovals {
     }
 
     fn answer(&self, item: &ItemId, decision: Decision) -> bool {
-        let Some(card) = self.cards().remove(item) else {
+        let Some(answer) = self.cards().remove(item) else {
             return false;
         };
-        if card.answer.send(decision).is_err() {
+        if answer.send(decision).is_err() {
             tracing::debug!(%item, "the asker stopped waiting; the card is answered anyway");
         }
         true
-    }
-
-    fn allow_permissions(&self, thread: &ThreadId) {
-        let mut cards = self.cards();
-        let waiting: Vec<ItemId> = cards
-            .iter()
-            .filter(|(_, card)| card.permission && card.thread == *thread)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in waiting {
-            if let Some(card) = cards.remove(&id)
-                && card.answer.send(Decision::AllowOnce).is_err()
-            {
-                tracing::debug!(item = %id, "the asker stopped waiting; the card is allowed anyway");
-            }
-        }
     }
 }
 
@@ -348,8 +250,8 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn register(hub: &Hub, id: ItemId, card: OwnApproval) -> Self {
-        hub.inner.approvals.open(id.clone(), card);
+    fn register(hub: &Hub, id: ItemId, answer: oneshot::Sender<Decision>) -> Self {
+        hub.inner.approvals.open(id.clone(), answer);
         Self {
             hub: hub.clone(),
             id,

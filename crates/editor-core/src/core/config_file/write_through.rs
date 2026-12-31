@@ -27,7 +27,7 @@ pub(super) fn rename(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
     move_file(&source, &wide(to), flags)
 }
 
-pub(super) fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
     move_file(
         &wide(from),
         &wide(to),

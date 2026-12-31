@@ -325,10 +325,10 @@ pub enum StartForgeError {
     Start {
         data_dir: PathBuf,
         #[source]
-        source: ForgeFailure,
+        source: Box<forge_http::StartError>,
     },
     #[error("read the address Forge bound")]
-    Address(#[source] ForgeFailure),
+    Address(#[source] std::io::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1045,9 +1045,7 @@ impl ForgeServer {
             data_dir,
             source: source.into(),
         })?;
-        let address = server
-            .local_addr()
-            .map_err(|source| StartForgeError::Address(source.into()))?;
+        let address = server.local_addr().map_err(StartForgeError::Address)?;
         let store = server.store().clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -1317,6 +1315,8 @@ pub enum SnapshotError {
     },
     #[error("the thread cursor did not advance past {thread} at sequence {seq}")]
     ThreadsStuck { thread: ThreadId, seq: u64 },
+    #[error(transparent)]
+    Child(#[from] forge_store::ReadThreadWithRunError),
     #[error("read a page of items")]
     Page(#[source] forge_store::ItemsPageError),
     #[error("the item cursor of thread {thread} did not advance past {position}")]
@@ -1383,6 +1383,54 @@ impl ImmutableFixture {
             return Err(FixtureError::Changed {
                 path: path.to_owned(),
             });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct SeedLayer<'a> {
+    threads: Vec<&'a CreateThread>,
+    runs: Vec<&'a Run>,
+    items: Vec<&'a FixtureItem>,
+}
+
+impl SeedLayer<'_> {
+    async fn write(self, store: &forge_store::Store) -> Result<(), SeedError> {
+        for thread in self.threads {
+            store
+                .create_thread(thread.clone())
+                .await
+                .map_err(|source| SeedError::Thread {
+                    thread: thread.id.clone(),
+                    source,
+                })?;
+        }
+        for run in self.runs {
+            store
+                .upsert_run(run.clone())
+                .await
+                .map_err(|source| SeedError::Run {
+                    run: run.id.clone(),
+                    source,
+                })?;
+        }
+        for item in self.items {
+            store
+                .upsert_item(forge_store::NewItem {
+                    id: item.id.clone(),
+                    thread_id: item.thread_id.clone(),
+                    run_id: item.run_id.clone(),
+                    parent_id: item.parent_id.clone(),
+                    native_id: item.native_id.clone(),
+                    status: item.status,
+                    kind: item.kind.clone(),
+                })
+                .await
+                .map_err(|source| SeedError::Item {
+                    item: item.id.clone(),
+                    source,
+                })?;
         }
         Ok(())
     }
@@ -1489,10 +1537,29 @@ impl Fixture {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one seed transaction writing every fixture table in dependency order"
-    )]
+    fn seed_layers(&self) -> Vec<SeedLayer<'_>> {
+        let mut depths = BTreeMap::new();
+        let mut layers = Vec::new();
+        for thread in &self.threads {
+            let depth = thread
+                .parent_thread_id
+                .as_ref()
+                .map_or(0, |parent| depths[parent] + 1);
+            if depth == layers.len() {
+                layers.push(SeedLayer::default());
+            }
+            layers[depth].threads.push(thread);
+            depths.insert(&thread.id, depth);
+        }
+        for run in &self.runs {
+            layers[depths[&run.thread_id]].runs.push(run);
+        }
+        for item in &self.items {
+            layers[depths[&item.thread_id]].items.push(item);
+        }
+        layers
+    }
+
     pub async fn seed(&self, store: &forge_store::Store) -> Result<StoreSnapshot, SeedError> {
         self.validate().map_err(SeedError::Invalid)?;
         let initial = store.state().await.map_err(SeedError::State)?;
@@ -1519,11 +1586,7 @@ impl Fixture {
         {
             return Err(SeedError::UnexpectedBuiltin);
         }
-        let builtins: BTreeSet<_> = initial
-            .projects
-            .iter()
-            .map(|project| project.id.clone())
-            .collect();
+        let builtins: BTreeSet<_> = initial.projects.iter().map(|project| &project.id).collect();
         if let Some(project) = self.projects.iter().find(|project| {
             project.id.is_scratch()
                 && builtins.contains(&project.id)
@@ -1543,40 +1606,8 @@ impl Fixture {
                     source,
                 })?;
         }
-        for thread in &self.threads {
-            store
-                .create_thread(thread.clone())
-                .await
-                .map_err(|source| SeedError::Thread {
-                    thread: thread.id.clone(),
-                    source,
-                })?;
-        }
-        for run in &self.runs {
-            store
-                .upsert_run(run.clone())
-                .await
-                .map_err(|source| SeedError::Run {
-                    run: run.id.clone(),
-                    source,
-                })?;
-        }
-        for item in &self.items {
-            store
-                .upsert_item(forge_store::NewItem {
-                    id: item.id.clone(),
-                    thread_id: item.thread_id.clone(),
-                    run_id: item.run_id.clone(),
-                    parent_id: item.parent_id.clone(),
-                    native_id: item.native_id.clone(),
-                    status: item.status,
-                    kind: item.kind.clone(),
-                })
-                .await
-                .map_err(|source| SeedError::Item {
-                    item: item.id.clone(),
-                    source,
-                })?;
+        for layer in self.seed_layers() {
+            layer.write(store).await?;
         }
         for (key, value) in &self.settings {
             store
@@ -1590,37 +1621,27 @@ impl Fixture {
         let snapshot = StoreSnapshot::capture_stable(store, self)
             .await
             .map_err(SeedError::Snapshot)?;
-        let expected: BTreeSet<_> = self.items.iter().map(|item| item.id.clone()).collect();
+        let expected: BTreeSet<_> = self.items.iter().map(|item| &item.id).collect();
         let actual: BTreeSet<_> = snapshot
             .items
             .values()
             .flatten()
-            .map(|item| item.id.clone())
+            .map(|item| &item.id)
             .collect();
         if actual != expected {
             return Err(SeedError::Items);
         }
-        let mut expected_projects: BTreeSet<_> = self
-            .projects
-            .iter()
-            .map(|project| project.id.clone())
-            .collect();
+        let mut expected_projects: BTreeSet<_> =
+            self.projects.iter().map(|project| &project.id).collect();
         expected_projects.extend(builtins);
         let actual_projects: BTreeSet<_> = snapshot
             .projects
             .iter()
-            .map(|project| project.id.clone())
+            .map(|project| &project.id)
             .collect();
-        let expected_threads: BTreeSet<_> = self
-            .threads
-            .iter()
-            .map(|thread| thread.id.clone())
-            .collect();
-        let actual_threads: BTreeSet<_> = snapshot
-            .threads
-            .iter()
-            .map(|thread| thread.id.clone())
-            .collect();
+        let expected_threads: BTreeSet<_> = self.threads.iter().map(|thread| &thread.id).collect();
+        let actual_threads: BTreeSet<_> =
+            snapshot.threads.iter().map(|thread| &thread.id).collect();
         if expected_projects != actual_projects || expected_threads != actual_threads {
             return Err(SeedError::ProjectsOrThreads);
         }
@@ -1680,53 +1701,70 @@ impl StoreSnapshot {
         }
     }
 
+    async fn capture_threads(
+        store: &forge_store::Store,
+        fixture: &Fixture,
+    ) -> Result<forge_store::Snapshot, SnapshotError> {
+        let mut state = store.state().await.map_err(SnapshotError::State)?;
+        let mut threads: BTreeSet<_> = state
+            .threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect();
+        let mut runs: BTreeSet<_> = state.runs.iter().map(|run| run.id.clone()).collect();
+        while let Some(before) = state.threads_next.take() {
+            let page = store
+                .threads_page(ThreadsQuery {
+                    window: ThreadWindow::Before(before.clone()),
+                    limit: Some(200),
+                    ..ThreadsQuery::default()
+                })
+                .await
+                .map_err(|source| SnapshotError::Threads {
+                    thread: before.id.clone(),
+                    seq: before.activity_seq,
+                    source,
+                })?;
+            if page.next.as_ref().is_some_and(|next| {
+                (next.activity_seq, &next.id) >= (before.activity_seq, &before.id)
+            }) {
+                return Err(SnapshotError::ThreadsStuck {
+                    thread: before.id,
+                    seq: before.activity_seq,
+                });
+            }
+            state.threads.extend(
+                page.threads
+                    .into_iter()
+                    .filter(|thread| threads.insert(thread.id.clone())),
+            );
+            state.runs.extend(
+                page.runs
+                    .into_iter()
+                    .filter(|run| runs.insert(run.id.clone())),
+            );
+            state.threads_next = page.next;
+        }
+        for child in &fixture.threads {
+            if child.parent_thread_id.is_some()
+                && !threads.contains(&child.id)
+                && let Some((thread, latest)) = store.thread_with_latest_run(&child.id).await?
+            {
+                state.threads.push(thread);
+                state
+                    .runs
+                    .extend(latest.filter(|run| runs.insert(run.id.clone())));
+            }
+        }
+        Ok(state)
+    }
+
     async fn capture_once(
         store: &forge_store::Store,
         fixture: &Fixture,
     ) -> Result<Self, SnapshotError> {
-        let mut state = store.state().await.map_err(SnapshotError::State)?;
+        let state = Self::capture_threads(store, fixture).await?;
         let head = state.head;
-        if state.threads_next.is_some() {
-            let mut threads: BTreeSet<_> = state
-                .threads
-                .iter()
-                .map(|thread| thread.id.clone())
-                .collect();
-            let mut runs: BTreeSet<_> = state.runs.iter().map(|run| run.id.clone()).collect();
-            while let Some(before) = state.threads_next.take() {
-                let page = store
-                    .threads_page(ThreadsQuery {
-                        window: ThreadWindow::Before(before.clone()),
-                        limit: Some(200),
-                        ..ThreadsQuery::default()
-                    })
-                    .await
-                    .map_err(|source| SnapshotError::Threads {
-                        thread: before.id.clone(),
-                        seq: before.activity_seq,
-                        source,
-                    })?;
-                if page.next.as_ref().is_some_and(|next| {
-                    (next.activity_seq, &next.id) >= (before.activity_seq, &before.id)
-                }) {
-                    return Err(SnapshotError::ThreadsStuck {
-                        thread: before.id,
-                        seq: before.activity_seq,
-                    });
-                }
-                state.threads.extend(
-                    page.threads
-                        .into_iter()
-                        .filter(|thread| threads.insert(thread.id.clone())),
-                );
-                state.runs.extend(
-                    page.runs
-                        .into_iter()
-                        .filter(|run| runs.insert(run.id.clone())),
-                );
-                state.threads_next = page.next;
-            }
-        }
         let mut items = BTreeMap::new();
         for thread in &fixture.threads {
             let mut after = 0;
@@ -1825,29 +1863,10 @@ impl CheckpointState {
         {
             return Err(CheckpointDigestError::Pending);
         }
-        let value = canonical(serde_json::to_value(self).map_err(CheckpointDigestError::Encode)?);
+        let mut value = serde_json::to_value(self).map_err(CheckpointDigestError::Encode)?;
+        value.sort_all_objects();
         Ok(hex::encode(Sha256::digest(
             serde_json::to_vec(&value).map_err(CheckpointDigestError::Encode)?,
         )))
-    }
-}
-
-fn canonical(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(values) => serde_json::Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, canonical(value)))
-                .collect::<BTreeMap<_, _>>()
-                .into_iter()
-                .collect(),
-        ),
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.into_iter().map(canonical).collect())
-        }
-        value @ (serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_)) => value,
     }
 }

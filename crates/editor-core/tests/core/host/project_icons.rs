@@ -22,6 +22,7 @@ fn forge_with_clock(clock: &std::sync::Arc<ManualClock>) -> StubbedHost {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     let mut forge = StubbedHost::start_with_clock(state, axum::Router::new(), clock.clock());
     forge.core.set_image_assets(ImageAssets::default());
@@ -171,8 +172,7 @@ fn retrying_project_icons_reloads_an_icon_whose_image_failed() {
 }
 
 fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -> HeldRequest {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
+    test_support::wait::wait_for("project icon refresh", Duration::from_secs(10), || {
         forge.core.drain_with(|_, event| {
             if matches!(
                 event,
@@ -186,15 +186,8 @@ fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -
         });
         clock.advance(Duration::from_secs(301));
         forge.host_mut().load_project_icon(&project());
-        if let Some(read) = forge.forge.try_take("GET", ICON) {
-            return read;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Editor never re-read the project icon"
-        );
-        std::thread::park_timeout(Duration::from_millis(1));
-    }
+        forge.forge.try_take("GET", ICON)
+    })
 }
 
 #[test]
@@ -230,6 +223,7 @@ fn every_requested_project_gets_an_icon_read_even_when_the_first_batch_is_busy()
             seq: i + 1,
             created_at: 0,
             removed: false,
+            web_url: None,
         });
     }
     let projects: Vec<_> = state

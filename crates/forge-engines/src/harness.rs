@@ -61,7 +61,6 @@ pub enum Input {
     InterruptSteer(UserInput),
     Answer { key: String, answer: Answer },
     ClearGoal,
-    SetPermissions(artisan_api::Permissions),
 }
 
 #[expect(
@@ -161,6 +160,7 @@ pub struct Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
     Overloaded,
+    SignedOut,
     UsageLimit { resets_at: Option<Timestamp> },
 }
 
@@ -421,6 +421,12 @@ pub struct SideUsage {
     pub input: u64,
     pub cached_input: u64,
     pub output: u64,
+}
+
+pub(crate) async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
+    for event in events {
+        io.emit(event).await;
+    }
 }
 
 impl RunIo {

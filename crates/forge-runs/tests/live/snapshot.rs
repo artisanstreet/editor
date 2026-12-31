@@ -15,7 +15,7 @@ async fn reconnecting_to_one_conversation_skips_terminal_output_and_other_thread
     let hub = &fixture.hub;
     let mut threads = vec![fixture.thread_id.clone()];
     for _ in 1..8 {
-        threads.push(second_thread(&fixture, Permissions::Full).await);
+        threads.push(second_thread(&fixture).await);
     }
     let output = "x".repeat(256 * 1024);
     for thread in &threads {
@@ -74,27 +74,7 @@ async fn reconnecting_to_one_conversation_skips_terminal_output_and_other_thread
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reconnecting_clients_receive_live_previews_in_the_same_order() {
-    let started = Arc::new(Notify::new());
-    let engine_started = Arc::clone(&started);
-    let fixture = fixture(Arc::new(move |_, mut io| {
-        let started = Arc::clone(&engine_started);
-        Box::pin(async move {
-            started.notify_one();
-            tokio::select! {
-                _ = io.inbox.recv() => Outcome::done(),
-                () = io.cancel.cancelled() => Outcome::cancelled(),
-            }
-        })
-    }))
-    .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("start"))
-        .await
-        .unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, started.notified())
-        .await
-        .expect("the engine must start before publishing its live previews");
+    let fixture = running_fixture().await;
     for _ in 0..32 {
         fixture.hub.publish_live(
             &fixture.thread_id,

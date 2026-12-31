@@ -154,8 +154,33 @@ impl std::fmt::Display for FailureKind {
     }
 }
 
+impl FailureKind {
+    const fn next_step(self) -> &'static str {
+        match self {
+            Self::Page => " Check the current page with snapshot before reusing a selector.",
+            Self::ReadOnly => {
+                " This restriction lasts for the life of the tab. Read it with snapshot or screenshot."
+            }
+            Self::Timeout => " Check the result with a fresh snapshot before repeating the action.",
+            Self::NoTab
+            | Self::NotYours
+            | Self::TakenBack
+            | Self::BlockedOrigin
+            | Self::StaleRef
+            | Self::NoRef
+            | Self::Detached
+            | Self::Navigation
+            | Self::Navigated
+            | Self::Obstructed
+            | Self::Invalid
+            | Self::Browser
+            | Self::Unknown => "",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[error("{kind}: {message}")]
+#[error("{kind}: {message}{next}", next = .kind.next_step())]
 pub struct Failure {
     kind: FailureKind,
     message: String,

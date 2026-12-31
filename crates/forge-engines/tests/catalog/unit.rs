@@ -190,8 +190,7 @@ fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|message| message.get("id").and_then(Value::as_u64) == Some(1))
-        .filter_map(|message| message.pointer("/result/data").cloned())
-        .filter_map(|data| data.as_array().cloned())
+        .filter_map(|message| message.pointer("/result/data")?.as_array().cloned())
         .flatten()
         .collect();
     let listing = finish(EngineId::Codex, codex_listing(&rows, &[]));
@@ -209,14 +208,11 @@ fn codex_offers_its_fast_tier_and_says_what_each_effort_does() {
         ],
         "Fast sends the tier id ChatGPT advertises"
     );
-    let note = |effort: &str| {
+    assert_eq!(
         sol.effort_notes
             .iter()
-            .find(|note| note.effort == effort)
-            .and_then(|note| note.description.clone())
-    };
-    assert_eq!(
-        note("ultra").as_deref(),
+            .find(|note| note.effort == "ultra")
+            .and_then(|note| note.description.as_deref()),
         Some("Maximum reasoning with automatic task delegation")
     );
     assert_eq!(sol.effort_notes.len(), sol.efforts.len());

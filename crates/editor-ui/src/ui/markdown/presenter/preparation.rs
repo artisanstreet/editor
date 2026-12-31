@@ -144,7 +144,7 @@ impl MarkdownPresenter {
             return Ok(());
         }
         let projected = self.projected_document()?;
-        let leaves = (0..projected.len())
+        let leaves = (0..projected.shape.len())
             .map(|row| self.leaf(row))
             .collect::<Result<Vec<_>, _>>()?;
         let mut document = DocumentBuilder::default().build(&projected.shape.source())?;

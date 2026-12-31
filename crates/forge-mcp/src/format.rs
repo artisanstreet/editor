@@ -1,7 +1,7 @@
 use crate::transcript::time;
 use artisan_api::{Thread, ThreadId};
 use forge_runs::{AgentInfo, AgentState, Hub};
-use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage, Touch};
+use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage};
 use std::fmt::Write as _;
 
 pub(crate) fn models(models: &[artisan_api::Model]) -> Result<String, serde_json::Error> {
@@ -58,7 +58,8 @@ fn group<'a>(
         if !out.is_empty() {
             out.push('\n');
         }
-        writeln!(out, "### {}\n", title(name)).expect("invariant: writing to a String cannot fail");
+        writeln!(out, "### {} (thread {thread})\n", title(name))
+            .expect("invariant: writing to a String cannot fail");
         *last = Some(thread);
     }
 }
@@ -104,7 +105,7 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
     } else if continued {
         out.push_str("No more hits.\n\n");
     }
-    out.push_str("Read around a hit with thread_read and its item id.\n");
+    out.push_str("Use read_thread with the item ID to read around a hit.\n");
     out.shrink_to_fit();
     out
 }
@@ -152,39 +153,6 @@ pub(crate) fn grep(page: &GrepPage) -> String {
             .expect("invariant: writing to a String cannot fail");
     }
     out.truncate(out.trim_end().len());
-    out.shrink_to_fit();
-    out
-}
-
-pub(crate) fn touches(touches: &[Touch]) -> String {
-    let capacity = touches
-        .iter()
-        .map(|touch| ROW_ALLOWANCE + touch.path.len())
-        .sum();
-    let mut out = String::with_capacity(capacity);
-    let mut last = None;
-    for touch in touches {
-        group(
-            &mut out,
-            &mut last,
-            &touch.thread_id,
-            touch.thread_title.as_deref(),
-        );
-        let verb = match touch.op.as_str() {
-            "read" => "Read",
-            "create" => "Created",
-            "delete" => "Deleted",
-            _ => "Edited",
-        };
-        writeln!(
-            out,
-            "- {verb} `{}`, {} `{}`",
-            touch.path,
-            time(touch.created_at),
-            touch.item_id
-        )
-        .expect("invariant: writing to a String cannot fail");
-    }
     out.shrink_to_fit();
     out
 }
@@ -256,6 +224,18 @@ fn append_agent(out: &mut String, info: &AgentInfo, reply: Option<&str>) -> std:
     writeln!(out, " · {state} `{}`", info.agent)?;
     if let Some(error) = &info.error {
         writeln!(out, "\nError: {error}")?;
+    }
+    for asked in &info.questions {
+        writeln!(
+            out,
+            "\nAsks you ({}). {}",
+            if asked.blocking {
+                "it waits for the answer"
+            } else {
+                "it keeps working meanwhile"
+            },
+            forge_runs::describe_question(asked)
+        )?;
     }
     if let Some(reply) = reply {
         writeln!(out, "\n{reply}")?;

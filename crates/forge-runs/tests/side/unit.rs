@@ -1,20 +1,7 @@
 use super::*;
 use artisan_api::{Collection, FileChange};
 
-fn shell(command: &str) -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Shell {
-            command: command.into(),
-            cwd: None,
-            background: false,
-            watch: false,
-        },
-        title: None,
-        output: None,
-        exit_code: Some(0),
-        approval: None,
-    }
-}
+use test_support::items::{read_tool, successful_shell as shell};
 
 fn edit(paths: &[&str]) -> ItemKind {
     ItemKind::Tool {
@@ -29,19 +16,6 @@ fn edit(paths: &[&str]) -> ItemKind {
                     })
                     .collect(),
             ),
-        },
-        title: None,
-        output: None,
-        exit_code: None,
-        approval: None,
-    }
-}
-
-fn read() -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Read {
-            path: "src/lib.rs".to_owned(),
-            range: None,
         },
         title: None,
         output: None,
@@ -82,7 +56,7 @@ async fn switching_to_an_engine_without_side_queries_withdraws_the_old_suggestio
 fn changes_make_a_note_due_and_looking_around_does_not() {
     let mut looking = Work::default();
     for _ in 0..40 {
-        looking.finished(&read(), Status::Done);
+        looking.finished(&read_tool("src/lib.rs"), Status::Done);
     }
     looking.finished(&shell("cargo test"), Status::Done);
     let mut attention = Attention::default();
@@ -92,10 +66,9 @@ fn changes_make_a_note_due_and_looking_around_does_not() {
     let mut changing = Work::default();
     changing.finished(&shell("sqlx migrate run"), Status::Done);
     changing.finished(&edit(&["db/schema.sql"]), Status::Done);
-    changing.finished(&edit(&["src/orders/store.rs"]), Status::Done);
     let mut attention = Attention::default();
     attention.add(&changing);
-    assert!(attention.due(), "a migration and edits are due");
+    assert!(attention.due(), "a migration and an edit are due");
 }
 
 #[test]
@@ -145,14 +118,17 @@ fn the_prompt_asks_only_for_its_parts() {
         note: false,
         title: true,
     });
-    assert!(only_title.contains("## Title"));
-    assert!(only_title.ends_with("{\"title\": string}\n"));
+    assert!(only_title.contains("\"title\""));
+    assert!(!only_title.contains("\"suggestion\""));
+    assert!(!only_title.contains("\"note\""));
     let all = prompt(Parts {
         suggest: true,
         note: true,
         title: true,
     });
-    assert!(all.contains("\"title\": string, \"suggestion\": string or null, \"note\""));
+    assert!(all.contains("\"title\""));
+    assert!(all.contains("\"suggestion\""));
+    assert!(all.contains("\"note\""));
     let no_title = prompt(Parts {
         suggest: true,
         note: false,

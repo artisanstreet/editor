@@ -33,61 +33,20 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_prepaint(move |tree, canvas| {
             measured.set(None);
-            let Some(parent) = tree.get(canvas).and_then(|node| node.parent) else {
+            let Some(Placed { sheet, local, tab }) = placed(tree, canvas, &theme) else {
                 return;
             };
-            let mut nodes = vec![parent];
-            let mut sheet = None;
-            let mut tab = None;
-            while let Some(id) = nodes.pop() {
-                let Some(node) = tree.get(id) else {
-                    continue;
-                };
-                match node.debug_selector.as_deref() {
-                    Some(SHEET) => {
-                        sheet = tree.rect(id);
-                        continue;
-                    }
-                    Some(ACTIVE) => {
-                        tab = node.key.zip(tree.rect(id).zip(tree.visual_transform(id)));
-                    }
-                    _ => {}
-                }
-                nodes.extend(node.children.iter().copied());
-            }
-            let Some(sheet) = sheet else {
-                return;
-            };
-            let Some(bounds) = tree.rect(canvas) else {
-                return;
-            };
-            let local = sheet.translate(-bounds.x, -bounds.y);
-            let tab = tab.map(|(key, (rect, placed))| {
-                let band = Rect::from_edges(
-                    0.0,
-                    (rect.h - crate::frame::strip::height(&theme)) * 0.5,
-                    rect.w,
-                    rect.h,
-                )
-                .transform(placed);
-                (
-                    key,
-                    Rect::from_edges(band.x, band.y, band.right(), sheet.y)
-                        .translate(-bounds.x, -bounds.y),
-                )
-            });
             let mut motion = targeting.borrow_mut();
             motion.place(sheet);
             motion.target(local, tab, clock.now(), true);
             drop(motion);
-            let drawer_width = tree
+            let panel = tree
                 .sole_node_with_key(key)
-                .and_then(|id| tree.visual_rect(id))
-                .map_or(0.0, |drawer| (drawer.right() - sheet.x).max(0.0));
-            measured.set(Some((sheet, drawer_width)));
+                .and_then(|id| tree.visual_rect(id));
+            measured.set(Some((sheet, panel)));
         })
         .on_paint(move |bounds| {
-            let Some((sheet, drawer_width)) = geometry.get() else {
+            let Some((sheet, panel)) = geometry.get() else {
                 return Vec::new();
             };
             let local = sheet.translate(-bounds.x, -bounds.y);
@@ -101,8 +60,7 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
             ];
             parameters.push(f32::from(u8::from(theme.colors.mode.is_dark())));
             parameters.push(f32::from(u8::from(theme.colors.contrast == Contrast::High)));
-            parameters.push(drawer_width);
-            vec![DisplayItem::Shape {
+            let mut items = vec![DisplayItem::Shape {
                 bounds,
                 damage: Rect::from_edges(
                     sheet.x - 24.0,
@@ -117,11 +75,74 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
                 }),
                 target,
                 transition: transition(reduced, target),
-            }]
+            }];
+            if let Some(panel) = panel
+                && let Some(drawer) =
+                    outline::Drawer::new(local, Some(target), panel.translate(-bounds.x, -bounds.y))
+            {
+                let clip = Rect::from_edges(
+                    sheet.x,
+                    bounds.y,
+                    panel.right(),
+                    sheet.y - outline::LIFT + 1.0,
+                );
+                items.extend(drawer_fill(&theme, bounds, clip, &drawer));
+            }
+            items
         })
         .build()
         .with_key("artisan-thread-outline")
         .exclude_from_hit_testing()
+}
+
+struct Placed {
+    sheet: Rect,
+    local: Rect,
+    tab: Option<(u64, Rect)>,
+}
+
+fn placed(
+    tree: &aqua_ui::tree::UiTree,
+    canvas: aqua_core::NodeId,
+    theme: &ArtisanTheme,
+) -> Option<Placed> {
+    let parent = tree.get(canvas).and_then(|node| node.parent)?;
+    let mut nodes = vec![parent];
+    let mut sheet = None;
+    let mut tab = None;
+    while let Some(id) = nodes.pop() {
+        let Some(node) = tree.get(id) else {
+            continue;
+        };
+        match node.debug_selector.as_deref() {
+            Some(SHEET) => {
+                sheet = tree.rect(id);
+                continue;
+            }
+            Some(ACTIVE) => {
+                tab = node.key.zip(tree.rect(id).zip(tree.visual_transform(id)));
+            }
+            _ => {}
+        }
+        nodes.extend(node.children.iter().copied());
+    }
+    let sheet = sheet?;
+    let bounds = tree.rect(canvas)?;
+    let local = sheet.translate(-bounds.x, -bounds.y);
+    let tab = tab.map(|(key, (rect, placed))| {
+        let band = Rect::from_edges(
+            0.0,
+            (rect.h - crate::frame::strip::height(theme)) * 0.5,
+            rect.w,
+            rect.h,
+        )
+        .transform(placed);
+        (
+            key,
+            Rect::from_edges(band.x, band.y, band.right(), sheet.y).translate(-bounds.x, -bounds.y),
+        )
+    });
+    Some(Placed { sheet, local, tab })
 }
 
 fn drawer_key() -> u64 {
@@ -130,8 +151,37 @@ fn drawer_key() -> u64 {
     ))
 }
 
+fn drawer_fill(
+    theme: &ArtisanTheme,
+    bounds: Rect,
+    clip: Rect,
+    drawer: &outline::Drawer,
+) -> [DisplayItem; 3] {
+    let path = Arc::new(VectorPath {
+        commands_local: drawer.cap(),
+        origin_window_logical: bounds.origin(),
+        element_transform: Transform2D::IDENTITY,
+        style: PathPaint::Fill {
+            rule: FillRule::NonZero,
+        },
+        background: BackgroundPaint::Solid(crate::ui::kit::surface::drawer::header_color(theme)),
+    });
+    [
+        DisplayItem::PushClip {
+            bounds: clip,
+            radius: 0.0,
+        },
+        DisplayItem::VectorPath {
+            transformed_window_logical_bounds: bounds,
+            path,
+        },
+        DisplayItem::PopClip,
+    ]
+}
+
 pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motion>>) -> Element {
     let outline = Outline::of(theme);
+    let theme = *theme;
     let key = drawer_key();
     let geometry = Rc::new(Cell::new(None));
     let measured = Rc::clone(&geometry);
@@ -144,17 +194,27 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
             );
         })
         .on_paint(move |bounds| {
-            let Some(sheet) = geometry.get() else {
+            let Some(panel) = geometry.get() else {
                 return Vec::new();
             };
-            let drawer = sheet.translate(-bounds.x, -bounds.y);
-            let tab = motion.borrow().destination();
-            outline
-                .paths(bounds, |inset| outline::drawer(drawer, tab, inset))
+            let motion = motion.borrow();
+            let (sheet, _) = motion.placement();
+            let local = |rect: Rect| rect.translate(-bounds.x, -bounds.y);
+            let Some(drawer) =
+                outline::Drawer::new(local(sheet), motion.destination(), local(panel))
+            else {
+                return Vec::new();
+            };
+            let clip = Rect::from_edges(sheet.x, sheet.y - outline::LIFT, panel.right(), panel.y);
+            let edges = outline
+                .paths(bounds, |inset| drawer.edge(inset))
                 .map(|path| DisplayItem::VectorPath {
                     transformed_window_logical_bounds: bounds,
                     path,
-                })
+                });
+            drawer_fill(&theme, bounds, clip, &drawer)
+                .into_iter()
+                .chain(edges)
                 .collect()
         })
         .build()
@@ -163,7 +223,6 @@ pub(crate) fn drawer_edge(theme: &ArtisanTheme, motion: Rc<RefCell<motion::Motio
 
 const DARK: usize = 8;
 const HIGH_CONTRAST: usize = 9;
-const DRAWER_WIDTH: usize = 10;
 
 #[expect(
     clippy::disallowed_types,
@@ -230,21 +289,6 @@ fn paint_shape(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayIte
         transformed_window_logical_bounds: bounds,
         path: fill,
     });
-    let width = parameters[DRAWER_WIDTH];
-    if let Some(tab) = tab.and_then(outline::header).filter(|_| width > 0.0) {
-        let radius = Radius::Field.px().min(tab.w * 0.5).min(tab.h * 0.5);
-        let mut color = crate::ui::kit::surface::drawer::header_color(theme);
-        color.a *= (width / tab.right()).min(1.0);
-        items.push(DisplayItem::BackgroundPaint {
-            bounds: tab.translate(bounds.x, bounds.y),
-            corners: aqua_core::CornerRadii {
-                top_left: radius,
-                top_right: radius,
-                ..aqua_core::CornerRadii::default()
-            },
-            background: BackgroundPaint::Solid(color),
-        });
-    }
     let outline = Outline::of(theme);
     items.extend(
         outline
@@ -318,30 +362,29 @@ fn paint_fade(bounds: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem
     }
     .translate(bounds.x, bounds.y);
     let reach = bounds.h - outline::LIFT;
+    let fade_between = |[from, to]: [f32; 2]| {
+        let span = (to - from).max(f32::EPSILON);
+        let stop = |depth: f32, color: Hsla| aqua_core::BackgroundStop {
+            percentage: (depth - from) / span,
+            color,
+        };
+        BackgroundPaint::LinearGradient {
+            angle: 180.0,
+            color_space: aqua_core::GradientColorSpace::Oklab,
+            stops: [stop(0.0, solid), stop(reach, Hsla { a: 0.0, ..solid })],
+        }
+    };
     let bands = outline::fade_profile(bounds, sheet, target, parameters[8])
         .into_iter()
         .map(|band| DisplayItem::BackgroundPaint {
             bounds: band.bounds,
             corners: aqua_core::CornerRadii::uniform(0.0),
-            background: fade_between(solid, band.depth, reach),
+            background: fade_between(band.depth),
         });
     std::iter::once(clip_to_sheet(bounds, sheet, target, outline::EDGE))
         .chain(bands)
         .chain([DisplayItem::PopClip])
         .collect()
-}
-
-fn fade_between(solid: Hsla, [from, to]: [f32; 2], reach: f32) -> BackgroundPaint {
-    let span = (to - from).max(f32::EPSILON);
-    let stop = |depth: f32, color: Hsla| aqua_core::BackgroundStop {
-        percentage: (depth - from) / span,
-        color,
-    };
-    BackgroundPaint::LinearGradient {
-        angle: 180.0,
-        color_space: aqua_core::GradientColorSpace::Oklab,
-        stops: [stop(0.0, solid), stop(reach, Hsla { a: 0.0, ..solid })],
-    }
 }
 
 fn clip_to_sheet(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> DisplayItem {

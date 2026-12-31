@@ -30,26 +30,6 @@ async fn one_pending_call(hub: &Hub) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_editor_that_reconnects_still_gets_the_call_waiting_for_it() {
-    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
-    let calling = tokio::spawn({
-        let hub = fixture.hub.clone();
-        async move { hub.call_editor(EditorCall::HostsList).await }
-    });
-
-    let id = one_pending_call(&fixture.hub).await;
-    assert!(
-        fixture
-            .hub
-            .answer_editor_call(&id, EditorReply::Ok(serde_json::json!([])))
-    );
-
-    assert_eq!(calling.await.unwrap().unwrap(), serde_json::json!([]));
-    assert_eq!(pending_calls(&fixture.hub), <[String; 0]>::default());
-    fixture.hub.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_caller_went_away_is_no_longer_offered() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
     let calling = tokio::spawn({
@@ -110,8 +90,9 @@ async fn reconnecting_editors_receive_waiting_calls_in_one_order() {
         );
     }
     for caller in callers {
-        caller.await.unwrap().unwrap();
+        assert_eq!(caller.await.unwrap().unwrap(), serde_json::json!([]));
     }
+    assert!(pending_calls(&fixture.hub).is_empty());
     fixture.hub.shutdown();
 }
 
@@ -207,8 +188,7 @@ async fn a_threads_gateway_address_acts_only_while_one_of_its_runs_is_live() {
     fixture.hub.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() {
+async fn call_during_title() -> (Fixture, gateway::GatewayPass, GatewayCaller, Arc<Notify>) {
     let hub_slot: Arc<std::sync::OnceLock<Hub>> = Arc::new(std::sync::OnceLock::new());
     let admitted: Arc<std::sync::OnceLock<GatewayCaller>> = Arc::new(std::sync::OnceLock::new());
     let run_started = Arc::new(Notify::new());
@@ -222,7 +202,7 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
         let title_open = Arc::clone(&title_open);
         let artisan_called = Arc::clone(&artisan_called);
         let release = Arc::clone(&release);
-        move |turn, _io| {
+        move |turn, io| {
             let url = turn
                 .launch
                 .gateway_mcp
@@ -249,8 +229,10 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
                     .expect("the address acts while the run is live");
                 admitted.set(caller).expect("one run");
                 artisan_called.notify_one();
-                release.notified().await;
-                Outcome::done()
+                tokio::select! {
+                    ()=release.notified()=>Outcome::done(),
+                    ()=io.cancel.cancelled()=>Outcome::cancelled(),
+                }
             })
         }
     }))
@@ -259,11 +241,7 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
         .hub
         .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
     hub_slot.set(fixture.hub.clone()).expect("set once");
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("wait for the Editor"))
-        .await
-        .unwrap();
+    fixture.send("wait for the Editor").await;
     let liveness = test_support::wait::LIVENESS;
     test_support::wait::within("the run to start", liveness, run_started.notified()).await;
     let title = fixture
@@ -279,6 +257,12 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
     .await;
     let foreground = admitted.get().expect("the run called Artisan").clone();
 
+    (fixture, title, foreground, release)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() {
+    let (fixture, title, foreground, release) = call_during_title().await;
     drop(title);
 
     assert!(
@@ -296,73 +280,8 @@ async fn a_side_query_ending_during_a_run_does_not_end_the_runs_artisan_calls() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_runs_artisan_call_ends_although_a_title_query_keeps_the_thread_active() {
-    let hub_slot: Arc<std::sync::OnceLock<Hub>> = Arc::new(std::sync::OnceLock::new());
-    let admitted: Arc<std::sync::OnceLock<GatewayCaller>> = Arc::new(std::sync::OnceLock::new());
-    let title_open = Arc::new(Notify::new());
-    let run_started = Arc::new(Notify::new());
-    let artisan_called = Arc::new(Notify::new());
-    let fixture = fixture(Arc::new({
-        let hub_slot = Arc::downgrade(&hub_slot);
-        let admitted = Arc::clone(&admitted);
-        let title_open = Arc::clone(&title_open);
-        let run_started = Arc::clone(&run_started);
-        let artisan_called = Arc::clone(&artisan_called);
-        move |turn, io| {
-            let url = turn
-                .launch
-                .gateway_mcp
-                .first()
-                .map(|(_, url)| url.clone())
-                .expect("the run gets the gateway");
-            let token = url.rsplit('/').next().expect("a token").to_owned();
-            let hub = hub_slot
-                .upgrade()
-                .expect("the gateway test is still running")
-                .get()
-                .expect("the hub is set before the run")
-                .clone();
-            let admitted = Arc::clone(&admitted);
-            let title_open = Arc::clone(&title_open);
-            let run_started = Arc::clone(&run_started);
-            let artisan_called = Arc::clone(&artisan_called);
-            Box::pin(async move {
-                run_started.notify_one();
-                title_open.notified().await;
-                let caller = hub
-                    .gateway_caller(&token)
-                    .expect("the address acts while the run is live");
-                admitted.set(caller).expect("one run");
-                artisan_called.notify_one();
-                io.cancel.cancelled().await;
-                Outcome::cancelled()
-            })
-        }
-    }))
-    .await;
-    fixture
-        .hub
-        .set_gateway("http://127.0.0.1:9/mcp/".to_owned());
-    hub_slot.set(fixture.hub.clone()).expect("set once");
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("wait for the agents"))
-        .await
-        .unwrap();
+    let (fixture, title, call, _release) = call_during_title().await;
     let liveness = test_support::wait::LIVENESS;
-    test_support::wait::within("the run to start", liveness, run_started.notified()).await;
-    let title = fixture
-        .hub
-        .gateway_pass(&fixture.thread_id)
-        .expect("a title query of the same thread gets the gateway");
-    title_open.notify_one();
-    test_support::wait::within(
-        "the run to call Artisan",
-        liveness,
-        artisan_called.notified(),
-    )
-    .await;
-    let call = admitted.get().expect("the run called Artisan").clone();
-
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
 
     test_support::wait::within(

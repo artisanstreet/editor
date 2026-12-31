@@ -10,6 +10,10 @@ use super::{
     resolve_node_style,
 };
 
+impl SankeyLayout {
+    pub(crate) const LABEL_FONT_SIZE: f32 = 14.0;
+}
+
 pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &LayoutConfig) -> Layout {
     const SANKEY_MIN_WIDTH: f32 = 560.0;
     const SANKEY_MAX_WIDTH: f32 = 640.0;
@@ -32,11 +36,6 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
     for (idx, id) in node_ids.iter().enumerate() {
         id_to_idx.insert(id.clone(), idx);
     }
-
-    let node_order_idx: Vec<usize> = node_ids
-        .iter()
-        .map(|id| graph.node_order.get(id).copied().unwrap_or(usize::MAX))
-        .collect();
 
     #[derive(Debug, Clone)]
     struct SankeyEdgeData {
@@ -83,7 +82,7 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
     }
 
     let mut ranks = vec![0usize; node_count];
-    let mut indegree_work = indegree.clone();
+    let mut indegree_work = indegree;
     let mut queue: VecDeque<usize> = indegree_work
         .iter()
         .enumerate()
@@ -126,101 +125,64 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
         let total = in_total[idx].max(out_total[idx]);
         totals[idx] = if total > 0.0 { total } else { 1.0 };
     }
-    let max_total = totals.iter().copied().fold(0.0, f32::max).max(1.0);
-    let scale = SANKEY_HEIGHT / max_total;
+    let mut columns = vec![Vec::new(); num_ranks];
+    for (idx, rank) in ranks.iter().copied().enumerate() {
+        columns[rank].push(idx);
+    }
 
-    let mut node_x = vec![0.0f32; node_count];
+    let gap_y = |count: usize| 12.0_f32.min(SANKEY_HEIGHT / (2 * count.max(1)) as f32);
+    let space = |count: usize| SANKEY_HEIGHT - gap_y(count) * count.saturating_sub(1) as f32;
+    let scale = columns
+        .iter()
+        .filter(|column| !column.is_empty())
+        .map(|column| {
+            let total: f32 = column.iter().map(|&idx| totals[idx]).sum();
+            space(column.len()) / total
+        })
+        .reduce(f32::min)
+        .unwrap_or(1.0);
+
+    let node_x: Vec<_> = ranks
+        .iter()
+        .map(|&rank| rank as f32 * (SANKEY_NODE_WIDTH + gap_x))
+        .collect();
+    let node_h: Vec<_> = totals.iter().map(|total| total * scale).collect();
+    let row_height = |idx: usize| node_h[idx].max(SankeyLayout::LABEL_FONT_SIZE * 2.7);
+    let column_height = |column: &[usize]| {
+        column.iter().copied().map(row_height).sum::<f32>()
+            + gap_y(column.len()) * column.len().saturating_sub(1) as f32
+    };
+    let chart_height = columns
+        .iter()
+        .map(|column| column_height(column))
+        .fold(SANKEY_HEIGHT, f32::max);
     let mut node_y = vec![0.0f32; node_count];
-    let mut node_h = vec![0.0f32; node_count];
-    for idx in 0..node_count {
-        let rank = ranks[idx];
-        node_x[idx] = rank as f32 * (SANKEY_NODE_WIDTH + gap_x);
-        node_h[idx] = totals[idx] * scale;
-    }
-
-    let mut rank_nodes: Vec<Vec<usize>> = vec![Vec::new(); num_ranks];
-    for idx in 0..node_count {
-        rank_nodes[ranks[idx]].push(idx);
-    }
-    for nodes_in_rank in &mut rank_nodes {
-        nodes_in_rank.sort_by(|a, b| {
-            node_order_idx[*a]
-                .cmp(&node_order_idx[*b])
-                .then_with(|| node_ids[*a].cmp(&node_ids[*b]))
-        });
-    }
-
-    let mut outbound_order = outgoing.clone();
-    for edges in &mut outbound_order {
-        edges.sort_by(|a, b| {
-            let target_a = edges_data[*a].to_idx;
-            let target_b = edges_data[*b].to_idx;
-            ranks[target_b]
-                .cmp(&ranks[target_a])
-                .then_with(|| node_order_idx[target_a].cmp(&node_order_idx[target_b]))
-                .then_with(|| node_ids[target_a].cmp(&node_ids[target_b]))
-        });
-    }
-
-    let edge_thickness: Vec<f32> = edges_data.iter().map(|edge| edge.value * scale).collect();
-    let mut link_top = vec![0.0f32; edges_data.len()];
-    let mut outbound_offset = vec![0.0f32; edges_data.len()];
-    let mut acc = vec![0.0f32; node_count];
-
-    fn compute_link_tops(
-        node_positions: &[f32],
-        outbound_order: &[Vec<usize>],
-        edge_thickness: &[f32],
-        link_top: &mut [f32],
-        outbound_offset: &mut [f32],
-        acc: &mut [f32],
-    ) {
-        link_top.fill(0.0);
-        outbound_offset.fill(0.0);
-        acc.fill(0.0);
-        for source_idx in 0..outbound_order.len() {
-            for &edge_idx in &outbound_order[source_idx] {
-                let offset = acc[source_idx];
-                outbound_offset[edge_idx] = offset;
-                link_top[edge_idx] = node_positions[source_idx] + offset;
-                acc[source_idx] += edge_thickness[edge_idx];
-            }
+    for column in &columns {
+        let mut top = (chart_height - column_height(column)) / 2.0;
+        for &idx in column {
+            let row = row_height(idx);
+            node_y[idx] = top + (row - node_h[idx]) / 2.0;
+            top += row + gap_y(column.len());
         }
     }
 
-    for rank in 1..=max_rank {
-        compute_link_tops(
-            &node_y,
-            &outbound_order,
-            &edge_thickness,
-            &mut link_top,
-            &mut outbound_offset,
-            &mut acc,
-        );
-        for &node_idx in &rank_nodes[rank] {
-            let mut min_top = f32::INFINITY;
-            for &edge_idx in &incoming[node_idx] {
-                let from_idx = edges_data[edge_idx].from_idx;
-                if ranks[from_idx] >= rank {
-                    continue;
-                }
-                min_top = min_top.min(link_top[edge_idx]);
+    let endpoint_centers = |buckets: &mut [Vec<usize>], opposite: fn(&SankeyEdgeData) -> usize| {
+        let mut centers = vec![0.0; edges_data.len()];
+        for (idx, links) in buckets.iter_mut().enumerate() {
+            links.sort_by(|&a, &b| {
+                node_y[opposite(&edges_data[a])].total_cmp(&node_y[opposite(&edges_data[b])])
+            });
+            let mut top = node_y[idx];
+            for &edge in links.iter() {
+                let thickness = edges_data[edge].value * scale;
+                centers[edge] = top + thickness / 2.0;
+                top += thickness;
             }
-            if !min_top.is_finite() {
-                continue;
-            }
-            let max_y = (SANKEY_HEIGHT - node_h[node_idx]).max(0.0);
-            node_y[node_idx] = min_top.clamp(0.0, max_y);
         }
-    }
-    compute_link_tops(
-        &node_y,
-        &outbound_order,
-        &edge_thickness,
-        &mut link_top,
-        &mut outbound_offset,
-        &mut acc,
-    );
+        centers
+    };
+    let starts = endpoint_centers(&mut outgoing, |edge| edge.to_idx);
+    let ends = endpoint_centers(&mut incoming, |edge| edge.from_idx);
 
     let mut node_colors = Vec::with_capacity(node_count);
     for idx in 0..node_count {
@@ -285,15 +247,14 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
     for (edge_idx, edge) in edges_data.iter().enumerate() {
         let from_id = node_ids[edge.from_idx].clone();
         let to_id = node_ids[edge.to_idx].clone();
-        let thickness = edge_thickness[edge_idx];
+        let thickness = edge.value * scale;
         if thickness <= 0.0 {
             continue;
         }
         let start_x = node_x[edge.from_idx] + SANKEY_NODE_WIDTH;
         let end_x = node_x[edge.to_idx];
-        let start_y = node_y[edge.from_idx] + outbound_offset[edge_idx] + thickness / 2.0;
-        let inbound_offset = (link_top[edge_idx] - node_y[edge.to_idx]).max(0.0);
-        let end_y = node_y[edge.to_idx] + inbound_offset + thickness / 2.0;
+        let start_y = starts[edge_idx];
+        let end_y = ends[edge_idx];
         let (color_start, _) = &node_colors[edge.from_idx];
         let (color_end, _) = &node_colors[edge.to_idx];
         let gradient_id = format!("sankey-grad-{edge_idx}");
@@ -342,10 +303,10 @@ pub(super) fn compute_sankey_layout(graph: &Graph, theme: &Theme, config: &Layou
         edges,
         subgraphs: Vec::new(),
         width: sankey_width,
-        height: SANKEY_HEIGHT,
+        height: chart_height,
         diagram: DiagramData::Sankey(SankeyLayout {
             width: sankey_width,
-            height: SANKEY_HEIGHT,
+            height: chart_height,
             node_width: SANKEY_NODE_WIDTH,
             nodes: sankey_nodes,
             links: sankey_links,

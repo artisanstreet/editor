@@ -15,6 +15,7 @@ pub mod portal;
 #[cfg(feature = "compositor")]
 mod typing;
 #[cfg(feature = "video")]
+#[path = "h264.rs"]
 pub mod video;
 #[cfg(feature = "wlroots")]
 pub mod wlroots;

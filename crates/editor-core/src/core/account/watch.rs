@@ -3,7 +3,7 @@ use crate::core::access;
 use crate::core::runtime::{AbortOnDropHandle, runtime};
 use crate::core::screen::{Screen, SettingsPage};
 use artisan_account::network::MachineEntry;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,11 +42,9 @@ pub(super) struct MachineWatch {
     task: Option<AbortOnDropHandle<()>>,
 }
 
-fn live_ids(machines: &[MachineEntry]) -> BTreeSet<&str> {
+fn listing<'a>(machines: impl Iterator<Item = &'a MachineEntry>) -> BTreeMap<String, String> {
     machines
-        .iter()
-        .filter(|machine| machine.revoked_at.is_none())
-        .map(|machine| machine.id.as_str())
+        .map(|machine| (machine.id.clone(), machine.label.clone()))
         .collect()
 }
 
@@ -86,9 +84,7 @@ impl Account {
         let (Some(session), Some(profile)) = (self.session.clone(), self.profile()) else {
             return;
         };
-        let known: BTreeSet<String> = access::live_machines(profile)
-            .map(|machine| machine.id.clone())
-            .collect();
+        let known = listing(access::live_machines(profile));
         let (generation, interval) = (self.watch.generation, self.watch.pace.interval());
         let (http, sender) = (self.http.clone(), self.delivery.sender());
         self.watch.task = Some(AbortOnDropHandle::new(runtime().spawn(async move {
@@ -100,8 +96,11 @@ impl Account {
                 delay = interval;
                 let changed = match http.machines(&session).await {
                     Ok(machines) => {
-                        let listed = live_ids(&machines);
-                        listed.len() != known.len() || !listed.iter().all(|id| known.contains(*id))
+                        listing(
+                            machines
+                                .iter()
+                                .filter(|machine| machine.revoked_at.is_none()),
+                        ) != known
                     }
                     Err(error) if SessionEnd::of(&error).is_some() => true,
                     Err(error) => {

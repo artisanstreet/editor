@@ -8,9 +8,9 @@ use super::{
     memory::{Listing, MemoryKey, Opened, groups},
     search::{Row, Section},
     ui,
-    view::ViewAction,
+    view::{ViewAction, host_switch},
 };
-use editor_core::HostData;
+use editor_core::{HostData, HostSwitch};
 use editor_ui::{
     carved::{
         glyph::Icon,
@@ -48,6 +48,7 @@ fn editor(
         EditorEvent::Changed
         | EditorEvent::SelectionChanged { .. }
         | EditorEvent::Submitted
+        | EditorEvent::ShiftSubmitted
         | EditorEvent::List(_)
         | EditorEvent::PastedFiles { .. } => {}
     })
@@ -151,12 +152,24 @@ pub(crate) fn sections(
         .error
         .as_ref()
         .map(|problem| ui::problem(theme, "memory-error", problem).build());
+    let switch = host_switch(
+        theme,
+        host,
+        HostSwitch::Memories,
+        "settings-memories",
+        "Use memories",
+        artisan_api::switch_decl(artisan_api::MEMORIES_KEY).description,
+        emit,
+    );
     let memories = match &controller.memory.listing {
         Listing::Loaded(memories) => memories,
-        Listing::Stale | Listing::Loading => {
+        Listing::Stale | Listing::Loading | Listing::ReloadPending => {
             return vec![Section::rows(
                 "Memory",
-                vec![Row::Accompanying(ui::note(theme, "Loading memories…"))],
+                vec![
+                    switch,
+                    Row::Accompanying(ui::note(theme, "Loading memories…")),
+                ],
             )];
         }
         Listing::Failed(problem) => {
@@ -164,6 +177,7 @@ pub(crate) fn sections(
             return vec![Section::rows(
                 "Memory",
                 vec![
+                    switch,
                     Row::Accompanying(ui::problem(theme, "memory-load", problem).build()),
                     Row::Accompanying(ui::button(
                         theme,
@@ -177,13 +191,17 @@ pub(crate) fn sections(
             )];
         }
     };
+    let mut general = vec![switch];
+    if memories.is_empty() {
+        general.push(Row::Accompanying(ui::note(theme, "No memories yet.")));
+    }
     let grouped = groups(memories, &host.projects);
     let global: Vec<Row<Element>> = grouped
         .global
         .into_iter()
         .map(|memory| memory_row(controller, memory, theme, emit))
         .collect();
-    let mut sections = Vec::new();
+    let mut sections = vec![Section::rows("Memory", general)];
     if !global.is_empty() {
         sections.push(Section::rows("Every project", global));
     }
@@ -196,12 +214,6 @@ pub(crate) fn sections(
                 .collect(),
         )
     }));
-    if sections.is_empty() {
-        sections.push(Section::rows(
-            "Memory",
-            vec![Row::Accompanying(ui::note(theme, "No memories yet."))],
-        ));
-    }
     if let Some(last) = sections.last_mut() {
         last.footer = error;
     }

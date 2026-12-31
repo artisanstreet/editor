@@ -5,7 +5,7 @@ mod storage;
 use crate::sync::{MachineIdentityError, load_machine_identity};
 use artisan_api::{EngineId, InstallState, SignInState};
 use forge_engines::credentials::{
-    AccessError, InvalidSlot, Login, RenewError, Renewal, Slot, Stored,
+    AccessError, Duplicate, InvalidSlot, Login, RenewError, Renewal, Slot, Stored,
 };
 use forge_engines::{EngineChange, Engines};
 use protocol::{Client, Endpoint, Entry, RequestError};
@@ -18,6 +18,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 const INTERVAL: Duration = Duration::from_secs(60);
+const REVOKED_INTERVAL: Duration = Duration::from_secs(5);
+const REVOKED_PATIENCE: Duration = Duration::from_secs(180);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -56,7 +58,7 @@ impl SyncError {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Subject {
     Sync,
     Slot(Slot),
@@ -65,11 +67,29 @@ enum Subject {
 #[derive(Default)]
 struct Reports {
     open: HashMap<Subject, String>,
+    revoked: HashMap<Subject, tokio::time::Instant>,
 }
 
 impl Reports {
+    fn interval(&self, now: tokio::time::Instant) -> Duration {
+        if self
+            .revoked
+            .values()
+            .any(|since| now.duration_since(*since) < REVOKED_PATIENCE)
+        {
+            REVOKED_INTERVAL
+        } else {
+            INTERVAL
+        }
+    }
+
     fn failed(&mut self, subject: Subject, error: &SyncError) {
         let text = diagnostics::chain(error);
+        if matches!(error, SyncError::Revoked { .. }) {
+            self.revoked
+                .entry(subject.clone())
+                .or_insert_with(tokio::time::Instant::now);
+        }
         if error.expected() {
             tracing::debug!(?subject, error = text, "engine sign-in sync deferred");
             return;
@@ -81,6 +101,7 @@ impl Reports {
     }
 
     fn succeeded(&mut self, subject: &Subject) {
+        self.revoked.remove(subject);
         if self.open.remove(subject).is_some() {
             tracing::info!(?subject, "engine sign-in sync recovered");
         }
@@ -148,6 +169,16 @@ impl Sync<'_> {
             }
             .into());
         }
+        self.publish(slot, previous, at, login).await
+    }
+
+    async fn publish(
+        &self,
+        slot: &Slot,
+        previous: Option<&Record>,
+        at: u32,
+        login: &Login,
+    ) -> Result<(), SyncError> {
         self.current()?;
         let revision = self.client.write(slot, at, Some(login)).await?;
         let origin = match previous.map(|record| &record.status) {
@@ -211,7 +242,7 @@ impl Sync<'_> {
         self.current()?;
         match self.engines.renew_credential(slot, login).await? {
             Renewal::Renewed(renewed) => {
-                self.save(slot, previous, revision, &renewed).await?;
+                self.publish(slot, previous, revision, &renewed).await?;
                 tracing::info!(%engine, seat = slot.name(), revision, "renewed the engine sign-in for every computer");
                 Ok(())
             }
@@ -327,6 +358,47 @@ pub async fn removing(data: &Path, slot: &Slot) -> Result<(), SyncError> {
         Storage::open(data).await?.request_removal(slot)?;
     }
     Ok(())
+}
+
+async fn merge_duplicates(data: &Path, engines: &Engines) {
+    for engine in EngineId::ALL {
+        if engines.binary(engine).is_none() {
+            continue;
+        }
+        let duplicates = match engines.duplicate_accounts(engine).await {
+            Ok(duplicates) => duplicates,
+            Err(error) => {
+                tracing::debug!(%engine, error = %diagnostics::chain(&error), "looking for duplicate accounts deferred");
+                continue;
+            }
+        };
+        for duplicate in duplicates {
+            match merge(data, engines, &duplicate).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::info!(%engine, kept = duplicate.kept.name(), removed = duplicate.extra.name(), "merged two sign-ins of one account");
+                }
+                Err(error) => {
+                    tracing::warn!(%engine, seat = duplicate.extra.name(), error = %diagnostics::chain(&error), "couldn't merge two sign-ins of one account");
+                }
+            }
+        }
+    }
+}
+
+async fn merge(data: &Path, engines: &Engines, duplicate: &Duplicate) -> Result<bool, SyncError> {
+    if load_machine_identity(data)?.is_some() {
+        let storage = Storage::open(data).await?;
+        let synced = storage
+            .record(&duplicate.extra)?
+            .is_some_and(|record| matches!(record.status, Status::Bound { .. }));
+        if !synced {
+            return Ok(false);
+        }
+        storage.request_removal(&duplicate.extra)?;
+    }
+    engines.merge_duplicate(duplicate).await?;
+    Ok(true)
 }
 
 async fn release(
@@ -516,7 +588,9 @@ async fn watch(data: PathBuf, engines: Engines) {
             Ok(()) => reports.succeeded(&Subject::Sync),
             Err(error) => reports.failed(Subject::Sync, &error),
         }
-        let due = tokio::time::Instant::now() + INTERVAL;
+        merge_duplicates(&data, &engines).await;
+        let now = tokio::time::Instant::now();
+        let due = now + reports.interval(now);
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(due) => break,

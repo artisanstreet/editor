@@ -198,25 +198,7 @@ fn settled_test_app(dir: &std::path::Path) -> (App, forge_store::Store) {
     let store = forge_store::Store::open(dir).unwrap();
     let engines = forge_engines::Engines::new(dir);
     let hub = forge_runs::Hub::new(store.clone(), engines, dir.to_path_buf());
-    let browsers =
-        forge_browser::Broker::new(hub.clone(), "127.0.0.1:0".parse().unwrap(), "test".into());
-    let app = App {
-        hub,
-        forge_version: "test".into(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tasks: tokio_util::task::TaskTracker::new(),
-        repositories: Arc::new(crate::repository::Repositories::new().unwrap()),
-        icons: Arc::default(),
-        pair_limiter: Arc::default(),
-        folders: Arc::default(),
-        browsers,
-        updates: Arc::new(crate::update::Updates::new(crate::update::Detached)),
-        settled: Arc::default(),
-        desktop: Arc::new(crate::desktop::place::Desktop::InWsl(Arc::new(
-            crate::desktop::place::WindowsComputer::named("Office"),
-        ))),
-        computers: crate::desktop::computer::tests::office(),
-    };
+    let app = crate::relay::tests::app_with(hub);
     (app, store)
 }
 
@@ -575,6 +557,62 @@ async fn a_commit_reaches_a_stream_without_another_read_of_the_store() {
     );
     assert_eq!(store.read_count(), reads);
     streaming.abort();
+}
+
+#[tokio::test]
+async fn a_stalled_activity_reader_does_not_hold_back_other_readers_or_its_reconnection() {
+    use test_support::wait::{LIVENESS, eventually, within};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = settled_test_app(dir.path());
+    let project = store
+        .create_project(artisan_api::CreateProject {
+            id: artisan_api::ProjectId::new(),
+            path: "/work".into(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let thread = new_thread(&store, project.id.clone()).await;
+    let path = "/events?since=0&view=activity";
+    let (sender, mut stalled) = mpsc::channel(1);
+    let slow = app.clone();
+    let sending = tokio::spawn(async move {
+        let scope = Since::from_events_path(path).unwrap();
+        forward(&slow, &scope, &sender).await
+    });
+    next_within(&mut stalled, "the stalled reader's hello").await;
+    eventually("a full activity queue", LIVENESS, || async {
+        stalled.capacity() == 0
+    })
+    .await;
+
+    let (mut active, reading) = spawn_stream(&app, path.into());
+    next_within(&mut active, "the other reader's hello").await;
+    let first = next_within(&mut active, "the initial activity").await;
+    assert!(matches!(first.event, Event::Activity { activity } if activity.unread == 0));
+    store.mark_unread(&thread.id).await.unwrap();
+    let updated = next_within(&mut active, "the other reader's count").await;
+    assert!(matches!(updated.event, Event::Activity { activity } if activity.unread == 1));
+    drop(stalled);
+    let disconnected = within("the stalled reader's disconnect", LIVENESS, sending)
+        .await
+        .unwrap();
+    assert!(matches!(
+        disconnected,
+        Err(ForwardError::Send {
+            source: SinkError::Gone,
+            ..
+        })
+    ));
+    reading.abort();
+
+    store.remove_project(&project.id).await.unwrap();
+    let (mut resumed, reconnecting) = spawn_stream(&app, path.into());
+    next_within(&mut resumed, "the reconnected reader's hello").await;
+    let latest = next_within(&mut resumed, "the remaining activity").await;
+    assert!(matches!(latest.event, Event::Activity { activity } if activity.unread == 0));
+    reconnecting.abort();
 }
 
 #[tokio::test]

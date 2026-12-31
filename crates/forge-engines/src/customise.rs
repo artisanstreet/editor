@@ -573,21 +573,21 @@ fn without_codex_memories(config: &mut toml::Table) {
     }
 }
 
+fn string_table(fields: &BTreeMap<String, String>) -> toml::Value {
+    toml::Value::Table(
+        fields
+            .iter()
+            .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
+            .collect(),
+    )
+}
+
 fn codex_server(server: &McpServer) -> toml::Table {
     let mut entry = toml::Table::new();
     if let Some(url) = &server.url {
         entry.insert("url".into(), url.clone().into());
         if !server.headers.is_empty() {
-            entry.insert(
-                "http_headers".into(),
-                toml::Value::Table(
-                    server
-                        .headers
-                        .iter()
-                        .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                        .collect(),
-                ),
-            );
+            entry.insert("http_headers".into(), string_table(&server.headers));
         }
     } else {
         entry.insert("command".into(), server.command.clone().into());
@@ -602,16 +602,7 @@ fn codex_server(server: &McpServer) -> toml::Table {
                     .collect(),
             ),
         );
-        entry.insert(
-            "env".into(),
-            toml::Value::Table(
-                server
-                    .env
-                    .iter()
-                    .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                    .collect(),
-            ),
-        );
+        entry.insert("env".into(), string_table(&server.env));
     }
     entry
 }
@@ -713,6 +704,16 @@ pub(crate) fn is_gateway_mcp(name: &str) -> bool {
 }
 
 pub fn with_gateway_mcp(engine: EngineId, launch: &mut Launch, name: &str, url: &str) {
+    const TIMEOUT: &str = "MCP_TOOL_TIMEOUT";
+    if engine == EngineId::Claude
+        && !launch.env.iter().any(|(key, _)| key == TIMEOUT)
+        && std::env::var_os(TIMEOUT).is_none()
+    {
+        let longest_call = std::time::Duration::from_mins(11);
+        launch
+            .env
+            .push((TIMEOUT.into(), longest_call.as_millis().to_string()));
+    }
     launch.mcp_servers.push(McpServer {
         name: name.to_owned(),
         url: Some(url.to_owned()),

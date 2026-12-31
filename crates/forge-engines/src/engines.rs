@@ -8,11 +8,9 @@ pub(crate) const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spec {
     pub artifact: Option<Artifact>,
-    pub minimum: Option<&'static str>,
-    pub device_login: Option<&'static [&'static str]>,
+    pub minimum: &'static str,
+    pub device_login: &'static [&'static str],
     pub accepts_login_code: bool,
-    pub logout: Option<&'static [&'static str]>,
-    pub models: ModelSource,
     pub config: Option<(&'static str, &'static str)>,
 }
 
@@ -33,7 +31,6 @@ pub(crate) enum Feed {
     },
     Npm {
         package: &'static str,
-        dist_tag: &'static str,
         build: NpmBuild,
     },
     Antigravity {
@@ -52,14 +49,6 @@ pub(crate) enum NpmBuild {
 pub(crate) enum Archive {
     Binary,
     TarGz,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelSource {
-    ClaudeCatalog,
-    CodexAppServer,
-    OpenCodeCli,
-    AntigravityAcp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,12 +88,12 @@ impl Platform {
     clippy::unnecessary_wraps,
     reason = "fills the `artifact` slot, which is None where an engine has no build"
 )]
-const fn single(feed: Feed, entry: &'static str) -> Option<Artifact> {
+const fn claude(platform: &'static str, binary: &'static str) -> Option<Artifact> {
     Some(Artifact {
-        feed,
+        feed: Feed::Claude { platform, binary },
         archive: Archive::Binary,
         strip: "",
-        entry,
+        entry: binary,
         path_dirs: &[],
     })
 }
@@ -115,69 +104,19 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
     match engine {
         EngineId::Claude => Spec {
             artifact: match platform {
-                P::LinuxX64 => single(
-                    Feed::Claude {
-                        platform: "linux-x64",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
-                P::LinuxX64Musl => single(
-                    Feed::Claude {
-                        platform: "linux-x64-musl",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
-                P::LinuxArm64 => single(
-                    Feed::Claude {
-                        platform: "linux-arm64",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
-                P::LinuxArm64Musl => single(
-                    Feed::Claude {
-                        platform: "linux-arm64-musl",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
-                P::WindowsX64 => single(
-                    Feed::Claude {
-                        platform: "win32-x64",
-                        binary: "claude.exe",
-                    },
-                    "claude.exe",
-                ),
-                P::WindowsArm64 => single(
-                    Feed::Claude {
-                        platform: "win32-arm64",
-                        binary: "claude.exe",
-                    },
-                    "claude.exe",
-                ),
-                P::MacArm64 => single(
-                    Feed::Claude {
-                        platform: "darwin-arm64",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
-                P::MacX64 => single(
-                    Feed::Claude {
-                        platform: "darwin-x64",
-                        binary: "claude",
-                    },
-                    "claude",
-                ),
+                P::LinuxX64 => claude("linux-x64", "claude"),
+                P::LinuxX64Musl => claude("linux-x64-musl", "claude"),
+                P::LinuxArm64 => claude("linux-arm64", "claude"),
+                P::LinuxArm64Musl => claude("linux-arm64-musl", "claude"),
+                P::WindowsX64 => claude("win32-x64", "claude.exe"),
+                P::WindowsArm64 => claude("win32-arm64", "claude.exe"),
+                P::MacArm64 => claude("darwin-arm64", "claude"),
+                P::MacX64 => claude("darwin-x64", "claude"),
                 P::Other => None,
             },
-            minimum: Some("2.1.220"),
-            device_login: Some(&["auth", "login"]),
+            minimum: "2.1.220",
+            device_login: &["auth", "login"],
             accepts_login_code: true,
-            logout: Some(&["auth", "logout"]),
-            models: ModelSource::ClaudeCatalog,
             config: Some((".claude", "CLAUDE_CONFIG_DIR")),
         },
         EngineId::Codex => {
@@ -219,7 +158,6 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     Some((suffix, entry, path_dirs)) => Some(Artifact {
                         feed: Feed::Npm {
                             package: "@openai/codex",
-                            dist_tag: "latest",
                             build: NpmBuild::VersionSuffix(suffix),
                         },
                         archive: Archive::TarGz,
@@ -229,11 +167,9 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     }),
                     None => None,
                 },
-                minimum: Some("0.142.5"),
-                device_login: Some(&["login", "--device-auth"]),
+                minimum: "0.142.5",
+                device_login: &["login", "--device-auth"],
                 accepts_login_code: false,
-                logout: Some(&["logout"]),
-                models: ModelSource::CodexAppServer,
                 config: Some((".codex", "CODEX_HOME")),
             }
         }
@@ -254,7 +190,6 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     Some((build, entry)) => Some(Artifact {
                         feed: Feed::Npm {
                             package: "@opencode/cli",
-                            dist_tag: "latest",
                             build: NpmBuild::Package(build),
                         },
                         archive: Archive::TarGz,
@@ -264,18 +199,16 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     }),
                     None => None,
                 },
-                minimum: Some("2.0.0"),
-                device_login: Some(&[
+                minimum: "2.0.0",
+                device_login: &[
                     "auth",
                     "login",
                     "opencode",
                     "--standalone",
                     "--method",
                     "device",
-                ]),
+                ],
                 accepts_login_code: false,
-                logout: None,
-                models: ModelSource::OpenCodeCli,
                 config: None,
             }
         }
@@ -305,11 +238,9 @@ const fn spec(engine: EngineId, platform: Platform) -> Spec {
                     }),
                     None => None,
                 },
-                minimum: Some("1.5.22"),
-                device_login: Some(crate::antigravity::LOGIN_ARGS),
+                minimum: "1.5.22",
+                device_login: crate::antigravity::LOGIN_ARGS,
                 accepts_login_code: true,
-                logout: None,
-                models: ModelSource::AntigravityAcp,
                 config: None,
             }
         }
@@ -349,9 +280,7 @@ pub(crate) fn compare_versions(left: &str, right: &str) -> Ordering {
 }
 
 pub(crate) fn meets_minimum(engine: EngineId, version: &str) -> bool {
-    host_spec(engine)
-        .minimum
-        .is_none_or(|minimum| compare_versions(version, minimum) != Ordering::Less)
+    compare_versions(version, host_spec(engine).minimum) != Ordering::Less
 }
 
 const OPENCODE_DIRECTORIES: [(&str, &str); 4] = [

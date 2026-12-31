@@ -35,10 +35,6 @@ async fn recording_fixture() -> (Fixture, Arc<Mutex<Vec<String>>>) {
     (fixture, seen)
 }
 
-fn watching(fixture: &Fixture) -> impl Future<Output = ()> + Send + 'static {
-    fixture.hub.mcp().watch_server_changes()
-}
-
 struct Counted {
     connections: Arc<AtomicUsize>,
     accepting: tokio::task::JoinHandle<()>,
@@ -483,7 +479,7 @@ async fn a_changed_result_is_checked_again_sooner_than_a_steady_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_removed_from_the_config_is_no_longer_checked() {
     let (fixture, _seen) = recording_fixture().await;
-    tokio::spawn(watching(&fixture));
+    tokio::spawn(fixture.hub.mcp().watch_server_changes());
     let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up_address = up.local_addr().unwrap();
     let _up = counting(up);
@@ -663,7 +659,7 @@ async fn a_turn_trusts_fresh_checks_and_starts_none_of_its_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_change_checks_the_servers_again() {
     let (fixture, seen) = recording_fixture().await;
-    tokio::spawn(watching(&fixture));
+    tokio::spawn(fixture.hub.mcp().watch_server_changes());
     let up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up_address = up.local_addr().unwrap();
     let _up = counting(up);
@@ -703,19 +699,12 @@ async fn a_first_check_that_reports_after_the_deadline_is_late_even_if_the_turn_
     let configured = servers(&[("up", address)]);
     let deadline = tokio::time::Instant::now() + PATIENCE + MARGIN;
 
-    let turn = {
-        let (reachability, configured) = (Arc::clone(&reachability), configured.clone());
-        tokio::spawn(async move {
-            let thread = ThreadId::new();
-            let checks = reachability.join_first_checks(&configured, &thread).await;
-            names(&reachability.answering(configured, &checks, &thread))
-        })
-    };
+    let turn = start_turn(&reachability, &configured);
     until_turns_wait(&gate, 1).await;
     gate.publish_at(&reachability, true, deadline + Duration::from_millis(1));
 
     assert_eq!(
-        turn.await.unwrap(),
+        turn.await.unwrap().0,
         ["local"],
         "a result stamped after the turn's deadline is late for that turn, however soon the turn sees it"
     );
@@ -794,7 +783,7 @@ async fn servers_configured_before_the_watcher_first_runs_are_still_checked() {
     let other_address = other.local_addr().unwrap();
     let _other = counting(other);
     configure(&fixture, up_address, other_address, "server").await;
-    tokio::spawn(watching(&fixture));
+    tokio::spawn(fixture.hub.mcp().watch_server_changes());
     test_support::wait::eventually(
         "the watcher to check the servers configured before it existed",
         test_support::wait::LIVENESS,
@@ -811,7 +800,7 @@ async fn a_server_that_stops_or_returns_while_idle_is_noticed_without_a_config_c
     let down_address = down.local_addr().unwrap();
     let down = counting(down);
     configure(&fixture, up.local_addr().unwrap(), down_address, "server").await;
-    tokio::spawn(watching(&fixture));
+    tokio::spawn(fixture.hub.mcp().watch_server_changes());
     assert_eq!(
         turn_servers(&fixture, &seen).await,
         ["down", "local", "up"],

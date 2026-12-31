@@ -105,8 +105,11 @@ pub(crate) fn many<T: DeserializeOwned>(
 }
 
 pub(crate) fn max_seq(conn: &Connection) -> Result<Seq> {
-    conn.query_row(include_str!("sql/state/max_seq.sql"), [], |row| row.get(0))
-        .at("state/max_seq.sql")
+    let step = "state/max_seq.sql";
+    conn.prepare_cached(include_str!("sql/state/max_seq.sql"))
+        .at(step)?
+        .query_row([], |row| row.get(0))
+        .at(step)
 }
 
 fn scalar<T: rusqlite::types::FromSql>(
@@ -296,7 +299,7 @@ pub(crate) fn settling_task(
     conn: &Connection,
     task: &ItemId,
     child: &ThreadId,
-) -> Result<Option<(Item, bool)>> {
+) -> Result<Option<(Item, bool, bool)>> {
     let step = "items/settling_agent.sql";
     conn.prepare_cached(concat!(
         include_str!("sql/items/waiting.sql"),
@@ -304,7 +307,7 @@ pub(crate) fn settling_task(
     ))
     .at(step)?
     .query_row([task.as_str(), child.as_str()], |row| {
-        Ok((item_row(row)?, row.get(4)?))
+        Ok((item_row(row)?, row.get(4)?, row.get(5)?))
     })
     .optional()
     .at(step)
@@ -689,6 +692,57 @@ pub(crate) fn child_context(conn: &Connection, child: &ThreadId) -> Result<crate
             .map(|thread| thread.config),
         awaits_user,
     })
+}
+
+pub(crate) fn child_requests(
+    conn: &Connection,
+    child: &ThreadId,
+) -> Result<crate::ChildRequests, ContentError> {
+    let mut requests = crate::ChildRequests::default();
+    for item in items(
+        conn,
+        "items/child_requests.sql",
+        include_str!("sql/items/child_requests.sql"),
+        [child.as_str()],
+    )? {
+        match open_question(conn, item)? {
+            Some(question) => requests.questions.push(question),
+            None => requests.approval = true,
+        }
+    }
+    Ok(requests)
+}
+
+pub(crate) fn open_questions(conn: &Connection, child: &ThreadId) -> Result<Vec<Item>> {
+    items(
+        conn,
+        "items/open_questions.sql",
+        include_str!("sql/items/open_questions.sql"),
+        [child.as_str()],
+    )
+}
+
+pub(crate) fn open_question(
+    conn: &Connection,
+    mut item: Item,
+) -> Result<Option<artisan_api::AgentQuestion>, ContentError> {
+    crate::collection::hydrate_item(conn, &mut item.kind)?;
+    let artisan_api::ItemKind::Question {
+        blocking,
+        questions: artisan_api::Collection::Inline(mut questions),
+        ..
+    } = item.kind
+    else {
+        return Ok(None);
+    };
+    for question in &mut questions {
+        question.text = crate::content::resolve(conn, &question.text)?.into();
+    }
+    Ok(Some(artisan_api::AgentQuestion {
+        id: item.id,
+        blocking,
+        questions,
+    }))
 }
 
 pub(crate) fn agent_threads(conn: &Connection, parent: &ThreadId) -> Result<Vec<Thread>> {
@@ -1106,25 +1160,30 @@ pub(crate) fn prompt_snapshot(conn: &Connection) -> Result<crate::PromptSnapshot
     decode_prompt(body, version)
 }
 
-pub(crate) fn prompt_with_switch(
+pub(crate) fn prompt_with_switches(
     conn: &Connection,
-    key: &str,
-) -> Result<(crate::PromptSnapshot, artisan_api::Switch)> {
-    let step = "settings/prompt_with_switch.sql";
-    let (body, version, setting) = conn
-        .prepare_cached(include_str!("sql/settings/prompt_with_switch.sql"))
+    keys: [&str; 2],
+) -> Result<(crate::PromptSnapshot, [artisan_api::Switch; 2])> {
+    type Stored = Option<JsonBody<serde_json::Value>>;
+    let step = "settings/prompt_with_switches.sql";
+    let (body, version, first, second) = conn
+        .prepare_cached(include_str!("sql/settings/prompt_with_switches.sql"))
         .at(step)?
-        .query_row([key], |row| {
+        .query_row(keys, |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
-                row.get::<_, Option<JsonBody<serde_json::Value>>>(2)?,
+                row.get::<_, Stored>(2)?,
+                row.get::<_, Stored>(3)?,
             ))
         })
         .at(step)?;
-    let value = setting.map(JsonBody::decode).transpose()?;
-    let switch = artisan_api::switch_decl(key).switch(value.as_ref());
-    Ok((decode_prompt(body, version)?, switch))
+    let switch = |key: &str, stored: Stored| -> Result<artisan_api::Switch> {
+        let value = stored.map(JsonBody::decode).transpose()?;
+        Ok(artisan_api::switch_decl(key).switch(value.as_ref()))
+    };
+    let switches = [switch(keys[0], first)?, switch(keys[1], second)?];
+    Ok((decode_prompt(body, version)?, switches))
 }
 
 fn decode_prompt(
@@ -1465,10 +1524,14 @@ pub(crate) fn work_page(
     Ok(page)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm for each kind of change the query names"
-)]
+fn exceeds_change_limit(conn: &Connection, since: Seq, limit: usize) -> Result<bool> {
+    let step = "state/exceeds_change_limit.sql";
+    conn.prepare_cached(include_str!("sql/state/exceeds_change_limit.sql"))
+        .at(step)?
+        .query_row(params![since, limit], |row| row.get(0))
+        .at(step)
+}
+
 pub(crate) fn changes_since(
     conn: &Connection,
     since: Seq,
@@ -1476,9 +1539,26 @@ pub(crate) fn changes_since(
     summary: bool,
     observed: Option<&ThreadId>,
 ) -> Result<Option<Vec<Envelope>>> {
-    if since > max_seq(conn)? {
-        return Ok(None);
-    }
+    let snapshot =
+        rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)
+            .at("begin a read snapshot")?;
+    let changes = match max_seq(&snapshot)?.checked_sub(since) {
+        None => None,
+        Some(0) => Some(Vec::new()),
+        Some(gap) if gap > limit as Seq && exceeds_change_limit(&snapshot, since, limit)? => None,
+        Some(_) => read_changes(&snapshot, since, limit, summary, observed)?,
+    };
+    snapshot.commit().at("finish a changes read snapshot")?;
+    Ok(changes)
+}
+
+fn read_changes(
+    conn: &Connection,
+    since: Seq,
+    limit: usize,
+    summary: bool,
+    observed: Option<&ThreadId>,
+) -> Result<Option<Vec<Envelope>>> {
     let mut statement = conn
         .prepare_cached(include_str!("sql/state/changes_since.sql"))
         .at("state/changes_since.sql")?;
@@ -1575,9 +1655,6 @@ pub(crate) fn changes_since(
             edits: None,
             event,
         });
-    }
-    if envelopes.is_empty() && since > max_seq(conn)? {
-        return Ok(None);
     }
     Ok(Some(envelopes))
 }
@@ -1951,10 +2028,6 @@ pub(crate) fn threads_page(
             bytes: search.len(),
         });
     }
-    let escaped = search
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
     let indexed = search.chars().count() >= 3;
     let (step, sql) = match (newer, indexed) {
         (true, true) => (
@@ -1977,7 +2050,10 @@ pub(crate) fn threads_page(
     let search = if indexed {
         format!("\"{}\"", search.replace('\"', "\"\""))
     } else {
-        escaped
+        search
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
     };
     let mut threads: Vec<Thread> = many(
         conn,
@@ -2006,18 +2082,14 @@ pub(crate) fn threads_page(
     } else {
         None
     };
-    let ids = to_body(&threads.iter().map(|thread| &thread.id).collect::<Vec<_>>())?;
-    let (runs_step, runs_sql) = match runs {
-        RunInclusion::All => (
-            "state/latest_runs.sql",
-            include_str!("sql/state/latest_runs.sql"),
-        ),
-        RunInclusion::ActiveOnly => (
-            "state/latest_active_runs.sql",
-            include_str!("sql/state/latest_active_runs.sql"),
-        ),
-    };
-    let runs = many(conn, runs_step, runs_sql, [ids])?;
+    let mut ids: Vec<_> = threads.iter().map(|thread| &thread.id).collect();
+    ids.sort_unstable();
+    let runs = many(
+        conn,
+        "state/latest_runs.sql",
+        include_str!("sql/state/latest_runs.sql"),
+        params![to_body(&ids)?, runs == RunInclusion::All],
+    )?;
     Ok(artisan_api::ThreadsPage {
         threads,
         runs,

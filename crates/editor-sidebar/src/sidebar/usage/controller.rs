@@ -1,4 +1,4 @@
-use artisan_api::{EngineCommand, EngineId, SignInState, TokenBucket};
+use artisan_api::{EngineCommand, EngineId, EngineStatus, SignInState, Timestamp, TokenBucket};
 use editor_core::{
     Core, HostId, HostInstance, Screen, client::CallError, delivery::Delivery, runtime::runtime,
 };
@@ -8,6 +8,24 @@ use std::{
 };
 
 pub const CLOCK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[must_use]
+pub fn stale(status: &EngineStatus, now: Timestamp) -> bool {
+    std::iter::once((&status.sign_in, status.usage.as_ref()))
+        .chain(
+            status
+                .accounts
+                .iter()
+                .map(|account| (&account.sign_in, account.usage.as_ref())),
+        )
+        .filter(|(sign_in, _)| matches!(sign_in, SignInState::SignedIn { .. }))
+        .any(|(_, usage)| {
+            usage.is_none_or(|usage| {
+                std::time::Duration::from_millis(now.abs_diff(usage.read_at)) >= FRESH_FOR
+            })
+        })
+}
 
 struct Completion {
     host: HostId,
@@ -127,28 +145,39 @@ impl UsagePage {
                 || status.usage.is_some()
                 || !status.accounts.is_empty()
         }) {
-            let engine = status.engine;
-            if !self.refreshing.insert((id.clone(), instance, engine)) {
-                continue;
-            }
-            let client = host.client.clone();
-            let host = id.clone();
-            let sender = self.completions.sender();
-            runtime().spawn(async move {
-                let result = client
-                    .engine_action(engine, &EngineCommand::Refresh {})
-                    .await
-                    .map(drop);
-                sender
-                    .offer(Completion {
-                        host,
-                        instance,
-                        result: Fetch::Limits(engine, result),
-                    })
-                    .await;
-            });
+            self.request(host, status.engine, EngineCommand::Refresh {});
         }
         cleared_error || was_refreshing != self.refreshing(id, instance)
+    }
+
+    pub fn refresh_stale(&mut self, core: &Core) {
+        let Some(host) = core.active_host().filter(|host| host.is_live()) else {
+            return;
+        };
+        let now = core.clock().timestamp();
+        for status in host.engines.values().filter(|status| stale(status, now)) {
+            self.request(host, status.engine, EngineCommand::RefreshUsage {});
+        }
+    }
+
+    fn request(&mut self, host: &editor_core::HostData, engine: EngineId, command: EngineCommand) {
+        let id = host.id.clone();
+        let instance = host.instance();
+        if !self.refreshing.insert((id.clone(), instance, engine)) {
+            return;
+        }
+        let client = host.client.clone();
+        let sender = self.completions.sender();
+        runtime().spawn(async move {
+            let result = client.engine_action(engine, &command).await.map(drop);
+            sender
+                .offer(Completion {
+                    host: id,
+                    instance,
+                    result: Fetch::Limits(engine, result),
+                })
+                .await;
+        });
     }
     pub fn drain(&mut self, core: &Core) -> bool {
         let mut changed = false;

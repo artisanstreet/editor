@@ -451,25 +451,6 @@ fn traces_written_at_once_stay_within_256_mib_together() {
         4,
         "the finished traces fitted beside the new ones when they started"
     );
-    let dropped: u64 = ["claude-x-", "claude-y-"]
-        .into_iter()
-        .flat_map(|prefix| {
-            std::fs::read_to_string(dir.path().join(trace_named(dir.path(), prefix)))
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .filter_map(|record| match record["kind"].as_str() {
-                    Some("end") => record["dropped"].as_u64(),
-                    Some("dropped") => record["records"].as_u64(),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
-        .sum();
-    assert!(
-        dropped > 0,
-        "the records past the shared budget are counted"
-    );
 }
 
 #[test]

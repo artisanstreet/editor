@@ -5,7 +5,7 @@ use crate::servers;
 use crate::transcript::{self, Options, RenderError};
 use artisan_api::{
     EditorCall, EditorReply, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer,
-    Permissions, ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
+    ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
 };
 use forge_runs::{ConfigChange, Hub, Refused, SpawnAgent, ThreadMessage};
 use forge_store::{GrepCursor, GrepQuery, RecallKind, RecallScope, SearchCursor};
@@ -51,8 +51,8 @@ pub enum CallToolError {
     Attach(#[from] crate::images::AttachError),
 }
 
-impl CallToolError {
-    pub(crate) fn failure(&self) -> Failure {
+impl crate::server::ToolError for CallToolError {
+    fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::MissingThread { .. } => Failure::Refused(self.to_string()),
@@ -111,6 +111,7 @@ const HARNESS: &str = "claude, codex, opencode or antigravity";
 
 fn scope_properties() -> Value {
     json!({
+        "scope": { "type": "string", "enum": ["project", "host"], "description": "Use project for the caller's project or host for all accessible projects on this Forge (default). An explicit project ID narrows either scope." },
         "thread": { "type": "string", "description": "Only this thread." },
         "project": { "type": "string", "description": "Only this project's threads (an id from list_projects)." },
         "harness": { "type": "string", "description": format!("Only threads on this harness: {HARNESS}.") },
@@ -203,38 +204,6 @@ fn recall_tools() -> Vec<Tool> {
             read_only: true,
             destructive: false,
         },
-        Tool {
-            name: "find_threads_touching_files",
-            description: "The threads that read, created, edited or deleted a file whose path contains `path`, newest first.",
-            properties: || {
-                json!({
-                    "path": { "type": "string", "description": "A path or part of one, such as scene.rs or crates/editor-aqua/." },
-                    "project": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Default 30." },
-                })
-            },
-            required: &["path"],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
-            name: "list_threads",
-            description: "Threads, newest activity first, with their harness, model and state. Agent threads are listed only with parent.",
-            properties: || {
-                json!({
-                    "project": { "type": "string" },
-                    "state": { "type": "string", "enum": ["any", "working", "unread", "archived"], "description": "Default any (not archived)." },
-                    "title": { "type": "string", "description": "Only threads whose title or project contains this." },
-                    "parent": { "type": "string", "description": "Only the agents this thread started." },
-                    "limit": { "type": "integer", "description": "Default 30, at most 200." },
-                })
-            },
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
     ]
 }
 
@@ -242,7 +211,7 @@ fn thread_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "create_thread",
-            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
+            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window and engine options default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -256,7 +225,6 @@ fn thread_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "images": images_schema(),
                 })
             },
@@ -276,13 +244,13 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_thread",
-            description: "Sends a message to an existing thread, as this thread. Asks the user first, every time. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
+            description: "Sends a message to an existing thread, as this thread. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
             properties: || {
                 json!({
                     "thread": { "type": "string", "description": "The thread's id or artisan:// link. A thread on another machine takes text only." },
                     "text": { "type": "string" },
                     "images": images_schema(),
-                    "interrupt": { "type": "boolean", "description": "Claude threads only: stop what the thread is doing and hand it the message now. Default false, which waits for its next step." },
+                    "interrupt": { "type": "boolean", "description": "Stop what the thread is doing and hand it the message now. Default false, which waits for its next step. Only Claude threads need it; the others take a message while they work." },
                 })
             },
             required: &["thread", "text"],
@@ -292,7 +260,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "update_thread",
-            description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. Permissions never exceed this thread's. The thread defaults to this one.",
+            description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. The thread defaults to this one.",
             properties: || {
                 json!({
                     "thread": { "type": "string" },
@@ -307,7 +275,6 @@ fn thread_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over the thread's options when harness and model stay the same." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                 })
             },
             required: &[],
@@ -317,7 +284,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "list_requests",
-            description: "Approvals and questions waiting on the user, across threads. Only the user answers them.",
+            description: "Approvals and questions waiting on the user, across threads. Only the user answers them. Questions from agents go to the thread that started them instead.",
             properties: || json!({}),
             required: &[],
             output_schema: None,
@@ -330,17 +297,8 @@ fn thread_tools() -> Vec<Tool> {
 fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
-            name: "list_harnesses",
-            description: "Each harness with whether it is installed and signed in, its default model, and its complete model catalog: efforts and notes, speeds, variants, defaults, exact context windows and override values, image support, descriptions, labs and gateways. OpenCode reasoning choices are variants, not efforts. Pick spawn_agent's harness and model from here.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
             name: "spawn_agent",
-            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
+            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, answer_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -353,7 +311,6 @@ fn agent_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "background": { "type": "boolean" },
                     "images": images_schema(),
                     "project": { "type": "string", "description": "On another machine, the project there; default this project's name." },
@@ -366,7 +323,7 @@ fn agent_tools() -> Vec<Tool> {
         },
         Tool {
             name: "wait_for_agents",
-            description: "Waits until the agents settle or ask the user something (with any=true: until one does), up to timeout_seconds (default 300, at most 540), and returns each one's state and, once done, its last reply. Call again to keep waiting.",
+            description: "Waits until the agents settle or ask something (with any=true: until one does), up to timeout_seconds (default 300, at most 540), and returns each one's state, its open questions and, once done, its last reply. Answer a question with answer_agent, then call again to keep waiting.",
             properties: || {
                 json!({
                     "agents": { "type": "array", "items": { "type": "string" } },
@@ -384,6 +341,29 @@ fn agent_tools() -> Vec<Tool> {
             description: "Send a follow-up to a child agent you spawned, using its agent ID.",
             properties: || json!({ "agent": { "type": "string" }, "text": { "type": "string" }, "images": images_schema() }),
             required: &["agent", "text"],
+            output_schema: None,
+            read_only: false,
+            destructive: false,
+        },
+        Tool {
+            name: "answer_agent",
+            description: "Answers a question one of your agents asked. The question and its id come in a message or from wait_for_agents. Answer from what you know; when only the user can decide, ask the user in this thread first and pass the answer on.",
+            properties: || {
+                json!({
+                    "agent": { "type": "string" },
+                    "question": { "type": "string", "description": "The question's id." },
+                    "answers": {
+                        "type": "array",
+                        "description": "One answer per part, in order: an option's label or your own words, a list of labels where several can be chosen, or null to skip.",
+                        "items": { "anyOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } },
+                            { "type": "null" }
+                        ] }
+                    },
+                })
+            },
+            required: &["agent", "question", "answers"],
             output_schema: None,
             read_only: false,
             destructive: false,
@@ -411,15 +391,6 @@ fn agent_tools() -> Vec<Tool> {
             required: &["agent"],
             output_schema: None,
             read_only: false,
-            destructive: false,
-        },
-        Tool {
-            name: "list_agents",
-            description: "Workers across the current project; use parent to restrict discovery to one parent.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
             destructive: false,
         },
     ]
@@ -470,7 +441,7 @@ fn host_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_host",
-            description: "Removes a computer from the Editor's list (by id or name). Asks the user first. Computers join by signing in to the account, so there is no tool to add one.",
+            description: "Removes a computer from the Editor's list (by id or name). Computers join by signing in to the account, so there is no tool to add one.",
             properties: || json!({ "host": { "type": "string" } }),
             required: &["host"],
             output_schema: None,
@@ -502,7 +473,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_project",
-            description: "Adds a folder on this host as a project. Asks the user first.",
+            description: "Adds a folder on this host as a project.",
             properties: || json!({ "path": { "type": "string" }, "name": { "type": "string" } }),
             required: &["path"],
             output_schema: None,
@@ -511,7 +482,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_project",
-            description: "Removes a project from Artisan (the folder stays). Asks the user first.",
+            description: "Removes a project from Artisan (the folder and its threads stay).",
             properties: || json!({ "project": { "type": "string" } }),
             required: &["project"],
             output_schema: None,
@@ -538,7 +509,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_mcp_server",
-            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. Asks the user first. New threads get it.",
+            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. New threads get it.",
             properties: || {
                 json!({
                     "name": { "type": "string" },
@@ -559,7 +530,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_mcp_server",
-            description: "Removes an MCP server from every harness. Asks the user first.",
+            description: "Removes an MCP server from every harness.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -568,7 +539,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_mcp_server_enabled",
-            description: "Turns a saved MCP server on or off in every harness without changing it. Asks the user first. New threads follow it.",
+            description: "Turns a saved MCP server on or off in every harness without changing it. New threads follow it.",
             properties: || json!({ "name": { "type": "string" }, "enabled": { "type": "boolean" } }),
             required: &["name", "enabled"],
             output_schema: None,
@@ -586,7 +557,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "sign_out_mcp_server",
-            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again. Asks the user first.",
+            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -613,7 +584,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_skill",
-            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. Asks the user first; `replace` updates a skill of the same name.",
+            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. `replace` updates a skill of the same name.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "Absolute path of the skill folder" },
@@ -636,7 +607,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_global_prompt",
-            description: "Replaces the global prompt every harness reads. Asks the user first.",
+            description: "Replaces the global prompt every harness reads.",
             properties: || json!({ "text": { "type": "string" }, "navigate_user": navigate_user_schema() }),
             required: &["text"],
             output_schema: None,
@@ -654,7 +625,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_harness",
-            description: "Installs or updates a harness. Asks the user first; the install continues in the background (watch list_harnesses).",
+            description: "Installs or updates a harness. The install continues in the background (watch list_harnesses).",
             properties: || json!({ "harness": { "type": "string", "description": HARNESS }, "navigate_user": navigate_user_schema() }),
             required: &["harness"],
             output_schema: None,
@@ -815,17 +786,16 @@ pub(crate) fn harness(name: &str) -> Result<EngineId> {
         })
 }
 
-fn permissions(name: Option<&str>) -> Result<Option<Permissions>> {
-    match name {
-        None => Ok(None),
-        Some("auto") => Ok(Some(Permissions::Auto)),
-        Some("full") => Ok(Some(Permissions::Full)),
-        Some(other) => Err(Refused(format!("Permissions are auto or full, not {other}.")).into()),
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SearchScope {
+    Project,
+    Host,
 }
 
 #[derive(Deserialize)]
-struct Scope {
+struct HistoryFilter {
+    scope: Option<SearchScope>,
     thread: Option<String>,
     project: Option<String>,
     harness: Option<String>,
@@ -836,15 +806,20 @@ struct Scope {
     skip_archived: bool,
 }
 
-impl Scope {
+impl HistoryFilter {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a day count is fractional; `as` truncates it to whole milliseconds and saturates"
     )]
-    fn recall(self, now: artisan_api::Timestamp) -> Result<RecallScope> {
+    fn recall(self, now: artisan_api::Timestamp, current: &ProjectId) -> Result<RecallScope> {
+        let project = match (self.project, self.scope) {
+            (Some(id), _) => Some(ProjectId::from(id)),
+            (None, Some(SearchScope::Project)) => Some(current.clone()),
+            (None, Some(SearchScope::Host) | None) => None,
+        };
         Ok(RecallScope {
             thread: self.thread.as_deref().map(thread_id),
-            project: self.project.map(ProjectId::from),
+            project,
             engine: self.harness.as_deref().map(harness).transpose()?,
             kinds: self.kinds,
             since: self
@@ -854,6 +829,13 @@ impl Scope {
             skip_archived: self.skip_archived,
         })
     }
+}
+
+#[derive(Deserialize)]
+struct AnswerAgent {
+    agent: String,
+    question: String,
+    answers: Vec<Option<forge_runs::GivenAnswer>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -874,6 +856,31 @@ struct Read {
 enum ReadScope<'a> {
     Local(&'a ThreadId),
     Bound(&'a ThreadId),
+}
+
+fn page_boundary(out: &mut String, first: Option<&artisan_api::Item>, more: bool) {
+    match first {
+        Some(first) if more && first.parent_id.is_some() => {
+            writeln!(
+                out,
+                "Older items: call again with item {} and before 50.",
+                first.id
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if more => {
+            writeln!(
+                out,
+                "Older items: call again with cursor {}.",
+                first.position
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if first.parent_id.is_some() => {
+            out.push_str("That is the start of this agent's items.\n");
+        }
+        _ => out.push_str("That is the start of the thread.\n"),
+    }
 }
 
 pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
@@ -903,12 +910,18 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
         whole: read.whole,
         output: read.include_output,
     };
+    let missing = |thread: ThreadId| {
+        match scope {
+        ReadScope::Local(_) => Refused(format!("There is no thread {thread} on this Forge. For another machine, get its ID from list_hosts and pass artisan://thread/<machine>/{thread}.")).into(),
+        ReadScope::Bound(_) => CallToolError::MissingThread { thread },
+    }
+    };
     let requested = read.thread.as_deref().map(thread_id);
     let (required, fallback) = match scope {
         ReadScope::Local(caller) => (requested.as_ref(), caller),
         ReadScope::Bound(thread) => (Some(thread), thread),
     };
-    let (found, mut items, older) = if let Some(id) = &read.item {
+    let (found, mut items, more) = if let Some(id) = &read.item {
         let before = read.before.unwrap_or(5).min(50);
         let after = read.after.unwrap_or(5).min(50);
         match store
@@ -917,7 +930,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             .map_err(forge("read the transcript around the item"))?
         {
             forge_store::ItemContext::MissingThread(thread) => {
-                return Err(CallToolError::MissingThread { thread });
+                return Err(missing(thread));
             }
             forge_store::ItemContext::MissingItem => {
                 let message = match required {
@@ -930,7 +943,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
                 thread,
                 items,
                 older,
-            } => (*thread, items, older),
+            } => (*thread, items, older.is_some()),
         }
     } else {
         let thread = required.unwrap_or(fallback);
@@ -945,39 +958,17 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             )
             .await
             .map_err(forge("read a page of the thread"))?
-            .ok_or_else(|| CallToolError::MissingThread {
-                thread: thread.clone(),
-            })?;
-        let older = page
-            .more
-            .then(|| page.items.first().map(|item| item.position))
-            .flatten();
-        (found, page.items, older)
+            .ok_or_else(|| missing(thread.clone()))?;
+        (found, page.items, page.more)
     };
     items.sort_by_key(|item| item.position);
     let header = format!("{}\n\n---\n\n", format::thread(hub, &found));
     let mut out = transcript::render(store, &items, &options, header)
         .await
         .map_err(CallToolError::Render)?;
-    match older {
-        Some(cursor) => {
-            writeln!(out, "---\n\nOlder items: call again with cursor {cursor}.")
-                .expect(STRING_WRITE);
-        }
-        None => out.push_str("---\n\nThat is the start of the thread.\n"),
-    }
+    out.push_str("---\n\n");
+    page_boundary(&mut out, items.first(), more);
     Ok(out)
-}
-
-pub(crate) async fn approve(
-    hub: &Hub,
-    caller: &ThreadId,
-    tool: &str,
-    description: String,
-) -> Result<()> {
-    hub.ask_approval(caller, tool, description)
-        .await
-        .map_err(forge("ask the user's approval"))
 }
 
 #[expect(
@@ -986,10 +977,11 @@ pub(crate) async fn approve(
 )]
 pub(crate) async fn call(
     hub: &Hub,
-    caller: &ThreadId,
+    current: &artisan_api::Thread,
     name: &str,
     arguments: Value,
 ) -> Result<String> {
+    let caller = &current.id;
     let store = hub.store();
     match name {
         "search_threads" => {
@@ -1001,13 +993,13 @@ pub(crate) async fn call(
                 limit: Option<u32>,
                 cursor: Option<SearchCursor>,
                 #[serde(flatten)]
-                scope: Scope,
+                scope: HistoryFilter,
             }
             let search: Search = args(arguments)?;
             let continued = search.cursor.is_some();
             let page = store
                 .recall_search(
-                    search.scope.recall(hub.store().now())?,
+                    search.scope.recall(store.now(), &current.project_id)?,
                     search.query,
                     search.include_output,
                     search.limit.unwrap_or(15),
@@ -1036,12 +1028,12 @@ pub(crate) async fn call(
                 max_matches: Option<u32>,
                 cursor: Option<GrepCursor>,
                 #[serde(flatten)]
-                scope: Scope,
+                scope: HistoryFilter,
             }
             let grep: Grep = args(arguments)?;
             let page = store
                 .recall_grep(
-                    grep.scope.recall(hub.store().now())?,
+                    grep.scope.recall(store.now(), &current.project_id)?,
                     GrepQuery {
                         pattern: grep.pattern,
                         ignore_case: grep.ignore_case,
@@ -1063,34 +1055,6 @@ pub(crate) async fn call(
             ))
         }
         "read_thread" => read_thread(hub, ReadScope::Local(caller), args(arguments)?).await,
-        "find_threads_touching_files" => {
-            #[derive(Deserialize)]
-            struct Touching {
-                path: String,
-                project: Option<String>,
-                limit: Option<u32>,
-            }
-            let touching: Touching = args(arguments)?;
-            let touches = store
-                .recall_touching(
-                    RecallScope {
-                        project: touching.project.map(ProjectId::from),
-                        ..RecallScope::default()
-                    },
-                    touching.path,
-                    touching.limit.unwrap_or(30),
-                )
-                .await
-                .map_err(forge("find the threads touching the path"))?;
-            Ok(format::with_coverage(
-                *store.recall_index().borrow(),
-                if touches.is_empty() {
-                    "No thread touched a matching path.".to_owned()
-                } else {
-                    format::touches(&touches)
-                },
-            ))
-        }
         "create_thread" => {
             #[derive(Deserialize)]
             struct Create {
@@ -1105,7 +1069,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
                 #[serde(default)]
                 images: Vec<String>,
             }
@@ -1125,7 +1088,6 @@ pub(crate) async fn call(
                         variant: create.variant,
                         context_window: create.context_window,
                         options: create.options,
-                        permissions: permissions(create.permissions.as_deref())?,
                         background: false,
                         images,
                     },
@@ -1173,7 +1135,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
             }
             let update: Update = args(arguments)?;
             let change = ConfigChange {
@@ -1184,7 +1145,6 @@ pub(crate) async fn call(
                 variant: update.variant,
                 context_window: update.context_window,
                 options: update.options,
-                permissions: permissions(update.permissions.as_deref())?,
             };
             let thread = update
                 .thread
@@ -1381,7 +1341,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
                 #[serde(default)]
                 background: bool,
                 #[serde(default)]
@@ -1403,7 +1362,6 @@ pub(crate) async fn call(
                         variant: spawn.variant,
                         context_window: spawn.context_window,
                         options: spawn.options,
-                        permissions: permissions(spawn.permissions.as_deref())?,
                         background: spawn.background,
                         images,
                     },
@@ -1462,6 +1420,19 @@ pub(crate) async fn call(
                 .map_err(forge("message the agent"))?;
             Ok(format!("Sent to {}", format::agent(&info)))
         }
+        "answer_agent" => {
+            let answer: AnswerAgent = args(arguments)?;
+            let info = hub
+                .answer_agent(
+                    caller,
+                    &answer.agent,
+                    &ItemId::from(answer.question.as_str()),
+                    answer.answers,
+                )
+                .await
+                .map_err(forge("answer the agent"))?;
+            Ok(format!("Answered {}", format::agent(&info)))
+        }
         "read_agent" => {
             let read: Read = args(arguments)?;
             let agent = read
@@ -1485,13 +1456,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("stop the agent"))?;
             Ok(format::agent(&info))
-        }
-        "list_agents" => {
-            let agents = hub.agents(caller).await.map_err(forge("list the agents"))?;
-            if agents.is_empty() {
-                return Ok("This thread has started no agents.".to_owned());
-            }
-            Ok(format::agents(&agents))
         }
         "list_settings" => {
             let mut out = String::from("| Setting | Key | Value |\n|---|---|---|\n");
@@ -1526,9 +1490,6 @@ pub(crate) async fn call(
                         "positive integer or null for unlimited".to_owned()
                     }
                     artisan_api::SettingKind::Bool => "true or false".to_owned(),
-                    artisan_api::SettingKind::SystemSwitch if decl.key == artisan_api::CURATED_MODELS_KEY => {
-                        "true, false or null to restore individual choices".to_owned()
-                    }
                     artisan_api::SettingKind::SystemSwitch => {
                         "true, false or null to follow the system".to_owned()
                     }
@@ -1602,15 +1563,6 @@ pub(crate) async fn call(
             let decl = current_setting(&set.key)?;
             decl.check(&set.value)
                 .map_err(|error| Refused(error.to_string()))?;
-            if decl.needs_approval {
-                approve(
-                    hub,
-                    caller,
-                    name,
-                    format!("Set {} to {}", decl.label, set.value),
-                )
-                .await?;
-            }
             match decl.owner {
                 SettingOwner::Forge => {
                     store
@@ -1628,11 +1580,6 @@ pub(crate) async fn call(
                 }
             }
             let note = navigate_if_asked(hub, set.navigate_user, setting_page(&set.key)).await;
-            if decl.key == artisan_api::CURATED_MODELS_KEY && set.value.is_null() {
-                return Ok(format!(
-                    "The model picker now follows show_all_models and hide_bad_model_options.{note}"
-                ));
-            }
             Ok(format!(
                 "{} (`{}`) is now `{}`.{note}",
                 decl.label, set.key, set.value
@@ -1675,13 +1622,6 @@ pub(crate) async fn call(
                 host: String,
             }
             let remove: Remove = args(arguments)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Unpair the host {}", remove.host),
-            )
-            .await?;
             hub.call_editor(EditorCall::HostRemove {
                 host: remove.host.clone(),
             })
@@ -1725,13 +1665,6 @@ pub(crate) async fn call(
             if !std::path::Path::new(&add.path).is_dir() {
                 return Err(Refused(format!("{} is not a folder on this host.", add.path)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Add {} as a project in Artisan", add.path),
-            )
-            .await?;
             let project = store
                 .create_project(artisan_api::CreateProject {
                     id: ProjectId::new(),
@@ -1757,16 +1690,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("load the project"))?
                 .ok_or_else(|| Refused(format!("There is no project {id}.")))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Remove the project {} ({}) from Artisan; the folder stays",
-                    project.name, project.path
-                ),
-            )
-            .await?;
             store
                 .remove_project(&id)
                 .await
@@ -1822,23 +1745,6 @@ pub(crate) async fn call(
                 .into_iter()
                 .find(|server| server.name == added);
             let server = add.server(previous.as_ref())?;
-            let what = server
-                .url
-                .clone()
-                .unwrap_or_else(|| format!("{} {}", server.command, server.args.join(" ")));
-            let headers = if server.headers.is_empty() {
-                String::new()
-            } else {
-                format!(", sending the headers {}", servers::header_names(&server))
-            };
-            let off = if server.disabled { ", turned off" } else { "" };
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Give every harness the MCP server {added} ({what}){headers}{off}"),
-            )
-            .await?;
             let saved_off = server.disabled;
             let servers = hub
                 .mcp()
@@ -1888,16 +1794,6 @@ pub(crate) async fn call(
             if previous.disabled != enable.enabled {
                 return Ok(format!("{} is already {state}.", enable.name));
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Turn the MCP server {} {state} in every harness",
-                    enable.name
-                ),
-            )
-            .await?;
             let server = McpServer {
                 disabled: !enable.enabled,
                 ..previous.clone()
@@ -1926,13 +1822,6 @@ pub(crate) async fn call(
                 .into_iter()
                 .find(|server| server.name == remove.name)
                 .ok_or_else(|| Refused(format!("There is no MCP server {}.", remove.name)))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Remove the MCP server {} from every harness", remove.name),
-            )
-            .await?;
             hub.mcp()
                 .mutate(McpMutation::Remove { previous })
                 .await
@@ -1991,13 +1880,6 @@ pub(crate) async fn call(
             if !signed_in {
                 return Err(Refused(format!("{} is not signed in.", sign_out.name)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Sign out of the MCP server {}", sign_out.name),
-            )
-            .await?;
             hub.mcp()
                 .sign_out(&sign_out.name)
                 .await
@@ -2072,12 +1954,6 @@ pub(crate) async fn call(
                 replace: bool,
             }
             let install: Install = args(arguments)?;
-            let description = if install.replace {
-                format!("Replace a skill with the one in {}", install.path)
-            } else {
-                format!("Install the skill in {} for every harness", install.path)
-            };
-            approve(hub, caller, name, description).await?;
             let skill = hub
                 .extensions()
                 .install_skill(install.path.into(), install.replace)
@@ -2113,16 +1989,6 @@ pub(crate) async fn call(
                 .global_prompt()
                 .await
                 .map_err(forge("load the global prompt"))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Replace the global prompt every harness reads ({} characters)",
-                    set.text.chars().count()
-                ),
-            )
-            .await?;
             let saved = hub
                 .extensions()
                 .save_global_prompt(artisan_api::SavePrompt {
@@ -2179,13 +2045,6 @@ pub(crate) async fn call(
             }
             let install: Install = args(arguments)?;
             let engine = harness(&install.harness)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Install or update {}", engine.display_name()),
-            )
-            .await?;
             let background = hub.clone();
             tokio::spawn(async move {
                 let engines = background.engines().clone();

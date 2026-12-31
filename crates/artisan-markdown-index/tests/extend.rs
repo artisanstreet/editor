@@ -1,6 +1,9 @@
 use artisan_markdown_index::MarkdownIndex;
 
 const REPLIES: &[&str] = &[
+    "[a b]: https://example.test\n\nIntro\n\n[a\u{a0}b]\n\nTail",
+    "[SS]: https://example.test\n\nIntro\n\n[ẞ]\n\nTail",
+    "| Name |\n| --- |\n| [a\\|b] |\n\nIntro\n\n[a|b]: https://example.test\n",
     "Before.\n\n[A](a.jpg)\n\n![B](b.png)\n\n**[C](c.gif)**\n\nAfter.\n",
     "Photos\n\n- [A](a.jpg)\n- ![B](b.png)\n- [C](c.gif)\n- done\n\nAfter.\n",
     "# Plan\n\nFirst we read the code.\n\nThen we *change* it, carefully.\nStill the same paragraph.\n\nTitle\n=====\n\n## Steps\n\nDone.\n",
@@ -201,6 +204,72 @@ fn a_late_definition_reindexes_from_the_first_leaf_that_cites_it() {
 }
 
 #[test]
+fn appending_links_uses_the_first_settled_definition_for_each_folded_label() {
+    let source = "[a  b]: /first 'early'\n[a b]: /second 'late'\n[Straße]: /guide\n[I]: /i\n[ı]: /dotless\n\nOne.\n\nTwo.\n\n";
+    let index = MarkdownIndex::build(source).expect("index");
+    let batch = repeated(64, |item| format!("[item {item}]: /link/{item}\n"));
+    let (merged, kept) = index
+        .append(&format!("{batch}[a b]: /first 'early'\n\nThree.\n\n"))
+        .expect("index");
+    assert_eq!(kept, 2);
+    let (extended, kept) = merged
+        .append("[a b] and ![image][STRASSE] and [i][] and [ı]\n")
+        .expect("index");
+    assert_eq!(kept, 3);
+    let targets = extended
+        .view(kept)
+        .expect("the appended paragraph")
+        .link_targets()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            ("/first", "early"),
+            ("/guide", ""),
+            ("/i", ""),
+            ("/dotless", "")
+        ]
+    );
+}
+
+#[test]
+fn a_reparsed_definition_can_change_target_title_or_disappear() {
+    let source = "Stable.\n\n[Guide]\n\nUnrelated [other].\n\n[Guide]: /old";
+    let index = MarkdownIndex::build(source).expect("index");
+    for suffix in ["-new 'title'", " 'title'", " invalid url"] {
+        let appended = format!("{suffix}\n\n[GUIDE]\n\n");
+        let (extended, kept) = index.append(&appended).expect("index");
+        assert_eq!(kept, 1);
+        assert_matches_full(&extended, &format!("{source}{appended}"));
+    }
+}
+
+#[test]
+fn a_later_redefinition_keeps_the_original_destination_and_title() {
+    let source = "[Straße]: /first 'early'\n\nOne.\n\nTwo.\n\n";
+    let index = MarkdownIndex::build(source).expect("index");
+    let batch = repeated(64, |item| format!("[item {item}]: /link/{item}\n"));
+    let appended =
+        format!("{batch}[STRASSE]: /second 'late'\n\n[Street][strasse] and [Straße]\n\n");
+    let (extended, _) = index.append(&appended).expect("index");
+    assert_matches_full(&extended, &format!("{source}{appended}"));
+}
+
+#[test]
+fn a_batch_of_new_definitions_reindexes_only_from_the_first_affected_paragraph() {
+    let known = repeated(64, |item| format!("[old {item}]: /old/{item}\n"));
+    let source = format!("{known}\n[old 3].\n\nSee [new 17].\n\n[old 9].\n\n");
+    let index = MarkdownIndex::build(&source).expect("index");
+    let batch = repeated(64, |item| format!("[new {item}]: /new/{item}\n"));
+    let (extended, kept) = index.append(&batch).expect("index");
+    assert_eq!(kept, 1);
+    assert_matches_full(&extended, &format!("{source}{batch}"));
+    let more = "\n[old 0] and [new 63].\n\n";
+    let (extended, _) = extended.append(more).expect("index");
+    assert_matches_full(&extended, &format!("{source}{batch}{more}"));
+}
+
+#[test]
 fn extending_an_index_leaves_the_shared_one_unchanged() {
     let text = "One.\n\nTwo.\n\nThree";
     let index = MarkdownIndex::build(text).expect("index");
@@ -210,4 +279,23 @@ fn extending_an_index_leaves_the_shared_one_unchanged() {
         extended.source(0..extended.source_bytes()).as_deref(),
         Some("One.\n\nTwo.\n\nThree is longer.\n\nFour.\n")
     );
+}
+
+#[test]
+fn source_ranges_respect_utf8_boundaries_across_appends() {
+    let text = "é\n\nx\n\n😀中";
+    for (split, _) in text.char_indices() {
+        let (prefix, suffix) = text.split_at(split);
+        let initial = MarkdownIndex::build(prefix).unwrap();
+        let (index, _) = initial.append(suffix).unwrap();
+        for from in 0..=text.len() + 1 {
+            for to in 0..=text.len() + 1 {
+                assert_eq!(
+                    index.source(from..to).as_deref(),
+                    text.get(from..to),
+                    "split {split}, range {from}..{to}"
+                );
+            }
+        }
+    }
 }

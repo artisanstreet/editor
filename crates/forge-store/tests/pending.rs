@@ -1,33 +1,22 @@
-use artisan_api::{
-    BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ProjectId, RunId,
-    SendMessage, ThreadId,
-};
+use artisan_api::{BlobHash, EngineId, ItemId, RunId, SendMessage, ThreadId};
 use forge_store::{Acceptance, Delivered, InputFailure, SendRejected, Store};
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
+fn sparse_image(store: &Store, hash: &BlobHash, bytes: u64) {
+    let folder = store.blob_dir().join(hash.as_str().split_at(2).0);
+    std::fs::create_dir_all(&folder).expect("create image shard");
+    std::fs::File::create(folder.join(hash.as_str()).with_extension("webp"))
+        .expect("create sparse image")
+        .set_len(bytes)
+        .expect("size sparse image");
+}
+
 async fn thread(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 fn message(text: String, images: Vec<BlobHash>) -> SendMessage {
@@ -223,17 +212,7 @@ async fn input_admission_rejects_resource_excess_before_any_write() {
     let mut hashes = Vec::new();
     for n in 0..5 {
         let hash = BlobHash(format!("{n:064x}"));
-        let path = dir
-            .path()
-            .join("blobs")
-            .join(hash.as_str().split_at(2).0)
-            .join(hash.as_str())
-            .with_extension("webp");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::File::create(path)
-            .unwrap()
-            .set_len(32 * 1024 * 1024)
-            .unwrap();
+        sparse_image(&store, &hash, 32 * 1024 * 1024);
         hashes.push(hash);
     }
     let total = store
@@ -311,17 +290,7 @@ async fn initial_batch_image_metadata_budget_applies_across_messages() {
     let mut last = 0;
     for n in 0..5 {
         let hash = BlobHash(format!("{n:064x}"));
-        let path = dir
-            .path()
-            .join("blobs")
-            .join(hash.as_str().split_at(2).0)
-            .join(hash.as_str())
-            .with_extension("webp");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::File::create(path)
-            .unwrap()
-            .set_len(32 * 1024 * 1024)
-            .unwrap();
+        sparse_image(&store, &hash, 32 * 1024 * 1024);
         last = store
             .send_message(
                 thread.clone(),
@@ -348,16 +317,7 @@ async fn initial_batch_image_metadata_budget_applies_across_messages() {
         .unwrap();
     assert_eq!(store.pending_inputs(&thread).await.unwrap().items.len(), 1);
     let hash = BlobHash("f".repeat(64));
-    let path = dir
-        .path()
-        .join("blobs/ff")
-        .join(hash.as_str())
-        .with_extension("webp");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::File::create(path)
-        .unwrap()
-        .set_len(32 * 1024 * 1024 + 1)
-        .unwrap();
+    sparse_image(&store, &hash, 32 * 1024 * 1024 + 1);
     let error = store
         .send_message(
             thread,

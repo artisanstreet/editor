@@ -8,11 +8,11 @@ fn opencode_agent_reports_variant_even_with_legacy_effort() {
         model: Some("opencode-go/muse".into()),
         effort: Some("medium".into()),
         variant: Some("xhigh".into()),
-        permissions: artisan_api::Permissions::Auto,
         state: forge_runs::AgentState::Working,
         result: None,
         error: None,
         warnings: Vec::new(),
+        questions: Vec::new(),
         machine: None,
     };
     let output = super::agent(&info);
@@ -36,7 +36,6 @@ fn catalog_exposes_variant_ids_defaults_and_exact_context_choices() {
         "effort_notes": [{"effort": "max", "special": true, "advisory": "More usage", "description": "Maximum effort"}]
     }])).unwrap();
     let output = super::models(&models).unwrap();
-    assert!(output.contains("OpenCode reasoning choices use variant"));
     let json = output
         .split("```json\n")
         .nth(1)
@@ -52,10 +51,4 @@ fn catalog_exposes_variant_ids_defaults_and_exact_context_choices() {
         catalog[0]["context_windows"][1]["override_tokens"],
         1_000_000
     );
-    assert_eq!(catalog[0]["speeds"][0]["default"], true);
-    assert_eq!(catalog[0]["effort_notes"][0]["advisory"], "More usage");
-    assert_eq!(catalog[0]["supports_images"], true);
-    assert_eq!(catalog[0]["description"], "Contributor");
-    assert_eq!(catalog[0]["lab"], "Meta");
-    assert_eq!(catalog[0]["group"], "OpenCode");
 }

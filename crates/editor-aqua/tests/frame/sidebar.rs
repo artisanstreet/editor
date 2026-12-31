@@ -100,7 +100,7 @@ fn a_phone_sheet_fills_the_window_and_the_sidebar_slides_over_it() {
 }
 
 #[test]
-fn opening_commands_from_the_account_menu_retracts_the_drawer_after_a_theme_change() {
+fn opening_settings_from_the_account_menu_retracts_the_drawer_after_a_theme_change() {
     use editor_aqua::frame::menu::{Event as MenuEvent, Spot};
     for size in [PORTRAIT, LANDSCAPE] {
         let mut sidebar = Sidebar::default();
@@ -112,7 +112,7 @@ fn opening_commands_from_the_account_menu_retracts_the_drawer_after_a_theme_chan
         emit(Event::Account(MenuEvent::Pick(Spot::Theme)));
         sidebar.take_events(now, true);
         assert_eq!(sidebar.drawer(now), Some(1.0));
-        emit(Event::Account(MenuEvent::Pick(Spot::Commands)));
+        emit(Event::Account(MenuEvent::Pick(Spot::Settings)));
         sidebar.take_events(now, true);
         assert_eq!(sidebar.drawer(now), Some(0.0));
     }

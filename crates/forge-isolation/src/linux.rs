@@ -723,10 +723,6 @@ impl RunGroup {
         )
     }
 
-    fn membership(&self) -> CString {
-        self.procs.clone()
-    }
-
     fn end(&self) -> Result<(), EndRunError> {
         let kill = self.folder.join("cgroup.kill");
         match std::fs::write(&kill, b"1") {
@@ -814,11 +810,11 @@ impl Cgroup {
         })
     }
 
-    pub(crate) fn membership(&self) -> Option<CString> {
+    pub(crate) fn membership(&self) -> Option<&CStr> {
         match self {
             Self::Unseparated => None,
-            Self::Shared(procs) => Some(procs.clone()),
-            Self::Run(group) => Some(group.membership()),
+            Self::Shared(procs) => Some(procs),
+            Self::Run(group) => Some(&group.procs),
         }
     }
 
@@ -838,9 +834,8 @@ impl Cgroup {
 }
 
 pub(crate) fn started(cgroup: &Cgroup, pid: u32) {
-    let membership = cgroup.membership();
-    let membership = membership
-        .as_deref()
+    let membership = cgroup
+        .membership()
         .map(|procs| Path::new(std::ffi::OsStr::from_bytes(procs.to_bytes())));
     if let Err(failure) = attach(membership, Path::new("/proc"), pid) {
         let error: &dyn std::error::Error = &failure;

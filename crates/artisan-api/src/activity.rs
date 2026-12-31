@@ -88,6 +88,15 @@ impl ActivityCategory {
     }
 
     #[must_use]
+    pub fn counts_with(self, other: Self) -> bool {
+        self == other
+            || matches!(
+                (self, other),
+                (Self::MemoryRead { .. }, Self::MemoryRead { .. })
+            )
+    }
+
+    #[must_use]
     pub const fn is_memory(self) -> bool {
         matches!(
             self,

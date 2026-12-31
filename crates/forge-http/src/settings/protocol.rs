@@ -49,7 +49,6 @@ impl From<CoreCallError> for RequestError {
             | CoreCallError::Proof { .. }
             | CoreCallError::Encode { .. }
             | CoreCallError::Reach { .. }
-            | CoreCallError::ReadRefusal { .. }
             | CoreCallError::Decode { .. }) => Self::Request(other),
         }
     }

@@ -3,7 +3,7 @@
     reason = "each former test binary keeps its own module inside the merged one"
 )]
 
-#[path = "kit.rs"]
+#[path = "ui/text/editor/dictation.rs"]
+mod dictation;
 mod kit;
-#[path = "theme.rs"]
 mod theme;

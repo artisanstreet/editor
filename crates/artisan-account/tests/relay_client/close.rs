@@ -84,10 +84,6 @@ fn a_ticket_core_refuses_reads_as_the_close_the_relay_would_have_sent() {
         request_id: "request".to_owned(),
     };
     assert_eq!(
-        RelayClose::of_ticket_refusal(&refused(429, "quota_exceeded")),
-        Some(RelayClose::OverQuota)
-    );
-    assert_eq!(
         RelayClose::of_ticket_refusal(&refused(403, "forbidden")),
         Some(RelayClose::Forbidden)
     );

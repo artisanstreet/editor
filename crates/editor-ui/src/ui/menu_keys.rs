@@ -167,6 +167,8 @@ pub fn cycle(ui: &mut UiApp, input: &InputEvent) -> bool {
     let Some(next) = next else {
         return false;
     };
+    ui.tree().queue_interaction_input(input);
     ui.tree_mut().set_focused(Some(items[next]));
+    ui.tree_mut().scroll_into_view(items[next]);
     true
 }

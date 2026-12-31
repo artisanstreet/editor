@@ -313,13 +313,10 @@ pub(super) struct ConfigOption {
 pub(super) enum ConfigChoice {
     Value {
         value: String,
-        #[serde(default)]
         name: Option<String>,
-        #[serde(default)]
         description: Option<String>,
     },
     Group {
-        #[serde(default)]
         name: Option<String>,
         options: Vec<Self>,
     },

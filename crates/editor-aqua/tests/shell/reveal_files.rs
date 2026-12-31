@@ -5,8 +5,7 @@ fn a_deleted_file_is_reported_instead_of_opening_another_folder() {
     let folder = tempfile::tempdir().expect("create a folder");
     let error = reveal("notes/gone.html".into(), &folder.path().join("gone.html"))
         .expect_err("the file was never written");
-    assert!(matches!(error, RevealError::Missing { .. }));
-    assert_eq!(error.to_string(), "notes/gone.html doesn't exist anymore");
+    assert!(matches!(error, RevealError::Missing { path } if path == "notes/gone.html"));
 }
 
 #[test]

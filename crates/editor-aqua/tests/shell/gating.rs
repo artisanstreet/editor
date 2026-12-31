@@ -1,7 +1,7 @@
 use aqua::prelude::{
     AquaWindowId, InputEvent, ObservedWindowState, Point, PointerEvent, WindowEvent, WindowOptions,
 };
-use aqua::{AppCtx, Aqua, AquaConfig, UiApp};
+use aqua::{AppCtx, UiApp};
 use aqua_core::PointerKind;
 use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
@@ -11,6 +11,7 @@ use editor_aqua::shell::{
     refresh::{Cause, Invalidation, Outcome, Section},
 };
 use std::{cell::Cell, rc::Rc};
+use test_support::editor::shell::headless;
 
 #[derive(Default)]
 struct Fixture {
@@ -27,18 +28,6 @@ fn settled(core: &editor_aqua::core::Core) -> bool {
             account.phase(),
             editor_aqua::core::AccountPhase::Authenticated { verified: true, .. }
         )
-}
-
-#[test]
-fn update_reasons_are_collected_without_profiling_and_drained_once() {
-    use editor_aqua::shell::rebuild_stats;
-    rebuild_stats::take_notes();
-    assert!(!rebuild_stats::note("ignored", false));
-    rebuild_stats::note("anim_clock", true);
-    rebuild_stats::note("anim_clock", true);
-    let causes = rebuild_stats::take_notes();
-    assert_eq!(causes, ["anim_clock"]);
-    assert_eq!(rebuild_stats::take_notes(), <[&str; 0]>::default());
 }
 
 #[derive(Default)]
@@ -118,7 +107,7 @@ impl SectionViews for RefreshFixture {
 #[test]
 fn opening_the_model_picker_keeps_the_workspace_mounted_across_frames() {
     use editor_aqua::composer::{picker::Menu, view::PopupKind};
-    use test_support::editor::shell::{Motion, ThreadShell, headless, window_id};
+    use test_support::editor::shell::{Motion, ThreadShell, window_id};
     let mut opened = ThreadShell::open("picker-host", "picker-thread", Motion::Full);
     let mut runtime = headless(opened.window("picker"));
     let mut app = ShellApplication::new(
@@ -178,22 +167,10 @@ fn opening_the_model_picker_keeps_the_workspace_mounted_across_frames() {
 #[test]
 fn section_updates_avoid_window_rebuilds_and_structural_ones_name_what_to_rebuild() {
     let directory = tempfile::tempdir().unwrap();
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
-    };
-    let resources = ShellResources::new(1.0).unwrap();
-    let mut app = ShellApplication::new(files.clone(), resources, RefreshFixture::default());
-    let mut core = test_support::editor::core::test_core(&files.dir);
-    core.set_image_assets(app.shell.images().clone());
-    app.shell.core = core;
-    app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
+    let mut app =
+        test_support::editor::shell::signed_in_app(directory.path(), RefreshFixture::default());
     let id = AquaWindowId::new(1).unwrap();
-    aqua.add_headless_window(ObservedWindowState::new(
+    let mut aqua = headless(ObservedWindowState::new(
         id,
         "refresh".into(),
         WindowOptions::default().inner_size,
@@ -303,9 +280,6 @@ impl SectionViews for Fixture {
 #[test]
 fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
     let directory = tempfile::tempdir().unwrap();
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
-    };
     let builds = Rc::new(Cell::new(0));
     let change = Rc::new(Cell::new(false));
     let focused = Rc::new(Cell::new(false));
@@ -314,22 +288,12 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
         change: Rc::clone(&change),
         focused: Rc::clone(&focused),
     };
-    let resources = ShellResources::new(1.0).unwrap();
-    let mut app = ShellApplication::new(files.clone(), resources, views);
-    let mut core = test_support::editor::core::test_core(&files.dir);
-    core.set_image_assets(app.shell.images().clone());
-    app.shell.core = core;
-    app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
+    let mut app = test_support::editor::shell::signed_in_app(directory.path(), views);
     let id = AquaWindowId::new(1).unwrap();
     let mut size = WindowOptions::default().inner_size;
     size.width = 800.0;
     size.height = 600.0;
-    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    let mut aqua = headless(ObservedWindowState::new(id, "test".into(), size));
     aqua.dispatch_start(&mut app, id);
     assert_eq!(builds.get(), 1);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -355,7 +319,6 @@ fn rebuilds_follow_state_changes_and_effect_only_focus_is_applied() {
         aqua.dispatch_wake(&mut app, id);
         assert_eq!(builds.get(), 1, "empty wake {iteration} rebuilt");
     }
-    assert_eq!(builds.get(), 1);
     app.shell.entry.workspace().unwrap().marketplace_emit()(
         editor_aqua::marketplace::view::ViewAction::FocusSearch,
     );
@@ -459,14 +422,9 @@ fn editor_word_left_consumes_alt_left_before_workspace_back() {
     core.navigate(editor_aqua::core::Screen::Usage);
     app.shell.core = core;
     app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
     let id = AquaWindowId::new(2).unwrap();
     let size = WindowOptions::default().inner_size;
-    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    let mut aqua = headless(ObservedWindowState::new(id, "test".into(), size));
     aqua.dispatch_start(&mut app, id);
     let key = InputEvent::KeyDown(aqua_core::KeyEvent {
         key: aqua_core::Key::Named(aqua_core::NamedKey::Left),
@@ -488,12 +446,12 @@ struct HoverFixture {
 }
 
 fn hover_row(theme: &editor_aqua::ui::theme::ArtisanTheme, key: &str) -> Element {
-    use editor_aqua::ui::kit::{Hover, live};
+    use editor_aqua::ui::kit::live;
     live::track(
         Container::new()
             .width(200.0)
             .height(40.0)
-            .child(live::layer(Hover::Neutral, theme, 8.0, false))
+            .child(live::layer(theme, 8.0, false))
             .build()
             .with_key(key.to_owned()),
     )
@@ -564,22 +522,10 @@ impl SectionViews for HoverFixture {
 #[test]
 fn hover_input_updates_without_any_render_completion() {
     let directory = tempfile::tempdir().unwrap();
-    let files = EditorFiles {
-        dir: directory.path().to_owned(),
-    };
-    let resources = ShellResources::new(1.0).unwrap();
-    let mut app = ShellApplication::new(files.clone(), resources, HoverFixture::default());
-    let mut core = test_support::editor::core::test_core(&files.dir);
-    core.set_image_assets(app.shell.images().clone());
-    app.shell.core = core;
-    app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
+    let mut app =
+        test_support::editor::shell::signed_in_app(directory.path(), HoverFixture::default());
     let id = AquaWindowId::new(1).unwrap();
-    aqua.add_headless_window(ObservedWindowState::new(
+    let mut aqua = headless(ObservedWindowState::new(
         id,
         "hover".into(),
         WindowOptions::default().inner_size,
@@ -649,14 +595,9 @@ fn the_reduce_motion_setting_outlasts_a_system_preference_change() {
     let resources = ShellResources::new(1.0).unwrap();
     let mut app = ShellApplication::new(files.clone(), resources, Fixture::default());
     app.shell.core = test_support::editor::core::test_core(&files.dir);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
     let id = AquaWindowId::new(1).unwrap();
     let size = WindowOptions::default().inner_size;
-    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    let mut aqua = headless(ObservedWindowState::new(id, "test".into(), size));
     aqua.dispatch_start(&mut app, id);
     let mut motion_with = |setting: serde_json::Value, system: PrefState| {
         app.shell

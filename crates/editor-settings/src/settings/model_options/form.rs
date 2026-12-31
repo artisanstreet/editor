@@ -128,6 +128,10 @@ impl Form {
         );
     }
 
+    pub(crate) const fn edits_existing(&self) -> bool {
+        matches!(self.edit.slot, super::Slot::Existing { .. })
+    }
+
     pub(crate) fn editors(&self) -> impl Iterator<Item = (String, Rc<RefCell<Editor>>)> + '_ {
         self.inputs
             .iter()

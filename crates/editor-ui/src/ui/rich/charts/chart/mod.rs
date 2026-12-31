@@ -224,10 +224,7 @@ pub(crate) fn press(
         else {
             return InputResponse::default();
         };
-        let Some(click_count) = event.click_count else {
-            return InputResponse::default();
-        };
-        handler(pointer.position, click_count);
+        handler(pointer.position, event.click_count.unwrap_or(1));
         InputResponse {
             pointer_capture: CaptureRequest::Capture,
             ..InputResponse::default()

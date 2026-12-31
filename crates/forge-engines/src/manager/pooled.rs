@@ -83,7 +83,7 @@ pub enum RemoveAccountError {
 }
 
 pub(super) fn load(layout: &crate::install::Layout, engine: EngineId) -> Vec<Arc<Pooled>> {
-    if !pool::pools(engine) {
+    if !engine.pools_accounts() {
         return Vec::new();
     }
     let folder = layout.pooled_accounts(engine);
@@ -109,20 +109,21 @@ impl Engines {
 
     #[must_use]
     pub fn pooled_account_ids(&self, engine: EngineId) -> Vec<AccountId> {
-        self.pooled_accounts(engine)
+        lock(&self.slot(engine).pooled)
             .iter()
             .map(|account| account.id.clone())
             .collect()
     }
 
-    fn pooled_account(
+    pub(super) fn pooled_account(
         &self,
         engine: EngineId,
         account: &AccountId,
     ) -> Result<Arc<Pooled>, UnknownAccount> {
-        self.pooled_accounts(engine)
-            .into_iter()
+        lock(&self.slot(engine).pooled)
+            .iter()
             .find(|pooled| pooled.id == *account)
+            .cloned()
             .ok_or_else(|| UnknownAccount {
                 engine,
                 account: account.clone(),
@@ -153,7 +154,7 @@ impl Engines {
     }
 
     pub fn add_account(&self, engine: EngineId) -> Result<AccountId, AddAccountError> {
-        if !pool::pools(engine) {
+        if !engine.pools_accounts() {
             return Err(AddAccountError::Unpooled { engine });
         }
         let lease =
@@ -257,7 +258,7 @@ impl Engines {
     }
 
     pub(super) fn reconcile_pool(&self, engine: EngineId) {
-        if !pool::pools(engine) {
+        if !engine.pools_accounts() {
             return;
         }
         let folder = self.inner.layout.pooled_accounts(engine);
@@ -329,7 +330,7 @@ impl Engines {
         }
     }
 
-    fn pooled_usage_readers(
+    pub(super) fn pooled_usage_readers(
         &self,
         engine: EngineId,
         host: Host,
@@ -351,16 +352,17 @@ impl Engines {
     }
 
     pub(super) async fn refresh_due_pooled_usage(&self, host: Host, now: tokio::time::Instant) {
-        for engine in EngineId::ALL {
-            if self.binary(engine).is_none() {
-                continue;
-            }
-            for pooled in self.pooled_usage_readers(engine, host) {
-                if pooled.usage.due_at(engine) <= now {
-                    self.refresh_pooled_usage(engine, &pooled, false).await;
-                }
-            }
-        }
+        let due = EngineId::ALL
+            .into_iter()
+            .filter(|engine| self.binary(*engine).is_some())
+            .flat_map(|engine| {
+                self.pooled_usage_readers(engine, host)
+                    .filter(move |pooled| pooled.usage.due_at(engine) <= now)
+                    .map(move |pooled| async move {
+                        self.refresh_pooled_usage(engine, &pooled, false).await;
+                    })
+            });
+        futures::future::join_all(due).await;
     }
 
     fn follow_pooled(&self, engine: EngineId, pooled: &Arc<Pooled>) {

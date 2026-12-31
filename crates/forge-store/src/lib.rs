@@ -1,4 +1,5 @@
 mod account_settings;
+mod activity;
 pub mod admin;
 mod attention;
 mod blob_owners;
@@ -19,6 +20,7 @@ mod items;
 pub mod memories;
 mod pairing;
 mod progress;
+mod queued;
 mod read;
 mod readers;
 mod recall;
@@ -57,7 +59,7 @@ pub use account_settings::{
     AccountSettings, AppliedSetting, HeldSetting, HoldAccountSettingsError,
     ReadAccountSettingsError, SetMapEntriesError, SetMapEntryError, Standing,
 };
-pub use attention::{CurrentAttention, ReadAttentionError};
+pub use attention::ReadAttentionError;
 pub use blobs::{
     BlobCollection, BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError,
     ImageTarget, InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,
@@ -76,13 +78,14 @@ pub use error::StorageError;
 pub use feed::{Change, Follower, Published, Subscription};
 pub use items::{
     AcceptInputsError, Acceptance, AgentByAddressError, AgentLabelsError, AgentPageError,
-    AgentTargetsError, AnswerFailure, AnswerQuestionError, AwaitingItemsError, BeginRunError,
-    CancelInputsError, CancelledItemsError, CarriedItemsError, ContinuationChainError,
-    ContinuePendingError, InsertMessageError, ItemByNativeError, ItemContextError, ItemStatus,
-    ItemsPageError, NativeIdError, NeedsRootNoticeError, NextParkedError, PendingInputsError,
-    PendingRequest, PendingRequestsError, PendingThreadsError, PendingTurn, PendingTurnError,
-    ReadContinueError, ReadItemError, ReadScopedItemError, ReopenAgentError, RequestContinueError,
-    RequestKind, ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
+    AgentTargetsError, AnswerFailure, AnswerQuestionError, AskParentError, AwaitingItemsError,
+    BeginRunError, CancelInputsError, CancelledItemsError, CarriedItemsError, CloseQuestionsError,
+    ContinuationChainError, ContinuePendingError, InsertMessageError, ItemByNativeError,
+    ItemContextError, ItemStatus, ItemsPageError, NativeIdError, NeedsRootNoticeError,
+    NextParkedError, OpenQuestionsError, PendingInputsError, PendingRequest, PendingRequestsError,
+    PendingThreadsError, PendingTurn, PendingTurnError, ReadContinueError, ReadItemError,
+    ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
+    ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
     SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRefresh,
     TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError,
@@ -93,6 +96,9 @@ pub use pairing::{
     PairCodeHash, PairCodeState, PairDeviceError, RevokeDeviceError, TouchDeviceError,
 };
 pub use progress::Progress;
+pub use queued::{
+    ChangeQueuedError, QueueMessageError, Queueing, ReadQueuedError, RemoveQueuedError,
+};
 pub use read::{
     AgentPage, Carried, ItemContext, MAX_SEARCH_BYTES, StreamSeed, ThreadsPageFailure,
     TranscriptItems, WAITING_ITEMS,
@@ -116,11 +122,11 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptSnapshot,
-    PromptVersionError, ReadDraftError, ReadPromptError, ReadPromptSwitchError, ReadSecretError,
-    ReadSettingError, ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError,
-    SetDefaultModelError, SetDraftError, SetMcpSecretError, SetModelConfigError,
-    SetModelGroupError, SetSecretError, SetSettingError, SetSettingsError, SetSkillEnabledError,
-    SetSkillsEnabledError, SettingFailure, SyncMemories, SyncProjects, SyncSettings,
+    ReadDraftError, ReadPromptError, ReadPromptSwitchesError, ReadSecretError, ReadSettingError,
+    ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultEngineError, SetDefaultModelError,
+    SetDraftError, SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError,
+    SetSettingError, SetSettingsError, SetSkillEnabledError, SetSkillsEnabledError, SettingFailure,
+    SyncMemories, SyncProjects, SyncSettings,
 };
 pub use source_index::SourceIndexError;
 pub use sources::{
@@ -131,18 +137,18 @@ pub use text_search::TextSearchError;
 pub use threads::{
     ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
     AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildActivity, ChildActivityError,
-    ChildContext, ChildContextError, ChildLaunchRunError, ChildResultError, ChildStateSnapshot,
-    CreateEditorThreadError, CreateProjectError, CreateProjectFailure, InspectorError,
+    ChildContext, ChildContextError, ChildLaunchRunError, ChildRequests, ChildRequestsError,
+    ChildResultError, ChildStateSnapshot, CreateProjectError, CreateProjectFailure, InspectorError,
     LastReplyError, LatestRunError, LaunchInputs, LaunchInputsError, LaunchRun, LocalAgentSnapshot,
     LookupAgentItemError, LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES,
     MAX_PROJECT_PATH_BYTES, MarkUnreadError, ParentAgentsSnapshot, ReadProjectError,
     ReadProjectsError, ReadRunError, ReadThreadError, ReadThreadPairError, ReadThreadWithGoalError,
     ReadThreadWithRunError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
-    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
-    SettledThreadsError, SettlingAgent, SettlingAgentError, StateError, StreamReplayError,
-    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
-    UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
-    WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
+    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SetProjectWebUrlError,
+    SettleThreadError, SettledThreadsError, SettlingAgent, SettlingAgentError, StateError,
+    StreamReplayError, ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError,
+    UpdateThreadError, UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot,
+    WatchedRemoteAgentSnapshot, WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
@@ -206,6 +212,13 @@ pub struct AgentReport {
     pub acceptance: Acceptance,
 }
 
+#[derive(Clone, Debug)]
+pub enum ParentAsked {
+    Now(Box<Item>, artisan_api::EngineId),
+    Before,
+    Archived,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivered {
     Initial,
@@ -267,6 +280,13 @@ pub enum CreateThreadError {
         writer::MAX_TITLE_BYTES
     )]
     TitleTooLong { thread: ThreadId, bytes: usize },
+    #[error("remember project {project} while creating thread {thread}")]
+    LastProject {
+        thread: ThreadId,
+        project: ProjectId,
+        #[source]
+        source: Box<WriteFailure>,
+    },
     #[error("create thread {thread}")]
     Storage {
         thread: ThreadId,
@@ -284,13 +304,11 @@ pub struct RunMoved {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("item {0} not found")]
-pub struct ItemNotFound(ItemId);
-
-#[derive(Debug, thiserror::Error)]
 pub enum SendRejected {
     #[error("thread {0} not found")]
     ThreadNotFound(ThreadId),
+    #[error("message {0} is not queued")]
+    NotQueued(ItemId),
     #[error("message id {0} was already used with different content or thread")]
     IdConflict(ItemId),
     #[error("the message text is {bytes} bytes; the limit is 32 MiB")]
@@ -361,6 +379,7 @@ struct Inner {
     commits: Arc<CommitCounts>,
     lock_waits: Arc<watch::Sender<u64>>,
     readers: readers::Idle,
+    activity: Arc<tokio::sync::Mutex<Option<activity::Tally>>>,
     reads: AtomicU64,
     read_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
@@ -439,6 +458,13 @@ impl Drop for Threads {
         if let Err(error) = self.join() {
             tracing::error!(error = %error, "close the Forge store");
         }
+    }
+}
+
+fn stopped(stop: &std::sync::mpsc::Receiver<()>, wait: Duration) -> bool {
+    match stop.recv_timeout(wait) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
     }
 }
 
@@ -738,12 +764,14 @@ fn stored_version(connections: &Connections, database: &Path) -> Result<usize, O
 fn writer_connection(
     connections: &Connections,
     database: &Path,
-) -> Result<Connection, OpenStoreError> {
+    opening: Opening<'_>,
+    upgrading: &schema::Upgrade,
+) -> Result<(Connection, Opened), OpenStoreError> {
     let prepare = |source| OpenStoreError::Database {
         database: database.to_owned(),
         source,
     };
-    let conn = open_database(connections, database).map_err(prepare)?;
+    let mut conn = open_database(connections, database).map_err(prepare)?;
     let mode: String = conn
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
         .at("switch to write-ahead logging")
@@ -760,7 +788,21 @@ fn writer_connection(
     conn.pragma_update(None, "wal_autocheckpoint", WAL_BACKSTOP_PAGES)
         .at("set the checkpoint backstop")
         .map_err(prepare)?;
-    Ok(conn)
+    let opened = match opening {
+        Opening::Upgrade(allowed) => {
+            let from = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .at("read the schema version before upgrading")
+                .map_err(prepare)?;
+            upgrade(&mut conn, database, &allowed, upgrading)?;
+            Opened::Upgraded { from }
+        }
+        Opening::Join => Opened::Joined,
+    };
+    conn.execute_batch(include_str!("sql/state/index_unread.sql"))
+        .at("state/index_unread.sql")
+        .map_err(prepare)?;
+    Ok((conn, opened))
 }
 
 fn upgrade(
@@ -1012,18 +1054,7 @@ impl Store {
             database: database.clone(),
             source,
         };
-        let mut conn = writer_connection(&connections, &database)?;
-        let opened = match opening {
-            Opening::Upgrade(allowed) => {
-                let from = conn
-                    .pragma_query_value(None, "user_version", |row| row.get(0))
-                    .at("read the schema version before upgrading")
-                    .map_err(prepare)?;
-                upgrade(&mut conn, &database, &allowed, &upgrading)?;
-                Opened::Upgraded { from }
-            }
-            Opening::Join => Opened::Joined,
-        };
+        let (conn, opened) = writer_connection(&connections, &database, opening, &upgrading)?;
 
         let published = changes::Publishing::to(feed::Feed::new(UNREAD_LIVE));
         let (attention, _) = broadcast::channel(256);
@@ -1086,6 +1117,7 @@ impl Store {
                 commits,
                 lock_waits,
                 readers,
+                activity: Arc::default(),
                 reads: AtomicU64::new(0),
                 read_slots: Arc::new(Semaphore::new(READ_SLOTS)),
                 scan_slots: Arc::new(Semaphore::new(SCAN_SLOTS)),

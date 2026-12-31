@@ -3,6 +3,8 @@ use super::{
     choose_axis_config,
 };
 
+use crate::composer::controller::Composer;
+use crate::composer::draft_session::Timing;
 use crate::composer::model_hover::ModelTarget;
 
 impl ComposerOwner {
@@ -190,7 +192,36 @@ impl ComposerOwner {
                 }
                 composer.add_paths(paths);
             }
-            ComposerAction::Editor(EditorEvent::Submitted) | ComposerAction::Send => {
+            ComposerAction::Editor(EditorEvent::ShiftSubmitted) | ComposerAction::Queue
+                if composer.can_queue(host) =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.voice.borrow().active() {
+                    return effects;
+                }
+                queue(&mut composer, host, &mut effects);
+                effects.push(ComposerEffect::FocusEditor);
+            }
+            ComposerAction::RemoveQueued(item) => composer.remove_queued(host, item),
+            ComposerAction::EditQueued(item) => composer.edit_queued(host, item),
+            ComposerAction::SaveQueued(item, focus) => {
+                if composer.save_queued(host, &item) && focus == super::super::queue::Focus::Prompt
+                {
+                    effects.push(ComposerEffect::FocusEditor);
+                }
+            }
+            ComposerAction::DiscardQueued(item) => {
+                composer.discard_queued(&item);
+                effects.push(ComposerEffect::FocusEditor);
+            }
+            ComposerAction::QueueLifted => {}
+            ComposerAction::PlaceQueued(placement) => composer.place_queued(host, placement),
+            ComposerAction::NudgeQueued(item, direction) => {
+                composer.nudge_queued(host, &item, direction);
+            }
+            ComposerAction::Editor(EditorEvent::Submitted | EditorEvent::ShiftSubmitted)
+            | ComposerAction::Queue
+            | ComposerAction::Send => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.voice.borrow().active() {
                     return effects;
@@ -205,7 +236,7 @@ impl ComposerOwner {
                             &mut text,
                         );
                         composer.editor.borrow_mut().set_text(&text);
-                        self.send_answer(host, answer, composer.generation());
+                        self.send_answer(host, answer, &composer);
                         effects.push(ComposerEffect::EditorChanged);
                     }
                 } else {
@@ -217,7 +248,7 @@ impl ComposerOwner {
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
-                        Err(refusal) => composer.refuse(refusal),
+                        Err(refusal) => composer.refuse(refusal, Timing::Now),
                     }
                 }
                 effects.push(ComposerEffect::FocusEditor);
@@ -274,7 +305,7 @@ impl ComposerOwner {
                 let config = composer.resolve_switch(host, choice);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::ChooseModel { engine, id } => {
@@ -287,7 +318,7 @@ impl ComposerOwner {
                 let config = composer.choose_model(host, engine, &id);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::OpenEngineSettings(engine) => {
@@ -299,11 +330,7 @@ impl ComposerOwner {
             ComposerAction::ToggleModelGroup { engine, name, open } => {
                 composer.picker.toggle_group(engine, name.clone(), open);
                 composer.refresh_picker(host);
-                let host_id = host.id.clone();
-                let instance = host.instance();
-                if let Some(host) = core.host_mut_if_instance(&host_id, instance) {
-                    host.remember_model_group(engine, name, !open);
-                }
+                core.remember_model_group(engine, name, !open);
             }
             ComposerAction::JumpEngine(engine) => {
                 self.tooltip.borrow_mut().clear();
@@ -379,7 +406,7 @@ impl ComposerOwner {
                 let config = composer.choose_axis(host, &target, axis, index);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::ChooseProject(id) => composer.choose_project(id),
@@ -420,10 +447,11 @@ impl ComposerOwner {
             ComposerAction::RemoveUpload(key) => composer.remove_upload(key),
             ComposerAction::OpenImage(key) => effects.push(ComposerEffect::OpenImage(key)),
             ComposerAction::RetryDraft => {
-                let resend = composer.session.as_ref().is_some_and(|session| {
-                    session.read(super::super::draft_session::DraftSession::send_failed)
-                });
-                if resend {
+                let failed = composer.failed_timing();
+                if failed == Some(Timing::AfterTurn) && composer.can_queue(host) {
+                    composer.reconcile();
+                    queue(&mut composer, host, &mut effects);
+                } else if failed.is_some() {
                     composer.reconcile();
                     let instance = host.instance();
                     let host_id = host.id.clone();
@@ -433,22 +461,11 @@ impl ComposerOwner {
                             begin_send(core, &host_id, instance, sent, &mut effects);
                             effects.push(ComposerEffect::EditorChanged);
                         }
-                        Err(refusal) => composer.refuse(refusal),
+                        Err(refusal) => composer.refuse(refusal, Timing::Now),
                     }
-                } else if let Some(session) = &composer.session {
-                    session.retry();
                 }
             }
-            ComposerAction::KeepDraft => {
-                if let Some(session) = &composer.session {
-                    session.keep_local();
-                }
-            }
-            ComposerAction::LoadOtherDraft => {
-                if let Some(session) = &composer.session {
-                    session.use_remote();
-                }
-            }
+            ComposerAction::Stash => effects.push(ComposerEffect::Stash),
             ComposerAction::RetryModelChoice => {
                 let host_id = host.id.clone();
                 let instance = host.instance();
@@ -486,7 +503,7 @@ impl ComposerOwner {
                 let mut text = composer.editor.borrow().text().to_owned();
                 let answer = composer.questionnaire.dismiss(&mut text);
                 composer.editor.borrow_mut().set_text(&text);
-                self.send_answer(host, answer, composer.generation());
+                self.send_answer(host, answer, &composer);
                 effects.push(ComposerEffect::EditorChanged);
             }
             ComposerAction::QuestionBack => {
@@ -498,7 +515,7 @@ impl ComposerOwner {
             }
             ComposerAction::RetryQuestionnaire => {
                 let answer = composer.questionnaire.retry();
-                self.send_answer(host, answer, composer.generation());
+                self.send_answer(host, answer, &composer);
             }
             ComposerAction::ChooseQuestionOption {
                 item,
@@ -527,7 +544,7 @@ impl ComposerOwner {
                             &mut text,
                         );
                         composer.editor.borrow_mut().set_text(&text);
-                        self.send_answer(host, answer, composer.generation());
+                        self.send_answer(host, answer, &composer);
                         effects.push(ComposerEffect::EditorChanged);
                     }
                 }
@@ -542,7 +559,7 @@ impl ComposerOwner {
                         &mut text,
                     );
                     composer.editor.borrow_mut().set_text(&text);
-                    self.send_answer(host, answer, composer.generation());
+                    self.send_answer(host, answer, &composer);
                     effects.push(ComposerEffect::EditorChanged);
                 }
             }
@@ -555,6 +572,13 @@ impl ComposerOwner {
         let mut swap = self.primary_swap.get();
         swap.submitted();
         self.primary_swap.set(swap);
+    }
+}
+
+fn queue(composer: &mut Composer, host: &editor_core::HostData, effects: &mut Vec<ComposerEffect>) {
+    match composer.send_after_turn(host) {
+        Ok(()) => effects.push(ComposerEffect::EditorChanged),
+        Err(refusal) => composer.refuse(refusal, Timing::AfterTurn),
     }
 }
 
@@ -586,13 +610,11 @@ fn begin_send(
 
 fn adopt_config(
     core: &mut editor_core::Core,
-    composer: &super::super::controller::Composer,
     host_id: &editor_core::HostId,
     instance: editor_core::HostInstance,
     config: artisan_api::EngineConfig,
 ) {
     if let Some(host) = core.host_mut_if_instance(host_id, instance) {
-        composer.apply_permissions(host, config.permissions);
         host.remember_model_config(config);
     }
 }

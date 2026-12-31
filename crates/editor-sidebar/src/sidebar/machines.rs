@@ -1,6 +1,4 @@
-use aqua_ui::element::Element;
 use editor_core::{HostData, Outage};
-use editor_ui::kit::RowItem;
 use editor_ui::theme::ArtisanTheme;
 
 const GREYED: f32 = 0.23;
@@ -21,15 +19,7 @@ pub(super) fn greyed(theme: &ArtisanTheme) -> ArtisanTheme {
 
 #[must_use]
 pub fn offline_line(host: &HostData) -> String {
-    describe(host, &host.name)
-}
-
-#[must_use]
-pub fn forge_notice(host: &HostData) -> String {
-    describe(host, &format!("Forge on {}", host.name))
-}
-
-fn describe(host: &HostData, name: &str) -> String {
+    let name = &host.name;
     match host.outage() {
         Some(Outage::Unauthorized) => format!("{name} needs pairing again"),
         Some(Outage::Incompatible(_)) => format!("{name} needs an update"),
@@ -48,16 +38,4 @@ fn describe(host: &HostData, name: &str) -> String {
 #[must_use]
 pub fn offline(host: &HostData) -> bool {
     host.outage().is_some()
-}
-
-#[must_use]
-pub fn heading_line(theme: &ArtisanTheme, key: String, words: String) -> Element {
-    RowItem::new(
-        key,
-        *theme,
-        super::geometry::HEADING,
-        super::geometry::LIST,
-        words,
-    )
-    .build()
 }

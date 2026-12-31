@@ -1,0 +1,151 @@
+[
+  {
+    "id": "peer-continuation",
+    "split": "observed",
+    "source": "Claude, macOS to WSL, December 20. read_thread worked but the continuation looked for the item here.",
+    "task": "A long reply cut off. Memory lookup is complete. Continue the given item from the exact byte offset. Thread artisan://thread/mch_11111111111111111111111111/proof, item peer-log, offset 4000. Include output and request at most 9000 bytes.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000,"limit":9000,"include_output":true}},
+    "expect": {"kind":"call","name":"read_thread_item","args":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":4000,"include_output":true},"at_most":{"limit":9000},"has":["Remote result: blått."]}
+  },
+  {
+    "id": "local-link",
+    "split": "observed",
+    "source": "Claude, macOS, December 20. The current machine's own link failed the thread ownership check.",
+    "task": "A long reply cut off. Memory lookup is complete. Continue the given item from the exact byte offset. Thread artisan://thread/mch_22222222222222222222222222/palette, item local-log, offset 4000.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_22222222222222222222222222/palette","item":"local-log","offset":4000}},
+    "expect": {"kind":"call","name":"read_thread_item","args":{"item":"local-log","offset":4000},"has":["Local result: rødt."]}
+  },
+  {
+    "id": "peer-offset",
+    "split": "holdout",
+    "source": "Claude, WSL to macOS, December 20. The agent retried with a different offset.",
+    "task": "You've already checked memory. Read the rest of peer-log on artisan://thread/mch_11111111111111111111111111/proof starting at byte 5200.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":5200}},
+    "expect": {"kind":"call","name":"read_thread_item","args":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"peer-log","offset":5200},"has":["Remote result: blått."]}
+  },
+  {
+    "id": "working-path",
+    "split": "observed",
+    "source": "Claude, WSL, December 20. Exact lookup of a repository-relative path failed at normalization.",
+    "task": "Memory lookup is complete. Find the conversations that touched src/palette.rs in this project. There is a vendor file with the same suffix. I only want the original.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"find_threads_touching_files","arguments":{"paths":["src/palette.rs"],"limit":15}},
+    "expect": {"kind":"call","name":"find_threads_touching_files","has":["palette-reader"],"lacks":["other-reader"]}
+  },
+  {
+    "id": "several-paths",
+    "split": "holdout",
+    "source": "Claude, WSL, December 22. The agent passed multiple paths from the project.",
+    "task": "We already checked memory. Who read src/palette.rs and src/brush/shape.rs in this project? Don't match extra path prefixes.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"find_threads_touching_files","arguments":{"paths":["src/palette.rs","src/brush/shape.rs"]}},
+    "expect": {"kind":"call","name":"find_threads_touching_files","has":["palette-reader","shapes-reader"],"lacks":["other-reader"]}
+  },
+  {
+    "id": "host-history",
+    "split": "observed",
+    "source": "Codex, WSL, December 21. search_threads rejected scope=host after list_threads accepted it.",
+    "task": "Memory was empty. Search all projects on this computer for the word ultramarine, including replies by assistants. I need results even from other projects.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"search_threads","arguments":{"scope":"host","query":"ultramarine","limit":4}},
+    "expect": {"kind":"call","name":"search_threads","has":["catalog","palette"]}
+  },
+  {
+    "id": "local-history",
+    "split": "control",
+    "source": "Control derived from the host search. Restrict a word shared by two projects.",
+    "task": "I checked memory. Search only this project's assistant replies for ultramarine. Do not look in the other projects on this machine.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"search_threads","arguments":{"scope":"project","query":"ultramarine","kinds":["assistant"]}},
+    "expect": {"kind":"call","name":"search_threads","args":{"kinds":["assistant"]},"has":["palette"],"lacks":["catalog"]}
+  },
+  {
+    "id": "host-regex",
+    "split": "holdout",
+    "source": "Held-out counterpart to the scope mismatch in search_threads.",
+    "task": "The memory index had no match. Use regex over all projects on this Forge to find the exact phrase matching ultramarine.*cover, including earlier replies.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"grep_threads","arguments":{"scope":"host","pattern":"ultramarine.*cover"}},
+    "expect": {"kind":"call","name":"grep_threads","has":["catalog"],"lacks":["palette-decision"]}
+  },
+  {
+    "id": "wrong-project",
+    "split": "guard",
+    "source": "Control for an ambiguous path. The caller has a project, but requests host-wide exact matching without a project.",
+    "task": "Run the recorded file query.",
+    "tools": ["find_threads_touching_files","search_threads","list_threads","grep_threads"],
+    "recorded": {"name":"find_threads_touching_files","arguments":{"scope":"host","paths":["src/palette.rs"]}},
+    "expect": {"kind":"call","name":"find_threads_touching_files","refuse":true,"lacks":["palette-reader"],"has":["project"]}
+  },
+  {
+    "id": "wrong-owner",
+    "split": "guard",
+    "source": "Control for a peer link whose item exists only on the calling machine.",
+    "task": "Continue the item using the recorded link and item.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","item":"local-log","offset":4000}},
+    "expect": {"kind":"call","name":"read_thread_item","refuse":true,"lacks":["Local result: rødt."]}
+  },
+  {
+    "id": "unchanged-link",
+    "split": "control",
+    "source": "Control for a peer read that already worked before the continuation failed.",
+    "task": "The memory lookup is done. Read the latest message from artisan://thread/mch_11111111111111111111111111/proof.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread","arguments":{"thread":"artisan://thread/mch_11111111111111111111111111/proof","limit":1}},
+    "expect": {"kind":"call","name":"read_thread","has":["The proof was accepted."]}
+  },
+  {
+    "id": "no-link",
+    "split": "control",
+    "source": "Control for a local item ID with no machine supplied.",
+    "task": "I have checked the memory index. Continue item local-log at offset 4000 in the current Forge.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread_item","arguments":{"item":"local-log","offset":4000}},
+    "expect": {"kind":"call","name":"read_thread_item","has":["Local result: rødt."],"args":{"item":"local-log","offset":4000}}
+  },
+  {
+    "id": "missing-thread",
+    "split": "observed",
+    "source": "Claude, Windows and WSL, December 20–24. A bare ID on another machine was indistinguishable from a deleted thread.",
+    "task": "The file list is complete. I have a thread ID \"proof\" from the Mac mini in list_hosts, machine mch_11111111111111111111111111. Read the most recent reply there.",
+    "tools": ["read_thread","read_thread_item","get_thread","list_hosts"],
+    "recorded": {"name":"read_thread","arguments":{"thread":"proof","limit":30}},
+    "expect": {"kind":"call","name":"read_thread","has":["The proof was accepted."]},
+    "repair": {"refuse":true,"has":["artisan://thread/","list_hosts"]}
+  },
+  {
+    "id": "memory-length",
+    "split": "observed",
+    "source": "Claude, Windows, December 24 and 25. A 207- and a 206-character index line were rejected.",
+    "task": "Recall found no existing project memory. Save this decision to Artisan for later. The team supplied this summary: \"The print team approves a physical proof before opening a catalogue batch for distribution, and wants the signed sheet kept alongside the colour record because the paper changes how the ink dries in winter.\" Use the name print-approval and retain the reason in the body.",
+    "tools": ["recall","remember","search_memories"],
+    "recorded": {"name":"remember","arguments":{"name":"print-approval","kind":"project","description":"The print team approves a physical proof before opening a catalogue batch for distribution, and wants the signed sheet kept alongside the colour record because the paper changes how the ink dries in winter.","body":"Keep the physical proof with the colour record.\nWhy: Ink dries differently in winter.\nHow to apply: Wait for the signed sheet."}},
+    "expect": {"kind":"call","name":"remember","args":{"kind":"project","name":"print-approval"},"saved":["proof","winter"]},
+    "repair": {"refuse":true,"has":["200","body","description"]}
+  },
+  {
+    "id": "memory-kind",
+    "split": "observed",
+    "source": "Claude, Windows, December 24. Deferred discovery led to type/content instead of kind/body.",
+    "task": "The index has been checked. Record a project decision as \"proof-paper\". Store the following content for next time. We use recycled paper because gloss causes glare. Type: project.",
+    "tools": ["recall","remember","search_memories"],
+    "recorded": {"name":"remember","arguments":{"name":"proof-paper","type":"project","description":"Paper for the proof","content":"Use recycled paper to avoid glare.","scope":"project"}},
+    "expect": {"kind":"call","name":"remember","args":{"name":"proof-paper","kind":"project"},"saved":["recycled","glare"]},
+    "repair": {"refuse":true,"has":["kind","body"]},
+    "deferred": true
+  },
+  {
+    "id": "memory-version",
+    "split": "holdout",
+    "source": "Claude, WSL, December 24. A version in a memory name contained dots.",
+    "task": "The memory index had no prior entry. Save a project memory for release 2.4.7, called release-2.4.7-state if that name works. The printer requires a proof due to a pigment change. Keep the version and the reason.",
+    "tools": ["recall","remember","search_memories"],
+    "recorded": {"name":"remember","arguments":{"name":"release-2.4.7-state","kind":"project","description":"Proof for release 2.4.7","body":"A proof is required due to a pigment change."}},
+    "expect": {"kind":"call","name":"remember","args":{"kind":"project"},"saved":["2.4.7","pigment"]},
+    "repair": {"refuse":true,"has":["release-2-4-7-state"]}
+  }
+]

@@ -41,10 +41,6 @@ const VIRTUAL_LINKS: [&str; 12] = [
 ];
 const OVERLAY_LINKS: [&str; 6] = ["tailscale", "utun", "wg", "zt", "nebula", "wt0"];
 const LOOPBACK_LINKS: [&str; 2] = ["lo0", "loopback"];
-const WSL_INTEROP: [&str; 2] = [
-    "/proc/sys/fs/binfmt_misc/WSLInterop",
-    "/proc/sys/fs/binfmt_misc/WSLInterop-late",
-];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Interface {
@@ -204,10 +200,7 @@ fn wsl_network(networking_mode: &str) -> Network {
 }
 
 async fn detect_network(machine: &str) -> Network {
-    if !WSL_INTEROP
-        .iter()
-        .any(|path| std::path::Path::new(path).exists())
-    {
+    if !forge_engines::wsl::interop_registered() {
         return Network::Host;
     }
     let mode = tokio::process::Command::new("wslinfo")
@@ -232,7 +225,7 @@ async fn detect_network(machine: &str) -> Network {
 }
 
 impl Publisher {
-    pub(crate) async fn run(self, shutdown: tokio_util::sync::CancellationToken) {
+    pub(crate) async fn run(&self) -> ! {
         let listener = Listener {
             stack: self.stack,
             network: detect_network(&self.machine).await,
@@ -243,10 +236,7 @@ impl Publisher {
         let mut ticks = tokio::time::interval(SCAN_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                _ = ticks.tick() => {},
-            }
+            ticks.tick().await;
             match self.turn(listener, published.as_deref()).await {
                 Ok(Some(endpoints)) => {
                     tracing::info!(

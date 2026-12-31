@@ -114,10 +114,6 @@ fn hold(
     rebuild(root, shell, ui, window);
 }
 
-fn centre(bounds: aqua_core::Rect) -> Point {
-    Point::new(bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0)
-}
-
 fn shown(ui: &aqua::UiApp, text: &str) -> aqua_core::Rect {
     let tree = ui.tree();
     let mut pending = vec![tree.root().expect("a mounted tree has a root")];
@@ -141,6 +137,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     let listed = Thread {
         id: ThreadId::from("hold-thread"),
@@ -149,6 +146,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: 1,
         activity_at: artisan_api::now(),
+        prompted_at: Some(artisan_api::now()),
         read_seq: 1,
         marked_unread: false,
         settled_seq: 0,
@@ -160,6 +158,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     };
     let state = artisan_api::State {
         projects: vec![project],
@@ -187,8 +186,9 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
     resources.ui.layout().unwrap();
     resources.ui.build_frame().unwrap();
     assert!(keyed(&resources.ui, "sidebar-menu").is_none());
-    let at =
-        centre(keyed(&resources.ui, "sidebar-thread-hold-thread").expect("the thread is listed"));
+    let at = keyed(&resources.ui, "sidebar-thread-hold-thread")
+        .expect("the thread is listed")
+        .center();
     hold(&mut root, &mut shell, &mut resources.ui, &window, at);
     assert!(
         keyed(&resources.ui, "sidebar-menu").is_some(),

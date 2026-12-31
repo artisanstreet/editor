@@ -104,6 +104,12 @@ async fn engines_get_pristine_bytes_and_overwrite_only_thread_copies_that_outliv
         .await
         .unwrap();
     live(&fixture).await;
+    let copy = seen.lock().unwrap().copies[0].clone();
+    assert_ne!(
+        std::fs::read(&copy).unwrap(),
+        pristine,
+        "the engine overwrote its copy"
+    );
     fixture
         .hub
         .send_message(&fixture.thread_id, with_image("this one again", &blob.hash))
@@ -115,7 +121,8 @@ async fn engines_get_pristine_bytes_and_overwrite_only_thread_copies_that_outliv
     let blobs = store.blob_dir();
     let folder = image_folder(&fixture, &fixture.thread_id);
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.copies.len(), 2, "both messages named their image");
+    assert_eq!(seen.copies, [copy.clone(), copy]);
+    assert_eq!(seen.delivered, [pristine.clone(), pristine.clone()]);
     assert_eq!(seen.sent.len(), 2, "both images reached the engine");
     for sent in &seen.sent {
         assert_eq!(
@@ -181,35 +188,40 @@ async fn a_steer_carrying_the_threads_first_image_names_a_path_the_engine_may_re
     drop(seen);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_resent_image_restores_the_copy_the_engine_overwrote() {
-    let seen = Arc::new(Mutex::new(Seen::default()));
-    let fixture = fixture(recording(Arc::clone(&seen))).await;
-    let blob = fixture.hub.store().put_image(png(8)).await.unwrap();
-    let pristine = std::fs::read(fixture.hub.store().blob_path(&blob.hash).unwrap()).unwrap();
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, with_image("look", &blob.hash))
-        .await
-        .unwrap();
-    live(&fixture).await;
-    let copy = seen.lock().unwrap().copies[0].clone();
-    assert_ne!(
-        std::fs::read(&copy).unwrap(),
-        pristine,
-        "the engine overwrote its copy"
-    );
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, with_image("again", &blob.hash))
-        .await
-        .unwrap();
-    fixture.settled().await;
+#[tokio::test]
+async fn resending_a_large_image_reuses_a_good_copy_and_replaces_one_with_a_changed_tail() {
+    let data = tempfile::tempdir().unwrap();
+    let images = images::ThreadImages::of(data.path(), &ThreadId::new());
+    let stored = data.path().join("stored.webp");
+    let pristine = vec![3_u8; 128 * 1024 + 1];
+    std::fs::write(&stored, &pristine).unwrap();
+    let id = ItemId::new();
+    let message = || images::Message::new(id.clone(), String::new(), vec![stored.clone()]);
+    let first = images.deliver(message()).await;
+    let copy = named_copies(&first.text).pop().unwrap();
+    let saved = data.path().join("saved.webp");
+    std::fs::hard_link(&copy, &saved).unwrap();
 
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.copies, vec![copy.clone(), copy]);
-    assert_eq!(seen.delivered, vec![pristine.clone(), pristine]);
-    drop(seen);
+    let unchanged = images.deliver(message()).await;
+    assert_eq!(unchanged.text, first.text);
+    let mut edited = pristine.clone();
+    *edited.last_mut().unwrap() ^= 1;
+    std::fs::write(&saved, &edited).unwrap();
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        edited,
+        "the good copy was replaced"
+    );
+
+    let repaired = images.deliver(message()).await;
+    assert_eq!(repaired.text, first.text);
+    assert_eq!(std::fs::read(copy).unwrap(), pristine);
+    assert_eq!(std::fs::read(stored).unwrap(), pristine);
+    assert_eq!(
+        std::fs::read(saved).unwrap(),
+        edited,
+        "the replacement wrote through a link"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -517,16 +529,8 @@ async fn a_steer_whose_image_cannot_be_copied_keeps_its_image_and_says_the_path_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_whose_image_cannot_be_copied_starts_with_its_image_and_says_the_path_is_missing() {
-    let turns = Arc::new(Mutex::new(Vec::<forge_engines::UserInput>::new()));
-    let recorded = Arc::clone(&turns);
-    let fixture = fixture(Arc::new(move |turn, _io| {
-        let recorded = Arc::clone(&recorded);
-        Box::pin(async move {
-            recorded.lock().unwrap().push(turn.input.clone());
-            Outcome::done()
-        })
-    }))
-    .await;
+    let (turns, script) = first_turn_recorder();
+    let fixture = fixture(script).await;
     let blob = fixture.hub.store().put_image(png(12)).await.unwrap();
     let stored = fixture.hub.store().blob_path(&blob.hash).unwrap();
     block_copy(&fixture, &stored);
@@ -551,7 +555,6 @@ async fn a_run_whose_image_cannot_be_copied_starts_with_its_image_and_says_the_p
     drop(turns);
 }
 
-#[cfg(unix)]
 fn first_turn_recorder() -> (Arc<Mutex<Vec<forge_engines::UserInput>>>, Script) {
     let turns = Arc::new(Mutex::new(Vec::<forge_engines::UserInput>::new()));
     let recorded = Arc::clone(&turns);
@@ -635,10 +638,6 @@ async fn an_image_folder_replaced_by_a_symlink_gets_no_copy() {
         "Forge wrote through the planted folder link"
     );
     let turns = turns.lock().unwrap();
-    assert_eq!(
-        turns[0].text,
-        "look\n\n[The file path of image 1 isn't available.]"
-    );
     assert_eq!(turns[0].images, vec![stored]);
     drop(turns);
 }
@@ -680,13 +679,12 @@ async fn an_image_folder_replaced_by_a_symlink_is_never_granted_to_the_engine() 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_image_cache_is_never_swept_written_or_granted() {
-    let granted = Arc::new(Mutex::new(None::<(Vec<PathBuf>, String)>));
+    let granted = Arc::new(Mutex::new(None::<Vec<PathBuf>>));
     let recorded = Arc::clone(&granted);
     let script: Script = Arc::new(move |turn, _io| {
         let recorded = Arc::clone(&recorded);
         Box::pin(async move {
-            *recorded.lock().unwrap() =
-                Some((turn.launch.readable.clone(), turn.input.text.clone()));
+            *recorded.lock().unwrap() = Some(turn.launch.readable.clone());
             Outcome::done()
         })
     });
@@ -730,14 +728,13 @@ async fn a_linked_image_cache_is_never_swept_written_or_granted() {
         left, planted,
         "Forge touched the folder its image cache links to"
     );
-    let (readable, text) = granted.lock().unwrap().take().expect("the run started");
+    let readable = granted.lock().unwrap().take().expect("the run started");
     assert!(
         readable
             .iter()
             .all(|dir| !dir.starts_with(&root) && !dir.starts_with(project.path())),
         "the engine may read through the linked cache: {readable:?}"
     );
-    assert_eq!(text, "look\n\n[The file path of image 1 isn't available.]");
 }
 
 #[cfg(unix)]

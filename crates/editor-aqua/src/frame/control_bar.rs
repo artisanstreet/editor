@@ -143,18 +143,17 @@ fn button(
     let emit = Rc::clone(emit);
     let event = control.event(screen);
     let selected = selected(control, screen, list);
-    let mut face = Style::new()
-        .align(AlignItems::CENTER)
-        .justify(JustifyContent::CENTER);
-    if selected {
-        face = face.background_paint(aqua_core::BackgroundPaint::Solid(
-            theme.colors.text.fade(0.1).to_reference_paint(),
-        ));
+    let face = if selected {
+        crate::ui::kit::surface::solid(theme.colors.text.fade(0.1))
+    } else {
+        Style::new()
     }
+    .align(AlignItems::CENTER)
+    .justify(JustifyContent::CENTER);
     let glyph = Container::new()
         .width(TARGET)
         .height(TARGET)
-        .radius(Radius::Field.px())
+        .style(Radius::Field.style())
         .style(face)
         .child(control.glyph(theme, selected))
         .build();

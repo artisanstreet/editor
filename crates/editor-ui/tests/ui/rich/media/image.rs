@@ -12,6 +12,33 @@ fn request_all(state: &ImageState) {
     }
 }
 
+fn ready_gallery() -> (ImageBlock, ImageState, aqua::ImageAssets) {
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .unwrap();
+    let bytes: Arc<[u8]> = encoded.into_inner().into();
+    let fetcher = MediaFetcher::new("test", move |_| {
+        let bytes = Arc::clone(&bytes);
+        Box::pin(async move { Ok(bytes) })
+    })
+    .owned_by(&[1], 1);
+    let block = ImageBlock::linked(std::iter::once((
+        "chart.png".to_owned().into(),
+        "Chart".into(),
+    )));
+    let loader = Images::new();
+    let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
+    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
+    request_all(&state);
+    wait_until("the image to load", LIVENESS, || {
+        loader.drain(&assets);
+        state.refresh();
+        matches!(state.loaded[0], Loaded::Ready(..))
+    });
+    (block, state, assets)
+}
+
 #[test]
 fn retry_refetches_the_failed_file_and_releases_the_cached_image() {
     let mut encoded = std::io::Cursor::new(Vec::new());
@@ -166,38 +193,12 @@ fn a_failed_image_offers_a_keyboard_reachable_retry_button() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one gallery session walks open, redraw, keyboard and copy actions in order"
-)]
 fn gallery_opens_across_redraws_and_offers_accessible_copy_actions() {
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::{ActionEvent, ActionKind};
     use std::cell::RefCell;
-    let mut encoded = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgba8(2, 1)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .unwrap();
-    let bytes: Arc<[u8]> = encoded.into_inner().into();
-    let fetcher = MediaFetcher::new("test", move |_| {
-        let bytes = Arc::clone(&bytes);
-        Box::pin(async move { Ok(bytes) })
-    })
-    .owned_by(&[1], 1);
-    let block = ImageBlock::linked(std::iter::once((
-        "chart.png".to_owned().into(),
-        "Chart".into(),
-    )));
-    let loader = Images::new();
-    let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
-    request_all(&state);
-    wait_until("the image to load", LIVENESS, || {
-        loader.drain(&assets);
-        state.refresh();
-        matches!(state.loaded[0], Loaded::Ready(..))
-    });
+    let (block, state, _assets) = ready_gallery();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);
     let emit: Rc<dyn Fn(Action)> = Rc::new(move |action| sink.borrow_mut().push(action));
@@ -523,29 +524,7 @@ fn holding_a_finger_on_an_image_offers_its_menu_without_opening_the_preview() {
     use aqua_text::{SharedFonts, SharedRuns};
     use std::cell::RefCell;
     use std::time::Duration;
-    let mut encoded = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgba8(2, 1)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .unwrap();
-    let bytes: Arc<[u8]> = encoded.into_inner().into();
-    let fetcher = MediaFetcher::new("test", move |_| {
-        let bytes = Arc::clone(&bytes);
-        Box::pin(async move { Ok(bytes) })
-    })
-    .owned_by(&[1], 1);
-    let block = ImageBlock::linked(std::iter::once((
-        "chart.png".to_owned().into(),
-        "Chart".into(),
-    )));
-    let loader = Images::new();
-    let assets = aqua::images::ImageAssets::new(aqua::images::ImageAssetBudget::editor());
-    let mut state = ImageState::new(&block, fetcher, loader.clone(), INLINE);
-    request_all(&state);
-    wait_until("the image to load", LIVENESS, || {
-        loader.drain(&assets);
-        state.refresh();
-        matches!(state.loaded[0], Loaded::Ready(..))
-    });
+    let (block, state, _assets) = ready_gallery();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&actions);
     let emit: Rc<dyn Fn(Action)> = Rc::new(move |action| sink.borrow_mut().push(action));

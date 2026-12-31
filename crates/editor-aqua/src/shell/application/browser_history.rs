@@ -70,10 +70,7 @@ impl Route {
     }
 
     pub(super) fn screen(self) -> Screen {
-        match self {
-            Self::Workspace => Screen::Home,
-            Self::Thread { host, thread } => Screen::Thread { host, thread },
-        }
+        self.opening().unwrap_or(Screen::Home)
     }
 
     pub(super) fn href(&self, path: &str, search: &str, hash: &str) -> String {
@@ -81,12 +78,11 @@ impl Route {
             Self::Workspace => None,
             Self::Thread { host, thread } => Some(format!("{THREAD}={host}/{thread}")),
         };
-        let query: Vec<String> = parameters(search)
+        let query: Vec<&str> = parameters(search)
             .filter(|parameter| {
                 parameter.split_once('=').map_or(*parameter, |(key, _)| key) != THREAD
             })
-            .map(str::to_owned)
-            .chain(own)
+            .chain(own.as_deref())
             .collect();
         if query.is_empty() {
             format!("{path}{hash}")

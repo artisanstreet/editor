@@ -23,6 +23,17 @@ struct JwtClaims {
     exp: Timestamp,
 }
 
+#[derive(Deserialize)]
+struct JwtSubject {
+    sub: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Subscription {
+    person: String,
+    workspace: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 enum JwtError {
     #[error("the ChatGPT access token is not a JWT")]
@@ -33,13 +44,16 @@ enum JwtError {
     Claims(#[source] serde_json::Error),
 }
 
-fn jwt_expiry(token: &str) -> Result<Timestamp, JwtError> {
+fn jwt_claims<T: serde::de::DeserializeOwned>(token: &str) -> Result<T, JwtError> {
     let payload = token.split('.').nth(1).ok_or(JwtError::Shape)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload.trim_end_matches('='))
         .map_err(JwtError::Base64)?;
-    let claims: JwtClaims = serde_json::from_slice(&bytes).map_err(JwtError::Claims)?;
-    Ok(claims.exp.saturating_mul(1000))
+    serde_json::from_slice(&bytes).map_err(JwtError::Claims)
+}
+
+fn jwt_expiry(token: &str) -> Result<Timestamp, JwtError> {
+    jwt_claims::<JwtClaims>(token).map(|claims| claims.exp.saturating_mul(1000))
 }
 
 fn rfc3339(engine: EngineId, field: &'static str, text: &str) -> Option<Timestamp> {
@@ -426,6 +440,43 @@ impl Login {
             EngineId::OpenCode => None,
         }
         .filter(|holder| !holder.trim().is_empty())
+    }
+
+    fn subscription(&self) -> Option<Subscription> {
+        match self.engine {
+            EngineId::Claude => {
+                let ClaudeSession { oauth, account } = self.oauth_session()?;
+                let (person, workspace) = account.map_or((None, None), |account| {
+                    (account.account_uuid, account.organization_uuid)
+                });
+                Some(Subscription {
+                    person: oauth.account_uuid.or(person)?,
+                    workspace: oauth.organization_uuid.or(workspace)?,
+                })
+            }
+            EngineId::Codex => {
+                let tokens = self.codex_tokens()?.0;
+                match jwt_claims::<JwtSubject>(tokens.id_token.expose()) {
+                    Ok(claims) => Some(Subscription {
+                        person: claims.sub,
+                        workspace: tokens.account_id?,
+                    }),
+                    Err(error) => {
+                        tracing::debug!(error = %diagnostics::chain(&error), "the ChatGPT login doesn't say whose it is");
+                        None
+                    }
+                }
+            }
+            EngineId::Antigravity | EngineId::OpenCode => None,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn same_subscription(&self, other: &Self) -> bool {
+        self.engine == other.engine
+            && self
+                .subscription()
+                .is_some_and(|mine| other.subscription() == Some(mine))
     }
 
     #[must_use]

@@ -299,13 +299,6 @@ impl HostData {
         }
         self.images.loads.remove(&request);
         match (result, self.images.assets.as_ref()) {
-            (Ok(bytes), Some(_)) if bytes.len() > artisan_api::TUNNEL_BODY_MAX_BYTES => {
-                self.finish_image(
-                    request,
-                    Err("Image exceeds the connection's transfer limit".into()),
-                );
-                true
-            }
             (Ok(bytes), Some(assets)) => {
                 let bytes = Arc::<[u8]>::from(bytes);
                 if request.size == ImageSize::Fit(Edge::SMALLEST) && bytes.len() <= 128 * 1024 {

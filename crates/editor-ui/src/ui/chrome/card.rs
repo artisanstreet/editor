@@ -38,11 +38,6 @@ impl Surfaces {
 }
 
 #[must_use]
-pub(crate) fn double_rule(theme: &ArtisanTheme, bleed: f32) -> Element {
-    crate::ui::kit::Divider::Rule.build(theme, bleed)
-}
-
-#[must_use]
 pub(crate) fn outlined(
     theme: &ArtisanTheme,
     surface: BackgroundPaint,

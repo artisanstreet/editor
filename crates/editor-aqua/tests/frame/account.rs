@@ -48,46 +48,39 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
         Container::new()
-            .width(800.0)
-            .height(900.0)
+            .width(560.0)
+            .height(280.0)
             .child(
                 Container::new()
                     .width(80.0)
                     .height(30.0)
-                    .style(Style::new().absolute_at(Some(0.0), Some(800.0), None, None))
+                    .style(Style::new().absolute_at(Some(0.0), Some(228.0), None, None))
                     .build()
                     .with_key("owner"),
             )
             .build()
     })
     .unwrap();
-    app.set_viewport(800.0, 900.0, 1.0);
+    app.set_viewport(560.0, 280.0, 1.0);
     app.build_frame().unwrap();
-    let owner_key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("owner"));
-    let owner = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(owner_key))
-        })
-        .unwrap();
+    let owner = test_support::editor::ui::node_with_key(&app, "owner");
     let account = Account {
         identity: Identity::of("Sander", "sander@example.com", None),
         avatar: None,
-        limits: vec![EngineLimits {
-            engine: EngineId::Claude,
-            gauge: Gauge::Meters(vec![Limit {
-                label: "Weekly".into(),
-                cadence: UsageCadence::Week,
-                scope: None,
-                used_percent: 40.0,
-                resets_at: None,
-                accounts: Accounts::One,
-            }]),
-        }],
+        limits: [EngineId::Claude, EngineId::Codex]
+            .into_iter()
+            .map(|engine| EngineLimits {
+                engine,
+                gauge: Gauge::Meters(vec![Limit {
+                    label: "Weekly".into(),
+                    cadence: UsageCadence::Week,
+                    scope: None,
+                    used_percent: 40.0,
+                    resets_at: None,
+                    accounts: Accounts::One,
+                }]),
+            })
+            .collect(),
     };
     let content = || {
         menu(
@@ -95,6 +88,7 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
             &Sheet {
                 account: &account,
                 width: 300.0,
+                trigger_top: 228.0,
                 emit: Rc::new(|_| {}),
             },
         )
@@ -131,14 +125,28 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
         })
     };
     run_until(&mut app, &mut host, 300);
+    let frame = |id| app.tree().visual_rect(id).unwrap();
+    let clip = frame(test_support::editor::ui::scroll_node(&app));
+    for key in [
+        "artisan-account-identity",
+        "artisan-account-limits",
+        "artisan-account-SignOut",
+    ] {
+        let entry = frame(test_support::editor::ui::node_with_key(&app, key));
+        assert!(
+            entry.y >= clip.y && entry.bottom() <= clip.bottom(),
+            "{key} {entry:?} in {clip:?}"
+        );
+    }
     let row = app
         .tree()
         .traverse()
         .into_iter()
         .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.semantics.label.contains("Weekly limit"))
+            app.tree().get(*node).is_some_and(|record| {
+                record.semantics.label.contains("Claude Code")
+                    && record.semantics.label.contains("Weekly limit")
+            })
         })
         .unwrap();
     let rect = app.tree().rect(row).unwrap();
@@ -151,10 +159,6 @@ fn hovering_a_usage_row_in_the_open_menu_shows_its_hover_card() {
     }));
     run_until(&mut app, &mut host, 1000);
     assert!(shows(&app, "Weekly usage for Claude Code"));
-    assert!(shows(
-        &app,
-        "You have used 40% of your weekly usage for Claude Code."
-    ));
 }
 
 #[test]
@@ -181,6 +185,7 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
             &Sheet {
                 account: &account,
                 width: 300.0,
+                trigger_top: 550.0,
                 emit: Rc::new(move |event| sink.borrow_mut().push(event)),
             },
         ),
@@ -194,17 +199,15 @@ fn every_entry_in_the_account_menu_leads_somewhere() {
             (record.semantics.role == Role::MenuItem).then(|| record.semantics.label.clone())
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        entries,
-        ["Sander", "Command palette", "Theme", "Settings", "Sign out"]
-    );
-    for (key, effect) in [
+    assert_eq!(entries, ["Sander", "Theme", "Settings", "Sign out"]);
+    let cases = [
         ("artisan-account-identity", Effect::OpenAccount),
-        ("artisan-account-Commands", Effect::OpenPalette),
         ("artisan-account-Theme", Effect::FlipTheme),
         ("artisan-account-Settings", Effect::OpenSettings),
         ("artisan-account-SignOut", Effect::SignOut),
-    ] {
+    ];
+    assert_eq!(entries.len(), cases.len());
+    for (key, effect) in cases {
         events.borrow_mut().clear();
         click(&mut app, key);
         let mut menu = Menu::default();
@@ -320,12 +323,12 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
     app.mount(|_| {
         Container::new()
             .width(800.0)
-            .height(900.0)
+            .height(220.0)
             .child(
                 Container::new()
                     .width(80.0)
                     .height(30.0)
-                    .style(Style::new().absolute_at(Some(0.0), Some(800.0), None, None))
+                    .style(Style::new().absolute_at(Some(0.0), Some(168.0), None, None))
                     .build()
                     .with_key("owner")
                     .focusable(true),
@@ -333,8 +336,9 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
             .build()
     })
     .unwrap();
-    app.set_viewport(800.0, 900.0, 1.0);
+    app.set_viewport(800.0, 220.0, 1.0);
     app.build_frame().unwrap();
+    test_support::editor::ui::click(&mut app, "owner");
     assert!(app.focus_key("owner"));
     let owner = app.tree().focused().unwrap();
 
@@ -344,19 +348,23 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
         limits: Vec::new(),
     };
     let events = Rc::new(RefCell::new(Vec::new()));
-    let open_menu = |app: &mut UiApp, events: &Rc<RefCell<Vec<Event>>>| {
-        let sink = Rc::clone(events);
+    let content = || {
+        let sink = Rc::clone(&events);
+        menu(
+            &ArtisanTheme::resolved(),
+            &Sheet {
+                account: &account,
+                width: 300.0,
+                trigger_top: 168.0,
+                emit: Rc::new(move |event| sink.borrow_mut().push(event)),
+            },
+        )
+    };
+    let open_menu = |app: &mut UiApp| {
         AnimatedPickerHost::open_content(
             app,
             owner,
-            menu(
-                &ArtisanTheme::resolved(),
-                &Sheet {
-                    account: &account,
-                    width: 300.0,
-                    emit: Rc::new(move |event| sink.borrow_mut().push(event)),
-                },
-            ),
+            content(),
             8.0,
             PopupFocus::Root,
             PickerEntrance::Scale {
@@ -377,57 +385,60 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
             .map(|record| record.semantics.label.clone())
     };
 
-    let mut host = open_menu(&mut app, &events);
+    let mut host = open_menu(&mut app);
     assert_eq!(app.tree().focused(), host.root(&app));
+    app.build_frame().unwrap();
+    host.advance(&mut app, 0.12).unwrap();
+    app.build_frame().unwrap();
+    let bounds = |app: &UiApp, node| app.tree().visual_rect(node).unwrap();
+    let panel = bounds(
+        &app,
+        test_support::editor::ui::node_with_key(&app, "artisan-account-menu"),
+    );
+    assert!(
+        panel.y >= 0.0 && panel.bottom() <= bounds(&app, owner).y,
+        "{panel:?}"
+    );
 
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Command palette"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Theme"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::End))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Up))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sign out"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Home))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Sander"));
+    let last = test_support::editor::ui::node_with_key(&app, "artisan-account-SignOut");
+    let unfocused = bounds(&app, last);
+    for (key, label) in [
+        (NamedKey::Down, "Sander"),
+        (NamedKey::Down, "Theme"),
+        (NamedKey::End, "Sign out"),
+        (NamedKey::Down, "Sander"),
+        (NamedKey::Up, "Sign out"),
+        (NamedKey::Home, "Sander"),
+    ] {
+        assert!(
+            menu_keys::cycle(&mut app, &key_down(Key::Named(key))),
+            "cycle using {key:?}"
+        );
+        assert_eq!(focused_label(&app).as_deref(), Some(label));
+        app.build_frame().unwrap();
+        host.refresh_content(&mut app, content()).unwrap();
+        app.build_frame().unwrap();
+        let focused = app.tree().focused().unwrap();
+        assert!(
+            app.tree().is_focus_visible(focused),
+            "no keyboard focus on {label}"
+        );
+        let item = bounds(&app, focused);
+        let visible = bounds(&app, test_support::editor::ui::scroll_node(&app));
+        assert!(
+            (bounds(&app, last).h - unfocused.h).abs() < 0.01,
+            "{label} changed the size of Sign out"
+        );
+        assert!(
+            item.y >= visible.y && item.bottom() <= visible.bottom(),
+            "{label} {item:?} in {visible:?}"
+        );
+    }
 
     assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
     assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Identity)]);
 
     events.borrow_mut().clear();
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
-    assert_eq!(*events.borrow(), vec![Event::Pick(Spot::Commands)]);
-    events.borrow_mut().clear();
-    assert_eq!(focused_label(&app).as_deref(), Some("Command palette"));
     assert!(menu_keys::cycle(
         &mut app,
         &key_down(Key::Named(NamedKey::Down))
@@ -445,7 +456,7 @@ fn account_menu_focus_entry_navigation_activation_and_restoration() {
     assert!(!host.is_open(&app));
     assert_eq!(app.tree().focused(), Some(owner));
 
-    let mut host = open_menu(&mut app, &events);
+    let mut host = open_menu(&mut app);
     host.advance(&mut app, 0.2).unwrap();
     assert!(menu_keys::cycle(
         &mut app,

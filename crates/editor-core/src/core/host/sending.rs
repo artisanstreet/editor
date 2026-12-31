@@ -167,33 +167,8 @@ impl Sends {
         self.creations.keys()
     }
 
-    fn failed(&self, id: &ThreadId) -> Option<&HandBack> {
-        match self.creations.get(id) {
-            Some(Creation::Failed { cause, .. }) => Some(cause),
-            Some(Creation::Sending { .. }) | None => None,
-        }
-    }
-
     pub(super) fn creating(&self, id: &ThreadId) -> bool {
         matches!(self.creations.get(id), Some(Creation::Sending { .. }))
-    }
-
-    pub(super) fn posting(&self, id: &ThreadId, attempt: SendAttempt) -> bool {
-        self.messages.get(id).is_some_and(|messages| {
-            messages
-                .iter()
-                .any(|message| message.attempt == attempt && message.posting == Posting::Sending)
-        })
-    }
-
-    pub(super) fn posting_attempts(&self, id: &ThreadId) -> Vec<SendAttempt> {
-        self.messages
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|message| message.posting == Posting::Sending)
-            .map(|message| message.attempt)
-            .collect()
     }
 
     fn attempted(&self, attempt: SendAttempt) -> Option<(ThreadId, ItemId)> {
@@ -238,6 +213,7 @@ fn provisional_thread(id: ThreadId, create: NewThread, activity_seq: Seq) -> Thr
         config: create.config,
         activity_seq,
         activity_at: now,
+        prompted_at: Some(now),
         read_seq: activity_seq,
         marked_unread: false,
         settled_seq: 0,
@@ -249,6 +225,7 @@ fn provisional_thread(id: ThreadId, create: NewThread, activity_seq: Seq) -> Thr
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        queued: Vec::new(),
     }
 }
 
@@ -434,11 +411,14 @@ impl HostData {
     }
 
     pub(super) fn creation_failed(&self, thread: &ThreadId) -> Option<&HandBack> {
-        self.sends.failed(thread)
+        match self.sends.creations.get(thread) {
+            Some(Creation::Failed { cause, .. }) => Some(cause),
+            Some(Creation::Sending { .. }) | None => None,
+        }
     }
 
     pub(super) fn leave_failed_creation(&mut self, left: &ThreadId) {
-        if self.sends.failed(left).is_some() {
+        if self.creation_failed(left).is_some() {
             self.discard_creation(left);
         }
     }

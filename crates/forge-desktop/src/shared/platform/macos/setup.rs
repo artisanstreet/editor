@@ -12,7 +12,7 @@ use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckO
 use objc2_core_foundation::{CFBoolean, CFDictionary};
 use objc2_core_graphics::CGRequestScreenCaptureAccess;
 use objc2_foundation::{NSArray, NSBundle, NSString, NSURL};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security";
 const SCREEN: &str = "?Privacy_ScreenCapture";
@@ -68,6 +68,28 @@ fn page(step: Step) -> Page {
     }
 }
 
+fn forget_unusable_grant(step: Step) {
+    let service = match step {
+        Step::ScreenRecording => "ScreenCapture",
+        Step::Control(_) => "Accessibility",
+        Step::Finished => return,
+    };
+    let Some(app) = NSBundle::mainBundle().bundleIdentifier() else {
+        tracing::warn!("find the app whose old permission should be forgotten");
+        return;
+    };
+    match Command::new("/usr/bin/tccutil")
+        .args(["reset", service, &app.to_string()])
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            tracing::warn!(service, status = %output.status, "forget an old macOS permission");
+        }
+        Err(error) => tracing::warn!(service, %error, "forget an old macOS permission"),
+    }
+}
+
 fn ask_macos(step: Step) {
     let allowed = match step {
         Step::ScreenRecording => CGRequestScreenCaptureAccess(),
@@ -110,6 +132,14 @@ fn explain_login_window(marker: MainThreadMarker) {
     }
 }
 
+pub(super) fn guide_when_incomplete(marker: MainThreadMarker) -> ExitCode {
+    if fresh_grants().unwrap_or_else(Grants::now).complete() {
+        ExitCode::SUCCESS
+    } else {
+        guide(marker)
+    }
+}
+
 pub(super) fn guide(marker: MainThreadMarker) -> ExitCode {
     let name = ControlName::on(SystemVersion::current());
     let mut asked = None;
@@ -146,6 +176,7 @@ pub(super) fn guide(marker: MainThreadMarker) -> ExitCode {
             Step::ScreenRecording | Step::Control(_) => {
                 if chosen == NSAlertFirstButtonReturn {
                     if asked != Some(step) {
+                        forget_unusable_grant(step);
                         ask_macos(step);
                         asked = Some(step);
                     }

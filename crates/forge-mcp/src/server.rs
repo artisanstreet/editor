@@ -1,6 +1,7 @@
 use artisan_api::ThreadId;
 use forge_runs::{ErrorClass, GatewayCaller, GatewayRefusal};
 use serde_json::{Map, Number, Value, json};
+use std::borrow::Cow;
 use std::future::Future;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -101,25 +102,56 @@ pub trait ToolError: std::error::Error + Send + Sync + 'static {
     fn failure(&self) -> Failure;
 }
 
+pub trait Admitted: Sync {
+    type Caller: std::fmt::Display + Sync;
+
+    fn caller(&self) -> &Self::Caller;
+    fn may_call_tools(&self) -> Result<(), GatewayRefusal>;
+    fn finished(&self) -> impl Future<Output = ()> + Send;
+}
+
+impl Admitted for GatewayCaller {
+    type Caller = ThreadId;
+
+    fn caller(&self) -> &ThreadId {
+        &self.thread
+    }
+
+    fn may_call_tools(&self) -> Result<(), GatewayRefusal> {
+        Self::may_call_tools(self)
+    }
+
+    fn finished(&self) -> impl Future<Output = ()> + Send {
+        Self::finished(self)
+    }
+}
+
 pub trait ToolSet: Send + Sync {
     type Error: ToolError;
+    type Caller: std::fmt::Display + Sync;
 
     fn name(&self) -> &'static str;
     fn title(&self) -> &'static str;
     fn instructions(&self) -> &'static str;
+    fn instructions_for(
+        &self,
+        _caller: &Self::Caller,
+    ) -> impl Future<Output = Result<Cow<'static, str>, Self::Error>> + Send {
+        async { Ok(self.instructions().into()) }
+    }
     fn tools(&self) -> Vec<Tool>;
-    fn tools_for(&self, _caller: &ThreadId) -> Vec<Tool> {
+    fn tools_for(&self, _caller: &Self::Caller) -> Vec<Tool> {
         self.tools()
     }
     fn listed_tools(
         &self,
-        caller: &ThreadId,
+        caller: &Self::Caller,
     ) -> impl Future<Output = Result<Vec<Tool>, Self::Error>> + Send {
         async { Ok(self.tools_for(caller)) }
     }
     fn call(
         &self,
-        caller: &ThreadId,
+        caller: &Self::Caller,
         name: &str,
         arguments: Value,
     ) -> impl Future<Output = Result<Vec<Content>, Self::Error>> + Send;
@@ -130,7 +162,7 @@ pub trait ToolSet: Send + Sync {
 
     fn call_result(
         &self,
-        caller: &ThreadId,
+        caller: &Self::Caller,
         name: &str,
         arguments: Value,
     ) -> impl Future<Output = Result<ToolResult, Self::Error>> + Send {
@@ -262,7 +294,11 @@ fn error_reply(id: Option<&RequestId>, code: i64, message: &str) -> Value {
     })
 }
 
-pub async fn handle<T: ToolSet>(set: &T, caller: &GatewayCaller, body: Value) -> Option<Value> {
+pub async fn handle<T: ToolSet, A: Admitted<Caller = T::Caller>>(
+    set: &T,
+    caller: &A,
+    body: Value,
+) -> Option<Value> {
     match body {
         Value::Array(messages) if messages.is_empty() => Some(error_reply(
             None,
@@ -325,7 +361,11 @@ enum Method<'a> {
     Unknown(&'a str),
 }
 
-async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, mut message: Value) -> Option<Value> {
+async fn one<T: ToolSet, A: Admitted<Caller = T::Caller>>(
+    set: &T,
+    caller: &A,
+    mut message: Value,
+) -> Option<Value> {
     let (id, method, params) = match Envelope::parse(&message) {
         Envelope::Request { id, method, params } => (id, method, params),
         Envelope::Notification | Envelope::Response => return None,
@@ -350,7 +390,7 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, mut message: Value) ->
         tokio::select! {
             biased;
             () = caller.finished() => Err((ENDED_CODE, ENDED.to_owned())),
-            result = dispatch(set, &caller.thread, method) => result,
+            result = dispatch(set, caller.caller(), method) => result,
         }
     };
     Some(match result {
@@ -365,15 +405,21 @@ async fn one<T: ToolSet>(set: &T, caller: &GatewayCaller, mut message: Value) ->
 
 async fn dispatch<T: ToolSet>(
     set: &T,
-    caller: &ThreadId,
+    caller: &T::Caller,
     method: Method<'_>,
 ) -> Result<Value, (i64, String)> {
     match method {
-        Method::Initialize(params) => Ok(initialize(set, params)),
+        Method::Initialize(params) => {
+            let instructions = set.instructions_for(caller).await.map_err(|error| {
+                tracing::error!(caller = %caller, server = set.name(), "write MCP instructions: {}", diagnostics::chain(&error));
+                (-32603, "Forge couldn't prepare the instructions for this conversation.".to_owned())
+            })?;
+            Ok(initialize(set, params, &instructions))
+        }
         Method::Ping => Ok(json!({})),
         Method::ListTools => {
             let tools = set.listed_tools(caller).await.map_err(|error| {
-                tracing::error!(thread = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
+                tracing::error!(caller = %caller, server = set.name(), "list MCP tools: {}", diagnostics::chain(&error));
                 (-32603, "Forge couldn't list the tools for this conversation.".to_owned())
             })?;
             Ok(Value::from_iter([("tools", Value::Array(list(&tools)))]))
@@ -385,7 +431,7 @@ async fn dispatch<T: ToolSet>(
 
 async fn call<T: ToolSet>(
     set: &T,
-    caller: &ThreadId,
+    caller: &T::Caller,
     mut params: Value,
 ) -> Result<Value, (i64, String)> {
     let arguments = params.get_mut("arguments").map(Value::take);
@@ -394,11 +440,19 @@ async fn call<T: ToolSet>(
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "tools/call needs a tool name".to_owned()))?;
     let canonical = set.canonical_name(name);
-    let tool = set
-        .tools_for(caller)
+    let tools = set.tools_for(caller);
+    let hint = if set.name() == "artisan"
+        && name == "thread_send"
+        && tools.iter().any(|tool| tool.name == "message_thread")
+    {
+        "Use message_agent for your own child agent and message_thread for another thread."
+    } else {
+        "Refresh tools/list to see which tools are available to this thread."
+    };
+    let tool = tools
         .into_iter()
         .find(|tool| tool.name == canonical)
-        .ok_or_else(|| (-32602, format!("Unknown tool {name}")))?;
+        .ok_or_else(|| (-32602, format!("Unknown tool {name}. {hint}")))?;
     let arguments = arguments
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));
@@ -425,7 +479,12 @@ async fn call<T: ToolSet>(
     Ok(response)
 }
 
-fn failed<E: ToolError>(server: &str, caller: &ThreadId, tool: &str, error: &E) -> ToolResult {
+fn failed<E: ToolError>(
+    server: &str,
+    caller: &impl std::fmt::Display,
+    tool: &str,
+    error: &E,
+) -> ToolResult {
     let (text, details) = match error.failure() {
         Failure::Refused(text) => {
             let details = json!({"code":"tool_failed","message":text,"retryable":false});
@@ -434,7 +493,7 @@ fn failed<E: ToolError>(server: &str, caller: &ThreadId, tool: &str, error: &E) 
         Failure::Broken => {
             let chain = diagnostics::chain(error);
             let spans = diagnostics::Spans::capture();
-            tracing::error!(thread = %caller, server, tool, %spans, "MCP tool failed: {chain}");
+            tracing::error!(caller = %caller, server, tool, %spans, "MCP tool failed: {chain}");
             let text = format!("Forge couldn't do that: {chain}");
             let details = json!({"code":"tool_failed","message":text,"retryable":false});
             (text, details)
@@ -477,7 +536,7 @@ fn list(tools: &[Tool]) -> Vec<Value> {
         .collect()
 }
 
-fn initialize<T: ToolSet>(set: &T, params: &Value) -> Value {
+fn initialize<T: ToolSet>(set: &T, params: &Value, instructions: &str) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
@@ -486,6 +545,6 @@ fn initialize<T: ToolSet>(set: &T, params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": set.name(), "title": set.title(), "version": env!("CARGO_PKG_VERSION") },
-        "instructions": set.instructions(),
+        "instructions": instructions,
     })
 }

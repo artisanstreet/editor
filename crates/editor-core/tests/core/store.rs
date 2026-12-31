@@ -1,10 +1,10 @@
 use artisan_api::ThreadId;
 use editor_core::{
-    Core, ForgeClient, HostConfig, HostId, HostKind, Screen, SetSettingError, SettingsPage,
-    SettingsSave, ThreadUnavailable,
+    Core, HostConfig, HostId, Screen, SetSettingError, SettingsPage, SettingsSave,
+    ThreadUnavailable,
 };
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn settle(core: &mut Core) {
     test_support::wait::wait_until(
@@ -191,16 +191,11 @@ fn forge(core: &mut Core, id: &str) -> HostId {
 
 fn forge_at(core: &mut Core, id: &str, address: &str) -> HostId {
     let config = HostConfig {
-        id: HostId(id.to_owned()),
         name: id.to_owned(),
         address: address.to_owned(),
-        fingerprint: "0".repeat(64),
-        kind: HostKind::Remote,
+        ..test_support::editor::core::remote_host(id)
     };
-    let identity = core.identity().cloned().expect("test identity");
-    let client =
-        ForgeClient::new(&config.address, &config.fingerprint, &identity).expect("test client");
-    test_support::editor::core::connect_client(core, &config, client);
+    test_support::editor::core::connect(core, &config);
     config.id
 }
 
@@ -301,21 +296,16 @@ fn opening_a_thread_its_forge_cannot_send_says_why() {
         thread: thread.clone(),
     });
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let unavailable = loop {
-        core.drain_with(|_, _| {});
-        if let Some(unavailable) = core
-            .host(&host)
-            .and_then(|forge| forge.thread_unavailable(&thread))
-        {
-            break unavailable.clone();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the failed thread lookup never reached the screen"
-        );
-        std::thread::yield_now();
-    };
+    let unavailable = test_support::wait::wait_for(
+        "the failed thread lookup reaches the screen",
+        Duration::from_secs(20),
+        || {
+            core.drain_with(|_, _| {});
+            core.host(&host)
+                .and_then(|forge| forge.thread_unavailable(&thread))
+                .cloned()
+        },
+    );
     let ThreadUnavailable::Failed(error) = &unavailable else {
         panic!("the lookup failed rather than finding the thread deleted: {unavailable:?}");
     };
@@ -325,7 +315,7 @@ fn opening_a_thread_its_forge_cannot_send_says_why() {
     );
     let shown = unavailable.problem().headline().to_owned();
     assert!(
-        shown.starts_with("Couldn't load this thread. ") && !shown.contains("unknown-thread"),
+        !shown.contains("unknown-thread"),
         "the message says why in words, without the error chain: {shown}"
     );
 }
@@ -360,7 +350,6 @@ fn turning_the_relay_off_disconnects_relayed_forges_until_it_is_turned_back_on()
         test_support::editor::forge::empty_state(),
         axum::Router::new(),
     );
-    assert!(stubbed.core.host(&stubbed.host).is_some());
 
     stubbed.core.account_mut().set_relay_enabled(false);
     stubbed.settle("the relayed Forge to disconnect", |core, host| {
@@ -521,4 +510,130 @@ fn a_computer_that_joined_the_account_connects_when_computers_opens() {
     joins_while_the_editor_is_open(|core| {
         core.navigate(Screen::Settings(SettingsPage::Hosts));
     });
+}
+
+fn account_id(core: &Core) -> String {
+    core.account()
+        .profile()
+        .expect("invariant: a component-test Core is signed in")
+        .account_id
+        .clone()
+}
+
+fn shown_names(core: &Core, host: &HostId) -> [Option<String>; 3] {
+    [
+        core.account()
+            .machines()
+            .into_iter()
+            .find(|machine| machine.id == host.0)
+            .map(|machine| machine.label),
+        core.hosts()
+            .find(|(config, _)| config.id == *host)
+            .map(|(config, _)| config.name.clone()),
+        core.host(host).map(|host| host.name.clone()),
+    ]
+}
+
+fn label(text: &str) -> artisan_account::network::machine_label::MachineLabel {
+    artisan_account::network::machine_label::MachineLabel::parse(text).expect("a usable name")
+}
+
+#[test]
+fn renaming_a_computer_changes_its_name_everywhere_without_reconnecting() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    let instance = stubbed.host().instance();
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("  Studio Mac "));
+    stubbed.settle("the new name", |core, host| {
+        shown_names(core, host) == [const { "Studio Mac" }; 3].map(|name| Some(name.to_owned()))
+    });
+    assert_eq!(stubbed.host().instance(), instance);
+    assert!(stubbed.host().is_live());
+}
+
+#[test]
+fn renaming_this_computer_keeps_the_new_name_in_its_saved_pairing() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start_on_this_computer(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+        editor_core::Clock::system(),
+    );
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("Workbench"));
+    stubbed.settle("the new name", |core, host| {
+        shown_names(core, host) == [const { "Workbench" }; 3].map(|name| Some(name.to_owned()))
+    });
+    let saved = editor_core::EditorFiles {
+        dir: stubbed.directory.path().to_owned(),
+    }
+    .hosts()
+    .expect("read the saved pairings");
+    assert_eq!(saved.hosts[0].name, "Workbench");
+}
+
+#[test]
+fn a_name_changed_on_another_device_appears_while_computers_is_open() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    assert!(test_support::editor::account::rename_machine(
+        &account_id(&stubbed.core),
+        &stubbed.host.0,
+        "Studio Mac",
+    ));
+    stubbed.core.navigate(Screen::Settings(SettingsPage::Hosts));
+    stubbed.settle("the name from the other device", |core, host| {
+        shown_names(core, host) == [const { "Studio Mac" }; 3].map(|name| Some(name.to_owned()))
+    });
+}
+
+#[test]
+fn a_refused_rename_says_so_and_keeps_the_name() {
+    let mut stubbed = test_support::editor::core::StubbedHost::start(
+        test_support::editor::forge::empty_state(),
+        axum::Router::new(),
+    );
+    test_support::editor::account::forget_machine(&account_id(&stubbed.core), &stubbed.host.0);
+    let machine = stubbed.host.0.clone();
+    stubbed
+        .core
+        .account_mut()
+        .rename_machine(machine, label("Studio Mac"));
+    stubbed.settle("the refusal", |core, _| {
+        core.account()
+            .last_error()
+            .is_some_and(|problem| problem.headline() == "Couldn't rename this computer.")
+    });
+    assert_eq!(
+        shown_names(&stubbed.core, &stubbed.host),
+        [const { "Stub" }; 3].map(|name| Some(name.to_owned()))
+    );
+}
+
+#[test]
+fn a_group_opened_in_the_model_picker_stays_open_after_the_editor_restarts() {
+    use artisan_api::EngineId;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    core.remember_model_group(EngineId::OpenCode, "Anthropic".into(), true);
+    core.remember_model_group(EngineId::OpenCode, "OpenAI".into(), true);
+    core.remember_model_group(EngineId::OpenCode, "Anthropic".into(), false);
+    let chosen = core.model_groups().clone();
+    drop(core);
+    let core = test_support::editor::core::reopen_core(directory.path());
+    assert_eq!(core.model_groups(), &chosen);
+    assert_eq!(
+        chosen[&EngineId::OpenCode],
+        [("Anthropic".to_owned(), false), ("OpenAI".to_owned(), true)].into()
+    );
 }

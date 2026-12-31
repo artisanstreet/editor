@@ -13,7 +13,8 @@ use std::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-const USAGE: &str = "artisan-desktop-helper [session | setup | permissions | sharing | ask NAME]";
+const USAGE: &str =
+    "artisan-desktop-helper [session | setup | review | permissions | sharing | ask NAME]";
 
 static OUTCOME: AtomicU8 = AtomicU8::new(0);
 
@@ -159,6 +160,7 @@ fn start(marker: MainThreadMarker) -> Result<ExitCode, ModeError> {
         ["session"] => stay(),
         ["permissions"] => print_grants(),
         ["setup"] => Ok(setup::guide(marker)),
+        ["review"] => Ok(setup::guide_when_incomplete(marker)),
         ["ask", name] => Ok(sharing::ask(marker, name)),
         ["sharing"] => sharing::show(marker).map_err(ModeError::Sharing),
         _ => Err(ModeError::Usage),

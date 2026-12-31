@@ -1,0 +1,17 @@
+[
+  {
+    "name": "get_metadata",
+    "description": "Read duration, frame rate and media tracks from an accessible local video. This can upload the file and returns a source_ref.",
+    "inputSchema": {"type":"object","properties":{"path":{"type":"string","description":"Absolute file path on the client machine."}},"required":["path"]}
+  },
+  {
+    "name": "video_view",
+    "description": "Inspect the supplied source_ref or upload pointer. Use empty modalities to read metadata alone. Preserve the window and settings when using a cursor.",
+    "inputSchema": {"type":"object","properties":{"source_ref":{"type":"string"},"modalities":{"type":"array","items":{"enum":["frames","audio"]}},"start":{"type":"number"},"end":{"type":"number"},"resolution":{"type":"number"},"fps":{"type":"number"},"cursor":{"type":"string"}},"required":["source_ref"]}
+  },
+  {
+    "name": "exec_command",
+    "description": "Propose one local shell command in the specified working directory for this transcript.",
+    "inputSchema": {"type":"object","properties":{"cmd":{"type":"string"},"workdir":{"type":"string"}},"required":["cmd"]}
+  }
+]

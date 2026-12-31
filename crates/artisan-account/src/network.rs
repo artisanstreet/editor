@@ -1,6 +1,8 @@
 pub mod fleet;
+pub mod machine_label;
 pub mod passkeys;
 pub mod plan;
+pub mod public;
 pub mod push;
 pub mod settings;
 pub mod telemetry;

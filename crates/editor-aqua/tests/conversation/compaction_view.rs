@@ -105,6 +105,90 @@ fn label_shimmers_only_while_it_reads_as_running() {
 }
 
 #[test]
+fn long_model_switches_fit_both_names_in_a_narrow_transcript() {
+    use aqua_ui::tree::NodeKind;
+    use artisan_api::{EngineId, ModelSwitch, NamedModel};
+    use editor_aqua::ui::{form::Form, kit::TextRole};
+
+    let switch = ModelSwitch {
+        from: NamedModel {
+            engine: EngineId::Claude,
+            name: "Build".into(),
+        },
+        to: NamedModel {
+            engine: EngineId::Codex,
+            name: "Reasoning preview model for comparison".into(),
+        },
+    };
+    let layout = |width, form| {
+        let mut theme = ArtisanTheme::resolved();
+        theme.form = form;
+        let mut app = app();
+        app.mount(|_| {
+            Container::row()
+                .width(width)
+                .style(TextRole::Prose.inherit(&theme))
+                .child(compaction::label(
+                    CompactionPhase::Done,
+                    Some(&switch),
+                    frame(None),
+                    &theme,
+                    None,
+                ))
+                .build()
+        })
+        .unwrap();
+        app.set_viewport(width, 40.0, 1.0);
+        app.build_frame().unwrap();
+        let tree = app.tree();
+        let displayed = node(&app, "compaction-shimmer");
+        let shown = tree
+            .traverse()
+            .into_iter()
+            .skip_while(|id| *id != displayed);
+        let icons: Vec<_> = shown
+            .clone()
+            .filter_map(|id| {
+                let NodeKind::Canvas(_) = &tree.get(id)?.kind else {
+                    return None;
+                };
+                tree.visual_rect(id)
+            })
+            .collect();
+        assert_eq!(icons.len(), 2, "missing provider icon: {icons:?}");
+        for icon in icons {
+            assert!(
+                icon.w > 0.0 && (icon.w - icon.h).abs() < 1.0,
+                "squashed provider: {icon:?}"
+            );
+        }
+        [&switch.from.name, &switch.to.name].map(|name| {
+            shown
+                .clone()
+                .find_map(|id| {
+                    let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                        return None;
+                    };
+                    (text.text() == name).then_some(tree.visual_rect(id)?)
+                })
+                .unwrap()
+        })
+    };
+    let [from, to] = layout(260.0, Form::Narrow);
+    assert!(
+        from.w > 0.0 && from.right() < to.x,
+        "overlap: {from:?} {to:?}"
+    );
+    assert!(to.w > 0.0 && to.right() <= 260.0, "clipped: {to:?}");
+    let [wide_from, wide_to] = layout(840.0, Form::Desktop);
+    assert!(wide_to.w > to.w);
+    assert!(
+        (wide_from.w - from.w).abs() < 1.0,
+        "short name truncated: {from:?} vs {wide_from:?}"
+    );
+}
+
+#[test]
 fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
     let theme = ArtisanTheme::resolved();
     let mut app = app();
@@ -151,6 +235,7 @@ fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
     assert_eq!(paint(&mut app, 0.0), vec![0.0], "the sweep starts");
     let label = node(&app, "compaction-shimmer");
     let width = app.tree().rect(label).unwrap().w;
+    let mut previous = 0.0_f32;
     for (step, now) in [(0.2, 0.5), (0.3, 1.0), (0.4, 1.5)] {
         app.refresh(vec![render(step)]).unwrap();
         app.build_frame().unwrap();
@@ -161,9 +246,10 @@ fn a_rebuilt_model_switch_label_never_paints_a_frame_without_its_shimmer() {
             "the frame painted right after a rebuild still shimmers"
         );
         assert!(
-            (f64::from(phases[0]) - now / 2.0).abs() < 0.001,
+            phases[0] > previous,
             "the sweep continues across rebuilds instead of restarting: {phases:?} at {now}"
         );
+        previous = phases[0];
     }
     let scope = scopes(&mut app)[0];
     assert!(

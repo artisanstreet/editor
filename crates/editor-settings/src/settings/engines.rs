@@ -7,6 +7,32 @@ use std::{
     rc::Rc,
 };
 
+pub enum Adding {
+    Choosing,
+    ApiKey(Rc<RefCell<Editor>>),
+    Starting(EngineId),
+}
+
+impl Adding {
+    #[must_use]
+    pub const fn engine(&self) -> EngineId {
+        match self {
+            Self::Choosing | Self::ApiKey(_) => EngineId::Codex,
+            Self::Starting(engine) => *engine,
+        }
+    }
+}
+
+impl std::fmt::Debug for Adding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Choosing => "Choosing",
+            Self::ApiKey(_) => "ApiKey",
+            Self::Starting(_) => "Starting",
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct EnginesForm {
     pub(crate) host: Option<String>,
@@ -15,7 +41,7 @@ pub struct EnginesForm {
     pub cancelling: BTreeSet<EngineId>,
     pub errors: HashMap<EngineId, Problem>,
     pub(crate) choosing_version: HashSet<EngineId>,
-    pub api_key: Option<Rc<RefCell<Editor>>>,
+    pub adding: Option<Adding>,
     generation: u64,
 }
 
@@ -45,7 +71,7 @@ impl EnginesForm {
         self.cancelling.clear();
         self.errors.clear();
         self.choosing_version.clear();
-        self.api_key = None;
+        self.adding = None;
     }
 
     pub(crate) fn begin(&mut self, engine: EngineId) -> Option<EngineRequest> {
@@ -82,7 +108,13 @@ impl EnginesForm {
             return;
         }
         match request.lane {
-            Lane::Action => self.busy.remove(&request.engine),
+            Lane::Action => {
+                if matches!(self.adding, Some(Adding::Starting(engine)) if engine == request.engine)
+                {
+                    self.adding = None;
+                }
+                self.busy.remove(&request.engine)
+            }
             Lane::Cancel => self.cancelling.remove(&request.engine),
         };
         if let Some(error) = error {
@@ -97,21 +129,33 @@ impl EnginesForm {
     }
 
     pub(crate) fn open_api_key(&mut self) {
-        self.api_key = Some(Rc::new(RefCell::new(Editor::new("", Mode::SingleLine))));
+        self.errors.remove(&EngineId::Codex);
+        self.adding = Some(Adding::ApiKey(Rc::new(RefCell::new(Editor::new(
+            "",
+            Mode::SingleLine,
+        )))));
+    }
+
+    #[must_use]
+    pub const fn api_key(&self) -> Option<&Rc<RefCell<Editor>>> {
+        match &self.adding {
+            Some(Adding::ApiKey(field)) => Some(field),
+            Some(Adding::Choosing | Adding::Starting(_)) | None => None,
+        }
     }
 
     pub(crate) fn take_api_key(&mut self) -> Option<artisan_api::Secret> {
         if self.busy.contains(&EngineId::Codex) {
             return None;
         }
-        let field = self.api_key.as_ref()?;
+        let field = self.api_key()?;
         let key = field.borrow().text().trim().to_owned();
         if key.is_empty() {
             self.errors
                 .insert(EngineId::Codex, Problem::new("Enter a ChatGPT API key."));
             return None;
         }
-        self.api_key = None;
+        self.adding = Some(Adding::Starting(EngineId::Codex));
         Some(artisan_api::Secret::new(key))
     }
 

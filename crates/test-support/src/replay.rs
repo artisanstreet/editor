@@ -2,6 +2,51 @@ use crate::transcript::Transcript;
 use artisan_api::EngineId;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
+pub struct Parked(tokio::sync::mpsc::UnboundedSender<()>);
+
+impl forge_engines::Harness for Parked {
+    fn run(
+        &self,
+        turn: forge_engines::Turn,
+        io: forge_engines::RunIo,
+    ) -> std::pin::Pin<Box<dyn Future<Output = forge_engines::Outcome> + Send>> {
+        let started = self.0.clone();
+        Box::pin(async move {
+            io.emit(forge_engines::EngineEvent::InputAccepted {
+                id: turn.input.id.clone(),
+            })
+            .await;
+            started
+                .send(())
+                .expect("the test waits for the parked turn");
+            io.cancel.cancelled().await;
+            forge_engines::Outcome::Cancelled
+        })
+    }
+}
+
+impl Parked {
+    pub const ENGINE: EngineId = EngineId::Claude;
+    pub fn install(
+        dir: &Path,
+    ) -> (
+        std::sync::Arc<dyn forge_engines::Harness>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let root = dir.join("engines").join(Self::ENGINE.to_string());
+        let release = version(Self::ENGINE);
+        let bin = root.join("versions").join(release);
+        std::fs::create_dir_all(&bin).expect("create the parked engine directory");
+        let entry = forge_engines::host_entry(Self::ENGINE)
+            .expect("the parked engine has a build on this platform");
+        std::fs::write(bin.join(entry), "").expect("install the parked engine");
+        std::fs::write(root.join("current"), release).expect("select the parked engine");
+        let (started, running) = tokio::sync::mpsc::unbounded_channel();
+        (std::sync::Arc::new(Self(started)), running)
+    }
+}
+
 pub struct ReplayingEngine {
     folder: PathBuf,
 }
@@ -78,7 +123,7 @@ impl ReplayingEngine {
             .expect("the engine entry sits in a folder")
             .to_path_buf();
         std::fs::create_dir_all(&folder).expect("create the replayed engine's folder");
-        crate::executable::install(&replayer(example), &entry);
+        crate::executable::install_shared(&replayer(example), &entry);
         std::fs::write(folder.join("transcript.jsonl"), text).expect("write the transcript");
         std::fs::write(engine_dir.join("current"), version).expect("select the replayed version");
         reads_transcript(&entry, example);

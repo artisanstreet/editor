@@ -4,7 +4,7 @@ use aqua_core::{
 };
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::Container;
-use editor_ui::kit::{Highlight, Hover, live};
+use editor_ui::kit::{Highlight, live};
 use editor_ui::theme::ArtisanTheme;
 use std::time::{Duration, Instant};
 
@@ -160,7 +160,7 @@ fn moving_between_rows_releases_the_previous_surface_even_with_motion_disabled()
             Container::new()
                 .width(180.0)
                 .height(40.0)
-                .child(live::layer(Hover::Neutral, &theme, 6.0, false))
+                .child(live::layer(&theme, 6.0, false))
                 .build(),
         )
     };
@@ -217,7 +217,7 @@ fn opening_a_wide_row_paints_both_ends_before_it_reaches_full_height() {
         now + Duration::from_millis(20),
         Rect::from_origin_size(Point::ZERO, size),
     );
-    let layer = live::layer(Hover::Neutral, &ArtisanTheme::resolved(), 6.0, true)
+    let layer = live::layer(&ArtisanTheme::resolved(), 6.0, true)
         .style(Style::new().opacity(opacity).transform(transform));
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();

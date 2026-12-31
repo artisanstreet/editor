@@ -1,21 +1,16 @@
 use crate::error::{AtStep as _, operation_error};
 use crate::{Attention, CONTINUE_AFTER_RESTART_KEY, StorageError, Store, read};
-use artisan_api::{Project, RunOutcome};
+use artisan_api::daemon::{ENABLED, PROFILE, Profile};
+use artisan_api::{AttentionPolicy, AttentionReason, Project, RunOutcome};
 use rusqlite::Connection;
 
 operation_error!(ReadAttentionError(StorageError), "check pending attention for {attention:?}", attention: Attention);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CurrentAttention {
-    Question,
-    Stopped(RunOutcome),
-}
 
 impl Store {
     pub async fn current_attention(
         &self,
         attention: &Attention,
-    ) -> Result<Option<CurrentAttention>, ReadAttentionError> {
+    ) -> Result<Option<AttentionReason>, ReadAttentionError> {
         let change = attention.clone();
         self.read(move |conn| {
             let snapshot = conn
@@ -36,15 +31,12 @@ impl Store {
 fn current(
     conn: &Connection,
     attention: &Attention,
-) -> Result<Option<CurrentAttention>, StorageError> {
+) -> Result<Option<AttentionReason>, StorageError> {
     let Some(thread) = read::thread(conn, attention.thread())? else {
         return Ok(None);
     };
-    if thread.archived || thread.parent_thread_id.is_some() {
-        return Ok(None);
-    }
-    match attention {
-        Attention::Question { item, .. } => Ok(read::one::<Project>(
+    let reason = match attention {
+        Attention::Question { item, .. } => read::one::<Project>(
             conn,
             "pending/question_project.sql",
             include_str!("sql/pending/question_project.sql"),
@@ -55,22 +47,39 @@ fn current(
             ],
         )?
         .filter(|project| !project.removed)
-        .map(|_| CurrentAttention::Question)),
-        Attention::Stopped { run, .. } => {
-            if !thread.is_unread() || thread.background_work || thread.parked_until.is_some() {
-                return Ok(None);
-            }
-            let outcome = read::unattended_run(conn, &thread)?
-                .filter(|latest| &latest.id == run)
-                .and_then(|latest| RunOutcome::of(latest.status()));
-            if outcome == Some(RunOutcome::Interrupted) {
-                let key = CONTINUE_AFTER_RESTART_KEY;
-                let value = read::setting(conn, key)?;
-                if artisan_api::switch_decl(key).switch(value.as_ref()).on() {
-                    return Ok(None);
-                }
-            }
-            Ok(outcome.map(CurrentAttention::Stopped))
-        }
+        .map(|_| AttentionReason::Question),
+        Attention::Stopped { .. } if !thread.is_unread() => None,
+        Attention::Stopped { run, .. } => read::unattended_run(conn, &thread)?
+            .filter(|latest| &latest.id == run)
+            .and_then(|latest| RunOutcome::of(latest.status()))
+            .map(AttentionReason::Stopped),
+    };
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    let assistant = if thread.is_daemon() {
+        assistant(conn)?
+    } else {
+        None
+    };
+    let policy = AttentionPolicy {
+        assistant: assistant.as_ref(),
+        continues_after_restart: switched_on(conn, CONTINUE_AFTER_RESTART_KEY)?,
+    };
+    Ok(policy.notifies(&thread, reason).then_some(reason))
+}
+
+fn switched_on(conn: &Connection, key: &str) -> Result<bool, StorageError> {
+    let value = read::setting(conn, key)?;
+    Ok(artisan_api::switch_decl(key).switch(value.as_ref()).on())
+}
+
+fn assistant(conn: &Connection) -> Result<Option<Profile>, StorageError> {
+    if !switched_on(conn, ENABLED)? {
+        return Ok(None);
     }
+    Ok(Some(read::setting(conn, PROFILE)?.map_or_else(
+        || Ok(Profile::default()),
+        read::from_value,
+    )?))
 }

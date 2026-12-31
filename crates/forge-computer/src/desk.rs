@@ -1258,7 +1258,6 @@ impl<B: Backend> Sitting<'_, B> {
         picture: bool,
         patience: u32,
     ) -> Result<Option<image::DynamicImage>, DeskFailure> {
-        let picture = picture || self.pilot.system() == System::Linux;
         let (data, shot) = self
             .ask(
                 "get_window_state",
@@ -1270,7 +1269,7 @@ impl<B: Backend> Sitting<'_, B> {
                     "max_depth": TREE_DEPTH,
                     "timeout_ms": patience,
                     "max_image_dimension": 0,
-                    "include_screenshot": picture,
+                    "include_screenshot": picture || self.pilot.system() == System::Linux,
                 }),
             )
             .await?;
@@ -1287,7 +1286,7 @@ impl<B: Backend> Sitting<'_, B> {
         if let Some(image) = &image {
             view.size = Some((image.width(), image.height()));
         }
-        Ok(image)
+        Ok(image.filter(|_| picture))
     }
 
     async fn observe(

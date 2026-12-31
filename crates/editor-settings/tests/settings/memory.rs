@@ -50,7 +50,9 @@ fn names(form: &MemoryForm) -> Vec<(String, String)> {
             .iter()
             .map(|memory| (memory.name.clone(), memory.description.clone()))
             .collect(),
-        Listing::Stale | Listing::Loading | Listing::Failed(_) => Vec::new(),
+        Listing::Stale | Listing::Loading | Listing::ReloadPending | Listing::Failed(_) => {
+            Vec::new()
+        }
     }
 }
 
@@ -67,6 +69,10 @@ fn the_list_loads_once_and_again_only_after_it_goes_stale() {
         form.list().is_none(),
         "a load in flight is not restarted when the page reopens"
     );
+    form.complete(&ticket, MemoryResult::Listed(Ok(Vec::new())));
+    let (ticket, _) = form
+        .list()
+        .expect("one refresh after an invalidation during loading");
     form.complete(&ticket, MemoryResult::Listed(Err(Problem::new("offline"))));
     assert!(matches!(form.listing, Listing::Failed(_)));
     form.invalidate();
@@ -210,6 +216,7 @@ fn memories_group_into_every_project_and_each_project_by_name() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     let projects = BTreeMap::from([
         (app.clone(), project(&app, "zebra")),
@@ -249,4 +256,63 @@ fn memories_group_into_every_project_and_each_project_by_name() {
             ("zebra".to_owned(), vec!["deploys".to_owned()]),
         ]
     );
+}
+
+#[test]
+fn reopening_the_same_memory_accepts_only_the_latest_body() {
+    for delayed in [false, true] {
+        let mut form = loaded(&["tone"]);
+        let (old, _) = form.open(key("tone")).unwrap();
+        form.cancel();
+        let (new, _) = form.open(key("tone")).unwrap();
+        let reading = || MemoryResult::Read(key("tone"), Ok(memory(MemoryScope::Global, "tone")));
+        if !delayed {
+            assert!(form.complete(&old, reading()).is_none());
+        }
+        let mut fresh = memory(MemoryScope::Global, "tone");
+        fresh.body = "fresh".into();
+        assert_eq!(
+            form.complete(&new, MemoryResult::Read(key("tone"), Ok(fresh)))
+                .unwrap()
+                .body,
+            "fresh"
+        );
+        if delayed {
+            assert!(form.complete(&old, reading()).is_none());
+        }
+        assert!(matches!(form.opened, Some(Opened::Editing(memory)) if memory.body == "fresh"));
+    }
+}
+
+#[test]
+fn a_listing_in_flight_cannot_undo_a_save_or_forget() {
+    for forget in [false, true] {
+        let mut form = loaded(&["tone"]);
+        let (read, _) = form.open(key("tone")).unwrap();
+        form.complete(
+            &read,
+            MemoryResult::Read(key("tone"), Ok(memory(MemoryScope::Global, "tone"))),
+        );
+        form.invalidate();
+        let (old, _) = form.list().unwrap();
+        let mut expected = Vec::new();
+        if forget {
+            let (ticket, _) = form.forget(key("tone")).unwrap();
+            form.complete(&ticket, MemoryResult::Forgot(key("tone"), Ok(())));
+        } else {
+            let (ticket, _) = form.save("new", "text").unwrap();
+            let mut revised = memory(MemoryScope::Global, "tone");
+            revised.summary.description = "new".into();
+            expected.push(revised.summary.clone());
+            form.complete(&ticket, MemoryResult::Revised(key("tone"), Ok(revised)));
+        }
+        form.complete(
+            &old,
+            MemoryResult::Listed(Ok(vec![summary(MemoryScope::Global, "tone")])),
+        );
+        let (ticket, _) = form.list().expect("obsolete listing needs one refresh");
+        form.complete(&ticket, MemoryResult::Listed(Ok(expected.clone())));
+        assert!(matches!(form.listing,Listing::Loaded(ref rows) if *rows == expected));
+        assert!(form.list().is_none());
+    }
 }

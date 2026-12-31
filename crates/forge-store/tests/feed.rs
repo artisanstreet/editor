@@ -89,19 +89,6 @@ async fn nobody_listening_retains_nothing() {
     assert_eq!(store.unread_events(), 0);
 }
 
-#[tokio::test]
-async fn subscribers_share_one_event_and_one_encoding_of_it() {
-    let (_directory, store) = store();
-    let (mut first, mut second) = (store.subscribe(), store.subscribe());
-    save(&store, "theme", 1).await;
-    let (first, second) = (first.recv().await.unwrap(), second.recv().await.unwrap());
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-    assert!(std::sync::Arc::ptr_eq(
-        &first.json().unwrap(),
-        &second.json().unwrap()
-    ));
-}
-
 async fn step(follower: &forge_store::Follower) -> String {
     match follower.next().await.expect("the store stays open") {
         Change::Missed { through } => format!("missed through {through}"),

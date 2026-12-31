@@ -73,6 +73,10 @@ fn press_and_release(app: &mut aqua::UiApp, at: Point) {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the fixture paints the header independently of the drawer under test"
+)]
 fn opening_the_drawer_keeps_the_transcript_fade_and_extra_rims_out_of_the_header() {
     use aqua_core::{BackgroundPaint, Size};
     use aqua_ui::style::Style;

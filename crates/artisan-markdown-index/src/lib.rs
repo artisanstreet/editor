@@ -238,7 +238,8 @@ enum Attempt {
 
 impl MarkdownIndex {
     pub fn build(source: &str) -> Result<Self, BuildIndexError> {
-        let parsed = build::build(source)?;
+        let parsed = build::build_from(Window::whole(source), Resume::Start, &[])?
+            .expect("invariant: a build from the start resumes no container");
         Ok(Self::default().merged(Rebuilt {
             point: Point {
                 kept: 0,
@@ -409,17 +410,9 @@ impl MarkdownIndex {
         let settled = self
             .definitions
             .partition_point(|definition| definition.start < point.boundary);
-        if settled < self.definitions.len() || !parsed.definitions.is_empty() {
-            let mut definitions = self.definitions.split_at(settled).0.to_vec();
-            for definition in parsed.definitions {
-                if !definitions
-                    .iter()
-                    .any(|known| known.label == definition.label)
-                {
-                    definitions.push(definition);
-                }
-            }
-            next.definitions = definitions.into();
+        let (known, replaced) = self.definitions.split_at(settled);
+        if replaced != parsed.definitions {
+            next.definitions = definitions::merged(known, parsed.definitions);
         }
         next
     }

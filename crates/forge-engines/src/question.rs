@@ -1,9 +1,12 @@
 use artisan_api::{Collection, Question, QuestionAnswer};
 
-fn native_answers(
-    questions: &[Question],
+pub(crate) fn native_collection_answers(
+    questions: &Collection<Question>,
     answers: &[Option<QuestionAnswer>],
 ) -> Result<Vec<Option<Vec<String>>>, String> {
+    let questions = questions
+        .inline()
+        .ok_or("native questions must be inline")?;
     if answers.len() != questions.len() {
         return Err("question answer count differs from the request".into());
     }
@@ -47,18 +50,6 @@ fn native_answers(
             }
         })
         .collect()
-}
-
-pub(crate) fn native_collection_answers(
-    questions: &Collection<Question>,
-    answers: &[Option<QuestionAnswer>],
-) -> Result<Vec<Option<Vec<String>>>, String> {
-    native_answers(
-        questions
-            .inline()
-            .ok_or("native questions must be inline")?,
-        answers,
-    )
 }
 
 pub(crate) fn invalid_answer(key: &str, message: String) -> crate::harness::EngineEvent {

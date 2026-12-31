@@ -1,6 +1,7 @@
 use super::*;
 
 struct MeasuredTimelineEvent {
+    section: Option<TextBlock>,
     time: TextBlock,
     events: Vec<TextBlock>,
     width: f32,
@@ -40,7 +41,28 @@ pub(super) fn compute_timeline_layout(
 
     let mut max_event_height = min_event_height;
     let mut measured_events = Vec::with_capacity(data.events.len());
+    let mut previous_section = None;
+    let mut sections = Vec::new();
+    let mut section_row = 0.0_f32;
     for event in &data.events {
+        let section = event
+            .section
+            .as_deref()
+            .filter(|label| !label.is_empty() && Some(*label) != previous_section)
+            .map(|label| {
+                measure_label_with_max_width(
+                    label,
+                    font_size,
+                    max_event_width,
+                    config,
+                    true,
+                    theme.font_family.as_str(),
+                )
+            });
+        previous_section = event.section.as_deref();
+        if let Some(label) = &section {
+            section_row = section_row.max(label.height + 16.0);
+        }
         let time_block = measure_label_with_font_size(
             &event.time,
             font_size,
@@ -111,6 +133,7 @@ pub(super) fn compute_timeline_layout(
         max_event_height = max_event_height.max(event_height);
 
         measured_events.push(MeasuredTimelineEvent {
+            section,
             time: time_block,
             events: event_blocks,
             width: event_width,
@@ -128,13 +151,24 @@ pub(super) fn compute_timeline_layout(
             } else {
                 measured_events
                     .iter()
-                    .map(|event| event.height)
+                    .map(|event| {
+                        event.height
+                            + event
+                                .section
+                                .as_ref()
+                                .map_or(0.0, |section| section.height + 12.0)
+                    })
                     .sum::<f32>()
                     + (measured_events.len() - 1) as f32 * event_spacing
             };
             let content_width = measured_events
                 .iter()
-                .map(|event| event.width)
+                .map(|event| {
+                    event
+                        .section
+                        .as_ref()
+                        .map_or(event.width, |section| event.width.max(section.width))
+                })
                 .fold(min_event_width, f32::max);
             let width = event_x + content_width + padding;
             let height = content_top + content_height + padding;
@@ -142,6 +176,17 @@ pub(super) fn compute_timeline_layout(
             let mut events = Vec::with_capacity(measured_events.len());
 
             for measured in measured_events {
+                if let Some(label) = measured.section {
+                    let height = label.height;
+                    sections.push(TimelineSectionLayout {
+                        x: event_x,
+                        y,
+                        width: label.width,
+                        height,
+                        label,
+                    });
+                    y += height + 12.0;
+                }
                 let circle_y = y + measured.height / 2.0;
                 events.push(TimelineEventLayout {
                     time: measured.time,
@@ -166,16 +211,26 @@ pub(super) fn compute_timeline_layout(
                 content_top + content_height,
             )
         } else {
-            let line_y = padding + title_height + 60.0;
+            let content_y = padding + title_height;
+            let line_y = content_y + section_row + 60.0;
             let num_events = measured_events.len().max(1);
             let total_events_width =
                 num_events as f32 * min_event_width + (num_events - 1) as f32 * event_spacing;
             let width = padding * 2.0 + total_events_width;
-            let height = padding * 2.0 + title_height + max_event_height + 100.0;
+            let height = padding * 2.0 + title_height + section_row + max_event_height + 100.0;
             let mut events = Vec::with_capacity(measured_events.len());
 
             for (i, measured) in measured_events.into_iter().enumerate() {
                 let x = padding + i as f32 * (min_event_width + event_spacing);
+                if let Some(label) = measured.section {
+                    sections.push(TimelineSectionLayout {
+                        x,
+                        y: content_y + 24.0,
+                        width: measured.width,
+                        height: label.height,
+                        label,
+                    });
+                }
                 let y = line_y + 30.0;
                 events.push(TimelineEventLayout {
                     time: measured.time,
@@ -199,22 +254,6 @@ pub(super) fn compute_timeline_layout(
                 line_y,
             )
         };
-
-    let sections: Vec<TimelineSectionLayout> = data
-        .sections
-        .iter()
-        .enumerate()
-        .map(|(i, section)| {
-            let label = measure_label(section, theme, config);
-            TimelineSectionLayout {
-                label,
-                x: padding + i as f32 * 200.0,
-                y: padding,
-                width: 180.0,
-                height: 30.0,
-            }
-        })
-        .collect();
 
     let mut nodes = BTreeMap::new();
     nodes.insert(

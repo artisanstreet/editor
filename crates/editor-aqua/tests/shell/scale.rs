@@ -1,5 +1,5 @@
 use aqua::prelude::{AquaWindowId, InputEvent, ObservedWindowState, WindowEvent, WindowOptions};
-use aqua::{AppCtx, Application, Aqua, AquaConfig, UiApp};
+use aqua::{AppCtx, Application, Aqua, UiApp};
 use aqua_ui::element::{Container, Element, Text};
 use editor_aqua::core::EditorFiles;
 use editor_aqua::shell::{
@@ -7,10 +7,10 @@ use editor_aqua::shell::{
     host::{Shell, ShellResources},
     refresh::Invalidation,
 };
-use std::{cell::RefCell, rc::Rc};
 
+#[derive(Default)]
 struct Probe {
-    scale_was_already_applied: Rc<RefCell<Vec<(f64, bool)>>>,
+    scale_was_already_applied: Vec<(f64, bool)>,
     runtime: Vec<(f32, aqua_core::Size)>,
 }
 
@@ -26,7 +26,6 @@ impl SectionViews for Probe {
             .tree_mut()
             .set_layout_pixel_scale(Some(test_support::float::narrow(window.scale_factor)));
         self.scale_was_already_applied
-            .borrow_mut()
             .push((window.scale_factor, !changed));
         Ok(Container::new()
             .child(Text::new("scale").width(80.0).height(40.0).build())
@@ -66,10 +65,7 @@ fn dragging_below_the_traffic_lights_stops_at_the_titlebar_edge_at_every_zoom() 
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
-    let views = Probe {
-        scale_was_already_applied: Rc::default(),
-        runtime: Vec::new(),
-    };
+    let views = Probe::default();
     let app = ShellApplication::new(files, ShellResources::new(1.0).unwrap(), views);
     let mut window = ObservedWindowState::new(
         AquaWindowId::new(3).unwrap(),
@@ -92,65 +88,45 @@ fn scale_change_reaches_layout_before_the_rebuild() {
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let views = Probe {
-        scale_was_already_applied: Rc::clone(&seen),
-        runtime: Vec::new(),
-    };
+    let views = Probe::default();
     let mut app = ShellApplication::new(files.clone(), ShellResources::new(1.0).unwrap(), views);
     let mut core = test_support::editor::core::test_core(&files.dir);
     core.set_image_assets(app.shell.images().clone());
     app.shell.core = core;
     app.shell.entry.sync(&app.shell.core);
-    let mut aqua = Aqua::new(AquaConfig {
-        headless: true,
-        ..AquaConfig::default()
-    })
-    .unwrap();
     let id = AquaWindowId::new(3).unwrap();
     let size = WindowOptions::default().inner_size;
-    aqua.add_headless_window(ObservedWindowState::new(id, "test".into(), size));
+    let mut aqua =
+        test_support::editor::shell::headless(ObservedWindowState::new(id, "test".into(), size));
     aqua.dispatch_start(&mut app, id);
-    seen.borrow_mut().clear();
+    app.views.scale_was_already_applied.clear();
     aqua.dispatch_window_event(&mut app, id, &WindowEvent::ScaleChanged(id, 1.75));
-    let seen = seen.borrow();
+    let seen = &app.views.scale_was_already_applied;
     assert!(!seen.is_empty(), "scale change did not rebuild");
     assert_eq!(seen.last(), Some(&(1.75, true)));
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one DPI scenario walked through resize and scale change"
-)]
 fn startup_scale_drives_physical_accessibility_bounds_through_resize_and_dpi_change() {
     for initial_scale in [1.25_f64, 2.0] {
         let directory = tempfile::tempdir().unwrap();
         let files = EditorFiles {
             dir: directory.path().to_owned(),
         };
-        let views = Probe {
-            scale_was_already_applied: Rc::default(),
-            runtime: Vec::new(),
-        };
+        let views = Probe::default();
         let mut app =
             ShellApplication::new(files.clone(), ShellResources::new(1.0).unwrap(), views);
         let mut core = test_support::editor::core::test_core(&files.dir);
         core.set_image_assets(app.shell.images().clone());
         app.shell.core = core;
         app.shell.entry.sync(&app.shell.core);
-        let mut aqua = Aqua::new(AquaConfig {
-            headless: true,
-            ..AquaConfig::default()
-        })
-        .unwrap();
         let id = AquaWindowId::new(4).unwrap();
         let mut size = WindowOptions::default().inner_size;
         size.width = 800.0;
         size.height = 600.0;
         let mut observed = ObservedWindowState::new(id, "scaled".into(), size);
         observed.scale_factor = initial_scale;
-        aqua.add_headless_window(observed.clone());
+        let mut aqua = test_support::editor::shell::headless(observed.clone());
         aqua.dispatch_start(&mut app, id);
         assert!(
             !app.views.runtime.is_empty(),

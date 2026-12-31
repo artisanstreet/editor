@@ -8,6 +8,7 @@ use serde_json::json;
 use std::path::Path;
 use std::process::Output;
 use std::sync::{Arc, Mutex};
+use test_support::executable::combined_output as said;
 
 const ACCOUNT: &str = "acct_test00000000000000000001";
 const OTHER_ACCOUNT: &str = "acct_test00000000000000000002";
@@ -26,7 +27,7 @@ struct Account {
 type Shared = Arc<Mutex<Account>>;
 
 struct Core {
-    url: String,
+    server: test_support::http::StubServer,
     account: Shared,
     _runtime: tokio::runtime::Runtime,
 }
@@ -42,16 +43,11 @@ impl Core {
             calls: Vec::new(),
         }));
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&account));
-        runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
-            url,
+            server: runtime.block_on(test_support::http::StubServer::serve(app)),
             account,
             _runtime: runtime,
         }
@@ -67,7 +63,7 @@ impl Core {
     }
 
     fn ae(&self, home: &Path, args: &[&str]) -> Output {
-        let mut all = vec!["account", "--core", &self.url];
+        let mut all = vec!["account", "--core", self.server.url()];
         all.extend(args);
         run(home, &all).unwrap()
     }
@@ -164,14 +160,6 @@ fn listed(id: &str) -> serde_json::Value {
         "id": id, "label": "server", "created_at": "2029-01-01T00:00:00.000Z",
         "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "x"},
     })
-}
-
-fn said(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
 }
 
 #[expect(

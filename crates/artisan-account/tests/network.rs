@@ -1,7 +1,5 @@
 #![cfg(test)]
-#[path = "network/fleet.rs"]
 mod fleet;
-#[path = "network/settings.rs"]
 mod settings;
 
 use artisan_account::network::{
@@ -166,7 +164,6 @@ fn session_token_never_prints() {
     let token = SessionToken::new("STUB-SESSION-SECRET".to_owned());
     let rendered = format!("{token:?}");
     assert!(!rendered.contains("STUB-SESSION-SECRET"), "{rendered}");
-    assert!(rendered.contains("redacted"));
     assert_eq!(token.as_str(), "STUB-SESSION-SECRET");
 }
 

@@ -24,7 +24,7 @@ struct Software {
     extent: Extent,
 }
 
-pub(super) struct Decoder(Worker);
+pub(super) type Decoder = Worker;
 
 pub(super) fn available() -> impl Future<Output = bool> {
     std::future::ready(true)
@@ -32,16 +32,11 @@ pub(super) fn available() -> impl Future<Output = bool> {
 
 impl Decoder {
     pub(super) fn start(extent: Extent) -> Result<Self, DecodeError> {
-        Worker::start(move || {
+        Self::spawn(move || {
             openh264::decoder::Decoder::new()
                 .map(|decoder| Software { decoder, extent })
                 .map_err(DecodeError::Start)
         })
-        .map(Self)
-    }
-
-    pub(super) async fn decode(&self, access_unit: &[u8]) -> Result<Option<Vec<u8>>, DecodeError> {
-        self.0.decode(access_unit).await
     }
 }
 

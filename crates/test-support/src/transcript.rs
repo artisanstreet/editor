@@ -175,8 +175,14 @@ impl Scrub {
                 .map(str::to_owned)
                 .expect("invariant: a JSON string is quoted")
         };
-        text.replace(&escaped(&self.from), &escaped(&self.to))
-            .replace(&self.from, &self.to)
+        let encoded = escaped(&self.from);
+        if encoded == self.from {
+            return text.replace(&self.from, &self.to);
+        }
+        text.split(&encoded)
+            .map(|literal| literal.replace(&self.from, &self.to))
+            .collect::<Vec<_>>()
+            .join(&escaped(&self.to))
     }
 }
 

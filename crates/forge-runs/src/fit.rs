@@ -303,10 +303,7 @@ fn shorten(value: &mut String, limit: usize) {
     if value.len() <= limit {
         return;
     }
-    let mut end = limit - ELLIPSIS.len_utf8();
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = value.floor_char_boundary(limit - ELLIPSIS.len_utf8());
     value.truncate(end);
     value.push(ELLIPSIS);
 }

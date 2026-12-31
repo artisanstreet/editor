@@ -117,6 +117,7 @@ fn a_positional_array_is_rejected_even_when_it_decodes_as_a_state() {
         state.desktop_place,
         state.platform,
         state.protocol,
+        state.queues_messages,
         state.projects,
         state.threads,
         state.threads_next,
@@ -153,23 +154,11 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
     let seeded = State {
         head: 77,
         forge_version: "prefetch".into(),
-        desktop: artisan_api::desktop::Support::Unreported,
-        desktop_place: artisan_api::desktop::shared::Place::Unreported,
-        platform: artisan_api::platform::Platform::Unreported,
-        protocol: artisan_api::PROTOCOL_VERSION,
-        projects: Vec::new(),
-        threads: Vec::new(),
-        threads_next: None,
-        runs: Vec::new(),
-        settings: serde_json::Map::new(),
-        engines: Vec::new(),
+        queues_messages: true,
         engines_revision: Some(1),
         browsers: None,
         browsers_revision: Some(0),
-        waiting: Vec::new(),
-        turn_holders: Vec::new(),
-        account: None,
-        database_rollback: None,
+        ..test_support::editor::forge::empty_state()
     };
     let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -178,7 +167,7 @@ fn pending_prefetched_state_is_awaited_once_and_then_cleared() {
         .port();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let client = ForgeClient {
-        name: ForgeName::Unnamed,
+        name: Arc::new(std::sync::RwLock::new(ForgeName::Unnamed)),
         http: reqwest::Client::new(),
         transport: Transport::Direct(format!("https://127.0.0.1:{closed_port}")),
         initial_state: Arc::new(std::sync::Mutex::new(InitialState::Pending(rx))),

@@ -188,9 +188,7 @@ class FakeForge {
   }
 
   async call(command: Frame): Promise<Frame> {
-    const id = String(this.next_id++);
-    this.send({ type: "call", id, thread: { id: "thread-1", title: "Book the dentist" }, command });
-    return this.next((frame) => frame["type"] === "result" && frame["id"] === id);
+    return this.result(this.start(command));
   }
 
   start(command: Frame): string {
@@ -265,6 +263,13 @@ beforeAll(async () => {
   });
 });
 
+const wait_for_status = (text: string) =>
+  options.waitForFunction(
+    (text) => document.getElementById("status-text")?.textContent === text,
+    text,
+    { timeout: within_ms, polling: 100 },
+  );
+
 const saw_status = (text: string) =>
   options.waitForFunction(
     (text) => ((window as unknown as { seen: Array<string> }).seen ?? []).some((status) => status.includes(text)),
@@ -278,6 +283,49 @@ afterAll(async () => {
   pages?.close();
   other?.close();
   rmSync(profile, { recursive: true, force: true });
+});
+
+test("a closed passkey return stays readable at phone scale", async () => {
+  const page = await context.newPage();
+  const device = await context.newCDPSession(page);
+  await device.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 550, deviceScaleFactor: 2, mobile: true });
+  const crates = new URL("../../../crates/", import.meta.url);
+  await page.route("https://editor.test/passkey/return", (route) =>
+    route.fulfill({ path: fileURLToPath(new URL("artisan-account/src/browser/return.html", crates)) }));
+  await page.route("https://editor.test/passkey/return.ts", (route) =>
+    route.fulfill({ path: fileURLToPath(new URL("editor-web/src/passkeys/return.ts", crates)), contentType: "text/javascript" }));
+  await page.goto("https://editor.test/passkey/return");
+  await page.getByRole("status").filter({ hasText: "closed" }).waitFor({ timeout: within_ms });
+  expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+  await page.close();
+});
+
+test("a long pairing code can be read and edited one character at a time in a narrow window", async () => {
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 320, height: 550 });
+  await page.goto(options.url());
+  const code = page.getByLabel("Pairing code");
+  await code.fill("5LJ3-QKQ2-ABCD");
+  await page.evaluate(() => document.fonts.ready);
+  const cells = page.locator("#otp .well");
+  expect(await cells.count()).toBe(12);
+  const enclosed = await cells.evaluateAll((spans) => spans.every((span) => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    const glyph = range.getBoundingClientRect();
+    const box = span.getBoundingClientRect();
+    const rim = getComputedStyle(span, "::after");
+    const inset = Number.parseFloat(rim.left) + Number.parseFloat(rim.borderLeftWidth);
+    return glyph.width > 0 && box.left + inset <= glyph.left && box.right - inset >= glyph.right;
+  }));
+  expect(enclosed).toBe(true);
+  await cells.nth(9).click({ force: true });
+  await page.keyboard.type("K");
+  expect(await code.inputValue()).toBe("5LJ3QKQ2AKCD");
+  await page.setViewportSize({ width: 844, height: 390 });
+  const pair = await page.locator("#pair-form button").boundingBox();
+  expect(pair!.y + pair!.height).toBeLessThan(390);
+  await page.close();
 });
 
 test("an agent pairs, browses, acts, is held to its guardrails and hands a step to the user", async () => {
@@ -312,10 +360,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
 
   const pair = await forge.next((frame) => frame["type"] === "pair");
   await forge.answer_pair(pair, "abcd-efgh", "brw_test", true);
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   expect(await options.evaluate(() => chrome.storage.local.get("name"))).toEqual({});
   const site = `http://127.0.0.1:${port_of(pages)}`;
@@ -507,26 +552,17 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   expect(forge.heard((frame) => frame["type"] === "prove")).toBe(false);
   forge.impostor = false;
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   forge.refuse = true;
   forge.socket?.close();
   await forge.next((frame) => frame["type"] === "hello");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Not connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Not connected");
   expect(await options.evaluate(async () => (await chrome.storage.local.get("browser"))["browser"])).toBe("brw_test");
   forge.refuse = false;
   await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   await options.evaluate(
     (request) => chrome.runtime.sendMessage(request),
@@ -558,10 +594,7 @@ test("an agent pairs, browses, acts, is held to its guardrails and hands a step 
   forge.outdated = false;
   await options.click("#retry");
   await forge.next((frame) => frame["type"] === "prove");
-  await options.waitForFunction(() => document.getElementById("status-text")?.textContent === "Connected", null, {
-    timeout: within_ms,
-    polling: 100,
-  });
+  await wait_for_status("Connected");
 
   const worker = context.serviceWorkers()[0];
   expect(worker).toBeTruthy();

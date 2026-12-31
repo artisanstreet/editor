@@ -103,7 +103,7 @@ fn filling_history_settles_the_count_before_live_updates_resume() {
 }
 
 #[test]
-fn a_rolling_phrase_reads_as_its_current_text_once() {
+fn a_changing_phrase_reads_as_its_current_text_once() {
     let mut phrase = PhraseMotion::default();
     phrase.words("Read 19 files", PhraseFrame::Animated(0.0));
     let (words, animating) = phrase.words("Read 23 files", PhraseFrame::Animated(0.1));
@@ -115,12 +115,8 @@ fn a_rolling_phrase_reads_as_its_current_text_once() {
         vec!["Read 23 files".to_owned()],
         "the reel digits, measurement copies and ellipsis stay out of the tree"
     );
-}
-
-#[test]
-fn an_extending_phrase_reads_as_its_current_text_once() {
     let mut phrase = PhraseMotion::default();
-    phrase.words("Searching", PhraseFrame::Animated(0.0));
+    phrase.words("Search", PhraseFrame::Animated(0.0));
     let (words, _) = phrase.words("Searching files", PhraseFrame::Animated(0.1));
     assert_eq!(
         rendered_labels(&words.unwrap(), "Searching files"),

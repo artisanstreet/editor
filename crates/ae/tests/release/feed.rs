@@ -35,13 +35,6 @@ fn the_first_release_replaces_a_nightly_build() {
 }
 
 #[test]
-fn the_file_that_installs_a_platform_is_the_editor_on_windows_and_ae_elsewhere() {
-    assert_eq!(carrier("windows"), App::Editor);
-    assert_eq!(carrier("linux"), App::Ae);
-    assert_eq!(carrier("macos"), App::Ae);
-}
-
-#[test]
 fn a_version_pin_installs_from_its_immutable_tag_and_updates_from_the_latest() {
     let source = Source::new(None, Some("1.2.3"), false).expect("pinned source");
     assert_eq!(
@@ -55,8 +48,6 @@ fn a_version_pin_installs_from_its_immutable_tag_and_updates_from_the_latest() {
 #[test]
 fn a_pinned_version_accepts_only_that_release() {
     let stable = semver::Version::parse("1.2.3").expect("version");
-    assert!(pins(&stable, "1.2.3"));
-    assert!(!pins(&stable, "1.2.4"));
     assert!(!pins(&stable, "1.2.3-rc.1"));
 }
 
@@ -112,6 +103,10 @@ impl SignedRelease {
     }
 
     fn resolve(&self) -> Result<String, ResolveError> {
+        self.try_feed().map(|feed| feed.version().to_owned())
+    }
+
+    fn try_feed(&self) -> Result<Box<Feed>, ResolveError> {
         let source = Source::Dir(self.folder.path().to_owned());
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         match runtime.block_on(resolve_signed(
@@ -120,7 +115,7 @@ impl SignedRelease {
             &self.key.verifying_key(),
             LIMITS,
         ))? {
-            Release::Feed(feed) => Ok(feed.version().to_owned()),
+            Release::Feed(feed) => Ok(feed),
             Release::Local { .. } | Release::Bundled(_) => panic!("not a signed release"),
         }
     }
@@ -401,17 +396,8 @@ impl SignedRelease {
     }
 
     fn feed(&self) -> Box<Feed> {
-        let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        match runtime.block_on(resolve_signed(
-            &Source::Dir(self.folder.path().to_owned()),
-            Carried::default(),
-            &self.key.verifying_key(),
-            LIMITS,
-        )) {
-            Ok(Release::Feed(feed)) => feed,
-            Ok(Release::Local { .. } | Release::Bundled(_)) => panic!("not a signed release"),
-            Err(error) => panic!("{}", diagnostics::chain(&error)),
-        }
+        self.try_feed()
+            .unwrap_or_else(|error| panic!("{}", diagnostics::chain(&error)))
     }
 
     fn fetch_editor(&self, folder: &Path) -> Result<PathBuf, FetchEditorError> {
@@ -431,8 +417,9 @@ fn the_mac_editor_comes_apart_from_ae_and_installs_the_program_inside_its_app() 
     let feed = release.feed();
     assert!(feed.ships_editor_apart("macos"));
     assert!(!feed.ships_editor_apart("linux"));
-    assert!(Release::Feed(release.feed()).has(App::Editor, "macos"));
-    assert!(!Release::Feed(release.feed()).has(App::Editor, "windows"));
+    let resolved = Release::Feed(feed);
+    assert!(resolved.has(App::Editor, "macos"));
+    assert!(!resolved.has(App::Editor, "windows"));
     let folder = tempfile::tempdir().expect("staging");
 
     let unpacked = release

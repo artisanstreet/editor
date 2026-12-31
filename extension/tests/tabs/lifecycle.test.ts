@@ -52,7 +52,6 @@ const hold = (gate: Gate) => {
   };
 };
 
-const hold_saves = () => hold(gate);
 
 const thread = { id: "thread-1", title: "Book the dentist" };
 
@@ -69,7 +68,7 @@ test("a call that arrives while the user takes a tab back is refused, and one al
   );
   await Effect.runPromise(Deferred.await(started));
 
-  const saves = hold_saves();
+  const saves = hold(gate);
   const taking = Effect.runPromise(take_back(5, Option.none()));
   await saves.reached;
 

@@ -5,7 +5,7 @@ use crate::ui::rich::charts::scale::{
     Domain, Ticks, extrema, f64_of, index_of, reading, ticks_within,
 };
 use crate::ui::rich::charts::scene::Shape;
-use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
+use crate::ui::theme::{ArtisanTheme, Opacity};
 use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Hsla};
 use std::rc::Rc;
 
@@ -28,9 +28,6 @@ pub(crate) struct PlotLabel {
     pub text: String,
     pub color: Hsla,
 }
-fn series_color(theme: &ArtisanTheme, index: usize) -> Oklch {
-    finish::series(theme, index)
-}
 fn hrule(y: f32, color: Hsla, dash: bool) -> Shape {
     Shape::Line {
         points: vec![(0.0, y), (1.0, y)],
@@ -48,7 +45,7 @@ fn vrule(x: f32, color: Hsla, dash: bool) -> Shape {
     }
 }
 fn hover_band(theme: &ArtisanTheme, x0: f32, x1: f32) -> Shape {
-    let (top, bottom) = crate::ui::hover::hover_fill_stops(theme, theme.colors.text);
+    let (top, bottom) = crate::ui::kit::hover::neutral_stops(theme, theme.colors.text);
     Shape::HoverBand {
         x0,
         x1,
@@ -132,7 +129,7 @@ impl Snapshot<'_> {
 
 pub(super) struct Geometry {
     pub(super) shapes: Rc<[Shape]>,
-    tracks: Vec<Track>,
+    pub(super) tracks: Vec<Track>,
     y: Domain,
     pub(super) x_ticks: Vec<Tick>,
     pub(super) y_ticks: Vec<Tick>,
@@ -141,11 +138,19 @@ pub(super) struct Geometry {
     pub(super) view: Domain,
 }
 
-pub(super) fn effective_axis(spec: &ChartStyle) -> Axis {
+pub(super) fn effective_axis(spec: &ChartStyle, tracks: &[Track]) -> Axis {
     let mut axis = spec.y.clone();
     if spec.normalize {
-        axis.min = axis.min.or(Some(0.0));
-        axis.max = axis.max.or(Some(100.0));
+        let (negative, positive) = tracks
+            .iter()
+            .flatten()
+            .filter_map(|(_, extent)| *extent)
+            .fold((false, false), |(negative, positive), (_, end)| {
+                (negative || end < 0.0, positive || end > 0.0)
+            });
+        axis.min.get_or_insert(if negative { -100.0 } else { 0.0 });
+        axis.max
+            .get_or_insert(if positive || !negative { 100.0 } else { 0.0 });
         axis.unit = Some("%".to_owned());
     }
     axis
@@ -161,7 +166,7 @@ pub(super) fn layout(
     let view = snapshot.zoom.unwrap_or(full);
     let visible = snapshot.visible(model.series.len());
     let tracks = model.tracks(&visible, spec.stacks(), spec.normalize);
-    let axis = effective_axis(spec);
+    let axis = effective_axis(spec, &tracks);
     let y = y_ticks(&tracks, view, spec.mark, spec.stacks(), &axis);
     let tick_unit = spec.normalize.then_some("%");
     let y_labels = number_ticks(&y, tick_unit, true);
@@ -169,26 +174,6 @@ pub(super) fn layout(
     let mut shapes = Vec::new();
     let mut labels = Vec::new();
     annotations(theme, spec, model, view, &y, &mut shapes, &mut labels);
-    if let Some(hover) = snapshot.hover.and_then(|index| model.xs.get(index)) {
-        if spec.mark == Mark::Bar {
-            let half = model.band() / 2.0;
-            shapes.push(hover_band(
-                theme,
-                view.fraction(hover - half),
-                view.fraction(hover + half),
-            ));
-        } else {
-            shapes.push(vrule(
-                view.fraction(*hover),
-                theme
-                    .colors
-                    .text
-                    .at(Opacity::ChartRule)
-                    .to_reference_paint(),
-                false,
-            ));
-        }
-    }
     let marks = Marks {
         theme,
         model,
@@ -203,11 +188,6 @@ pub(super) fn layout(
         Mark::Area => marks.lines(drawing, &mut shapes, true),
         Mark::Bar => marks.bars(drawing, &mut shapes),
         Mark::Scatter => marks.dots(drawing, &mut shapes),
-    }
-    if let Some(hover) = snapshot.hover.and_then(|index| model.xs.get(index))
-        && spec.mark != Mark::Bar
-    {
-        marks.hover_dots(&tracks, *hover, &mut shapes);
     }
     let warning = theme.colors.banner_warning.text.to_reference_paint();
     for (label, value) in &snapshot.thresholds {
@@ -224,19 +204,6 @@ pub(super) fn layout(
             below: false,
             text: format!("{label} {}", reading(*value, axis.unit.as_deref())),
             color: warning,
-        });
-    }
-    if let Some((from, to)) = snapshot.drag {
-        shapes.push(Shape::Rect {
-            x0: view.fraction(from),
-            y0: 0.0,
-            x1: view.fraction(to),
-            y1: 1.0,
-            color: theme
-                .colors
-                .text
-                .at(Opacity::ChartSelection)
-                .to_reference_paint(),
         });
     }
     let end_labels = end_labels(theme, spec, &tracks, view, &y, axis.unit.as_deref());
@@ -344,7 +311,7 @@ fn end_labels(
             Some(EndLabel {
                 y: y.domain.fraction_down(anchor).clamp(0.0, 1.0),
                 text: value,
-                color: series_color(theme, index).to_reference_paint(),
+                color: finish::series(theme, index).to_reference_paint(),
             })
         })
         .collect();
@@ -475,7 +442,7 @@ struct Marks<'a> {
 
 impl Marks<'_> {
     fn color(&self, index: usize) -> Hsla {
-        series_color(self.theme, index).to_reference_paint()
+        finish::series(self.theme, index).to_reference_paint()
     }
 
     fn series_fill(&self, index: usize) -> Hsla {
@@ -484,7 +451,7 @@ impl Marks<'_> {
         } else {
             Opacity::Area
         };
-        series_color(self.theme, index)
+        finish::series(self.theme, index)
             .at(purpose)
             .to_reference_paint()
     }

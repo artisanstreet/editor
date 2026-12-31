@@ -8,8 +8,8 @@ use aqua_ui::{
 use editor_assets::AssetId;
 use editor_ui::{
     kit::{
-        Button, ButtonTone, Density, Finish, HitArea, Hover, IconButton, IconButtonSize, IconSize,
-        Radius, Row, RowItem, Space, Spaced, Surface, TextRole, live,
+        Button, ButtonTone, Density, Finish, HitArea, IconButton, IconButtonSize, IconSize, Radius,
+        Row, RowItem, Space, Spaced, Surface, TextRole, live,
     },
     theme::ArtisanTheme,
 };
@@ -42,6 +42,26 @@ pub fn questionnaire(
     .disabled(sending)
     .on_activate(move |_| action(ComposerAction::DismissQuestionnaire))
     .build();
+    let mut controls = Container::new()
+        .spaced(Space::S2)
+        .style(Style::new().align(AlignItems::CENTER));
+    if panel.can_go_back() {
+        let action = Rc::clone(dispatch);
+        controls = controls.child(
+            IconButton::new(
+                "composer-question-back",
+                *theme,
+                AssetId::TABLER_ARROW_LEFT,
+                "Back",
+                IconButtonSize::Sm,
+                Finish::Plain,
+            )
+            .muted()
+            .within(surface)
+            .on_activate(move |_| action(ComposerAction::QuestionBack))
+            .build(),
+        );
+    }
     let header = Container::new()
         .spaced(Space::S8)
         .style(Style::new().align(AlignItems::CENTER))
@@ -63,7 +83,7 @@ pub fn questionnaire(
                 )
                 .build(),
         )
-        .child(dismiss)
+        .child(controls.child(dismiss).build())
         .build();
     let card = if let Some(question) = question {
         question_card(
@@ -208,12 +228,7 @@ fn question_card(
                 Role::Button,
                 option.label.clone(),
             )
-            .child(live::layer(
-                Hover::Neutral,
-                theme,
-                Radius::Field.px(),
-                selected && !sending,
-            ))
+            .child(live::layer(theme, Radius::Field.px(), selected && !sending))
             .child(body);
             if !sending {
                 row = row.on_activate(move || {
@@ -270,15 +285,6 @@ fn question_card(
         );
     }
     card = card.child(rows.build());
-    if panel.can_go_back() {
-        let action = Rc::clone(dispatch);
-        card = card.child(
-            Button::text("composer-question-back", *theme, ButtonTone::Quiet, "Back")
-                .within(surface)
-                .on_activate(move |_| action(ComposerAction::QuestionBack))
-                .build(),
-        );
-    }
     if sending {
         card = card.child(
             TextRole::Caption

@@ -191,6 +191,3 @@ pub(crate) fn open_file(
     let opened = windows::open_file(&root.0, relative);
     opened
 }
-
-#[cfg(windows)]
-pub(crate) use windows::final_path;

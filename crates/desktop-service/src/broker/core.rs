@@ -37,6 +37,10 @@ pub enum Input {
         program: Program,
         request: BrokerRequest,
     },
+    AccessSaved {
+        link: LinkId,
+        access: Access,
+    },
     Disconnected {
         link: LinkId,
     },
@@ -185,6 +189,14 @@ impl Core {
                 program,
                 request,
             } => self.request(link, program, request),
+            Input::AccessSaved { link, access } => {
+                self.settings.access = access;
+                self.links
+                    .iter()
+                    .map(|known| event(*known, BrokerEvent::Access(access)))
+                    .chain([reply(link, BrokerReply::Done)])
+                    .collect()
+            }
             Input::Disconnected { link } => {
                 self.links.retain(|known| *known != link);
                 let ended: Vec<Held> = self
@@ -324,22 +336,20 @@ impl Core {
         self.leases.get(&lease).filter(|held| held.link == link)
     }
 
-    fn set_access(&mut self, link: LinkId, program: Program, access: Access) -> Vec<Order> {
+    fn set_access(&self, link: LinkId, program: Program, access: Access) -> Vec<Order> {
         if access == Access::Unattended && program != Program::Administrator {
             return vec![reply(
                 link,
                 BrokerReply::Refused(BrokerRefusal::NeedsAdministrator),
             )];
         }
-        self.settings.access = access;
-        self.links
-            .iter()
-            .map(|known| event(*known, BrokerEvent::Access(access)))
-            .chain([Order::Save {
-                link,
-                settings: self.settings.clone(),
-            }])
-            .collect()
+        vec![Order::Save {
+            link,
+            settings: Settings {
+                owner: self.settings.owner.clone(),
+                access,
+            },
+        }]
     }
 
     fn move_to(&mut self, seat: Seat) -> Vec<Order> {

@@ -9,7 +9,6 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    form::Form,
     kit::{Divider, IconSize, Picker, Row, RowItem, Surface, TextRole},
     theme::ArtisanTheme,
 };
@@ -35,30 +34,29 @@ fn mention_heading(kind: super::super::mentions::Kind) -> &'static str {
     }
 }
 
+pub(super) fn minimum_height(theme: &ArtisanTheme) -> f32 {
+    2.0f32.mul_add(
+        MENTION_SURFACE.padding_px(),
+        Row::Heading.height(theme) + Row::MenuItem.height(theme),
+    )
+}
+
 fn mention_metrics(
     theme: &ArtisanTheme,
     viewport: aqua_core::Size,
 ) -> super::super::mentions::Metrics {
     let row = Row::MenuItem.height(theme);
     let heading = Row::Heading.height(theme);
-    let prompt = if theme.form == Form::Short {
-        SHORT_PROMPT_HEIGHT
-    } else {
-        0.0
-    };
-    let fits = 2.0f32.mul_add(
-        -MENTION_SURFACE.padding_px(),
-        2.0f32.mul_add(-MENU_VIEWPORT_MARGIN, viewport.h),
-    ) - prompt;
+    let available = 2.0f32.mul_add(-MENTION_SURFACE.padding_px(), viewport.h - heading);
+    let rows = super::visible_rows(theme, available).min(row * MENTION_ROWS_SHOWN);
     super::super::mentions::Metrics {
         divider: Divider::Rule.height(theme),
         heading,
         row,
-        viewport: row.mul_add(MENTION_ROWS_SHOWN, heading).min(fits).max(row),
+        viewport: heading + rows,
     }
 }
 
-const SHORT_PROMPT_HEIGHT: f32 = 48.0;
 const MENTION_SURFACE: Surface = Surface::Picker(Picker::List);
 
 #[expect(
@@ -79,6 +77,7 @@ fn mention_menu(
     mentions: &super::super::mentions::Mentions,
     viewport: aqua_core::Size,
     width: f32,
+    metrics: super::super::mentions::Metrics,
     scroll: f32,
     dispatch: &Dispatch,
 ) -> Option<Element> {
@@ -158,7 +157,7 @@ fn mention_menu(
     let list = Scroll::new()
         .layout("column")
         .offset(aqua_core::Point::new(0.0, scroll))
-        .style(Style::new().max_height(Length::Px(mention_metrics(theme, viewport).viewport)))
+        .style(Style::new().max_height(Length::Px(metrics.viewport)))
         .child(entries.style(inset_sides(Style::new(), inset, 0.0)).build())
         .build()
         .with_key(MENTION_SCROLL);
@@ -187,8 +186,17 @@ impl ComposerOwner {
     ) -> Option<Element> {
         let composer = self.controller.borrow();
         let mentions = &composer.mentions;
-        let scroll = mentions.scroll(kept, mention_metrics(theme, viewport));
-        mention_menu(theme, mentions, viewport, width, scroll, &self.dispatch)
+        let metrics = mention_metrics(theme, viewport);
+        let scroll = mentions.scroll(kept, metrics);
+        mention_menu(
+            theme,
+            mentions,
+            viewport,
+            width,
+            metrics,
+            scroll,
+            &self.dispatch,
+        )
     }
 
     pub fn mention_revealed(&self) {

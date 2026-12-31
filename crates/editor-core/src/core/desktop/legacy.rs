@@ -1,4 +1,4 @@
-pub(super) mod keys;
+use artisan_api::desktop::keys;
 
 use super::{
     canvas::Strokes,
@@ -15,8 +15,8 @@ use artisan_api::desktop::{
     Button as OldButton, ClipboardError, Failure, Frame, Input, Poll, Reply, Request,
     shared::{
         Button, ButtonChange, CaptureFailure, ClipboardFailure, Control, CopyRows, Cursor, Display,
-        DisplayId, Displays, Event, Extent, Holder, InputFailure, KeyChange, Modifiers, Notice,
-        Participant, ParticipantId, Position, Role, Roster, Rotation, Scale, Scene, Stage, Wheel,
+        DisplayId, Displays, Event, Extent, Holder, InputFailure, KeyChange, Notice, Participant,
+        ParticipantId, Position, Role, Roster, Rotation, Scale, Scene, Stage, Wheel,
     },
 };
 use std::time::Duration;
@@ -288,7 +288,7 @@ fn input(event: Event) -> Result<Option<Input>, InputFailure> {
             modifiers,
         } => Some(Input::Key {
             code: keys::mac(key).ok_or(InputFailure::Unsupported)?,
-            flags: flags(modifiers),
+            flags: modifiers.into(),
             down: match change {
                 KeyChange::Down | KeyChange::Repeat => true,
                 KeyChange::Up => false,
@@ -321,10 +321,6 @@ fn input(event: Event) -> Result<Option<Input>, InputFailure> {
         }
         Event::ReleaseAll => Some(Input::Reset),
     })
-}
-
-fn flags(modifiers: Modifiers) -> u8 {
-    modifiers.into()
 }
 
 #[cfg(test)]

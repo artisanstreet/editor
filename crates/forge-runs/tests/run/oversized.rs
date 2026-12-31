@@ -53,35 +53,36 @@ fn oversized_turn() -> Vec<EngineEvent> {
                 targets: Vec::new(),
             },
         ),
-        EngineEvent::Title {
-            title: long_thread_title(),
-        },
-        reply("answer", "Done."),
     ]
 }
 
-async fn play(turn: fn() -> Vec<EngineEvent>) -> (Fixture, artisan_api::Run) {
+async fn play(items: Vec<EngineEvent>, title: String) -> (Fixture, artisan_api::Run, usize) {
+    let count = items.len();
+    let turn = Mutex::new(Some((items, title)));
     let fixture = fixture(Arc::new(move |_, io| {
+        let (items, title) = turn
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one turn per oversized batch");
         Box::pin(async move {
-            for event in turn() {
-                io.emit(event).await;
+            for item in items {
+                io.emit(item).await;
             }
+            io.emit(EngineEvent::Title { title }).await;
+            io.emit(reply("answer", "Done.")).await;
             Outcome::done()
         })
     }))
     .await;
-    fixture
-        .hub
-        .send_message(&fixture.thread_id, message("go"))
-        .await
-        .unwrap();
+    fixture.send("go").await;
     let run = fixture.settled_runs().await.remove(0);
-    (fixture, run)
+    (fixture, run, count)
 }
 
 #[tokio::test]
 async fn an_engine_that_names_items_and_threads_past_the_store_limits_still_finishes_its_turn() {
-    let (fixture, run) = play(oversized_turn).await;
+    let (fixture, run, _) = play(oversized_turn(), long_thread_title()).await;
 
     assert_eq!(run.status(), RunStatus::Done, "{:?}", run.error());
     assert_eq!(fixture.by_native("answer").await.preview(), Some("Done."));
@@ -343,19 +344,15 @@ fn every_kind_turn() -> Vec<EngineEvent> {
             status: Status::Done,
             kind,
         })
-        .chain([
-            EngineEvent::Title { title: stuffed() },
-            reply("answer", "Done."),
-        ])
         .collect()
 }
 
 #[tokio::test]
 async fn every_field_an_engine_can_fill_fits_the_store_however_long_it_is() {
-    let (fixture, run) = play(every_kind_turn).await;
+    let (fixture, run, count) = play(every_kind_turn(), stuffed()).await;
 
     assert_eq!(run.status(), RunStatus::Done, "{:?}", run.error());
-    for index in 0..every_kind().len() {
+    for index in 0..count {
         fixture.by_native(&format!("item-{index}")).await;
     }
     fixture.hub.shutdown();

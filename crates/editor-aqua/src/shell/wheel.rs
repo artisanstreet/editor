@@ -31,6 +31,7 @@ pub enum Surface {
     SettingsLicences,
     SettingsArchive,
     SettingsPrompt,
+    SettingsList,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,8 +88,9 @@ pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
 }
 
 impl Surface {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Select,
+        Self::SettingsList,
         Self::Model,
         Self::Tree,
         Self::SettingsLicences,
@@ -103,20 +105,7 @@ impl Surface {
     ];
 
     const fn index(self) -> usize {
-        match self {
-            Self::Model => 0,
-            Self::Tree => 1,
-            Self::SettingsLicences => 2,
-            Self::SettingsArchive => 3,
-            Self::SettingsPrompt => 4,
-            Self::SettingsNav => 5,
-            Self::SettingsPage => 6,
-            Self::Threads => 7,
-            Self::Transcript => 8,
-            Self::SettledThreads => 9,
-            Self::Select => 10,
-            Self::Conversations => 11,
-        }
+        self as usize
     }
 
     const fn key(self) -> &'static str {
@@ -133,6 +122,7 @@ impl Surface {
             Self::SettingsLicences => SETTINGS_LICENCES,
             Self::SettingsArchive => SETTINGS_ARCHIVE,
             Self::SettingsPrompt => SETTINGS_PROMPT,
+            Self::SettingsList => crate::settings::ui::LIST,
         }
     }
 
@@ -173,7 +163,8 @@ impl Surface {
             | Self::Tree
             | Self::SettingsPage
             | Self::SettingsNav
-            | Self::SettingsPrompt => self
+            | Self::SettingsPrompt
+            | Self::SettingsList => self
                 .node(ui)
                 .is_some_and(|node| ui.tree_mut().scroll_to(node, Point::new(metrics.x, offset))),
         }
@@ -189,14 +180,7 @@ pub(crate) fn targets_transcript(ui: &UiApp, at: Point, delta_y: f32) -> bool {
 }
 
 fn under(ui: &UiApp, hit: Option<NodeId>, surface: NodeId) -> bool {
-    let mut cursor = hit;
-    while let Some(node) = cursor {
-        if node == surface {
-            return true;
-        }
-        cursor = ui.tree().get(node).and_then(|record| record.parent);
-    }
-    false
+    hit.is_some_and(|node| ui.tree().is_within(node, surface))
 }
 
 fn can_scroll(metrics: Metrics, delta_y: f32) -> bool {
@@ -347,10 +331,9 @@ impl WheelGlides {
             return Advance::default();
         }
         let Some(metrics) = surface.node(ui).and_then(|node| Surface::metrics(ui, node)) else {
-            self.glide(surface).cancel();
+            glide.cancel();
             return Advance::default();
         };
-        let glide = self.glide(surface);
         let next = glide.step_down(metrics.offset, metrics.max, now);
         let active = glide.active();
         let moved = next.is_some_and(|next| surface.write(ui, metrics, next));

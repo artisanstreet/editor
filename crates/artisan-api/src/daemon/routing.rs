@@ -382,6 +382,9 @@ fn applies(scope: &str, model: &Model) -> bool {
     }
     let scope = scope.to_ascii_lowercase();
     let label = format!("{} {}", model.id, model.name).to_ascii_lowercase();
+    if scope == "claude and gpt models" {
+        return label.contains("claude") || label.contains("gpt");
+    }
     for family in ["opus", "sonnet", "haiku", "spark", "gemini", "flash"] {
         if scope.contains(family) {
             return label.contains(family);

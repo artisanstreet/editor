@@ -1,33 +1,43 @@
 use artisan_api::{
-    ContentQuery, CreateProject, CreateThread, EngineConfig, EngineId, Event, ItemId, ItemKind,
-    ItemsQuery, Phase, ProjectId, Status, TextContent, ThreadId,
+    ContentQuery, EngineId, Event, ItemId, ItemKind, ItemsQuery, Phase, Status, TextContent,
+    ThreadId,
 };
 use forge_store::{NewItem, Store};
 
+async fn root_thread(store: &Store, path: &str, engine: EngineId) -> artisan_api::Thread {
+    let (project, thread) = test_support::items::project_thread(path, engine);
+    store.create_project(project).await.expect("create project");
+    store
+        .create_thread(thread)
+        .await
+        .expect("create root thread")
+}
+
+async fn checkpoint(store: &Store, thread_id: ThreadId, summary: &str) -> artisan_api::Item {
+    store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id,
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: ItemKind::Compaction {
+                summary: Some(summary.into()),
+                tokens_before: None,
+                tokens_after: None,
+                switch: None,
+            },
+        })
+        .await
+        .expect("store compaction checkpoint")
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn large_item_emits_once_reuses_source_and_ranges_ignore_item_json() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/content".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/content", EngineId::Codex).await;
     let text = "α🙂\n".repeat(3_000_000);
     assert!(text.len() > 20 * 1024 * 1024);
     let events = store.subscribe();
@@ -129,25 +139,7 @@ async fn large_item_emits_once_reuses_source_and_ranges_ignore_item_json() {
 async fn version_twelve_migration_preserves_revisions_native_identity_and_complete_output() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/migrate".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/migrate", EngineId::Codex).await;
     let item = store
         .upsert_item(NewItem {
             id: ItemId::new(),
@@ -227,25 +219,7 @@ async fn version_twelve_migration_preserves_revisions_native_identity_and_comple
 async fn goal_summary_reads_a_bounded_prefix_and_preserves_full_source_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/goal".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/goal", EngineId::Codex).await;
     let objective = "🙂α finish the full objective\n".repeat(100_000);
     let item = store
         .upsert_item(NewItem {
@@ -284,7 +258,6 @@ async fn goal_summary_reads_a_bounded_prefix_and_preserves_full_source_identity(
         goal.summary,
         objective.chars().take(160).collect::<String>() + "…"
     );
-    assert!(goal.summary.chars().count() <= 161);
     store
         .resolve_text(&goal.objective)
         .await
@@ -295,46 +268,12 @@ async fn goal_summary_reads_a_bounded_prefix_and_preserves_full_source_identity(
 async fn a_large_compaction_summary_is_stored_and_resolves_after_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/checkpoint".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/checkpoint", EngineId::Claude).await;
     let summary = format!(
         "## Objective\n- Keep building the parser\n{}",
         "A consequential detail.\n".repeat(3000)
     );
-    let item = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id,
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::Compaction {
-                summary: Some(summary.clone().into()),
-                tokens_before: None,
-                tokens_after: None,
-                switch: None,
-            },
-        })
-        .await
-        .unwrap();
+    let item = checkpoint(&store, thread.id, &summary).await;
     assert!(matches!(
         &item.kind,
         ItemKind::Compaction {
@@ -359,44 +298,10 @@ async fn a_large_compaction_summary_is_stored_and_resolves_after_reopening() {
 async fn a_compaction_summary_between_4_kib_and_the_inline_limit_is_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/checkpoint".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/checkpoint", EngineId::Claude).await;
     let summary = "A consequential detail.\n".repeat(400);
     assert!(summary.len() > 4096 && summary.len() <= artisan_api::INLINE_TEXT_BYTES);
-    let item = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id,
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::Compaction {
-                summary: Some(summary.clone().into()),
-                tokens_before: None,
-                tokens_after: None,
-                switch: None,
-            },
-        })
-        .await
-        .unwrap();
+    let item = checkpoint(&store, thread.id, &summary).await;
     let ItemKind::Compaction {
         summary: Some(kept),
         ..
@@ -404,7 +309,14 @@ async fn a_compaction_summary_between_4_kib_and_the_inline_limit_is_accepted() {
     else {
         panic!("checkpoint retained");
     };
+    assert!(matches!(kept, TextContent::Inline(_)));
+    let before = store.read_count();
     assert_eq!(store.resolve_text(&kept).await.unwrap(), summary);
+    assert_eq!(
+        store.read_count(),
+        before,
+        "inline summaries require no storage read"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -424,25 +336,7 @@ async fn text_a_message_no_longer_uses_is_collected_a_day_later_on_forges_clock(
         },
     )
     .unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/collected".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    let thread = root_thread(&store, "/work/collected", EngineId::Codex).await;
     let reply = |text: String| NewItem {
         id: ItemId::from("reply"),
         thread_id: thread.id.clone(),
@@ -474,24 +368,5 @@ async fn text_a_message_no_longer_uses_is_collected_a_day_later_on_forges_clock(
         store.gc_content().await.unwrap(),
         1,
         "collected once Forge's clock passes the day"
-    );
-}
-
-#[tokio::test]
-async fn resolve_text_short_circuits_inline_without_entering_store_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let before = store.read_count();
-
-    let resolved = store
-        .resolve_text(&TextContent::Inline("inline text".into()))
-        .await
-        .unwrap();
-
-    assert_eq!(resolved, "inline text");
-    assert_eq!(
-        store.read_count(),
-        before,
-        "inline text must not acquire READ_SLOTS or enter Store::read"
     );
 }

@@ -1,5 +1,5 @@
 use artisan_api::ProjectId;
-use editor_core::HostId;
+use editor_core::{Core, HostData, HostId, HostSwitch};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -223,25 +223,51 @@ fn parent(path: &str) -> Option<&str> {
 
 #[derive(Debug)]
 pub struct Conversation<'a> {
-    pub host: &'a editor_core::HostData,
+    pub host: &'a HostData,
     pub id: &'a ProjectId,
     pub group: Group,
     pub label: String,
+    pending_peer: bool,
+}
+
+fn preparing(host: &HostData) -> bool {
+    host.is_live() && host.settings.daemon_board().activation == 0
+}
+
+fn ready(host: &HostData, project: &ProjectId, pending_peer: bool) -> bool {
+    host.can_open_conversation(&project.conversation())
+        && (!pending_peer
+            || host
+                .settings
+                .daemon_board()
+                .last_message
+                .contains_key(project))
+}
+
+#[must_use]
+pub fn personal_ready(core: &Core, host: &HostData) -> bool {
+    let pending_peer = core
+        .hosts()
+        .any(|(_, peer)| peer.id != host.id && peer.switch(HostSwitch::Daemon) && preparing(peer));
+    ready(host, &ProjectId::scratch(), pending_peer)
 }
 
 impl Conversation<'_> {
-    fn priority(&self, core: &editor_core::Core) -> impl Ord {
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        ready(self.host, self.id, self.pending_peer)
+    }
+
+    fn priority(&self, core: &Core) -> impl Ord {
         core.conversation_priority(self.host, self.id)
     }
 }
 
-pub(crate) fn conversation_groups(
-    core: &editor_core::Core,
-) -> BTreeMap<(HostId, ProjectId), Group> {
+pub(crate) fn conversation_groups(core: &Core) -> BTreeMap<(HostId, ProjectId), Group> {
     let members = core
         .hosts()
         .map(|(_, host)| host)
-        .filter(|host| host.switch(editor_core::HostSwitch::Daemon))
+        .filter(|host| host.switch(HostSwitch::Daemon))
         .flat_map(|host| {
             host.projects
                 .values()
@@ -251,17 +277,19 @@ pub(crate) fn conversation_groups(
                     project: project.id.clone(),
                     name: project.name.clone(),
                     path: project.path.clone(),
-                    repository: host
-                        .repository(&project.id)
-                        .and_then(|repo| repo.web_url.clone()),
+                    repository: host.repository_url(&project.id).map(str::to_owned),
                 })
         })
         .collect();
     groups(members)
 }
 
+fn age(project: &artisan_api::Project) -> (artisan_api::Timestamp, ProjectId) {
+    (project.created_at, project.id.clone())
+}
+
 #[must_use]
-pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
+pub fn conversations(core: &Core) -> Vec<Conversation<'_>> {
     let mut chosen = BTreeMap::new();
     for ((host, project), group) in conversation_groups(core) {
         let data = core
@@ -278,25 +306,30 @@ pub fn conversations(core: &editor_core::Core) -> Vec<Conversation<'_>> {
             .next()
             .expect("invariant: splitting a label yields at least one part")
             .to_owned();
-        let candidate = Conversation {
+        let mut candidate = Conversation {
             host: data,
             id: &project.id,
             group,
             label,
+            pending_peer: false,
         };
         let target = chosen.entry(candidate.group.key.clone());
         match target {
             std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert((candidate, project.seq));
+                slot.insert((candidate, age(project)));
             }
             std::collections::btree_map::Entry::Occupied(mut previous) => {
-                if candidate.priority(core) > previous.get().0.priority(core) {
-                    previous.insert((candidate, project.seq));
+                let current = &mut previous.get_mut().0;
+                if candidate.priority(core) > current.priority(core) {
+                    candidate.pending_peer = current.pending_peer || preparing(current.host);
+                    previous.insert((candidate, age(project)));
+                } else {
+                    current.pending_peer |= preparing(candidate.host);
                 }
             }
         }
     }
     let mut rows = chosen.into_values().collect::<Vec<_>>();
-    rows.sort_by_key(|(_, seq)| std::cmp::Reverse(*seq));
+    rows.sort_by(|(_, left), (_, right)| right.cmp(left));
     rows.into_iter().map(|(row, _)| row).collect()
 }

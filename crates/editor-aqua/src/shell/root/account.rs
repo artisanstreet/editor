@@ -1,6 +1,5 @@
 use super::RootViews;
 use crate::shell::host::Shell;
-use crate::shell::refresh::Cause;
 use aqua::prelude::AquaWindowId;
 use aqua::{AppCtx, UiApp};
 use std::rc::Rc;
@@ -32,8 +31,9 @@ impl RootViews {
             code_feedback: height(CODE_FEEDBACK),
         };
         let dirty = sign_in.measure(sizes, shell.core.clock().now(), reduced);
-        if dirty || sign_in.animating() {
-            self.sign_in_dirty |= dirty;
+        self.noted
+            .note(crate::shell::refresh::Cause::Signing, dirty);
+        if sign_in.animating() {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
     }
@@ -48,6 +48,11 @@ impl RootViews {
         use crate::ui::chrome::menu::Effect;
         for effect in self.sidebar_views.sidebar.take_effects() {
             match effect {
+                Effect::ReadUsage => {
+                    if let Some(workspace) = shell.entry.workspace_mut() {
+                        workspace.usage.refresh_stale(&shell.core);
+                    }
+                }
                 Effect::FlipTheme => {
                     use crate::core::ThemePreference::{Dark, Light};
                     let dark = !shell.preferences.theme.is_dark();
@@ -61,10 +66,6 @@ impl RootViews {
                             "saving the theme"
                         ),
                     }
-                }
-                Effect::OpenPalette => {
-                    shell.open_palette(ctx, window);
-                    self.noted.note(Cause::PaletteInput, true);
                 }
                 Effect::OpenSettings => shell.core.navigate(crate::core::Screen::Settings(
                     crate::core::SettingsPage::General,
@@ -82,13 +83,11 @@ impl RootViews {
     }
 
     pub(super) fn account(&mut self, shell: &Shell) -> Option<crate::ui::chrome::account::Account> {
-        let url = if let crate::core::AccountPhase::Authenticated { profile, .. } =
-            shell.core.account().phase()
-        {
-            profile.avatar_url.as_deref()
-        } else {
-            None
-        };
+        let url = shell
+            .core
+            .account()
+            .profile()
+            .and_then(|profile| profile.avatar_url.as_deref());
         self.sidebar_views
             .avatar
             .want(url, shell.core.clock().now());
@@ -157,12 +156,16 @@ impl RootViews {
         };
         let width =
             open_width - crate::frame::view::FOOTER_LEFT - crate::frame::view::SHEET_PADDING;
+        let trigger_top = ui.viewport().h
+            - crate::frame::view::SHEET_PADDING
+            - crate::ui::chrome::account::TRIGGER_HEIGHT;
         let content = move || {
             crate::ui::chrome::account::menu(
                 &theme,
                 &crate::ui::chrome::account::Sheet {
                     account: &account,
                     width,
+                    trigger_top,
                     emit: Rc::new(move |event| emit(crate::frame::sidebar::Event::Account(event))),
                 },
             )
@@ -180,16 +183,13 @@ impl RootViews {
         ) {
             tracing::warn!(error = %diagnostics::chain(&error), "could not open the account menu");
         }
-        match self
-            .sidebar_views
-            .account_popup
-            .advance(ui, ctx.now().as_secs_f64())
-        {
-            Ok(true) => ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(error = %diagnostics::chain(&error), "could not animate the account menu");
-            }
-        }
+        Self::advance_popup(
+            self.sidebar_views
+                .account_popup
+                .advance(ui, ctx.now().as_secs_f64()),
+            ctx,
+            window,
+            "could not animate the account menu",
+        );
     }
 }

@@ -81,6 +81,25 @@ pub struct Session {
     revoked_at: Option<DateTime<FixedOffset>>,
 }
 
+impl Session {
+    #[must_use]
+    pub fn label(&self) -> Option<String> {
+        let named = |text: &str| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        };
+        let device = self
+            .device
+            .as_deref()
+            .and_then(named)
+            .or_else(|| named(&self.device_name));
+        match (self.browser.as_deref().and_then(named), device) {
+            (Some(browser), Some(device)) => Some(format!("{browser} on {device}")),
+            (browser, device) => browser.or(device),
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 pub struct Sessions {
     sessions: Vec<Session>,

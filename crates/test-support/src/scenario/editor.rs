@@ -35,6 +35,7 @@ use tempfile::TempDir;
 
 const SETTLE: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(500);
+const LONGEST_OBSERVED_GAP: Duration = Duration::from_millis(25);
 const WIDTH: f64 = 1000.0;
 const HEIGHT: f64 = 700.0;
 const PROJECT: &str = "project";
@@ -151,7 +152,16 @@ impl Scenario {
     }
 
     #[must_use]
-    pub fn item(mut self, thread: &str, kind: ItemKind) -> Self {
+    pub fn item(self, thread: &str, kind: ItemKind) -> Self {
+        self.item_in(thread, Status::Done, kind)
+    }
+
+    #[must_use]
+    pub fn running_item(self, thread: &str, kind: ItemKind) -> Self {
+        self.item_in(thread, Status::Running, kind)
+    }
+
+    fn item_in(mut self, thread: &str, status: Status, kind: ItemKind) -> Self {
         let seed = self.seed();
         seed.items.push(FixtureItem {
             id: ItemId::from(format!("item-{}", seed.items.len() + 1)),
@@ -159,7 +169,7 @@ impl Scenario {
             run_id: None,
             parent_id: None,
             native_id: None,
-            status: Status::Done,
+            status,
             kind,
         });
         self
@@ -303,6 +313,29 @@ struct Served {
     engine: ReplayingEngine,
 }
 
+const PORTS_TRIED: usize = 8;
+
+async fn start_on_a_free_port(name: &str, data: &Path) -> (ForgeServer, Reservation) {
+    let mut taken = Vec::new();
+    while taken.len() < PORTS_TRIED {
+        let (reservation, loopback) = reserve();
+        match ForgeServer::start(data.to_path_buf(), loopback).await {
+            Ok(server) => return (server, reservation),
+            Err(error) if address_in_use(&error) => taken.push(loopback),
+            Err(error) => panic!("start the Forge {name}: {}", causes(&error)),
+        }
+    }
+    panic!("start the Forge {name}: every port tried was taken: {taken:?}");
+}
+
+fn address_in_use(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+    })
+}
+
 fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
     let runtime = editor_aqua::core::runtime::runtime();
     let mut engines = Vec::new();
@@ -326,10 +359,7 @@ fn serve(scenario: Scenario, root: &Path, work: &Path) -> Served {
             std::fs::write(catalog.join("replay-cc.json"), account.to_string())
                 .expect("write the replayed Claude catalog");
         }
-        let (reservation, loopback) = reserve();
-        let forge = runtime
-            .block_on(ForgeServer::start(forge_data, loopback))
-            .unwrap_or_else(|error| panic!("start the Forge {}: {}", seed.name, causes(&error)));
+        let (forge, reservation) = runtime.block_on(start_on_a_free_port(&seed.name, &forge_data));
         let mut projects = vec![CreateProject {
             id: PROJECT.into(),
             path: work.display().to_string(),
@@ -686,16 +716,20 @@ impl Editor {
     ) -> String {
         let deadline = Instant::now() + SETTLE;
         let mut previous: Option<String> = None;
-        let mut quiet_since = Instant::now();
+        let mut quiet = Duration::ZERO;
+        let mut looked = Instant::now();
         let mut pause = Duration::from_micros(200);
         loop {
             self.pump();
             let current = self.render();
             let ready = self.inspect(&done).unwrap_or(false);
-            if !ready || current != previous {
-                quiet_since = Instant::now();
-            }
-            if quiet_since.elapsed() >= QUIET
+            let gap = std::mem::replace(&mut looked, Instant::now()).elapsed();
+            quiet = if ready && current == previous {
+                quiet + gap.min(LONGEST_OBSERVED_GAP)
+            } else {
+                Duration::ZERO
+            };
+            if quiet >= QUIET
                 && let Some(shown) = self.inspect(&show).flatten()
             {
                 return self.steady(&shown);
@@ -766,6 +800,26 @@ impl Editor {
 
     #[track_caller]
     pub fn drag(&mut self, from: (Role, &str), path: &[(f32, f32)], to: Option<(Role, &str)>) {
+        self.drag_with(PointerKind::Mouse, from, path, to);
+    }
+
+    #[track_caller]
+    pub fn finger(&mut self, from: (Role, &str), path: &[(f32, f32)]) {
+        self.drag_with(PointerKind::Touch, from, path, None);
+    }
+
+    #[track_caller]
+    fn drag_with(
+        &mut self,
+        kind: PointerKind,
+        from: (Role, &str),
+        path: &[(f32, f32)],
+        to: Option<(Role, &str)>,
+    ) {
+        let pointer = |at, buttons| PointerEvent {
+            kind,
+            ..pointer(at, buttons)
+        };
         let start = self.center(from.0, from.1);
         let target = to.map(|(role, label)| self.center(role, label));
         self.dispatch(&[
@@ -848,13 +902,7 @@ impl Editor {
     #[track_caller]
     pub fn activate(&mut self, role: Role, label: &str) {
         let target = self.node(role, label);
-        self.bridge.native_action(&ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: target.node,
-            data: None,
-        });
-        self.pump();
+        self.assist(&target, Action::Click, None);
     }
 
     pub fn assist(&mut self, target: &Found, action: Action, data: Option<ActionData>) {
@@ -870,13 +918,11 @@ impl Editor {
     #[track_caller]
     pub fn set_value(&mut self, role: Role, label: &str, value: &str) {
         let target = self.node(role, label);
-        self.bridge.native_action(&ActionRequest {
-            action: Action::SetValue,
-            target_tree: TreeId::ROOT,
-            target_node: target.node,
-            data: Some(ActionData::Value(value.into())),
-        });
-        self.pump();
+        self.assist(
+            &target,
+            Action::SetValue,
+            Some(ActionData::Value(value.into())),
+        );
     }
 
     pub fn press(&mut self, key: Key, modifiers: Modifiers) {

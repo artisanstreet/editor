@@ -112,7 +112,17 @@ impl Orders {
     }
 
     pub(super) fn take(&self) -> Vec<Order> {
-        std::mem::take(&mut self.0.lock().orders)
+        let mut outbox = self.0.lock();
+        let next_write = outbox
+            .orders
+            .iter()
+            .enumerate()
+            .filter(|(_, order)| matches!(order, Order::WriteClipboard(_)))
+            .nth(1);
+        if let Some((end, _)) = next_write {
+            return outbox.orders.drain(..end).collect();
+        }
+        std::mem::take(&mut outbox.orders)
     }
 
     pub(super) fn release(&self) {

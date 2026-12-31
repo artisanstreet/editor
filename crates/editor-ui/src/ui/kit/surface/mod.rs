@@ -269,6 +269,23 @@ pub fn tint(theme: &ArtisanTheme, tone: Tone) -> Oklch {
 }
 
 #[must_use]
+pub fn solid(color: Oklch) -> Style {
+    Style::new().background_paint(BackgroundPaint::Solid(color.to_reference_paint()))
+}
+
+#[must_use]
+pub fn scrim(strength: f32) -> Style {
+    Style::new()
+        .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .background_paint(BackgroundPaint::Solid(aqua_core::Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: strength,
+        }))
+}
+
+#[must_use]
 pub fn frame(theme: &ArtisanTheme) -> Style {
     Style::new().background_paint(Depth::Frame.paint(theme, theme.colors.frame))
 }
@@ -288,6 +305,7 @@ pub fn floating_field(theme: &ArtisanTheme) -> Style {
 #[must_use]
 pub fn framed(theme: &ArtisanTheme, header: Element, inner: Vec<Element>) -> Element {
     let stack = Container::column()
+        .style(Style::new().min_height(Length::Px(0.0)))
         .spaced(Space::from(Inset::Frame))
         .child(header)
         .child(Surface::Inset.build(theme, inner))

@@ -58,6 +58,13 @@ pub(crate) enum RunShortError {
     },
 }
 
+fn shared_usage(engine: EngineId, home: &Path) -> Result<std::fs::File, RunShortError> {
+    let usage = crate::install::usage_lock(home)
+        .map_err(|source| RunShortError::UsageLock { engine, source })?;
+    fs2::FileExt::lock_shared(&usage).map_err(|source| RunShortError::Share { engine, source })?;
+    Ok(usage)
+}
+
 pub(crate) async fn run_short(
     engine: EngineId,
     binary: &Path,
@@ -65,9 +72,7 @@ pub(crate) async fn run_short(
     args: &[&str],
     timeout: Duration,
 ) -> Result<(bool, String, String), RunShortError> {
-    let usage = crate::install::usage_lock(home)
-        .map_err(|source| RunShortError::UsageLock { engine, source })?;
-    fs2::FileExt::lock_shared(&usage).map_err(|source| RunShortError::Share { engine, source })?;
+    let _usage = shared_usage(engine, home)?;
     let mut command = engine_command(engine, binary, home);
     command.args(args);
     let output = crate::process::probe(command, timeout, 1024 * 1024)
@@ -408,28 +413,17 @@ fn parse_status(
 
 async fn antigravity_sign_in(binary: &Path, home: &Path) -> SignInState {
     let engine = EngineId::Antigravity;
-    let usage = match crate::install::usage_lock(home) {
+    let _usage = match shared_usage(engine, home) {
         Ok(usage) => usage,
         Err(error) => {
             return SignInState::Failed {
                 message: format!(
                     "Couldn't check the Antigravity sign-in: {}",
-                    diagnostics::chain(&RunShortError::UsageLock {
-                        engine,
-                        source: error
-                    })
+                    diagnostics::chain(&error)
                 ),
             };
         }
     };
-    if let Err(source) = fs2::FileExt::lock_shared(&usage) {
-        return SignInState::Failed {
-            message: format!(
-                "Couldn't check the Antigravity sign-in: {}",
-                diagnostics::chain(&RunShortError::Share { engine, source })
-            ),
-        };
-    }
     crate::antigravity::sign_in(binary, home).await
 }
 
@@ -466,16 +460,7 @@ async fn opencode_sign_in_state(
             plan: None,
         });
     }
-    let integrations = opencode_list(binary, home, "integration.list")
-        .await
-        .and_then(|stdout| {
-            serde_json::from_str::<IntegrationListing>(&stdout).map_err(|source| {
-                OpenCodeListError::Decode {
-                    operation: "integration.list",
-                    source,
-                }
-            })
-        })?;
+    let integrations: IntegrationListing = opencode_list(binary, home, "integration.list").await?;
     Ok(provider_sign_in(&credentials, &integrations.data))
 }
 
@@ -591,11 +576,11 @@ pub(crate) enum OpenCodeListError {
     },
 }
 
-async fn opencode_list(
+async fn opencode_list<T: serde::de::DeserializeOwned>(
     binary: &Path,
     home: &Path,
     operation: &'static str,
-) -> Result<String, OpenCodeListError> {
+) -> Result<T, OpenCodeListError> {
     let (success, stdout, stderr) = run_short(
         EngineId::OpenCode,
         binary,
@@ -611,17 +596,14 @@ async fn opencode_list(
             stderr_bytes: stderr.len(),
         });
     }
-    Ok(stdout)
+    serde_json::from_str(&stdout).map_err(|source| OpenCodeListError::Decode { operation, source })
 }
 
 async fn opencode_credentials(
     binary: &Path,
     home: &Path,
 ) -> Result<Vec<Credential>, OpenCodeListError> {
-    let operation = "credential.list";
-    let stdout = opencode_list(binary, home, operation).await?;
-    let listing: CredentialListing = serde_json::from_str(&stdout)
-        .map_err(|source| OpenCodeListError::Decode { operation, source })?;
+    let listing: CredentialListing = opencode_list(binary, home, "credential.list").await?;
     Ok(listing.data.into_iter().map(credential).collect())
 }
 
@@ -679,30 +661,6 @@ async fn opencode_logout(binary: &Path, home: &Path) -> Result<(), OpenCodeLogou
         }
     }
     Ok(())
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{} signs in per provider; use its interactive CLI sign-in", engine.display_name())]
-pub(crate) struct NoDeviceLogin {
-    pub engine: EngineId,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{} signs out per provider; use its interactive CLI", engine.display_name())]
-pub(crate) struct NoLogout {
-    pub engine: EngineId,
-}
-
-fn login_args(engine: EngineId) -> Result<&'static [&'static str], NoDeviceLogin> {
-    crate::engines::host_spec(engine)
-        .device_login
-        .ok_or(NoDeviceLogin { engine })
-}
-
-fn logout_args(engine: EngineId) -> Result<&'static [&'static str], NoLogout> {
-    crate::engines::host_spec(engine)
-        .logout
-        .ok_or(NoLogout { engine })
 }
 
 fn parse_login_output(text: &str) -> (Option<String>, Option<String>) {
@@ -1050,7 +1008,7 @@ impl SignIn {
             return;
         }
         let probe = check(self.engine, &binary, &self.home).await;
-        self.handle_if_generation(&Event::Checked(probe), Some(generation));
+        self.handle_guarded(&Event::Checked(probe), Some(generation), None);
     }
 
     fn login(self: &Arc<Self>, binary: &Path) {
@@ -1095,11 +1053,7 @@ impl SignIn {
     }
 
     fn handle(self: &Arc<Self>, event: &Event) {
-        self.handle_if_generation(event, None);
-    }
-
-    fn handle_if_generation(self: &Arc<Self>, event: &Event, generation: Option<u64>) {
-        self.handle_guarded(event, generation, None);
+        self.handle_guarded(event, None, None);
     }
 
     fn handle_login(self: &Arc<Self>, event: &Event, token: &CancellationToken) {
@@ -1215,31 +1169,34 @@ impl SignIn {
                         this.probe_snapshot(binary, generation, lease).await;
                         return;
                     }
-                    if this.engine == EngineId::Antigravity {
-                        if let Err(error) = crate::antigravity::logout(&binary, &this.home).await {
-                            tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
-                        }
-                        this.probe_snapshot(binary, generation, lease).await;
-                        return;
-                    }
-                    if this.engine == EngineId::OpenCode {
-                        if let Err(error) = opencode_logout(&binary, &this.home).await {
-                            tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
-                        }
-                        this.probe_snapshot(binary, generation, lease).await;
-                        return;
-                    }
-                    match logout_args(this.engine) {
-                        Ok(args) => {
+                    let command = |args: &'static [&'static str]| {
+                        run_short(this.engine, &binary, &this.home, args, CHECK_TIMEOUT)
+                    };
+                    let failed = |error: &dyn std::error::Error| {
+                        tracing::warn!(engine = %this.engine, error = diagnostics::chain(error), "logout failed");
+                    };
+                    match this.engine {
+                        EngineId::Antigravity => {
                             if let Err(error) =
-                                run_short(this.engine, &binary, &this.home, args, CHECK_TIMEOUT)
-                                    .await
+                                crate::antigravity::logout(&binary, &this.home).await
                             {
-                                tracing::warn!(engine = %this.engine, error = diagnostics::chain(&error), "logout failed");
+                                failed(&error);
                             }
                         }
-                        Err(error) => {
-                            tracing::warn!(engine = %this.engine, error = %error, "logout unavailable");
+                        EngineId::OpenCode => {
+                            if let Err(error) = opencode_logout(&binary, &this.home).await {
+                                failed(&error);
+                            }
+                        }
+                        EngineId::Claude => {
+                            if let Err(error) = command(&["auth", "logout"]).await {
+                                failed(&error);
+                            }
+                        }
+                        EngineId::Codex => {
+                            if let Err(error) = command(&["logout"]).await {
+                                failed(&error);
+                            }
                         }
                     }
                     this.probe_snapshot(binary, generation, lease).await;
@@ -1359,7 +1316,7 @@ impl SignIn {
         if cancel.is_cancelled() {
             return Ok(());
         }
-        let args = login_args(engine).map_err(LoginError::NoDeviceLogin)?;
+        let args = crate::engines::host_spec(engine).device_login;
         let mut command = engine_command(self.engine, &binary, &self.home);
         command
             .args(args)
@@ -1484,8 +1441,6 @@ enum LoginError {
         #[source]
         source: std::io::Error,
     },
-    #[error(transparent)]
-    NoDeviceLogin(NoDeviceLogin),
     #[error("start {} {args}", engine.display_name())]
     Start {
         engine: EngineId,

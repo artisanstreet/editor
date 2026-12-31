@@ -60,6 +60,15 @@ pub struct SubgraphLayout {
     pub icon: Option<String>,
 }
 
+impl SubgraphLayout {
+    pub(crate) fn label_center(&self) -> (f32, f32) {
+        (
+            self.x + self.width / 2.0,
+            self.y + 12.0 + self.label_block.height / 2.0,
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Lifeline {
     pub id: String,

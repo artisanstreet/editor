@@ -12,7 +12,7 @@ pub struct Entry {
     workspace: Option<(EntryGate, Workspace)>,
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios", feature = "test-support")))]
     updates: Option<crate::core::runtime::AbortOnDropHandle<()>>,
-    held_drafts: Option<crate::composer::persistence::HeldDrafts>,
+    held_drafts: Option<crate::composer::persistence::DraftSessions>,
     failure: Option<crate::core::Problem>,
     landed: bool,
     pub(crate) controller: crate::settings::controller::SettingsController,
@@ -21,9 +21,42 @@ pub struct Entry {
     pub(crate) sign_in: crate::frame::sign_in::SignIn,
 }
 
+fn drafts_of(account: &EntryGate) -> crate::composer::shelf::DraftKeeper {
+    use crate::composer::shelf::DraftKeeper;
+    match account {
+        EntryGate::Ready { account_id } => DraftKeeper::Account(account_id.clone()),
+        EntryGate::Local => DraftKeeper::ThisComputer,
+        EntryGate::Restoring | EntryGate::SignedOut => {
+            unreachable!("invariant: a workspace only opens once the entry gate is open")
+        }
+    }
+}
+
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Entry").finish_non_exhaustive()
+    }
+}
+
+pub(super) fn land_on_new_thread(core: &mut Core) -> bool {
+    match core.screen() {
+        Screen::Home => {
+            let Some(host) = core.active_host().map(|host| host.id.clone()) else {
+                return false;
+            };
+            core.navigate(Screen::NewThread {
+                host,
+                project: None,
+            });
+            true
+        }
+        Screen::Thread { .. }
+        | Screen::NewThread { .. }
+        | Screen::Settings(_)
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => true,
     }
 }
 
@@ -207,17 +240,17 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: impl FnOnce() -> aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> Option<aqua_ui::element::Element> {
         if self.setup.page == setup::Page::SignIn {
-            return Some(self.sign_in_screen(core, theme, titlebar, window));
+            return Some(self.sign_in_screen(core, theme, titlebar(), window));
         }
         self.setup.visible().then(|| {
             self.setup_screen(
                 core,
                 theme,
-                titlebar.entry(theme, window),
+                titlebar(),
                 crate::measure::narrow(window.inner_size.width),
                 crate::measure::narrow(window.inner_size.height),
             )
@@ -228,7 +261,7 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> aqua_ui::element::Element {
         use crate::frame::sign_in::{Event, card, model};
@@ -249,7 +282,7 @@ impl Entry {
             let emit = Rc::clone(&emit);
             let settings = Rc::clone(&settings);
             EditorController::from_shared(state, move |event| match event {
-                EditorEvent::Submitted => emit(submit),
+                EditorEvent::Submitted | EditorEvent::ShiftSubmitted => emit(submit),
                 EditorEvent::Changed => emit(Event::Edited),
                 EditorEvent::PresentationChanged => {
                     settings(crate::settings::view::ViewAction::AccountPresentationChanged);
@@ -296,12 +329,7 @@ impl Entry {
                 emit,
             },
         );
-        card::screen(
-            theme,
-            titlebar.entry(theme, window),
-            card,
-            self.sign_in_exit(core, theme),
-        )
+        card::screen(theme, titlebar, card, self.sign_in_exit(core, theme))
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {
@@ -381,7 +409,7 @@ impl Entry {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.controller.leave_speech();
-        let retired = self.workspace.take().map(|(_, mut workspace)| {
+        let retired = self.workspace.take().map(|(_, workspace)| {
             let (effects, held) = workspace.retire();
             self.held_drafts = Some(held);
             effects
@@ -389,12 +417,21 @@ impl Entry {
         self.setup = self.setup.begin_again(core);
         self.landed = false;
         let mounted = ready.map(|account| {
-            let (mut workspace, effects) =
-                Workspace::new(core, self.failure.clone(), self.selections.workspace());
+            let keeper = drafts_of(&account);
+            let drafts = self
+                .held_drafts
+                .take()
+                .filter(|held| *held.owner() == keeper)
+                .unwrap_or_else(|| {
+                    crate::composer::persistence::DraftSessions::open(&core.files().dir, keeper)
+                });
+            let (mut workspace, effects) = Workspace::new(
+                core,
+                self.failure.clone(),
+                self.selections.workspace(),
+                drafts,
+            );
             workspace.settings.display_rate = self.controller.display_rate;
-            if let Some(held) = self.held_drafts.take() {
-                workspace.take_held_drafts(held);
-            }
             self.workspace = Some((account, workspace));
             effects
         });
@@ -412,24 +449,7 @@ impl Entry {
         if self.workspace.is_none() || self.landed {
             return;
         }
-        match core.screen() {
-            Screen::Home => {
-                if let Some(host) = core.active_host().map(|host| host.id.clone()) {
-                    self.landed = true;
-                    core.navigate(Screen::NewThread {
-                        host,
-                        project: None,
-                    });
-                }
-            }
-            Screen::Thread { .. }
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Computers
-            | Screen::RemoteDesktop { .. }
-            | Screen::Usage => self.landed = true,
-        }
+        self.landed = land_on_new_thread(core);
     }
 
     pub(crate) fn finish_events(

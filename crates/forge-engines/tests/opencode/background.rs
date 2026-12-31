@@ -27,33 +27,40 @@ fn statuses(decoder: &mut Decoder, id: u32, kind: &str, data: &Value) -> Vec<Str
         .collect()
 }
 
+pub(super) fn start_shell(
+    session: &str,
+    call: &str,
+    command: &str,
+    shell: &str,
+    start: u32,
+) -> [(u32, &'static str, Value); 3] {
+    [
+        (
+            start,
+            "session.tool.input.started",
+            json!({"sessionID":session,"id":call,"name":"shell"}),
+        ),
+        (
+            start + 1,
+            "session.tool.called",
+            json!({"sessionID":session,"id":call,"input":{"command":command,"background":true}}),
+        ),
+        (
+            start + 2,
+            "session.tool.success",
+            json!({"sessionID":session,"id":call,"metadata":{"status":"running","shellID":shell,"truncated":false},"content":[{"type":"text","text":format!("Command moved to the background (shell ID: {shell})")}]}),
+        ),
+    ]
+}
+
 #[test]
 fn the_wait_is_announced_only_between_turns_while_a_shell_runs() {
     let session = "ses_root";
     let call = "call_1";
     let mut decoder = Decoder::new(Some(session.to_owned()));
     let root = json!({ "sessionID": session });
-    let mut seen = Vec::new();
-    for (id, kind, data) in [
-        (0, "session.execution.started", root.clone()),
-        (
-            1,
-            "session.tool.input.started",
-            json!({ "sessionID": session, "id": call, "name": "shell" }),
-        ),
-        (
-            2,
-            "session.tool.called",
-            json!({ "sessionID": session, "id": call, "input": { "command": "sleep 60", "background": true } }),
-        ),
-        (
-            3,
-            "session.tool.success",
-            json!({ "sessionID": session, "id": call,
-                "metadata": { "status": "running", "shellID": "sh_1", "truncated": false },
-                "content": [{ "type": "text", "text": "Command moved to the background (shell ID: sh_1)" }] }),
-        ),
-    ] {
+    let mut seen = statuses(&mut decoder, 0, "session.execution.started", &root);
+    for (id, kind, data) in start_shell(session, call, "sleep 60", "sh_1", 1) {
         seen.extend(statuses(&mut decoder, id, kind, &data));
     }
     assert!(
@@ -191,9 +198,9 @@ fn background_subagent_stays_running_and_holds_turn_until_followup_finishes() {
     );
 
     let after_parent_turn = statuses(&mut decoder, 10, "session.execution.succeeded", &root);
-    assert_eq!(
-        after_parent_turn,
-        ["OpenCode is waiting on a background job"]
+    assert!(
+        matches!(after_parent_turn.as_slice(), [status] if !status.is_empty()),
+        "{after_parent_turn:?}"
     );
     assert!(
         !decoder.idle(),

@@ -5,7 +5,7 @@ use crate::core::{
     runtime::{self, AbortOnDropHandle},
 };
 use artisan_account::network::fleet::{DEFAULT_ENGINE, EXTRA, PROMPT, Preferences};
-use artisan_api::{Permissions, SavePrompt};
+use artisan_api::SavePrompt;
 use std::num::NonZeroUsize;
 
 pub(super) enum Progress {
@@ -19,7 +19,7 @@ pub(super) enum Progress {
 
 struct Changes {
     switches: Vec<(&'static str, bool)>,
-    default: Option<(EngineId, Permissions)>,
+    default: Option<EngineId>,
     prompt: Option<SavePrompt>,
 }
 
@@ -47,13 +47,10 @@ impl Changes {
                     )
                 })?;
         }
-        if let Some((engine, permissions)) = self.default {
-            let config = client
-                .set_default_access(engine, permissions)
-                .await
-                .map_err(|error| {
-                    Problem::calling_forge("Couldn't save your default engine.", &error)
-                })?;
+        if let Some(engine) = self.default {
+            let config = client.set_default_engine(engine).await.map_err(|error| {
+                Problem::calling_forge("Couldn't save your default engine.", &error)
+            })?;
             if !preferences.is_empty() {
                 preferences.remember_model(&config);
                 preferences.record(
@@ -93,15 +90,10 @@ impl Setup {
                 switches.push((engine.enabled_setting(), true));
             }
         }
-        let default = self.preferred.and_then(|engine| {
-            let prior = host.settings.default_engine_config();
-            if prior.is_some_and(|config| {
-                config.engine == engine && config.permissions == self.permissions
-            }) {
-                None
-            } else {
-                Some((engine, self.permissions))
-            }
+        let default = self.preferred.filter(|engine| {
+            host.settings
+                .default_engine_config()
+                .is_none_or(|config| config.engine != *engine)
         });
         let text = self.instructions.borrow().text().to_owned();
         let prompt = host

@@ -14,7 +14,7 @@ fn the_command_palette_narrows_to_a_typed_thread_and_opens_it() {
         editor.settle_part(
             "the palette to open with its search focused",
             Role::Dialog,
-            Some("Search threads and commands"),
+            Some("Command Palette"),
             |view| {
                 view.focused()
                     .is_some_and(|focused| focused.role == Role::TextInput)
@@ -27,9 +27,9 @@ fn the_command_palette_narrows_to_a_typed_thread_and_opens_it() {
         editor.settle_part(
             "the palette to narrow to the typed thread",
             Role::Dialog,
-            Some("Search threads and commands"),
+            Some("Command Palette"),
             |view| {
-                view.part(Role::Dialog, Some("Search threads and commands"))
+                view.part(Role::Dialog, Some("Command Palette"))
                     .is_some_and(|palette| {
                         palette.contains("Parser rewrite")
                             && !palette.contains("Greeting")
@@ -42,8 +42,7 @@ fn the_command_palette_narrows_to_a_typed_thread_and_opens_it() {
     insta::assert_snapshot!(
         "opened_thread",
         editor.settle("the chosen thread to open", |view| {
-            view.find(Role::Dialog, "Search threads and commands")
-                .is_none()
+            view.find(Role::Dialog, "Command Palette").is_none()
                 && view.shows("In the parser module.")
         })
     );

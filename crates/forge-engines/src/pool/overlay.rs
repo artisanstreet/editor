@@ -50,7 +50,7 @@ fn is_private(engine: EngineId, name: &str) -> bool {
 }
 
 pub(crate) fn sync(engine: EngineId, primary: &Path, account: &Path) -> Result<(), OverlayError> {
-    if !super::pools(engine) {
+    if !engine.pools_accounts() {
         return Err(OverlayError::Unpooled { engine });
     }
     let shared = config_dir(engine, primary);
@@ -91,10 +91,12 @@ pub(crate) fn sync(engine: EngineId, primary: &Path, account: &Path) -> Result<(
         } else {
             Shared::File
         };
-        link_to(&target, &link, shared).map_err(|source| OverlayError::Link {
-            link,
-            target,
-            source,
+        link_with(&target, &link, shared, symlink, junction).map_err(|source| {
+            OverlayError::Link {
+                link,
+                target,
+                source,
+            }
         })?;
     }
     Ok(())
@@ -138,10 +140,6 @@ pub(crate) fn link_with(
         Some(Substitute::HardLink) => std::fs::hard_link(target, link),
         None => Err(refused),
     }
-}
-
-fn link_to(target: &Path, link: &Path, shared: Shared) -> io::Result<()> {
-    link_with(target, link, shared, symlink, junction)
 }
 
 #[cfg(unix)]

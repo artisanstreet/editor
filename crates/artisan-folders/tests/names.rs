@@ -32,7 +32,12 @@ fn case_collisions_devices_and_invalid_characters_stay_distinct_in_explorer() {
         .map(|(index, name)| folder(index + 1, name))
         .collect();
     let ids = children.iter().map(|child| child.id).collect::<Vec<_>>();
-    let projected = names::windows(children).unwrap();
+    let projected = names::windows(children).expect("map names for Windows");
+    assert_eq!(
+        projected.len(),
+        ids.len(),
+        "every remote child needs a Windows alias"
+    );
     let mut unique = HashSet::new();
     for (i, child) in projected.iter().enumerate() {
         assert_eq!(

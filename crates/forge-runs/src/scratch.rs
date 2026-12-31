@@ -240,7 +240,6 @@ pub(crate) fn remove_scratch_folder(
 }
 
 fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolderError> {
-    let key = FolderKey::of(&thread.id);
     std::fs::create_dir_all(root).map_err(|source| ScratchFolderError::Create {
         path: root.to_path_buf(),
         source,
@@ -254,6 +253,7 @@ fn scratch_folder(root: &Path, thread: &Thread) -> Result<PathBuf, ScratchFolder
         return Ok(folder);
     }
     let words = thread.title.as_deref().map_or_default(folder_words);
+    let key = FolderKey::of(&thread.id);
     let name = [date(thread.created_at), words, key.current().to_owned()]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -279,7 +279,8 @@ fn folder_words(text: &str) -> String {
     words.trim_end_matches('-').to_owned()
 }
 
-pub(crate) fn date(at: Timestamp) -> String {
+#[must_use]
+pub fn utc_day(at: Timestamp) -> (i64, i64, i64) {
     let days = at.div_euclid(86_400_000);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -290,5 +291,10 @@ pub(crate) fn date(at: Timestamp) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+pub(crate) fn date(at: Timestamp) -> String {
+    let (year, month, day) = utc_day(at);
     format!("{year:04}-{month:02}-{day:02}")
 }

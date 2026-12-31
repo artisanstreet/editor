@@ -58,3 +58,20 @@ pub fn install(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|error| panic!("install {} at {}: {error}", from.display(), to.display()));
 }
+
+#[must_use]
+pub fn combined_output(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+pub fn install_shared(from: &Path, to: &Path) {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => install(from, to),
+        Err(error) => panic!("link {} at {}: {error}", from.display(), to.display()),
+    }
+}

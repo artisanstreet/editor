@@ -1,0 +1,17 @@
+[
+  {
+    "name": "exec_command",
+    "description": "Propose a shell command for the stated workspace, using its current directory unless workdir is supplied.",
+    "inputSchema": {"type":"object","properties":{"cmd":{"type":"string"},"workdir":{"type":"string"},"yield_time_ms":{"type":"integer"}},"required":["cmd"]}
+  },
+  {
+    "name": "write_stdin",
+    "description": "Write to an existing command session or collect more output by passing an empty chars string.",
+    "inputSchema": {"type":"object","properties":{"session_id":{"type":"integer"},"chars":{"type":"string"},"yield_time_ms":{"type":"integer"}},"required":["session_id","chars"]}
+  },
+  {
+    "name": "view_image",
+    "description": "Inspect a previously saved image using its absolute path.",
+    "inputSchema": {"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}
+  }
+]

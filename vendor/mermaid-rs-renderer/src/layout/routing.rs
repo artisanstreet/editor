@@ -2651,6 +2651,7 @@ pub(super) fn build_obstacles(
 }
 
 pub(super) fn build_label_obstacles_for_routing(
+    kind: crate::ir::DiagramKind,
     nodes: &BTreeMap<String, NodeLayout>,
     subgraphs: &[SubgraphLayout],
 ) -> Vec<Obstacle> {
@@ -2687,9 +2688,15 @@ pub(super) fn build_label_obstacles_for_routing(
         {
             continue;
         }
-        // Approximate the header label box as rendered in flowchart/subgraph mode.
-        let x = sub.x + 12.0 - sub_pad;
-        let y = sub.y + 6.0 - sub_pad;
+        let (x, y) = if kind == crate::ir::DiagramKind::State {
+            (sub.x + 12.0 - sub_pad, sub.y + 6.0 - sub_pad)
+        } else {
+            let (center_x, center_y) = sub.label_center();
+            (
+                center_x - sub.label_block.width / 2.0 - sub_pad,
+                center_y - sub.label_block.height / 2.0 - sub_pad,
+            )
+        };
         obstacles.push(Obstacle {
             id: format!("subgraph-label:{}", sub.label),
             x,

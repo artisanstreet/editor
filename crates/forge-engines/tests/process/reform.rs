@@ -69,3 +69,28 @@ async fn oversized_engine_line_is_a_protocol_error() {
         .unwrap_err();
     assert!(matches!(error, ReadError::Oversized { .. }));
 }
+
+#[test]
+fn an_engine_ends_while_forge_can_no_longer_run_queued_work() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let ended = runtime.block_on(async {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let mut child = owned_command(
+            command,
+            forge_isolation::Containment::Shared,
+            WindowsPrograms::Reachable,
+        )
+        .unwrap();
+        tokio::task::spawn_blocking(move || held.recv());
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.end()).await
+    });
+    drop(release);
+    ended.expect("ending the engine waited for a queue that a stopping Forge never runs");
+}

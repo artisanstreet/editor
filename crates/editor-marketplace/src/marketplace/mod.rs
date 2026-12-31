@@ -391,13 +391,6 @@ impl Marketplace {
         })
     }
 
-    async fn search(
-        client: &ForgeClient,
-        request: &SearchRequest,
-    ) -> Result<Vec<Listing>, CallError> {
-        client.marketplace_search(&request.query).await
-    }
-
     pub fn finish_search(
         &mut self,
         request: &SearchRequest,

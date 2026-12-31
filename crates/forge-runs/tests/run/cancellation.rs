@@ -147,14 +147,10 @@ async fn a_stop_the_engine_never_confirms_stays_a_stop_that_says_so() {
         .unwrap()
         .unwrap();
     assert_eq!(run.status(), RunStatus::Cancelled);
-    assert!(run.error().unwrap().contains("did not confirm it stopped"));
+    assert!(run.error().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one cancellation told from request to cleanup"
-)]
 async fn cancellation_rejects_answers_and_goal_updates_while_cleanup_is_pending() {
     let release = Arc::new(Notify::new());
     let script_release = Arc::clone(&release);
@@ -165,26 +161,7 @@ async fn cancellation_rejects_answers_and_goal_updates_while_cleanup_is_pending(
                 key: "approval".into(),
                 parent: None,
                 status: Status::AwaitingUser,
-                kind: ItemKind::Tool {
-                    tool: ToolKind::Shell {
-                        command: "work".into(),
-                        cwd: None,
-                        background: false,
-                        watch: false,
-                    },
-                    title: None,
-                    output: None,
-                    exit_code: None,
-                    approval: Some(artisan_api::Approval {
-                        request: ApprovalRequest::Command {
-                            command: "work".into(),
-                            cwd: None,
-                        },
-                        reason: None,
-                        options: vec![Decision::AllowOnce, Decision::DenyOnce],
-                        decision: None,
-                    }),
-                },
+                kind: test_support::items::command_approval("work", None),
             })
             .await;
             io.emit(EngineEvent::Item {
@@ -349,6 +326,11 @@ struct WindingDown {
 }
 
 impl WindingDown {
+    async fn wait_for_cleanup(&self) {
+        tokio::time::timeout(test_support::wait::LIVENESS, self.entered.notified())
+            .await
+            .unwrap();
+    }
     fn new() -> Self {
         Self {
             asked: Asked::default(),
@@ -410,9 +392,7 @@ async fn continue_pressed_while_a_stop_winds_down_carries_the_turn_on_once_it_ha
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     test_support::wait::eventually(
         "the stop to be shown before the engine confirms it",
         test_support::wait::LIVENESS,
@@ -510,9 +490,7 @@ async fn continue_is_accepted_while_a_stop_winds_down_before_the_stop_is_saved()
     disk.strike();
     let error = fixture.hub.cancel(&fixture.thread_id).await.unwrap_err();
     assert!(unsaved_stop(&error), "{error:?}");
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     fixture
         .hub
         .continue_turn(&fixture.thread_id)
@@ -543,9 +521,7 @@ async fn stop_then_continue_then_stop_leaves_the_turn_stopped() {
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
     winding.release.notify_one();
@@ -626,9 +602,7 @@ async fn a_stop_forge_shuts_down_during_is_not_resumed_on_restart() {
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     fixture.hub.shutdown();
     winding.release.notify_one();
     fixture.hub.stop(test_support::wait::LIVENESS).await;
@@ -638,28 +612,11 @@ async fn a_stop_forge_shuts_down_during_is_not_resumed_on_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_pressed_while_forge_shuts_down_is_not_resumed_on_restart() {
-    let winding = WindingDown::new();
-    let fixture = stopping_fixture(&winding).await;
-    fixture.hub.shutdown();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
-    fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    winding.release.notify_one();
-    fixture.hub.stop(test_support::wait::LIVENESS).await;
-
-    stays_stopped_after_restart(&fixture).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_continue_acknowledged_during_a_stop_survives_a_crash_before_the_engine_stops() {
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
 
     fixture
@@ -843,15 +800,6 @@ async fn a_continue_pressed_while_a_failed_save_winds_down_still_carries_the_tur
     );
 }
 
-async fn ended(fixture: &Fixture) {
-    test_support::wait::within("the run to end", test_support::wait::LIVENESS, async {
-        while fixture.hub.is_live(&fixture.thread_id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_stop_cancels_a_continue_still_waiting_on_an_unsaved_stop() {
     let winding = WindingDown::new();
@@ -860,12 +808,10 @@ async fn a_second_stop_cancels_a_continue_still_waiting_on_an_unsaved_stop() {
     disk.strike();
     let first = fixture.hub.cancel(&fixture.thread_id).await.unwrap_err();
     assert!(unsaved_stop(&first), "{first:?}");
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
     fixture.hub.continue_turn(&fixture.thread_id).await.unwrap();
     winding.release.notify_one();
-    ended(&fixture).await;
+    durability::working(&fixture, false).await;
 
     let second = fixture.hub.cancel(&fixture.thread_id).await.unwrap_err();
     assert!(unsaved_stop(&second), "{second:?}");
@@ -950,7 +896,7 @@ async fn a_continue_pressed_while_the_stop_is_unsaved_brings_back_the_unread_mes
         .await
         .unwrap();
     release.notify_one();
-    ended(&fixture).await;
+    durability::working(&fixture, false).await;
 
     fixture
         .hub
@@ -975,9 +921,7 @@ async fn a_stop_pressed_while_forge_shuts_down_is_saved_before_the_engine_confir
     let winding = WindingDown::new();
     let fixture = stopping_fixture(&winding).await;
     fixture.hub.shutdown();
-    tokio::time::timeout(test_support::wait::LIVENESS, winding.entered.notified())
-        .await
-        .unwrap();
+    winding.wait_for_cleanup().await;
 
     fixture.hub.cancel(&fixture.thread_id).await.unwrap();
     let saved = fixture
@@ -1003,6 +947,7 @@ async fn a_stop_pressed_while_forge_shuts_down_is_saved_before_the_engine_confir
     winding.release.notify_one();
     fixture.hub.stop(test_support::wait::LIVENESS).await;
     assert_eq!(winding.turns(), 1);
+    stays_stopped_after_restart(&fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,16 +8,21 @@ impl RootViews {
         shell: &Shell,
         export: &crate::conversation::view::row_sources::RowSourceExport,
     ) -> bool {
-        let Some(workspace) = shell.entry.workspace() else {
-            return false;
-        };
-        export.scope().current(&workspace.conversation, &shell.core)
-            && workspace
-                .conversation
-                .view
-                .as_ref()
-                .and_then(|view| view.item(export.item()))
-                .is_some_and(|item| export.is_current(&shell.core, export.scope(), item))
+        Self::current_source_item(shell, export).is_some()
+    }
+
+    fn current_source_item<'a>(
+        shell: &'a Shell,
+        export: &crate::conversation::view::row_sources::RowSourceExport,
+    ) -> Option<&'a artisan_api::Item> {
+        let conversation = &shell.entry.workspace()?.conversation;
+        if !export.scope().current(conversation, &shell.core) {
+            return None;
+        }
+        let item = conversation.view.as_ref()?.item(export.item())?;
+        export
+            .is_current(&shell.core, export.scope(), item)
+            .then_some(item)
     }
 
     pub(super) fn finish_source_dialog(
@@ -25,15 +30,7 @@ impl RootViews {
         export: crate::conversation::view::row_sources::RowSourceExport,
         result: Result<Option<std::path::PathBuf>, String>,
     ) -> bool {
-        if !Self::source_export_is_current(shell, &export) {
-            return false;
-        }
-        let Some(item) = shell
-            .entry
-            .workspace()
-            .and_then(|workspace| workspace.conversation.view.as_ref())
-            .and_then(|view| view.item(export.item()))
-        else {
+        let Some(item) = Self::current_source_item(shell, &export) else {
             return false;
         };
         let scope = export.scope().clone();

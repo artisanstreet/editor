@@ -111,41 +111,11 @@ fn answer_headings_are_exposed_with_their_level() {
     let app = answer("# Overview\n\nBody text.\n\n### Details", |_| {});
     let headings: Vec<_> = semantics(&app)
         .into_iter()
-        .filter_map(|node| match node.role {
-            Role::Heading(level) => Some((level, node.label)),
-            Role::Text
-            | Role::PasswordField
-            | Role::ComboBox
-            | Role::Option
-            | Role::Separator
-            | Role::Tooltip
-            | Role::Group
-            | Role::Button
-            | Role::Checkbox
-            | Role::Switch
-            | Role::RadioButton
-            | Role::TextArea
-            | Role::TextField
-            | Role::List
-            | Role::ListBox
-            | Role::RadioGroup
-            | Role::ListItem
-            | Role::Tree
-            | Role::TreeItem
-            | Role::Table
-            | Role::Row
-            | Role::ColumnHeader
-            | Role::Cell
-            | Role::Slider
-            | Role::ProgressIndicator
-            | Role::TabList
-            | Role::Tab
-            | Role::Image
-            | Role::ScrollRegion
-            | Role::Dialog
-            | Role::Menu
-            | Role::MenuItem
-            | Role::Link => None,
+        .filter_map(|node| {
+            let Role::Heading(level) = node.role else {
+                return None;
+            };
+            Some((level, node.label))
         })
         .collect();
     assert_eq!(
@@ -217,7 +187,7 @@ fn only_the_link_label_gets_gradient_ink_across_formatting_changes() {
         vec![0],
         "",
     );
-    let styled = prepared.styled_spans_for(&theme, BodyTone::Foreground, None, None);
+    let (_, _, styled) = prepared.styled_spans_for(&theme, BodyTone::Foreground, None, None);
     let gradient_text: String = styled
         .iter()
         .filter(|span| span.gradient == Some(link_gradient(&theme)))

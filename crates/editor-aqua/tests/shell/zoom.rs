@@ -36,11 +36,8 @@ fn control_wheel_zooms_one_step_per_notch_and_swallows_the_scroll() {
         "a touchpad pinch adds up its small deltas into one step"
     );
     assert_eq!(offer(&mut zoom, &wheel(-6.0)), Gesture::Hold);
-    assert_eq!(
-        offer(&mut zoom, &wheel(4.0)),
-        Gesture::Hold,
-        "reversing direction starts a fresh step"
-    );
+    assert_eq!(offer(&mut zoom, &wheel(4.0)), Gesture::Hold);
+    assert_eq!(offer(&mut zoom, &wheel(4.0)), Gesture::Step(ZoomStep::Out));
 
     offer(&mut zoom, &InputEvent::ModifiersChanged(Modifiers::NONE));
     assert_eq!(offer(&mut zoom, &wheel(-16.0)), Gesture::Pass);

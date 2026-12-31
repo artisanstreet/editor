@@ -12,6 +12,7 @@ const BATCH: usize = 8;
 struct Fixture {
     _dir: tempfile::TempDir,
     database: PathBuf,
+    observed: ThreadId,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -36,7 +37,7 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
         .enable_all()
         .build()
         .expect("bench: runtime");
-    runtime.block_on(async {
+    let observed = runtime.block_on(async {
         let store = Store::open(&database).expect("bench: store");
         let project = store
             .create_project(CreateProject {
@@ -55,7 +56,12 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
             parent_thread_id: parent,
             spawned_by: None,
         };
-        for _ in 0..SINGLETONS {
+        let observed = store
+            .create_thread(create(None))
+            .await
+            .expect("bench: observed thread")
+            .id;
+        for _ in 1..SINGLETONS {
             store
                 .create_thread(create(None))
                 .await
@@ -71,17 +77,58 @@ static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
                     .id,
             );
         }
-        drop(store);
+        observed
     });
     Fixture {
         _dir: dir,
         database,
+        observed,
         runtime,
     }
 });
 
 fn main() {
     divan::main();
+}
+
+#[divan::bench(sample_size = 1, sample_count = 25)]
+fn activity_after_one_thread_changes(bencher: Bencher<'_, '_>) {
+    let fixture = &*FIXTURE;
+    let copy = tempfile::tempdir().expect("bench: copy dir");
+    copy_tree(&fixture.database, copy.path());
+    let store = Store::open(copy.path()).expect("bench: open copy");
+    let runtime = &fixture.runtime;
+    runtime
+        .block_on(store.mark_unread(&fixture.observed))
+        .expect("bench: mark unread")
+        .expect("bench: observed thread");
+    runtime
+        .block_on(store.activity())
+        .expect("bench: initial activity");
+    let mut archived = false;
+    bencher
+        .with_inputs(|| {
+            archived = !archived;
+            runtime
+                .block_on(store.update_thread(
+                    &fixture.observed,
+                    artisan_api::UpdateThread {
+                        archived: Some(archived),
+                        ..Default::default()
+                    },
+                ))
+                .expect("bench: update visibility")
+                .expect("bench: observed thread");
+            usize::from(!archived)
+        })
+        .bench_local_values(|expected| {
+            let activity = runtime.block_on(store.activity()).expect("bench: activity");
+            assert_eq!(
+                activity.unread, expected,
+                "bench: recount the visible thread"
+            );
+            activity
+        });
 }
 
 #[divan::bench(sample_count = 5)]

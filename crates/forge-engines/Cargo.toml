@@ -40,7 +40,6 @@ url.workspace = true
 serde_yaml_ng = "=0.10.0"
 walkdir = "=2.5.0"
 rusqlite.workspace = true
-globset = "=0.4.20"
 sse-core.workspace = true
 sha2.workspace = true
 hex.workspace = true
@@ -55,7 +54,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "param"] }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_System_Threading"] }
@@ -67,11 +66,10 @@ windows = { workspace = true, features = ["Win32_System_Console", "Win32_UI_Wind
 axum.workspace = true
 insta.workspace = true
 test-support = { workspace = true, features = ["http", "logs", "transcript"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "net"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
+workspace-hack = { version = "0.0.6", path = "../workspace-hack" }
 
 [lints]
 workspace = true

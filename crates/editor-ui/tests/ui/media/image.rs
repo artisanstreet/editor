@@ -350,7 +350,7 @@ fn an_image_too_large_to_carry_says_so_and_offers_no_try_again() {
         })),
     ] {
         let shown = ImageError::Load(MediaLoadError::from(error));
-        assert_eq!(shown.summary(), "Too large to preview");
+        assert_eq!(shown, ImageError::Load(MediaLoadError::TooLarge));
         assert!(
             !shown.retryable(),
             "trying a too-large image again can never work"

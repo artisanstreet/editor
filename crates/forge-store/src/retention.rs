@@ -189,6 +189,9 @@ fn plan(conn: &Connection, cutoff: Timestamp) -> Result<Plan> {
 }
 
 fn families(candidates: &HashMap<ThreadId, Candidate>) -> Vec<Vec<ThreadId>> {
+    if !candidates.values().any(|candidate| candidate.inactive) {
+        return Vec::new();
+    }
     let mut roots: HashMap<&ThreadId, &ThreadId> = HashMap::with_capacity(candidates.len());
     let mut members: HashMap<&ThreadId, Vec<ThreadId>> = HashMap::new();
     let mut ids: Vec<&ThreadId> = candidates.keys().collect();
@@ -205,9 +208,6 @@ fn families(candidates: &HashMap<ThreadId, Candidate>) -> Vec<Vec<ThreadId>> {
                 .all(|id| !id.is_daemon() && candidates[id].inactive)
         })
         .collect();
-    for family in &mut removable {
-        family.sort();
-    }
     removable.sort();
     removable
 }

@@ -28,6 +28,10 @@ pub enum Command {
         message: Box<SendMessage>,
         acceptance: Box<Acceptance>,
     },
+    Queue {
+        thread: ThreadId,
+        message: Box<SendMessage>,
+    },
     Answer {
         item: ItemId,
         answer: Answer,
@@ -62,6 +66,7 @@ impl Command {
             Self::Retire => "retire",
             Self::Stop => "stop",
             Self::Accept { .. } => "accept",
+            Self::Queue { .. } => "queue",
             Self::Answer { .. } => "answer",
             Self::Cancel { .. } => "cancel",
             Self::Continue { .. } => "continue",
@@ -229,22 +234,8 @@ enum Drained {
 }
 
 async fn drain_peer(member: &Member) -> Result<Drained, PeerError> {
-    Ok(match request(member, &Command::Drain).await? {
-        Value::Null => Drained::Unreported,
-        threads @ (Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => {
-            Drained::Reported(serde_json::from_value(threads).map_err(|source| {
-                PeerError::Decode {
-                    generation: member.id.clone(),
-                    command: "drain",
-                    source,
-                }
-            })?)
-        }
-    })
+    let report = request_as::<Option<BTreeSet<ThreadId>>>(member, &Command::Drain).await?;
+    Ok(report.map_or(Drained::Unreported, Drained::Reported))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -378,6 +369,12 @@ impl crate::Hub {
                     .await
                     .map_err(|error| ControlError::Accept(Box::new(error)))?,
             ),
+            Command::Queue { thread, message } => encode(
+                name,
+                self.queue_here(&thread, *message)
+                    .await
+                    .map_err(|error| ControlError::Accept(Box::new(error)))?,
+            ),
             Command::Answer { item, answer } => {
                 self.answer_here(&item, answer)
                     .await
@@ -506,14 +503,11 @@ impl crate::Hub {
         }
     }
 
-    pub async fn follow_peers(&self) -> Result<(), FollowPeersError> {
+    pub async fn follow_peers(&self) -> Result<Vec<Member>, FollowPeersError> {
         let Some(generation) = self.generation() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let tracked = generation.peers();
-        if tracked.is_empty() {
-            return Ok(());
-        }
         let alive = generation
             .registry()
             .list_peers()
@@ -539,7 +533,7 @@ impl crate::Hub {
                 }
             }
         }
-        Ok(())
+        Ok(alive)
     }
 
     pub async fn answer_distributed_editor_call(

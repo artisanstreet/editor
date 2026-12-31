@@ -68,7 +68,7 @@ struct Watch {
 impl Watch {
     #[cfg(target_os = "linux")]
     fn of(tree: &crate::EngineTree) -> Self {
-        match tree.kill_switch() {
+        match tree.cgroup.kill_switch() {
             Some(kill_switch) => Self {
                 script: KILL_RUN_WHEN_FORGE_ENDS,
                 argument: kill_switch,
@@ -89,12 +89,12 @@ impl Watch {
     }
 }
 
-pub(crate) fn contain(
+pub fn contain(
     command: &mut std::process::Command,
     tree: &crate::EngineTree,
 ) -> Result<(), ContainError> {
     #[cfg(target_os = "linux")]
-    let membership = tree.membership();
+    let membership = tree.cgroup.membership().map(CStr::to_owned);
     let watch = Watch::of(tree);
     let forge_alive = lifeline()?;
     let enter = move || {

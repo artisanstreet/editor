@@ -64,15 +64,9 @@ fn failed(check: &Check) -> Option<&str> {
 }
 
 fn subscriptions(board: &Board, id: &ProjectId) -> (bool, bool) {
-    let subscribed = |kind| {
-        board
-            .watches
-            .values()
-            .any(|watch| watch.project == *id && watch.condition == kind)
-    };
     (
-        subscribed(Condition::Checks),
-        subscribed(Condition::Reviews),
+        super::watched(board, id, &Condition::Checks),
+        super::watched(board, id, &Condition::Reviews),
     )
 }
 

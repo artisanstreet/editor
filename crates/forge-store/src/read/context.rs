@@ -53,19 +53,32 @@ pub(crate) fn item_context(
     };
     let numbered = number.map(|no| NumberedThread::new(&item.thread_id, no));
     let neighbors = |limit, before, after| {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
         let query = ItemsQuery {
             before,
             after,
             limit: Some(limit),
         };
-        numbered_items(conn, numbered, &query, item.parent_id.as_ref()).map(|page| page.items)
+        numbered_items(conn, numbered, &query, item.parent_id.as_ref())
     };
-    let mut items = neighbors(before, Some(item.position), None)?;
-    let older = items.first().map(|entry| entry.position);
-    let later = neighbors(after, None, Some(item.position))?;
+    let earlier = neighbors(before.max(1), Some(item.position), None)?;
+    let (mut items, older) = if before == 0 {
+        (
+            Vec::new(),
+            (!earlier.items.is_empty()).then_some(item.position),
+        )
+    } else {
+        let cursor = earlier
+            .items
+            .first()
+            .filter(|_| earlier.more)
+            .map(|entry| entry.position);
+        (earlier.items, cursor)
+    };
+    let later = if after > 0 {
+        neighbors(after, None, Some(item.position))?.items
+    } else {
+        Vec::new()
+    };
     items.push(item);
     items.extend(later);
     Ok(ItemContext::Found {

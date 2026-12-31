@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use editor_aqua::core::account::{Challenge, PhoneWait, SecondFactor};
-use editor_aqua::core::{AccountPhase, Core, EditorFiles, Services};
+use editor_aqua::core::{AccountPhase, Core};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -115,25 +115,11 @@ fn signing_in(phone_states: &[&'static str]) -> (tempfile::TempDir, StubServer, 
             .with_state(Arc::clone(&script)),
     ));
     let directory = tempfile::tempdir().expect("a directory");
-    let services = Services::new(
+    let mut core = test_support::editor::core::signed_out_core(
         server.url(),
-        editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(|args| {
-            Err(editor_aqua::core::ae::AeError::Failed {
-                command: args.join(" "),
-                detail: "no ae".to_owned(),
-            })
-        })),
-        editor_aqua::core::RelayRoute::Off,
-        editor_aqua::core::Clock::system(),
-        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
+        editor_aqua::core::account::passkeys::PasskeyPrompt::Unsupported,
+        directory.path(),
     );
-    let mut core = Core::with_services(
-        EditorFiles {
-            dir: directory.path().to_owned(),
-        },
-        services,
-    )
-    .expect("a core");
     core.account_mut()
         .request_link("you@example.invalid", "Test".into());
     (directory, server, core, script)

@@ -174,11 +174,7 @@ impl<R: RangePage + Send> RangeWindow<R> {
 
     pub fn disconnect(&mut self) {
         self.client = None;
-        self.read = None;
-        self.generation = self.generation.wrapping_add(1);
-        self.state = RangeState::Failed(crate::core::Problem::new(
-            "This Forge is no longer connected.",
-        ));
+        self.load(self.requested);
     }
 
     fn load(&mut self, offset: u64) {

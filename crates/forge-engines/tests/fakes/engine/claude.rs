@@ -211,11 +211,7 @@ pub(crate) fn background_shell() -> ExitCode {
         r#"{"type":"result","subtype":"success","result":"The render runs in the background.","usage":{}}"#,
     );
     let input = follow_input();
-    let job_ends = std::env::var_os("ARTISAN_TEST_JOB_GATE")
-        .expect("a background shell waits at ARTISAN_TEST_JOB_GATE");
-    std::fs::File::open(job_ends)
-        .and_then(|gate| gate.lock_shared())
-        .expect("the test opens the job's gate when the job should end");
+    wait_at_gate("ARTISAN_TEST_JOB_GATE");
     emit(
         r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"bash1","status":"completed"}"#,
     );
@@ -264,11 +260,7 @@ pub(crate) fn long_turn() -> ExitCode {
     );
     let input = follow_input();
     let synced_before_the_grace = synced(&input);
-    let countdown_over = std::env::var_os("ARTISAN_TEST_COUNTDOWN_GATE")
-        .expect("a long turn waits at ARTISAN_TEST_COUNTDOWN_GATE");
-    std::fs::File::open(countdown_over)
-        .and_then(|gate| gate.lock_shared())
-        .expect("the test opens the long turn's gate once Forge's input countdown ended");
+    wait_at_gate("ARTISAN_TEST_COUNTDOWN_GATE");
     if !synced_before_the_grace || !synced(&input) {
         emit(
             r#"{"type":"result","subtype":"error_during_execution","errors":["input closed mid-turn"],"usage":{}}"#,

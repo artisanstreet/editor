@@ -1,7 +1,7 @@
 pub mod outbox;
 
 use super::{CoreMachineClient, CoreSessionClient, NetworkError, SessionToken};
-use artisan_api::{EngineConfig, EngineId, SettingOwner};
+use artisan_api::{EngineConfig, EngineId, SettingOwner, SettingScope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -110,15 +110,6 @@ impl Preferences {
         }
     }
 
-    pub fn remember_group(&mut self, engine: EngineId, group: &artisan_api::ModelGroup) {
-        self.edit_map(artisan_api::MODEL_GROUPS_KEY, |map| {
-            let groups = map
-                .entry(engine.to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            groups[&group.name] = group.open.into();
-        });
-    }
-
     fn edit_map(&mut self, key: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
         let previous = self
             .0
@@ -209,7 +200,6 @@ enum SharedPreference {
 impl SharedPreference {
     fn named(key: &str) -> Option<Self> {
         match key {
-            "microphone" | artisan_api::ZOOM_KEY => None,
             SKILLS => Some(Self::Skills),
             ENDPOINTS => Some(Self::Endpoints),
             DEFAULT_ENGINE => Some(Self::DefaultEngine),
@@ -219,7 +209,7 @@ impl SharedPreference {
             }
             artisan_api::MODEL_GROUPS_KEY => Some(Self::Groups),
             _ => artisan_api::setting_decl(key)
-                .filter(|decl| !decl.needs_approval)
+                .filter(|decl| decl.scope == SettingScope::Account)
                 .map(Self::Setting),
         }
     }

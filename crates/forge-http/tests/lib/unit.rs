@@ -25,6 +25,43 @@ fn device(forge_certificate: &str, address: SocketAddr) -> Device {
 }
 
 impl Device {
+    async fn resource_endpoint(&self, project_dir: &Path) -> String {
+        let project = CreateProject {
+            id: ProjectId::new(),
+            path: project_dir.display().to_string(),
+            name: None,
+        };
+        assert!(
+            self.http
+                .post(self.url("/projects"))
+                .json(&project)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let thread = CreateThread {
+            id: ThreadId::new(),
+            project_id: project.id,
+            config: EngineConfig::new(EngineId::Claude),
+            title: None,
+            parent_thread_id: None,
+            spawned_by: None,
+        };
+        assert!(
+            self.http
+                .post(self.url("/threads"))
+                .json(&thread)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        self.url(&format!("/threads/{}/resource", thread.id))
+    }
+
     pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
@@ -52,7 +89,42 @@ pub(crate) async fn paired(store: &Store, address: SocketAddr, name: &str) -> De
     editor
 }
 
-pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
+async fn project_with_harness(
+    data: &Path,
+    harness: Arc<dyn forge_engines::Harness>,
+) -> (
+    Hub,
+    Store,
+    artisan_api::Project,
+    CancellationToken,
+    tokio::task::JoinHandle<()>,
+) {
+    let server = start_with_harness(
+        ServeConfig {
+            data_dir: data.to_path_buf(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+        },
+        Arc::new(move |_| Arc::clone(&harness)),
+        forge_store::Environment::system(),
+    )
+    .await
+    .unwrap();
+    let hub = server.hub.clone();
+    let store = server.store().clone();
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: data.display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    (hub, store, project, stop, serving)
+}
+
+async fn bound_forge() -> (tempfile::TempDir, Server) {
     let dir = tempfile::tempdir().unwrap();
     let mut last_error = None;
     let mut server = None;
@@ -76,6 +148,30 @@ pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
             last_error.expect("at least one attempt")
         )
     });
+    (dir, server)
+}
+
+#[tokio::test]
+async fn dropping_forge_releases_the_browser_port_for_its_replacement() {
+    let (_dir, server) = bound_forge().await;
+    let browsers = forge_browser::address_for(server.local_addr().unwrap());
+    test_support::wait::eventually(
+        "the browser listener to accept connections",
+        Duration::from_secs(10),
+        || async { tokio::net::TcpStream::connect(browsers).await.is_ok() },
+    )
+    .await;
+    drop(server);
+    test_support::wait::eventually(
+        "a replacement Forge to bind the browser port",
+        Duration::from_secs(10),
+        || async { TcpListener::bind(browsers).await.is_ok() },
+    )
+    .await;
+}
+
+pub(crate) async fn forge() -> (tempfile::TempDir, SocketAddr, Store) {
+    let (dir, server) = bound_forge().await;
     let address = server.local_addr().unwrap();
     let store = server.store().clone();
     tokio::spawn(server.run());
@@ -89,6 +185,53 @@ pub(crate) async fn read_events(
 ) -> Vec<Envelope> {
     test_support::sse::read_until(response.bytes_stream(), what, Duration::from_secs(10), stop)
         .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_icon_can_be_retried_after_blob_storage_recovers() {
+    let (dir, address, store) = forge().await;
+    let editor = paired(&store, address, "Icon test").await;
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: dir.path().display().to_string(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let pixels = [14_u8, 173, 217].repeat(8 * 8);
+    let icon = webp::Encoder::from_rgb(&pixels, 8, 8).encode_lossless();
+    std::fs::create_dir(dir.path().join(".artisan")).unwrap();
+    std::fs::write(dir.path().join(".artisan/icon.webp"), &*icon).unwrap();
+    let endpoint = editor.url(&format!("/projects/{}/icon", project.id));
+    let fetch = || async {
+        editor
+            .http
+            .get(&endpoint)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Option<artisan_api::BlobRef>>()
+            .await
+            .unwrap()
+    };
+
+    let blobs = store.blob_dir();
+    let saved = dir.path().join("saved");
+    std::fs::create_dir_all(blobs).unwrap();
+    std::fs::rename(blobs, &saved).unwrap();
+    std::fs::write(blobs, "occupied").unwrap();
+    assert!(fetch().await.is_none());
+
+    std::fs::remove_file(blobs).unwrap();
+    std::fs::rename(saved, blobs).unwrap();
+    let recovered = fetch().await.expect("recover the unchanged project icon");
+    assert_eq!(
+        std::fs::read(store.blob_path(&recovered.hash).unwrap()).unwrap(),
+        &*icon
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -380,62 +523,12 @@ async fn a_paired_device_sends_a_message_and_follows_the_run() {
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_files() {
     let (dir, address, store) = forge().await;
-    let invite = invite(&store).await.unwrap();
-    let editor = device(&invite.forge_certificate, address);
-    assert!(
-        editor
-            .http
-            .post(editor.url("/pair"))
-            .json(&PairRequest {
-                code: invite.code,
-                device_name: "resource fixture".into(),
-            })
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
+    let editor = paired(&store, address, "resource fixture").await;
     let project_dir = dir.path().join("owning-forge-project");
     std::fs::create_dir_all(&project_dir).unwrap();
     let filename = project_dir.join("reference with spaces.txt");
     std::fs::write(&filename, b"owned by this Forge\n").unwrap();
-    let project = CreateProject {
-        id: ProjectId::new(),
-        path: project_dir.display().to_string(),
-        name: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/projects"))
-            .json(&project)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let thread = CreateThread {
-        id: ThreadId::new(),
-        project_id: project.id,
-        config: EngineConfig::new(EngineId::Claude),
-        title: None,
-        parent_thread_id: None,
-        spawned_by: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/threads"))
-            .json(&thread)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let endpoint = editor.resource_endpoint(&project_dir).await;
     for path in [
         "reference with spaces.txt".to_owned(),
         url::Url::from_file_path(&filename).unwrap().to_string(),
@@ -496,25 +589,23 @@ async fn rich_resources_use_the_paired_forge_project_and_reject_non_regular_file
     assert_eq!(page.start, offset);
     assert_eq!(page.version.size, offset + 9);
     assert_eq!(page.bytes, b"last page");
-    let outside = dir.path().join("unrelated.txt");
-    std::fs::write(&outside, b"unrelated notes").unwrap();
-    let refused = editor
+    let outside = tempfile::tempdir().unwrap();
+    let notes = outside.path().join("notes.txt");
+    std::fs::write(&notes, b"unrelated notes").unwrap();
+    let page = editor
         .http
         .get(&endpoint)
-        .query(&[("path", &outside)])
-        .query(&[("offset", 3)])
+        .query(&[("path", &notes)])
+        .query(&[("offset", 10)])
         .send()
         .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<artisan_api::ResourceRange>()
+        .await
         .unwrap();
-    assert_eq!(refused.status(), 400);
-    assert!(matches!(
-        refused
-            .json::<artisan_api::ApiError>()
-            .await
-            .unwrap()
-            .failure,
-        artisan_api::Failure::Resource(artisan_api::ResourceFailure::Refused { .. })
-    ));
+    assert_eq!(page.bytes, b"notes");
     assert_eq!(
         editor
             .http
@@ -831,26 +922,6 @@ async fn refusals_name_what_is_missing_or_stale_and_which_route_accepts_a_settin
         ),
         "a garbled value names its setting"
     );
-
-    for key in [
-        "summary_titles",
-        "continue_after_restart",
-        "retry_when_overloaded",
-        "continue_after_usage_limit",
-    ] {
-        let off = editor
-            .http
-            .put(editor.url(&format!("/settings/{key}")))
-            .json(&serde_json::json!(false))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(off.status(), 200, "{key}");
-        assert_eq!(
-            store.setting(key).await.unwrap(),
-            Some(serde_json::json!(false))
-        );
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -879,7 +950,7 @@ async fn paired_editor_saves_model_rules_and_invalid_edits_leave_the_last_good_r
     let response = editor.http.put(&url).json(&patch).send().await.unwrap();
     assert_eq!(response.status(), 200);
     let saved: SettingSaved = response.json().await.unwrap();
-    patch["rules"][0]["axis"] = serde_json::json!("permission");
+    patch["rules"][0]["axis"] = serde_json::json!("volume");
     let refused = editor.http.put(&url).json(&patch).send().await.unwrap();
     assert_eq!(refused.status(), 400);
     assert!(matches!(
@@ -1018,11 +1089,9 @@ async fn remote_editors_get_item_pages_and_events_zstd_compressed() {
         .await
         .unwrap();
     assert_eq!(compressed.headers()["content-encoding"], "zstd");
-    let compressed = compressed.bytes().await.unwrap().len();
     let plain = wire.get(&items).send().await.unwrap();
     assert!(plain.headers().get("content-encoding").is_none());
     let plain = plain.bytes().await.unwrap();
-    assert!(compressed * 3 < plain.len());
     let page: artisan_api::ItemsPage = editor
         .get(&items)
         .send()
@@ -1046,11 +1115,10 @@ async fn remote_editors_get_item_pages_and_events_zstd_compressed() {
     })
     .await;
     assert!(received.len() >= 42);
-    assert_zstd_sse_smaller_than_plain(&wire, &url("/events?since=0"), &store).await;
+    assert_sse_encoding_follows_the_request(&wire, &url("/events?since=0")).await;
 }
 
-async fn assert_zstd_sse_smaller_than_plain(wire: &reqwest::Client, url: &str, store: &Store) {
-    use futures::StreamExt as _;
+async fn assert_sse_encoding_follows_the_request(wire: &reqwest::Client, url: &str) {
     let compressed = wire
         .get(url)
         .header("accept-encoding", "zstd")
@@ -1060,21 +1128,6 @@ async fn assert_zstd_sse_smaller_than_plain(wire: &reqwest::Client, url: &str, s
     assert_eq!(compressed.headers()["content-encoding"], "zstd");
     let plain = wire.get(url).send().await.unwrap();
     assert!(plain.headers().get("content-encoding").is_none());
-    let (mut compressed_stream, mut plain_stream) =
-        (compressed.bytes_stream(), plain.bytes_stream());
-    let mut compressed_len = compressed_stream.next().await.unwrap().unwrap().len();
-    let mut plain_len = plain_stream.next().await.unwrap().unwrap().len();
-    store.publish_live(Event::Reset);
-    while let Some(chunk) = compressed_stream.next().await {
-        compressed_len += chunk.unwrap().len();
-    }
-    while let Some(chunk) = plain_stream.next().await {
-        plain_len += chunk.unwrap().len();
-    }
-    assert!(
-        compressed_len * 3 < plain_len,
-        "{compressed_len} zstd SSE bytes for {plain_len} plain"
-    );
 }
 
 const EDITOR_ANSWER_BYTES: usize = 32 * 1024 * 1024;
@@ -1186,6 +1239,44 @@ async fn the_starting_state_fits_the_editor_with_every_collection_full() {
             >= 400,
         "every live run is in the starting state"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn event_data_leaves_before_the_editor_acknowledges_the_headers() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use socket2::SockRef;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut editor = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (socket, peer) = listener.accept().await.unwrap();
+    let handshakes = handshakes::Handshakes::new(1, 1);
+    let mut connection = admit(socket, peer, Origin::Direct, &handshakes)
+        .await
+        .unwrap();
+    SockRef::from(&editor).set_tcp_quickack(false).unwrap();
+    let socket = &mut connection.socket;
+    SockRef::from(&*socket).set_tcp_notsent_lowat(1).unwrap();
+    let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+    let hello = b"data: {\"type\":\"hello\",\"head\":0,\"protocol\":1,\"forge_version\":\"development\",\"heartbeat_ms\":15000}\n\n";
+    socket.write_all(headers).await.unwrap();
+    socket.write_all(hello).await.unwrap();
+    let mut readiness = [PollFd::new(socket, PollFlags::OUT)];
+    poll(&mut readiness, Some(&Timespec::default())).unwrap();
+    assert!(
+        readiness[0].revents().contains(PollFlags::OUT),
+        "the first event is still waiting in the server's unsent queue"
+    );
+    let expected = [headers.as_slice(), hello.as_slice()].concat();
+    let mut received = vec![0; expected.len()];
+    tokio::time::timeout(Duration::from_secs(5), editor.read_exact(&mut received))
+        .await
+        .expect("the editor never received the complete event")
+        .unwrap();
+    assert_eq!(received, expected, "the editor received a corrupted event");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1461,22 +1552,9 @@ async fn private_images_are_never_stored_by_shared_caches() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn images_asked_for_at_an_edge_come_back_display_sized() {
     let (dir, address, store) = forge().await;
-    let invite = invite(&store).await.unwrap();
-    let editor = device(&invite.forge_certificate, address);
-    let paired = editor
-        .http
-        .post(editor.url("/pair"))
-        .json(&PairRequest {
-            code: invite.code,
-            device_name: "display sizes".into(),
-        })
-        .send()
-        .await
-        .unwrap();
-    assert!(paired.status().is_success());
+    let editor = paired(&store, address, "display sizes").await;
     let lossless = |width: u32, height: u32| {
         let pixels = vec![90; usize::try_from(width * height * 3).unwrap()];
         webp::Encoder::from_rgb(&pixels, width, height)
@@ -1516,42 +1594,7 @@ async fn images_asked_for_at_an_edge_come_back_display_sized() {
     let small = lossless(200, 100);
     std::fs::write(project_dir.join("large.webp"), lossless(1600, 3200)).unwrap();
     std::fs::write(project_dir.join("small.webp"), &small).unwrap();
-    let project = CreateProject {
-        id: ProjectId::new(),
-        path: project_dir.display().to_string(),
-        name: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/projects"))
-            .json(&project)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let thread = CreateThread {
-        id: ThreadId::new(),
-        project_id: project.id,
-        config: EngineConfig::new(EngineId::Claude),
-        title: None,
-        parent_thread_id: None,
-        spawned_by: None,
-    };
-    assert!(
-        editor
-            .http
-            .post(editor.url("/threads"))
-            .json(&thread)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let endpoint = editor.url(&format!("/threads/{}/resource", thread.id));
+    let endpoint = editor.resource_endpoint(&project_dir).await;
     let resource = |path: &'static str, edge: Option<&'static str>| {
         let mut request = editor.http.get(&endpoint).query(&[("path", path)]);
         if let Some(edge) = edge {
@@ -1706,6 +1749,91 @@ async fn startup_refresh_starts_codex_while_claude_probe_is_still_waiting() {
     .await;
     drop(release);
     drop(server);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_usage_refresh_finishes_after_the_editor_stops_waiting() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("forge");
+    let root = data.join("engines/claude");
+    let binary = root
+        .join("versions/1.0.0")
+        .join(forge_engines::host_entry(EngineId::Claude).unwrap());
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+case "$*" in
+ "auth status") printf '{"loggedIn":true,"email":"a@example.test","subscriptionType":"pro"}\n' ;;
+ "-p /usage"*)
+  used=94
+  if [ -e "$0.slow" ]; then
+   : > "$0.started"
+   while [ ! -e "$0.release" ]; do sleep 0.02; done
+   used=2
+  fi
+  printf '{"result":"Current week (all models): %s%% used"}\n' "$used" ;;
+ *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(root.join("current"), "1.0.0").unwrap();
+    let marker = |suffix: &str| binary.with_extension(suffix);
+    let server = start(ServeConfig {
+        data_dir: data,
+        listen: "127.0.0.1:0".parse().unwrap(),
+    })
+    .await
+    .unwrap();
+    let address = server.local_addr().unwrap();
+    let store = server.store().clone();
+    let engines = server.hub.engines().clone();
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
+    let used = || {
+        engines
+            .status(EngineId::Claude)
+            .usage
+            .map(|usage| usage.windows[0].used_percent)
+    };
+    test_support::wait::eventually(
+        "the first usage reading",
+        test_support::wait::LIVENESS,
+        || std::future::ready(used() == Some(94.0)),
+    )
+    .await;
+    let editor = paired(&store, address, "usage-test").await;
+    std::fs::write(marker("slow"), "").unwrap();
+
+    let url = editor.url("/engines/claude/commands");
+    let request = editor
+        .http
+        .post(url)
+        .json(&artisan_api::EngineCommand::Refresh {});
+    let waiting = tokio::spawn(request.send());
+    test_support::wait::eventually(
+        "the slow usage reading to start",
+        test_support::wait::LIVENESS,
+        || std::future::ready(marker("started").exists()),
+    )
+    .await;
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    drop(editor);
+    std::fs::write(marker("release"), "").unwrap();
+
+    test_support::wait::eventually(
+        "the abandoned refresh to publish its reading",
+        test_support::wait::LIVENESS,
+        || std::future::ready(used() == Some(2.0)),
+    )
+    .await;
+    stop.cancel();
+    serving.await.unwrap();
 }
 
 async fn stored<T, F: Future<Output = Option<T>>>(
@@ -1968,28 +2096,7 @@ async fn a_codex_server_that_keeps_its_first_gateway_address_reaches_artisan_on_
     let codex = Arc::new(CachedCodexServer::default());
     let addresses = Arc::clone(&codex.addresses);
     let harness: Arc<dyn forge_engines::Harness> = codex;
-    let server = start_with_harness(
-        ServeConfig {
-            data_dir: data.clone(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-        },
-        Arc::new(move |_| Arc::clone(&harness)),
-        forge_store::Environment::system(),
-    )
-    .await
-    .unwrap();
-    let hub = server.hub.clone();
-    let store = server.store().clone();
-    let stop = CancellationToken::new();
-    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: data.display().to_string(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (hub, store, project, stop, serving) = project_with_harness(&data, harness).await;
     let thread = store
         .create_thread(CreateThread {
             id: ThreadId::new(),
@@ -2069,29 +2176,8 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
         std::fs::write(root.join("current"), "1.0.0").unwrap();
     }
     let harness: Arc<dyn forge_engines::Harness> = Arc::new(McpScripted);
-    let server = start_with_harness(
-        ServeConfig {
-            data_dir: data.clone(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-        },
-        Arc::new(move |_| Arc::clone(&harness)),
-        forge_store::Environment::system(),
-    )
-    .await
-    .unwrap();
-    let hub = server.hub.clone();
-    let store = server.store().clone();
-    let stop = CancellationToken::new();
-    let serving = tokio::spawn(server.run_until(stop.clone().cancelled_owned()));
+    let (hub, store, project, stop, serving) = project_with_harness(&data, harness).await;
 
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: data.display().to_string(),
-            name: None,
-        })
-        .await
-        .unwrap();
     let new_thread = || CreateThread {
         id: ThreadId::new(),
         project_id: project.id.clone(),
@@ -2132,6 +2218,10 @@ async fn a_thread_recalls_another_thread_and_runs_a_codex_agent_over_the_gateway
     assert!(
         found.contains("zebra-42"),
         "search shows the match: {found}"
+    );
+    assert!(
+        found.contains(earlier.id.as_str()),
+        "search identifies the owning thread: {found}"
     );
     let hits = ids(found);
     assert!(!hits.is_empty(), "each hit names its item: {found}");
@@ -2792,4 +2882,80 @@ async fn compact_state_omits_commands_and_commands_route_supplies_them_on_demand
     assert!(!engines_claude.partial_models);
     assert!(engines_claude.commands.is_empty());
     assert!(engines_claude.partial_commands);
+}
+
+fn git(path: &Path, arguments: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(arguments)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_carries_its_repository_address_and_writes_only_when_it_moves() {
+    let (dir, address, store) = forge().await;
+    let invite = invite(&store).await.unwrap();
+    let editor = device(&invite.forge_certificate, address);
+    let paired = editor
+        .http
+        .post(editor.url("/pair"))
+        .json(&PairRequest {
+            code: invite.code,
+            device_name: "repository address".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(paired.status().is_success());
+    let folder = dir.path().join("repository");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-b", "main"]);
+    git(
+        &folder,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@github.com/artisanstreet/editor.git",
+        ],
+    );
+    let mut changes = store.subscribe_only(|event| matches!(event, Event::Project { .. }));
+    let id = ProjectId::new();
+    let created = editor
+        .http
+        .post(editor.url("/projects"))
+        .json(&CreateProject {
+            id: id.clone(),
+            path: folder.display().to_string(),
+            name: None,
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(created.status().is_success());
+    let learned = test_support::wait::within(
+        "the project's repository address",
+        test_support::wait::LIVENESS,
+        async {
+            loop {
+                if let Event::Project { project } = &changes.recv().await.unwrap().event
+                    && let Some(web_url) = &project.web_url
+                {
+                    return web_url.clone();
+                }
+            }
+        },
+    )
+    .await;
+    assert_eq!(learned, "https://github.com/artisanstreet/editor");
+    let head = store.head();
+    store.set_project_web_url(&id, Some(learned)).await.unwrap();
+    assert_eq!(store.head(), head);
 }

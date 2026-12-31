@@ -19,7 +19,7 @@ pub(super) async fn identify(connection: Connection) -> Result<Presentation, Ide
         .map_err(IdentifyError::Owner)?;
     match native {
         Some(app) => Ok(app),
-        None if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() => {
+        None if forge_engines::wsl::interop_registered() => {
             super::windows::identify(connection).await
         }
         None => Err(IdentifyError::NotFound),

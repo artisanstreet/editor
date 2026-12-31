@@ -135,6 +135,12 @@ impl Hub {
                     .await?;
                 Continuation::Overloaded
             }
+            Retry::SignedOut => {
+                self.store()
+                    .update_daemon(move |board| board.cool(engine, model, now, now + 60_000))
+                    .await?;
+                Continuation::Overloaded
+            }
             Retry::UsageLimit { resets_at } => {
                 let until = resets_at.filter(|at| *at > now).unwrap_or(now + 900_000);
                 if engine != artisan_api::EngineId::OpenCode {
@@ -220,10 +226,9 @@ impl Hub {
         automatic: bool,
     ) -> Result<Selection, RouteError> {
         let request = self.daemon_request(project, role, false, automatic).await?;
-        let mut board = self.store().daemon_board().await?;
+        let board = self.store().daemon_board().await?;
         request
-            .admit(&mut board, None)
-            .map(|route| route.selection)
+            .select(&board)
             .map_err(|source| RouteError::Blocked {
                 project: project.clone(),
                 role,
@@ -358,8 +363,8 @@ impl Recovery {
         let Some(model) = model else { return Ok(None) };
         let continuation = hub.cool_down(engine, model, seat, failure).await?;
         let request = hub.daemon_request(project, *role, *images, false).await?;
-        let mut board = hub.store().daemon_board().await?;
-        match request.admit(&mut board, None) {
+        let board = hub.store().daemon_board().await?;
+        match request.select(&board) {
             Ok(_) => Ok(Some(forge_store::Park {
                 continuation,
                 due_at: now,

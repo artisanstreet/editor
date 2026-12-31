@@ -22,7 +22,7 @@ fn powershell() -> Command {
 }
 
 #[cfg(target_os = "linux")]
-fn powershell() -> Command {
+pub(super) fn powershell() -> Command {
     Command::new("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 }
 

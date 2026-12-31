@@ -137,6 +137,7 @@ fn phone_picker_opens_a_remote_child_and_registers_its_id_on_the_same_forge() {
                     seq: 10,
                     created_at: 0,
                     removed: false,
+                    web_url: None,
                 }))
             },
         ),

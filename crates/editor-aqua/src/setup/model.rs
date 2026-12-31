@@ -169,12 +169,6 @@ impl Choices {
         }
     }
 
-    fn select(&mut self, index: usize) {
-        if let Some(machine) = self.machines.get(index) {
-            self.selected = machine.clone();
-        }
-    }
-
     fn relocate(&mut self, folder: PathBuf) {
         if let Location::Movable { chosen, .. } = &mut self.location {
             *chosen = if folder.ends_with(FOLDER) {
@@ -280,12 +274,13 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
-    Selected(usize),
+    Selected(Machine),
     ChangeLocation,
     Located(PathBuf),
     FindDistros,
     RemoteDesktop(RemoteDesktop),
-    Started,
+    Install(Machine),
+    Retry,
     Back,
 }
 
@@ -407,8 +402,10 @@ impl Setup {
                 | Event::DistrosFound(_)
                 | Event::DistrosUnavailable(_),
             ) => None,
-            (State::Choosing(choices), Event::Chose(Choice::Selected(index))) => {
-                choices.select(index);
+            (State::Choosing(choices), Event::Chose(Choice::Selected(machine)))
+                if choices.machines.contains(&machine) =>
+            {
+                choices.selected = machine;
                 None
             }
             (State::Choosing(choices), Event::Chose(Choice::ChangeLocation)) => {
@@ -434,11 +431,13 @@ impl Setup {
                 choices.discovery = Discovery::Failed(reason);
                 None
             }
-            (State::Choosing(choices), Event::Chose(Choice::Started)) => {
+            (State::Choosing(choices), Event::Chose(Choice::Install(machine)))
+                if choices.selected == machine =>
+            {
                 let job = Job::Fresh(choices.clone());
                 Some(self.install(job))
             }
-            (State::Failed { job, .. }, Event::Chose(Choice::Started)) => {
+            (State::Failed { job, .. }, Event::Chose(Choice::Retry)) => {
                 let job = job.clone();
                 Some(self.install(job))
             }

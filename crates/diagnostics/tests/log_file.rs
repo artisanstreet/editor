@@ -2,11 +2,15 @@ use diagnostics::{Limit, log_file::open};
 use std::io::Write as _;
 use std::path::Path;
 
-fn lines(dir: &Path) -> Vec<String> {
-    let mut lines: Vec<String> = std::fs::read_dir(dir)
+fn log_paths(dir: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    std::fs::read_dir(dir)
         .expect("list the log folder")
         .map(|entry| entry.expect("read a log folder entry").path())
         .filter(|path| path.extension().is_none_or(|extension| extension != "lock"))
+}
+
+fn lines(dir: &Path) -> Vec<String> {
+    let mut lines: Vec<String> = log_paths(dir)
         .flat_map(|path| {
             std::fs::read_to_string(path)
                 .expect("read a log file")
@@ -17,20 +21,6 @@ fn lines(dir: &Path) -> Vec<String> {
         .collect();
     lines.sort();
     lines
-}
-
-fn logs(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .expect("list the log folder")
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .expect("read a log folder entry")
-                .path()
-                .extension()
-                .is_none_or(|extension| extension != "lock")
-        })
-        .count()
 }
 
 #[test]
@@ -53,7 +43,7 @@ fn two_processes_rotating_one_log_keep_every_line() {
     }
     written.sort();
     assert_eq!(lines(dir.path()), written);
-    assert!(logs(dir.path()) > 2, "the log rotated");
+    assert!(log_paths(dir.path()).count() > 2, "the log rotated");
 }
 
 #[test]
@@ -74,7 +64,7 @@ fn rotation_keeps_the_newest_archives_and_drops_older_ones() {
     let mut writer = open(&path, limit).unwrap();
     writer.write_all(b"after reopening\n").unwrap();
 
-    assert_eq!(logs(dir.path()), 3);
+    assert_eq!(log_paths(dir.path()).count(), 3);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "after reopening\n");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("forge.log.1")).unwrap(),

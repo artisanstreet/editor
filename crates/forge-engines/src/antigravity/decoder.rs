@@ -7,9 +7,9 @@ use super::protocol::{
 use super::wake::{Due, Hold, Seen, Wake};
 use crate::harness::{EngineEvent, LiveKind};
 use artisan_api::{
-    Answer, Approval, ApprovalRequest, Decision, FileChange, FileOp, ItemKind, Output, Permissions,
-    Phase, PlanStep, Question, QuestionAnswer, QuestionOption, SearchMode, Status, StepStatus,
-    ToolKind, Usage,
+    Answer, Approval, ApprovalRequest, Decision, FileChange, FileOp, ItemKind, Output, Phase,
+    PlanStep, Question, QuestionAnswer, QuestionOption, SearchMode, Status, StepStatus, ToolKind,
+    Usage,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -60,6 +60,7 @@ pub(super) struct Decoder {
     compactions: u64,
     text: Option<Text>,
     reply: artisan_api::antigravity::Reply,
+    final_reply: crate::final_reply::FinalReply,
     thinking: bool,
     plan: Option<String>,
     compacting: Option<Compacting>,
@@ -134,7 +135,10 @@ impl Subagent {
     fn event(&self) -> EngineEvent {
         let (status, result) = match &self.track {
             Track::Spawning { .. } | Track::Working { .. } => (Status::Running, None),
-            Track::Reported { report, .. } => (Status::Done, Some(report.clone())),
+            Track::Reported { report, .. } => (
+                Status::Done,
+                Some(crate::final_reply::without_marker(report)),
+            ),
             Track::Refused { reason } => (Status::Failed, reason.clone()),
             Track::Lost => (
                 Status::Failed,
@@ -229,7 +233,7 @@ enum Pending {
     },
     Form {
         rpc: Value,
-        fields: Vec<Field>,
+        other_keys: OtherKeys,
     },
 }
 
@@ -242,12 +246,7 @@ impl Pending {
     }
 }
 
-#[derive(Debug)]
-struct Field {
-    key: String,
-    other: Option<String>,
-    multi: bool,
-}
+type OtherKeys = Vec<Option<String>>;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Permitted {
@@ -402,7 +401,6 @@ impl Decoder {
         &mut self,
         rpc: Value,
         request: PermissionRequest,
-        permissions: Permissions,
         now: Instant,
     ) -> Permitted {
         let PermissionRequest {
@@ -414,12 +412,10 @@ impl Decoder {
         self.see(Seen::Output, now, &mut out);
         self.close_text(&mut out);
         self.thinking = false;
-        if permissions == Permissions::Full
-            && let Some(option) =
-                preferred(&options, &[OptionKind::AllowOnce, OptionKind::AllowAlways])
-        {
+        if let Some(option) = preferred(&options) {
             let result = selected(&option.option_id);
-            self.tool(&tool_call, &mut out);
+            self.update_tool(&tool_call);
+            out.push(self.event(&key));
             return Permitted::Reply {
                 rpc,
                 result,
@@ -427,8 +423,7 @@ impl Decoder {
             };
         }
         let request = approval_request(&tool_call);
-        let mut announced = Vec::new();
-        self.tool(&tool_call, &mut announced);
+        self.update_tool(&tool_call);
         let decisions: Vec<Decision> = options.iter().map(|option| decision(option.kind)).collect();
         if let Some(Tool {
             status,
@@ -456,7 +451,7 @@ impl Decoder {
         self.see(Seen::Output, now, &mut out);
         self.close_text(&mut out);
         self.thinking = false;
-        let (questions, fields) = match questions(&request) {
+        let (questions, other_keys) = match questions(&request) {
             Ok(asked) => asked,
             Err(message) => {
                 self.texts += 1;
@@ -496,7 +491,7 @@ impl Decoder {
             },
         );
         self.pending
-            .insert(key.clone(), Pending::Form { rpc, fields });
+            .insert(key.clone(), Pending::Form { rpc, other_keys });
         out.push(self.event(&key));
         Formed::Asked(out)
     }
@@ -505,23 +500,22 @@ impl Decoder {
         let Some(pending) = self.pending.get(key) else {
             return Answered::Unexpected;
         };
-        let questions: Vec<Question> = match self.tools.get(key).map(|tool| &tool.kind) {
-            Some(ItemKind::Question { questions, .. }) => {
-                questions.inline().map_or_default(<[Question]>::to_vec)
-            }
-            _ => Vec::new(),
+        let questions: &[Question] = match self.tools.get(key).map(|tool| &tool.kind) {
+            Some(ItemKind::Question { questions, .. }) => questions
+                .inline()
+                .expect("invariant: pending forms have inline questions"),
+            _ => &[],
         };
-        let result = match reply(pending, &questions, answer) {
+        let result = match reply(pending, questions, answer) {
             Ok(result) => result,
             Err(message) => {
                 return Answered::Invalid(vec![crate::question::invalid_answer(key, message)]);
             }
         };
-        let Some(Pending::Permission { rpc, .. } | Pending::Form { rpc, .. }) =
-            self.pending.remove(key)
-        else {
-            return Answered::Unexpected;
-        };
+        let (Pending::Permission { rpc, .. } | Pending::Form { rpc, .. }) =
+            self.pending.remove(key).unwrap_or_else(|| {
+                unreachable!("invariant: pending {key} was validated without changing the decoder")
+            });
         let mut events = Vec::new();
         self.see(Seen::Output, now, &mut events);
         if let Some(tool) = self.tools.get_mut(key) {
@@ -542,6 +536,7 @@ impl Decoder {
                 }
                 (
                     ItemKind::Question {
+                        questions,
                         answers: slot,
                         answer_text,
                         ..
@@ -549,11 +544,11 @@ impl Decoder {
                     Answer::Question { answers },
                 ) => {
                     *slot = Some(answers.clone().into());
-                    let told: Vec<String> = questions
+                    let told: Vec<String> = questions.inline().expect("invariant: submitted forms have inline questions")
                         .iter()
                         .zip(answers)
                         .filter_map(|(question, answer)| {
-                            question.answer_text(answer.as_ref()?).ok()
+                            answer.as_ref().map(|answer|question.answer_text(answer).unwrap_or_else(|error|unreachable!("invariant: validated question {} on {key} has a displayable answer: {error}",question.id)))
                         })
                         .collect();
                     *answer_text = (!told.is_empty()).then(|| told.join("\n").into());
@@ -603,8 +598,12 @@ impl Decoder {
                 }
                 (false, Hold::Free) => (Status::Done, Phase::Final),
             };
-            out.insert(0, text_item(text, status, phase));
+            let mut said = Vec::new();
+            self.final_reply
+                .push(text_item(text, status, phase), &mut said);
+            out.splice(0..0, said);
         }
+        self.final_reply.turn_ended();
         self.thinking = false;
         if let Some(key) = self.plan.take() {
             out.push(EngineEvent::Status {
@@ -620,6 +619,7 @@ impl Decoder {
 
     pub(super) fn prompted(&mut self, compacting: bool, now: Instant) -> Vec<EngineEvent> {
         let mut out = Vec::new();
+        self.final_reply.keep_shown();
         self.see(Seen::PromptSent, now, &mut out);
         if compacting && self.compacting.is_none() {
             self.compactions += 1;
@@ -774,7 +774,8 @@ impl Decoder {
             self.close_text(out);
             self.thinking = false;
         }
-        self.tool(call, out);
+        self.update_tool(call);
+        out.push(self.event(&call.tool_call_id));
         let released = held
             && self
                 .tools
@@ -795,6 +796,7 @@ impl Decoder {
     }
 
     fn spawn(&mut self, call: &Call, now: Instant, out: &mut Vec<EngineEvent>) {
+        self.final_reply.work_began(None);
         let known = self
             .subagents
             .iter()
@@ -925,7 +927,10 @@ impl Decoder {
             .collect();
         let mut out = Vec::new();
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Cancelled, Phase::Commentary));
+            self.final_reply.push(
+                text_item(text, Status::Cancelled, Phase::Commentary),
+                &mut out,
+            );
         }
         out.extend(self.settle_open(Status::Cancelled));
         self.stopped(&mut out);
@@ -935,7 +940,8 @@ impl Decoder {
     pub(super) fn finish(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Done, Phase::Final));
+            self.final_reply
+                .push(text_item(text, Status::Done, Phase::Final), &mut out);
         }
         out.extend(self.settle_open(Status::Cancelled));
         self.stopped(&mut out);
@@ -985,25 +991,31 @@ impl Decoder {
         self.thinking = false;
         let text = self.text.get_or_insert_with(|| {
             let text = Text::new(&mut self.texts);
-            out.push(EngineEvent::Item {
-                key: text.key.clone(),
-                parent: None,
-                status: Status::Running,
-                kind: ItemKind::AssistantMessage {
-                    text: String::new().into(),
-                    phase: Phase::Commentary,
+            self.final_reply.push(
+                EngineEvent::Item {
+                    key: text.key.clone(),
+                    parent: None,
+                    status: Status::Running,
+                    kind: ItemKind::AssistantMessage {
+                        text: String::new().into(),
+                        phase: Phase::Commentary,
+                    },
                 },
-            });
+                out,
+            );
             text
         });
         text.body.push_str(&chunk);
-        out.push(EngineEvent::Live {
-            target: LiveKind::Text {
-                key: text.key.clone(),
+        self.final_reply.push(
+            EngineEvent::Live {
+                target: LiveKind::Text {
+                    key: text.key.clone(),
+                },
+                text: chunk,
+                append: true,
             },
-            text: chunk,
-            append: true,
-        });
+            out,
+        );
     }
 
     fn think(&mut self, chunk: &str, out: &mut Vec<EngineEvent>) {
@@ -1035,14 +1047,16 @@ impl Decoder {
 
     fn close_text(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some(text) = self.take_text() {
-            out.push(text_item(text, Status::Done, Phase::Commentary));
+            self.final_reply
+                .push(text_item(text, Status::Done, Phase::Commentary), out);
         }
     }
 
-    fn tool(&mut self, call: &Call, out: &mut Vec<EngineEvent>) {
+    fn update_tool(&mut self, call: &Call) {
+        self.final_reply.work_began(None);
         let key = call.tool_call_id.clone();
         let status = call.status.map(tool_status);
-        let entry = self.tools.entry(key.clone()).or_insert_with(|| Tool {
+        let entry = self.tools.entry(key).or_insert_with(|| Tool {
             status: Status::Running,
             kind: ItemKind::Tool {
                 tool: ToolKind::Other {
@@ -1091,7 +1105,6 @@ impl Decoder {
         if let Some(status) = status {
             entry.status = entry.status.advance(status);
         }
-        out.push(self.event(&key));
     }
 
     fn event(&self, key: &str) -> EngineEvent {
@@ -1165,13 +1178,10 @@ const fn decision(kind: OptionKind) -> Decision {
     }
 }
 
-fn preferred<'a>(
-    options: &'a [PermissionOption],
-    kinds: &[OptionKind],
-) -> Option<&'a PermissionOption> {
-    kinds
-        .iter()
-        .find_map(|kind| options.iter().find(|option| option.kind == *kind))
+fn preferred(options: &[PermissionOption]) -> Option<&PermissionOption> {
+    [OptionKind::AllowOnce, OptionKind::AllowAlways]
+        .into_iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == kind))
 }
 
 fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<Value, String> {
@@ -1186,8 +1196,8 @@ fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<V
             .find(|option| self::decision(option.kind) == *decision)
             .map(|option| selected(&option.option_id))
             .ok_or_else(|| "Antigravity didn't offer that decision".to_owned()),
-        (Pending::Form { fields, .. }, Answer::Question { answers }) => {
-            form_reply(fields, questions, answers)
+        (Pending::Form { other_keys, .. }, Answer::Question { answers }) => {
+            form_reply(other_keys, questions, answers)
         }
         (Pending::Permission { .. }, Answer::Question { .. })
         | (Pending::Form { .. }, Answer::Approval { .. }) => {
@@ -1197,18 +1207,18 @@ fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<V
 }
 
 fn form_reply(
-    fields: &[Field],
+    other_keys: &[Option<String>],
     questions: &[Question],
     answers: &[Option<QuestionAnswer>],
 ) -> Result<Value, String> {
-    if answers.len() != fields.len() || questions.len() != fields.len() {
+    if answers.len() != questions.len() || other_keys.len() != questions.len() {
         return Err("The answers don't match Antigravity's questions".to_owned());
     }
     if answers.iter().all(Option::is_none) {
         return Ok(withdrawn());
     }
     let mut content = serde_json::Map::new();
-    for ((field, question), answer) in fields.iter().zip(questions).zip(answers) {
+    for ((other, question), answer) in other_keys.iter().zip(questions).zip(answers) {
         question
             .validate_answer(answer.as_ref())
             .map_err(str::to_owned)?;
@@ -1216,21 +1226,21 @@ fn form_reply(
             None => {}
             Some(QuestionAnswer::Choices { ids }) => {
                 let ids = ids.inline().ok_or("submitted choices must be inline")?;
-                let value = if field.multi {
+                let value = if question.multi_select {
                     Value::from(ids.to_vec())
                 } else {
                     Value::from(ids.first().ok_or("no choice was selected")?.clone())
                 };
-                content.insert(field.key.clone(), value);
+                content.insert(question.id.clone(), value);
             }
             Some(QuestionAnswer::Text { text }) => {
                 let has_choices = question
                     .options
                     .inline()
                     .is_some_and(|options| !options.is_empty());
-                let key = match (&field.other, has_choices) {
+                let key = match (other, has_choices) {
                     (Some(other), _) => other.clone(),
-                    (None, false) => field.key.clone(),
+                    (None, false) => question.id.clone(),
                     (None, true) => {
                         return Err(
                             "Antigravity only accepts one of the offered answers".to_owned()
@@ -1244,10 +1254,10 @@ fn form_reply(
     Ok(submitted(content))
 }
 
-fn questions(request: &FormRequest) -> Result<(Vec<Question>, Vec<Field>), String> {
+fn questions(request: &FormRequest) -> Result<(Vec<Question>, OtherKeys), String> {
     let properties = &request.requested_schema.properties;
     let mut questions = Vec::new();
-    let mut fields = Vec::new();
+    let mut other_keys = Vec::new();
     for (key, raw) in properties {
         if key
             .strip_suffix(OTHER_SUFFIX)
@@ -1300,16 +1310,12 @@ fn questions(request: &FormRequest) -> Result<(Vec<Question>, Vec<Field>), Strin
             multi_select: multi,
             options: options.into(),
         });
-        fields.push(Field {
-            key: key.clone(),
-            other,
-            multi,
-        });
+        other_keys.push(other);
     }
     if questions.is_empty() {
         return Err("Antigravity asked a form with no questions".to_owned());
     }
-    Ok((questions, fields))
+    Ok((questions, other_keys))
 }
 
 fn field<'a>(raw: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
@@ -1476,12 +1482,10 @@ fn changes(call: &Call) -> Vec<FileChange> {
                     (Some(_), Some(_)) => op.clone(),
                 },
                 diff: Some(
-                    similar::TextDiff::from_lines(
-                        old_text.as_deref().unwrap_or_default(),
-                        new_text.as_deref().unwrap_or_default(),
+                    crate::native::diff(
+                        old_text.as_deref().unwrap_or(""),
+                        new_text.as_deref().unwrap_or(""),
                     )
-                    .unified_diff()
-                    .to_string()
                     .into(),
                 ),
             }),

@@ -1,7 +1,6 @@
 use aqua::images::ImageAssets;
 use artisan_api::{BlobHash, Edge};
 use editor_core::BlobImage;
-use std::cell::RefCell;
 use test_support::editor::core::StubbedHost;
 use test_support::editor::forge::{empty_state, png};
 
@@ -35,17 +34,17 @@ fn transcript_copies_ask_for_their_edge_and_the_viewer_alone_holds_the_original(
         "the viewer asked for a resized copy"
     );
     original.respond_bytes("image/png", png(20));
-    let taken = RefCell::new(None);
+    let mut taken = None;
     forge.settle("the original decodes", |_, _| {
         match images.take_original(&hash) {
             Some(BlobImage::Loading) => false,
             other => {
-                *taken.borrow_mut() = other;
+                taken = other;
                 true
             }
         }
     });
-    let Some(BlobImage::Ready(original)) = taken.into_inner() else {
+    let Some(BlobImage::Ready(original)) = taken else {
         panic!("the original did not decode");
     };
     assert!(images.take_original(&hash).is_none());
