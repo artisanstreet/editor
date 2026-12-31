@@ -1,0 +1,818 @@
+gives Turn, Order ⊎, Prompt ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, takes_input, finished
+
+use std/data/list (any, count, flat_map, last, range)
+use std/format/json (Json)
+use std/text/text (holds)
+use antigravity/crew as crew
+use antigravity/decoder as d
+use antigravity/forms (withdrawn)
+use antigravity/frame as frame
+use antigravity/opening
+use antigravity/wake
+use event
+use json as json (at, text_at)
+use item (Decision)
+use reply (Given)
+use rpc (Refusal, method_not_found)
+use text/spacing (is_space, trimmed_start)
+
+Order  = Order {
+    version : Text,
+    folder : Text,
+    session : Maybe Text,
+    model : Maybe Text,
+    effort : Maybe Text,
+    servers : List Server,
+    gateways : List Text,
+    agent_limit : Maybe ℤ,
+    first : Prompt}
+Prompt = Prompt {id : Text, words : Text, images : List Text}
+
+Happening = Heard Text
+          ⊎ Unheard Text
+          ⊎ Exited Text
+          ⊎ Recalled (List Text)
+          ⊎ Loaded Prompt (List Json)
+          ⊎ Unloaded Text
+          ⊎ Steered Prompt
+          ⊎ Chosen Text Given
+          ⊎ Looked Bool
+          ⊎ Surveyed (Maybe (List crew.Record))
+          ⊎ Passed
+
+Act = Send Json
+    ⊎ Say Event
+    ⊎ Recall Text
+    ⊎ Load Prompt
+    ⊎ Look Text
+    ⊎ SurveyAgents Text
+    ⊎ Rest Outcome
+    ⊎ End Outcome
+
+Call = Greet ⊎ Resume Text ⊎ Create ⊎ SetMode ⊎ SetModel Text Text ⊎ SetEffort Text Text
+
+Step = Calling {call : Call, id : ℤ, deadline : ℤ} ⊎ Preparing ⊎ Turning ⊎ Stopping ℤ ⊎ Over
+
+Turn = Turn {
+    order : Order,
+    step : Step,
+    asked : ℤ,
+    id : Text,
+    levels : List Text,
+    options : List Json,
+    backlog : List frame.Frame,
+    prompts : List ℤ,
+    agent_limit : Maybe ℤ,
+    outcome : Outcome,
+    decoder : d.Decoder,
+    acts : List Act}
+
+open_timeout = 90000
+
+cancel_grace = 5000
+
+sign_in_required = -32000
+
+sign_in = "Sign in to Antigravity in Settings, then send the message again."
+
+silent = "Antigravity stopped responding for 15 minutes, so Forge stopped the turn."
+
+asking_mode = "default"
+
+opened : Order × ℤ → Turn × List Act
+  order, now ↦ taken
+      (call
+          (Turn {
+              order,
+              step = Preparing,
+              asked = 0,
+              id = "",
+              levels = [],
+              options = [],
+              backlog = [],
+              prompts = [],
+              agent_limit = order.agent_limit,
+              outcome = Succeeded,
+              decoder = d.serving
+                  (order.gateways
+                      ⧺ map order.servers (Local name _ _ _ ↦ name; Remote name _ _ _ ↦ name)),
+              acts = []})
+          Greet now)
+
+taken : Turn → Turn × List Act
+  turn ↦ (turn {acts = []}, turn.acts)
+
+act : Turn × List Act → Turn
+  turn, acts ↦ turn {acts = turn.acts ⧺ acts}
+
+heard_from : Turn × (d.Decoder × List Event) → Turn
+  turn, (decoder, events) ↦ act (turn {decoder}) (map events (event ↦ Say event))
+
+over : Turn × Outcome → Turn
+  turn, outcome ↦ act (turn {step = Over}) [End outcome]
+
+broken : Turn × Text → Turn
+  turn, message ↦ over turn (Broken {message, retry = None})
+
+finished : Turn → List Event
+  turn ↦ d.finish turn.decoder ▷ (_, events ↦ events)
+
+due_time : Turn → Maybe ℤ
+  turn ↦ turn.step ▷ (
+      Calling _ _ deadline ↦ Some deadline;
+      Stopping deadline    ↦ Some deadline;
+      Turning              ↦ d.due turn.decoder ▷ (Some (at, _) ↦ Some at; None ↦ None);
+      _                    ↦ None)
+
+takes_input : Turn → Bool
+  turn ↦ turn.step = Turning
+
+message : List (Text × Json) → Json
+  fields ↦ Obj (("jsonrpc", Str "2.0") ∷ fields)
+
+asking : Turn × Text × Json → Turn
+  turn, method, params ↦ act (turn {asked = id}) [Send
+      (message [("id", Whole id), ("method", Str method), ("params", params)])]
+      where id = turn.asked + 1
+
+replying : Json × Json → Act
+  id, result ↦ Send (message [("id", id), ("result", result)])
+
+refusing : Json × Text → Act
+  id, method ↦ Send
+      (message [
+          ("id", id),
+          (
+              "error",
+              Obj [
+                  ("code", Whole method_not_found),
+                  ("message", Str ("Artisan doesn't offer " ⧺ method))])])
+
+call : Turn × Call × ℤ → Turn
+  turn, wanted, now ↦ asking turn (method_of wanted) (params_of turn wanted) ▷ (turn ↦
+      turn {step = Calling {call = wanted, id = turn.asked, deadline = now + open_timeout}})
+
+method_of : Call → Text
+  Greet          ↦ "initialize"
+  Resume _       ↦ "session/resume"
+  Create         ↦ "session/new"
+  SetMode        ↦ "session/set_mode"
+  SetModel _ _   ↦ "session/set_config_option"
+  SetEffort _ _  ↦ "session/set_config_option"
+
+params_of : Turn × Call → Json
+  turn, wanted ↦ wanted ▷ (
+      Greet              ↦ greeting turn.order.version;
+      Resume id          ↦ opening_params (Some id) turn.order.folder turn.order.servers;
+      Create             ↦ opening_params None turn.order.folder turn.order.servers;
+      SetMode            ↦ Obj [("sessionId", Str turn.id), ("modeId", Str asking_mode)];
+      SetModel id value  ↦ option_params turn.id id value;
+      SetEffort id value ↦ option_params turn.id id value)
+
+option_params : Text × Text × Text → Json
+  session, id, value ↦ Obj [("sessionId", Str session), ("configId", Str id), ("value", Str value)]
+
+happened : Turn × Happening × ℤ → Turn × List Act
+  turn, happening, now ↦ taken (rested (told turn happening now))
+
+rested : Turn → Turn
+  turn ↦ turn.step = Turning
+          ∧ turn.prompts = []
+          ∧ ¬ d.is_waiting_on_user turn.decoder
+          ∧ d.is_quiet turn.decoder
+      ▷ (True ↦ act turn [Rest turn.outcome]; False ↦ turn)
+
+told : Turn × Happening × ℤ → Turn
+  turn, _, _            ↦ turn   when turn.step = Over
+  turn, happening, now  ↦ happening ▷ (
+      Heard line             ↦ frame.heard line ▷ (
+          heard ↦ framed turn heard now;
+          ✗ why ↦ broken turn ("decode Antigravity's output: " ⧺ unreadable_words why));
+      Unheard why            ↦ broken turn ("read Antigravity's output: " ⧺ why);
+      Exited why             ↦ broken turn ("Antigravity exited; " ⧺ why);
+      Recalled agents        ↦
+          act (turn {decoder = d.known_agents turn.decoder agents}) [Load turn.order.first];
+      Loaded prompt images   ↦ caught_up (prompted turn prompt images now) now;
+      Unloaded why           ↦ broken turn why;
+      Steered prompt         ↦ turn.step = Turning ▷ (True ↦ act turn [Load prompt]; False ↦ turn);
+      Chosen key reply       ↦ turn.step = Turning ▷ (
+          True  ↦ chosen turn key reply now;
+          False ↦ turn);
+      Looked is_queued       ↦ heard_from turn (d.probed turn.decoder is_queued now);
+      Surveyed (Some agents) ↦ heard_from turn (d.surveyed turn.decoder agents now);
+      Surveyed None          ↦ turn {decoder = d.survey_failed turn.decoder now};
+      Passed                 ↦ passed turn now)
+
+unreadable_words : frame.Unreadable → Text
+  frame.NotJson               ↦ "Antigravity wrote a line that isn't JSON"
+  frame.Shapeless             ↦ "Antigravity wrote a JSON-RPC frame with neither a method nor an id"
+  frame.BadParams method why  ↦
+      "Antigravity sent " ⧺ method ⧺ " with params Forge can't read: " ⧺ why
+
+framed : Turn × frame.Frame × ℤ → Turn
+  turn, heard, now ↦ turn.step ▷ (
+      Calling wanted id _ ↦ heard_calling turn wanted id heard now;
+      Turning             ↦ heard_turning turn heard now;
+      Stopping _          ↦ heard_stopping turn heard;
+      _                   ↦ turn {backlog = turn.backlog ⧺ [heard]})
+
+heard_calling : Turn × Call × ℤ × frame.Frame × ℤ → Turn
+  turn, wanted, id, heard, now ↦ heard ▷ (
+      frame.Answered other result    ↦ answered turn wanted result now when other = id;
+      frame.Unanswered other refusal ↦ unanswered turn wanted refusal now when other = id;
+      frame.Unsupported rpc method   ↦ act turn [refusing rpc method];
+      _                              ↦ turn {backlog = turn.backlog ⧺ [heard]})
+
+unanswered : Turn × Call × Refusal × ℤ → Turn
+  turn, wanted, refusal, now ↦ (wanted, is_signed_out refusal) ▷ (
+      (_, True)     ↦ broken turn sign_in;
+      (Resume _, _) ↦ call (act turn [Say SessionGone]) Create now;
+      _             ↦ broken turn (refused_words (method_of wanted) refusal))
+
+is_signed_out : Refusal → Bool
+  Refusal (Some code) _  ↦ code = sign_in_required
+  _                      ↦ False
+
+refused_words : Text × Refusal → Text
+  method, refusal ↦ "Antigravity refused " ⧺ method ⧺ ": "
+      ⧺ (refusal ▷ (
+          Refusal code said ↦ (code ▷ (
+                  Some n ↦ "the engine refused with code " ⧺ decimal n;
+                  None   ↦ "the engine refused"))
+              ⧺ (said ▷ (Some words ↦ ". The engine said: " ⧺ words; None ↦ ""));
+          WithoutResult     ↦ "the engine answered without a result"))
+
+unreadable_answer : Turn × Text × Text → Turn
+  turn, method, why ↦
+      broken turn ("Antigravity answered " ⧺ method ⧺ " in a shape Forge can't read: " ⧺ why)
+
+answered : Turn × Call × Json × ℤ → Turn
+  turn, wanted, result, now ↦ wanted ▷ (
+      Greet              ↦ turn.order.session ▷ (
+          Some id ↦ call turn (Resume id) now when id ≠ "";
+          _       ↦ call turn Create now);
+      Resume id          ↦ opened_with turn (method_of wanted) (Some id) result now;
+      Create             ↦ opened_with turn (method_of wanted) None result now;
+      SetMode            ↦ model_chosen turn now;
+      SetModel id value  ↦ configured_in result ▷ (
+          options ↦ effort_chosen (with_options turn options id value) now;
+          ✗ why   ↦ unreadable_answer turn (method_of wanted) why);
+      SetEffort id value ↦ configured_in result ▷ (
+          options ↦ ready (with_options turn options id value);
+          ✗ why   ↦ unreadable_answer turn (method_of wanted) why))
+
+with_options : Turn × Maybe (List Json) × Text × Text → Turn
+  turn, options, id, value ↦
+      turn {options = options ▷ (Some told ↦ told; None ↦ with_current turn.options id value)}
+
+opened_with : Turn × Text × Maybe Text × Json × ℤ → Turn
+  turn, method, resumed, result, now ↦ opened_in result ▷ (
+      opening ↦ (resumed ▷ (Some id ↦ Some id; None ↦ opening.session)) ▷ (
+          Some id ↦ mode_chosen
+              (act (turn {id, options = opening.options, levels = levels_in opening.options}) [Say
+                  (Session id)])
+              opening now
+              when id ≠ "";
+          _       ↦ broken turn "Antigravity opened a session without an id");
+      ✗ why   ↦ unreadable_answer turn method why)
+
+mode_chosen : Turn × Opening × ℤ → Turn
+  turn, opening, now ↦
+      any opening.modes (mode ↦ mode = asking_mode) ∧ opening.mode ≠ Some asking_mode ▷ (
+          True  ↦ call turn SetMode now;
+          False ↦ model_chosen turn now)
+
+model_chosen : Turn × ℤ → Turn
+  turn, now ↦ wanted_option turn.options "model" turn.order.model ▷ (
+      Some (id, value) ↦ call turn (SetModel id value) now;
+      None             ↦ effort_chosen turn now)
+
+effort_chosen : Turn × ℤ → Turn
+  turn, now ↦ wanted_option turn.options "thought_level"
+          (has_fixed_effort turn.options turn.levels ▷ (True ↦ None; False ↦ turn.order.effort))
+      ▷ (Some (id, value) ↦ call turn (SetEffort id value) now; None ↦ ready turn)
+
+ready : Turn → Turn
+  turn ↦ act
+      (heard_from (turn {step = Preparing})
+          (d.configured turn.decoder (frame.model_in (Arr turn.options))))
+      [Recall turn.id]
+
+prompted : Turn × Prompt × List Json × ℤ → Turn
+  turn, prompt, images, now ↦ asking (turn {step = Turning, agent_limit = None}) "session/prompt"
+          (Obj [("sessionId", Str turn.id), ("prompt", Arr (blocks prompt.words images limit))])
+      ▷ (turn ↦
+          act
+              (heard_from (turn {prompts = turn.prompts ⧺ [turn.asked]})
+                  (d.prompted turn.decoder is_compacting now))
+              [Say (InputAccepted prompt.id)])
+      where is_compacting = is_compaction prompt.words,
+            limit         = is_compacting ▷ (True ↦ None; False ↦ turn.agent_limit)
+
+is_compaction : Text → Bool
+  words ↦ words ▷ trimmed_start ▷ first_word ▷ (name ↦ name = "/compact")
+
+first_word : Char ⇝¹ Text
+  Read ""
+  Read word ? ⊣  ! word
+  Read word ? c  ! word   when is_space c
+  Read word ? c  ⇒ Read (word ⧺ text c)
+
+blocks : Text × List Json × Maybe ℤ → List Json
+  words, images, limit ↦ (limit ▷ (
+          Some count ↦ [text_block (delegation count ⧺ "\n\n")];
+          None       ↦ [])) ⧺ (words ≠ "" ∨ images = [] ▷ (True ↦ [text_block words]; False ↦ []))
+      ⧺ images
+
+text_block : Text → Json
+  words ↦ Obj [("type", Str "text"), ("text", Str words)]
+
+delegation : ℤ → Text
+  limit ↦ "Use Artisan's spawn_agent tool for all delegation. Run at most " ⧺ decimal limit
+      ⧺ " concurrent subagents in this thread. Wait for a slot before starting another. Do not use native subagent tools."
+
+caught_up : Turn × ℤ → Turn
+  turn, now ↦ fold turn.backlog (turn {backlog = []}) (turn, heard ↦ framed turn heard now)
+
+heard_turning : Turn × frame.Frame × ℤ → Turn
+  turn, heard, now ↦ heard ▷ (
+      frame.Answered id result                   ↦ is_prompt turn id ▷ (
+          True  ↦ prompt_over (without_prompt turn id) result now;
+          False ↦ turn);
+      frame.Unanswered id refusal                ↦ is_prompt turn id ▷ (
+          True  ↦ prompt_refused (without_prompt turn id) refusal;
+          False ↦ turn);
+      frame.Updated change                       ↦ heard_from turn (d.hear turn.decoder change now);
+      frame.MayUse rpc call offers               ↦
+          d.permission turn.decoder rpc call offers now ▷ (decoder, permitted, events ↦
+              permitted ▷ (
+                  d.Asking        ↦ heard_from turn (decoder, events);
+                  d.Granted reply ↦
+                      heard_from (act turn [replying reply.id reply.result]) (decoder, events)));
+      frame.FormAsked rpc key message properties ↦
+          d.form turn.decoder rpc key properties message now ▷ (decoder, formed, events ↦
+              formed ▷ (
+                  d.Showing          ↦ heard_from turn (decoder, events);
+                  d.Unshowable reply ↦
+                      act (heard_from turn (decoder, events)) [replying reply.id reply.result]));
+      frame.Unsupported rpc method               ↦ act turn [refusing rpc method];
+      frame.Noticed _                            ↦ turn)
+
+is_prompt : Turn × ℤ → Bool
+  turn, id ↦ any turn.prompts (prompt ↦ prompt = id)
+
+without_prompt : Turn × ℤ → Turn
+  turn, id ↦ turn {prompts = keep turn.prompts (prompt ↦ prompt ≠ id)}
+
+prompt_over : Turn × Json × ℤ → Turn
+  turn, result, now ↦ frame.ended_in result ▷ (
+      ended ↦ heard_from
+          (is_superseded ▷ (
+              True  ↦ turn;
+              False ↦ turn {outcome = outcome_of (text_at result "stopReason")}))
+          (d.ended turn.decoder ended is_superseded now)
+          where is_superseded = turn.prompts ≠ [];
+      ✗ why ↦ unreadable_answer turn "session/prompt" why)
+
+outcome_of : Maybe Text → Outcome
+  Some "cancelled"          ↦ Stopped
+  Some "refusal"            ↦ Refused
+  Some "max_tokens"         ↦ Broken {
+      message = "Antigravity stopped: the reply reached the model's output limit.",
+      retry = None}
+  Some "max_turn_requests"  ↦ Broken {
+      message = "Antigravity stopped: the turn reached its limit of model requests.",
+      retry = None}
+  _                         ↦ Succeeded
+
+prompt_refused : Turn × Refusal → Turn
+  turn, refusal ↦ turn {outcome = refused_outcome refusal} ▷ (turn ↦ turn.prompts = [] ▷ (
+      True  ↦ heard_from turn (d.abandoned turn.decoder);
+      False ↦ turn))
+
+refused_outcome : Refusal → Outcome
+  refusal  ↦ Broken {message = sign_in, retry = None}   when is_signed_out refusal
+  refusal  ↦ Broken {
+      message,
+      retry = any ["QUOTA_EXHAUSTED", "RESOURCE_EXHAUSTED", "quota"] (mark ↦ holds message mark) ▷ (
+          True  ↦ Some (AfterReset None);
+          False ↦ None)}
+      where message = refused_words "session/prompt" refusal
+
+chosen : Turn × Text × Given × ℤ → Turn
+  turn, key, reply, now ↦ d.answer turn.decoder key reply now ▷ (decoder, answered, events ↦
+      answered ▷ (
+          d.Replied sent ↦ heard_from (act turn [replying sent.id sent.result]) (decoder, events);
+          _              ↦ heard_from turn (decoder, events)))
+
+passed : Turn × ℤ → Turn
+  turn, now ↦ turn.step ▷ (
+      Calling wanted _ _ ↦
+          broken turn ("Antigravity didn't answer " ⧺ method_of wanted ⧺ " within 90s");
+      Stopping _         ↦ broken turn silent;
+      Turning            ↦ d.due turn.decoder ▷ (
+          Some (_, Probe)   ↦ act turn [Look turn.id];
+          Some (_, Survey)  ↦ act turn [SurveyAgents turn.id];
+          Some (_, Lapse)   ↦ heard_from turn (d.lapse turn.decoder now);
+          Some (_, Abandon) ↦ stopping turn now;
+          None              ↦ turn);
+      _                  ↦ turn)
+
+stopping : Turn × ℤ → Turn
+  turn, now ↦
+      d.cancel turn.decoder ▷ (decoder, replies, events ↦
+      act
+          (heard_from (act turn (map replies (reply ↦ replying reply.id reply.result))) (
+              decoder, events))
+          [Send
+              (message [
+                  ("method", Str "session/cancel"),
+                  ("params", Obj [("sessionId", Str turn.id)])])]
+      ▷ (turn ↦ stopped (turn {step = Stopping (now + cancel_grace)})))
+
+stopped : Turn → Turn
+  turn ↦ turn.prompts = [] ▷ (True ↦ broken turn silent; False ↦ turn)
+
+heard_stopping : Turn × frame.Frame → Turn
+  turn, heard ↦ heard ▷ (
+      frame.Answered id _          ↦ stopped (without_prompt turn id);
+      frame.Unanswered id _        ↦ stopped (without_prompt turn id);
+      frame.MayUse rpc _ _         ↦ act turn [replying rpc d.dismissed];
+      frame.FormAsked rpc _ _ _    ↦ act turn [replying rpc withdrawn];
+      frame.Unsupported rpc method ↦ act turn [refusing rpc method];
+      _                            ↦ turn)
+
+story : Order × List Text → List Text
+  order, lines ↦ fold lines (opened order 0 ▷ (turn, acts ↦ (turn, map acts act_shown)))
+          ((turn, shown), line ↦
+              happened turn (happening_in line) (due_time turn ▷ (Some at ↦ at; None ↦ 0))
+              ▷ (turn, acts ↦ (turn, shown ⧺ map acts act_shown)))
+      ▷ (_, shown ↦ shown)
+
+happening_in : Text → Happening
+  line ↦ line ▷ (
+      "recalled" ↦ Recalled [];
+      "loaded"   ↦ Loaded (Prompt {id = "a", words = "go", images = []}) [];
+      "compacts" ↦ Loaded (Prompt {id = "c", words = " /compact now", images = []}) [];
+      "pictured" ↦ Loaded (Prompt {id = "p", words = "", images = ["a.png"]}) [Str "picture"];
+      "steered"  ↦ Steered (Prompt {id = "b", words = "more", images = []});
+      "denies"   ↦ Chosen "ask" (Decided DenyOnce);
+      "quiet"    ↦ Looked False;
+      "late"     ↦ Passed;
+      "exited"   ↦ Exited "nothing on stderr";
+      _          ↦ Heard line)
+
+act_shown : Act → Text
+  Send frame       ↦ "send " ⧺ json.written frame
+  Say event        ↦ "say " ⧺ json.written (event_json event)
+  Recall id        ↦ "recall " ⧺ id
+  Load prompt      ↦ "load " ⧺ prompt.id
+  Look id          ↦ "look " ⧺ id
+  SurveyAgents id  ↦ "survey " ⧺ id
+  Rest outcome     ↦ "rest " ⧺ json.written (outcome_json outcome)
+  End outcome      ↦ "end " ⧺ json.written (outcome_json outcome)
+
+plain : Order = Order {
+    version = "1",
+    folder = "/w",
+    session = None,
+    model = None,
+    effort = None,
+    servers = [],
+    gateways = [],
+    agent_limit = None,
+    first = Prompt {id = "a", words = "go", images = []}}
+
+test story from "crates/forge-engines/src/antigravity.rs"
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}"])           ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}", "rest \"done\""]
+  (plain, ["{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"x\"}}"])               ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"Sign in to Antigravity in Settings, then send the message again.\",\"retry\":null}}"]
+  (plain, ["{\"id\":1,\"error\":{\"code\":-5,\"message\":\"broke\"}}"])               ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"Antigravity refused initialize: the engine refused with code -5. The engine said: broke\",\"retry\":null}}"]
+  (plain, ["late"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"Antigravity didn't answer initialize within 90s\",\"retry\":null}}"]
+  (plain, ["{\"id\":1,\"result\":{}}", "late"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "end {\"failed\":{\"message\":\"Antigravity didn't answer session/new within 90s\",\"retry\":null}}"]
+  (plain, ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{}}"])                   ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "end {\"failed\":{\"message\":\"Antigravity opened a session without an id\",\"retry\":null}}"]
+  (plain, ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":1}}"])    ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "end {\"failed\":{\"message\":\"Antigravity answered session/new in a shape Forge can't read: invalid type: integer `1`, expected a string\",\"retry\":null}}"]
+  (
+      plain {session = Some "old"},
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"error\":{\"code\":-1,\"message\":\"gone\"}}",
+          "{\"id\":3,\"result\":{\"sessionId\":\"new\"}}", "recalled"])               ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/resume\",\"params\":{\"sessionId\":\"old\",\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say \"session_gone\"",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"new\"}", "recall new", "load a"]
+  (
+      plain {session = Some "old"},
+      ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{}}", "recalled"])           ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/resume\",\"params\":{\"sessionId\":\"old\",\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"old\"}", "recall old", "load a"]
+  (
+      plain {session = Some "old"},
+      ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"error\":{\"code\":-32000,\"message\":\"x\"}}"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/resume\",\"params\":{\"sessionId\":\"old\",\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "end {\"failed\":{\"message\":\"Sign in to Antigravity in Settings, then send the message again.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}",
+          "{\"id\":2,\"result\":{\"sessionId\":\"s\",\"modes\":{\"currentModeId\":\"yolo\",\"availableModes\":[{\"id\":\"default\"},{\"id\":\"yolo\"}]}}}",
+          "{\"id\":3,\"result\":{}}", "recalled"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":\"s\",\"modeId\":\"default\"}}",
+      "recall s", "load a"]
+  (
+      plain,
+      [
+          "{\"id\":\"u\",\"method\":\"fs/read_text_file\",\"params\":{}}",
+          "{\"id\":1,\"result\":{}}",
+          "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Hi\"}}}}",
+          "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled", "loaded",
+          "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}"])                     ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"u\",\"error\":{\"code\":-32601,\"message\":\"Artisan doesn't offer fs/read_text_file\"}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "say {\"item\":{\"key\":\"text:1\",\"parent\":null,\"status\":\"running\",\"kind\":{\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}}}",
+      "say {\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Hi\",\"append\":true}}",
+      "say {\"item\":{\"key\":\"text:1\",\"parent\":null,\"status\":\"done\",\"kind\":{\"type\":\"assistant_message\",\"text\":\"Hi\",\"phase\":\"final\"}}}",
+      "rest \"done\""]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "steered", "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}",
+          "{\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}"])                     ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}", "load b", "rest \"done\"", "rest \"done\""]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "steered", "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}",
+          "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Hi\"}}}}",
+          "{\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}"])                     ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}", "load b",
+      "send {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "say {\"item\":{\"key\":\"text:1\",\"parent\":null,\"status\":\"running\",\"kind\":{\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}}}",
+      "say {\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Hi\",\"append\":true}}",
+      "say {\"item\":{\"key\":\"text:1\",\"parent\":null,\"status\":\"done\",\"kind\":{\"type\":\"assistant_message\",\"text\":\"Hi\",\"phase\":\"final\"}}}",
+      "rest \"done\""]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"error\":{\"code\":1,\"message\":\"RESOURCE_EXHAUSTED\"}}"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "rest {\"failed\":{\"message\":\"Antigravity refused session/prompt: the engine refused with code 1. The engine said: RESOURCE_EXHAUSTED\",\"retry\":{\"usage_limit\":null}}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"error\":{\"code\":-32000,\"message\":\"x\"}}"])      ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "rest {\"failed\":{\"message\":\"Sign in to Antigravity in Settings, then send the message again.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":9,\"result\":{\"stopReason\":\"end_turn\"}}",
+          "{\"id\":3,\"result\":{\"stopReason\":\"max_tokens\"}}"])                   ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "rest {\"failed\":{\"message\":\"Antigravity stopped: the reply reached the model's output limit.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"max_turn_requests\"}}"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "rest {\"failed\":{\"message\":\"Antigravity stopped: the turn reached its limit of model requests.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"refusal\"}}"])            ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}", "rest \"refused\""]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"cancelled\"}}"])          ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}", "rest \"cancelled\""]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "{\"id\":3,\"result\":{\"stopReason\":\"bored\"}}"])              ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "end {\"failed\":{\"message\":\"Antigravity answered session/prompt in a shape Forge can't read: unknown variant `bored`, expected one of `end_turn`, `max_tokens`, `max_turn_requests`, `refusal`, `cancelled`\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded",
+          "{\"id\":\"r\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"ls\"},\"options\":[{\"optionId\":\"n\",\"name\":\"n\",\"kind\":\"reject_once\"}]}}",
+          "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}", "denies"])           ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "say {\"item\":{\"key\":\"ask\",\"parent\":null,\"status\":\"awaiting_user\",\"kind\":{\"type\":\"tool\",\"tool\":{\"kind\":\"other\",\"name\":\"ls\"},\"title\":\"ls\",\"approval\":{\"request\":{\"type\":\"command\",\"command\":\"ls\"},\"options\":[\"deny_once\"]}}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"r\",\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"n\"}}}",
+      "say {\"item\":{\"key\":\"ask\",\"parent\":null,\"status\":\"declined\",\"kind\":{\"type\":\"tool\",\"tool\":{\"kind\":\"other\",\"name\":\"ls\"},\"title\":\"ls\",\"approval\":{\"request\":{\"type\":\"command\",\"command\":\"ls\"},\"options\":[\"deny_once\"],\"decision\":\"deny_once\"}}}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded",
+          "{\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{}}}",
+          "{\"id\":\"u\",\"method\":\"fs/read_text_file\",\"params\":{}}"])           ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "say {\"item\":{\"key\":\"form-error:1\",\"parent\":null,\"status\":\"done\",\"kind\":{\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Antigravity asked a form with no questions\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"f\",\"result\":{\"action\":\"cancel\"}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"u\",\"error\":{\"code\":-32601,\"message\":\"Artisan doesn't offer fs/read_text_file\"}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "late",
+          "{\"id\":\"r\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"ls\"},\"options\":[{\"optionId\":\"n\",\"name\":\"n\",\"kind\":\"reject_once\"}]}}",
+          "{\"id\":\"u\",\"method\":\"fs/read_text_file\",\"params\":{}}",
+          "{\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{}}}",
+          "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Hi\"}}}}",
+          "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}"])                     ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "send {\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\"}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"r\",\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"u\",\"error\":{\"code\":-32601,\"message\":\"Artisan doesn't offer fs/read_text_file\"}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":\"f\",\"result\":{\"action\":\"cancel\"}}",
+      "end {\"failed\":{\"message\":\"Antigravity stopped responding for 15 minutes, so Forge stopped the turn.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "late", "late"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "send {\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s\"}}",
+      "end {\"failed\":{\"message\":\"Antigravity stopped responding for 15 minutes, so Forge stopped the turn.\",\"retry\":null}}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "loaded", "exited"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}",
+      "end {\"failed\":{\"message\":\"Antigravity exited; nothing on stderr\",\"retry\":null}}"]
+  (
+      plain {agent_limit = Some 2},
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "compacts", "loaded"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\" /compact now\"}]}}",
+      "say {\"item\":{\"key\":\"compaction:1\",\"parent\":null,\"status\":\"running\",\"kind\":{\"type\":\"compaction\"}}}",
+      "say {\"input_accepted\":\"c\"}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"go\"}]}}",
+      "say {\"input_accepted\":\"a\"}"]
+  (
+      plain {agent_limit = Some 2},
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "pictured"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[{\"type\":\"text\",\"text\":\"Use Artisan's spawn_agent tool for all delegation. Run at most 2 concurrent subagents in this thread. Wait for a slot before starting another. Do not use native subagent tools.\\n\\n\"},\"picture\"]}}",
+      "say {\"input_accepted\":\"p\"}"]
+  (
+      plain,
+      [
+          "{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"sessionId\":\"s\"}}", "recalled",
+          "pictured"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "send {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[]}}",
+      "say {\"session\":\"s\"}", "recall s", "load a",
+      "send {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[\"picture\"]}}",
+      "say {\"input_accepted\":\"p\"}"]
+  (plain, ["{"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"decode Antigravity's output: Antigravity wrote a line that isn't JSON\",\"retry\":null}}"]
+  (plain, ["{\"id\":-1}"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"decode Antigravity's output: Antigravity wrote a JSON-RPC frame with neither a method nor an id\",\"retry\":null}}"]
+  (plain, ["{\"method\":\"session/update\"}"])  ↦ [
+      "send {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false,\"elicitation\":{\"form\":{}}},\"clientInfo\":{\"name\":\"artisan\",\"title\":\"Artisan Editor\",\"version\":\"1\"}}}",
+      "end {\"failed\":{\"message\":\"decode Antigravity's output: Antigravity sent session/update with params Forge can't read: invalid type: null, expected struct SessionUpdate\",\"retry\":null}}"]
+
+law story_ends
+  ∀ lines : List (0‥9). story_ends lines ▷ (ends, sent, last ↦
+      ends ≤ 1 ∧ sent = numbered_from 1 (#sent) ∧ (ends = 0 ∨ last))
+
+story_ends : List (0‥9) → ℤ × List ℤ × Bool
+  lines ↦ fold lines (opened plain 0) ((turn, acts), line ↦
+          happened turn (happening_in (sketch line)) (due_time turn ▷ (Some at ↦ at; None ↦ 0))
+          ▷ (turn, more ↦ (turn, acts ⧺ more)))
+      ▷ (turn, acts ↦ (
+          count acts (act ↦ act ▷ (End _ ↦ True; _ ↦ False)),
+          flat_map acts (act ↦ act ▷ (
+              Send frame ↦ (at frame "id" ▷ (Whole id ↦ [id]; _ ↦ []));
+              _          ↦ [])),
+          last acts ▷ (Some (End _) ↦ turn.step = Over; _ ↦ False)))
+
+numbered_from : ℤ × ℤ → List ℤ
+  first, count ↦ range first (first + count - 1)
+
+sketch : 0‥9 → Text
+  0  ↦ "{\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}"
+  1  ↦ "{\"id\":2,\"result\":{\"sessionId\":\"s\",\"stopReason\":\"end_turn\"}}"
+  2  ↦ "{\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}}"
+  3  ↦ "{\"id\":4,\"error\":{\"code\":1}}"
+  4  ↦ "recalled"
+  5  ↦ "loaded"
+  6  ↦ "steered"
+  7  ↦ "late"
+  8  ↦ "exited"
+  _  ↦ "{\"id\":2,\"error\":{\"code\":1}}"

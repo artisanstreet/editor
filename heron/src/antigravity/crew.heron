@@ -1,5 +1,5 @@
 gives Crew, Record ⊎, Doing ⊎, empty_crew, is_member, called, instructed, surveyed, stopped,
-    is_working, with_known, survey_at
+    is_working, with_known, survey_at, surveys_again
 
 use std/data/list (any, find_first, flat_map, unique_by)
 use std/data/set as sets

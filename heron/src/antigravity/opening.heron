@@ -1,0 +1,147 @@
+gives Opening ⊎, Server ⊎, opened_in, configured_in, wanted_option, with_current, levels_in,
+    has_fixed_effort, greeting, opening_params
+
+use std/data/list (any, find_first, flat_map)
+use std/format/json (Json)
+use std/text/text (ends_with, split, starts_with)
+use antigravity/frame (choice_fault, config_shape, model_in)
+use json as json (at, items_at, text_at, with_member)
+use shape
+
+Opening = Opening {session : Maybe Text, mode : Maybe Text, modes : List Text, options : List Json}
+
+Server = Local {name : Text, command : Text, args : List Text, environment : List (Text × Text)}
+       ⊎ Remote {name : Text, url : Text, is_sse : Bool, headers : List (Text × Text)}
+
+opened_shape = Record "Opened" [
+    may "sessionId" Words,
+    may "models"
+        (Record "Models" [or_default "availableModels"
+            (Listed (Record "Listed" [must "modelId" Words]))]),
+    may "modes"
+        (Record "Modes" [
+            may "currentModeId" Words,
+            or_default "availableModes" (Listed (Record "Mode" [must "id" Words]))]),
+    or_default "configOptions" (Listed config_shape)]
+
+configured_shape = Record "Configured" [may "configOptions" (Listed config_shape)]
+
+opened_in : Json → Opening ✗ Text
+  answer ↦ fitted answer opened_shape ▷ (opened ↦ Opening {
+      session = text_at opened "sessionId",
+      mode = text_at (at opened "modes") "currentModeId",
+      modes = flat_map (rows_in (at opened "modes") "availableModes") (mode ↦ text_at mode "id" ▷ (
+          Some id ↦ [id];
+          None    ↦ [])),
+      options = with_known_choices (rows_in opened "configOptions")})
+
+configured_in : Json → Maybe (List Json) ✗ Text
+  answer ↦ fitted answer configured_shape ▷ (configured ↦ items_at configured "configOptions" ▷ (
+      Some options ↦ Some (with_known_choices options);
+      None         ↦ None))
+
+with_known_choices : List Json → List Json ✗ Text
+  options ↦ choice_fault options ▷ (Some why ✗ why; None ↦ options)
+
+rows_in : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some rows ↦ rows; None ↦ [])
+
+is_of : Json × Text → Bool
+  option, category ↦ text_at option "category" = Some category ∨ text_at option "id" = Some category
+
+choices : Json → List Text
+  option ↦ flat_map (rows_in option "options") offered
+
+offered : Json → List Text
+  choice ↦ text_at choice "value" ▷ (
+      Some value ↦ [value];
+      None       ↦ flat_map (rows_in choice "options") offered)
+
+wanted_option : List Json × Text × Maybe Text → Maybe (Text × Text)
+  options, category, Some wanted  ↦ find_first options (option ↦ is_of option category) ▷ (
+      Some option ↦ text_at option "id" ▷ (Some id ↦ Some (id, wanted); None ↦ None)
+          when text_at option "currentValue" ≠ Some wanted
+              ∧ any (choices option) (value ↦ value = wanted);
+      _           ↦ None)
+      when wanted ≠ ""
+  _, _, _                         ↦ None
+
+with_current : List Json × Text × Text → List Json
+  options, id, value ↦ map options (option ↦ text_at option "id" = Some id ▷ (
+      True  ↦ with_member option "currentValue" (Str value);
+      False ↦ option))
+
+levels_in : List Json → List Text
+  options ↦ find_first options (option ↦ is_of option "thought_level") ▷ (
+      Some option ↦ choices option;
+      None        ↦ [])
+
+has_fixed_effort : List Json × List Text → Bool
+  options, levels ↦ model_in (Arr options) ▷ (
+      Some model ↦ ¬ is_orchestrator model ∧ any levels (level ↦ ends_with model ("-" ⧺ level));
+      None       ↦ False)
+
+is_orchestrator : Text → Bool
+  model ↦ starts_with model "gemini-" ∧ any (split model "-") (word ↦ word = "orchestrator")
+
+greeting : Text → Json
+  version ↦ Obj [
+      ("protocolVersion", Whole 1),
+      (
+          "clientCapabilities",
+          Obj [
+              ("fs", Obj [("readTextFile", Flag False), ("writeTextFile", Flag False)]),
+              ("terminal", Flag False),
+              ("elicitation", Obj [("form", Obj [])])]),
+      (
+          "clientInfo",
+          Obj [("name", Str "artisan"), ("title", Str "Artisan Editor"), ("version", Str version)])]
+
+opening_params : Maybe Text × Text × List Server → Json
+  session, folder, servers ↦ Obj
+      ((session ▷ (Some id ↦ [("sessionId", Str id)]; None ↦ []))
+          ⧺ [("cwd", Str folder), ("mcpServers", Arr (map servers server_json))])
+
+server_json : Server → Json
+  Local name program args environment  ↦ Obj [
+      ("name", Str name),
+      ("command", Str program),
+      ("args", Arr (map args (arg ↦ Str arg))),
+      ("env", pairs environment)]
+  Remote name url is_sse headers       ↦ Obj [
+      ("type", Str (is_sse ▷ (True ↦ "sse"; False ↦ "http"))),
+      ("name", Str name),
+      ("url", Str url),
+      ("headers", pairs headers)]
+
+pairs : List (Text × Text) → Json
+  rows ↦ Arr (map rows (name, value ↦ Obj [("name", Str name), ("value", Str value)]))
+
+fixes : Text × List Text → Bool
+  model, levels ↦ has_fixed_effort [Obj [("id", Str "model"), ("currentValue", Str model)]] levels
+
+test fixes from "crates/forge-engines/src/antigravity.rs"
+  ("gpt-oss-120b-medium", ["low", "medium"])          ↦ True
+  ("gemini-3.8-flash", ["low", "medium"])             ↦ False
+  ("gemini-pro-orchestrator-low", ["low", "medium"])  ↦ False
+  ("medium", ["low", "medium"])                       ↦ False
+
+sketched : List Text × Text → List Json
+  values, current ↦ [Obj [
+      ("id", Str "m"),
+      ("category", Str "model"),
+      ("currentValue", Str current),
+      (
+          "options",
+          Arr [Obj [
+              ("name", Str "All"),
+              ("options", Arr (map values (value ↦ Obj [("value", Str value)])))]])]]
+
+law wanted_option
+  ∀ values : List Text, current, wanted : Text.
+      wanted_option (sketched values current) "model" (Some wanted)
+          = (wanted ≠ "" ∧ wanted ≠ current ∧ any values (value ↦ value = wanted) ▷ (
+              True  ↦ Some ("m", wanted);
+              False ↦ None))
+  ∀ values : List Text, current, wanted : Text.
+      wanted_option (with_current (sketched values current) "m" wanted) "model" (Some wanted) = None

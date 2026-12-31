@@ -1,5 +1,5 @@
 gives Frame ⊎, Change ⊎, Call ⊎, Wire ⊎, Part ⊎, Offer ⊎, Property ⊎, Ended ⊎, Spent ⊎,
-    Unreadable ⊎, heard, ended_in, model_in, property_in
+    Unreadable ⊎, heard, ended_in, model_in, property_in, config_shape, choice_fault
 
 use std/data/list (every, find_first, flat_map, range)
 use std/format/json (Json, member)
@@ -206,14 +206,15 @@ frame_in : Json → Frame ✗ Unreadable
           _                            ↦ Unsupported {rpc, method}))
 
 updated_in : Text × Json → Frame ✗ Unreadable
-  method, update ↦ every (rows_in update "configOptions") (option ↦
-              every (rows_in option "options") is_choice)
-          ∨ text_at update "sessionUpdate" ≠ Some "config_option_update"
-      ▷ (
-          True  ↦ Updated (change_in update);
-          False ✗ BadParams {
-              method,
-              why = "data did not match any variant of untagged enum ConfigChoice"})
+  method, update ↦ (text_at update "sessionUpdate" ▷ (
+          Some "config_option_update" ↦ choice_fault (rows_in update "configOptions");
+          _                           ↦ None))
+      ▷ (Some why ✗ BadParams {method, why}; None ↦ Updated (change_in update))
+
+choice_fault : List Json → Maybe Text
+  options ↦ every options (option ↦ every (rows_in option "options") is_choice) ▷ (
+      True  ↦ None;
+      False ↦ Some "data did not match any variant of untagged enum ConfigChoice")
 
 is_choice : Json → Bool
   choice ↦ fits choice
