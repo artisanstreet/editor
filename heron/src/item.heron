@@ -18,7 +18,11 @@ Kind = Message {text : Text, phase : Phase}
            exit_code : Maybe ℤ,
            approval : Maybe Approval}
      ⊎ Agent Subagent
-     ⊎ Asked {is_blocking : Bool, questions : Rows Question, answers : Maybe (Rows (Maybe Answer))}
+     ⊎ Asked {
+           is_blocking : Bool,
+           questions : Rows Question,
+           answers : Maybe (Rows (Maybe Answer)),
+           told : Maybe Content}
      ⊎ Plan {steps : Rows PlanStep, proposal : Maybe Content, approval : Maybe Approval}
      ⊎ Compaction {before : Maybe ℤ, after : Maybe ℤ}
      ⊎ Notice {notice : NoticeKind, text : Content}
@@ -125,12 +129,13 @@ compacted : Kind → Kind
       output = shortened_some output,
       exit_code,
       approval = compacted_approval approval}
-  Asked is_blocking questions answers       ↦ Asked {
+  Asked is_blocking questions answers told  ↦ Asked {
       is_blocking,
       questions = gathered (each_row questions compacted_question) question_json,
       answers = answers ▷ (
           Some chosen ↦ Some (gathered (each_row chosen compacted_answer) answer_json);
-          None        ↦ None)}
+          None        ↦ None),
+      told = shortened_some told}
   Plan steps proposal approval              ↦ Plan {
       steps = gathered (each_row steps (step ↦ step {text = shortened step.text})) step_json,
       proposal = shortened_some proposal,
@@ -244,12 +249,13 @@ kind_json : Kind → Json
           ⧺ when_some "context_used" agent.context_used count_json
           ⧺ when_some "model" agent.model words_json ⧺ when_true "background" agent.is_background
           ⧺ when_some "result" agent.result content_json)
-  Asked is_blocking questions answers       ↦ Obj
+  Asked is_blocking questions answers told  ↦ Obj
       ([
               ("type", Str "question"),
               ("blocking", Flag is_blocking),
               ("questions", rows_json questions question_json)]
-          ⧺ when_some "answers" answers (chosen ↦ rows_json chosen answer_json))
+          ⧺ when_some "answers" answers (chosen ↦ rows_json chosen answer_json)
+          ⧺ when_some "answer_text" told content_json)
   Plan steps proposal approval              ↦ Obj
       ([("type", Str "plan"), ("steps", rows_json steps step_json)]
           ⧺ when_some "proposal" proposal content_json

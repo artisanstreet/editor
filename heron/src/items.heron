@@ -68,7 +68,7 @@ kept_small : Items × Text × Status → Items
 
 unfinished : Items → List (Text × Tracked)
   items ↦ keep (maps.entries items.open) (_, known ↦
-      ¬ is_settled known.status ∧ (known.kind ▷ (Asked False _ _ ↦ False; _ ↦ True)))
+      ¬ is_settled known.status ∧ (known.kind ▷ (Asked False _ _ _ ↦ False; _ ↦ True)))
 
 cancelled : Items → Items × List Event
   items ↦ (

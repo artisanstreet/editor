@@ -530,7 +530,7 @@ prompted : Decoder × Maybe Text × Maybe Text → Decoder
 
 called : Decoder × Maybe Text × Bool × Text × Maybe Status × Maybe Tool × Maybe Text → Decoder
   decoder, scope, is_completed, id, status, tool, output ↦ items.found decoder.items id ▷ (
-      Some (items.Tracked {kind = Asked _ _ _}) ↦ (is_completed, status) ▷ (
+      Some (items.Tracked {kind = Asked _ _ _ _}) ↦ (is_completed, status) ▷ (
           (True, Some status) ↦ question_over decoder id status;
           _                   ↦ decoder);
       _ ↦ (status, tool) ▷ (

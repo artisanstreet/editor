@@ -134,8 +134,11 @@ inquired : Asks × Items × Text × Maybe Text × Bool × Json × List Question 
                   inquiries = maps.put asks.inquiries key
                       (Requested {rpc, ids = map questions (question ↦ question.id)})})
               items)
-          (renewed items key parent AwaitingUser
-              (Asked {is_blocking, questions = Rows questions, answers = None}))
+          (renewed items key parent AwaitingUser (Asked {
+              is_blocking,
+              questions = Rows questions,
+              answers = None,
+              told = None}))
 
 asked_later : Asks × Items × Text × Maybe Text × List Question → Change
   asks, items, _, _, []                ↦ unchanged asks items
@@ -145,8 +148,11 @@ asked_later : Asks × Items × Text × Maybe Text × List Question → Change
               inquiries = maps.put asks.inquiries key
                   (Written (map questions (question ↦ words_of question.text)))})
           items)
-      (track items key parent AwaitingUser
-          (Asked {is_blocking = False, questions = Rows questions, answers = None}))
+      (track items key parent AwaitingUser (Asked {
+          is_blocking = False,
+          questions = Rows questions,
+          answers = None,
+          told = None}))
 
 words_of : Content → Text
   Inline words  ↦ words
@@ -157,7 +163,7 @@ answered : Asks × Items × Text × Given → Change
       []           ↦ unchanged asks items;
       gate ∷ later ↦ decided asks items key decision gate later)
   asks, items, key, Told answers      ↦ (maps.find asks.inquiries key, found items key) ▷ (
-      (Some inquiry, Some (Tracked {kind = Asked _ questions _})) ↦
+      (Some inquiry, Some (Tracked {kind = Asked _ questions _ _})) ↦
           chosen_labels questions answers ▷ (
               labels ↦ told asks items key inquiry answers labels;
               ✗ why  ↦ (unchanged asks items) {events = [invalid_answer key why]});
@@ -206,9 +212,12 @@ told : Asks × Items × Text × Inquiry × List (Maybe Answer) × List (Maybe (L
                       False ↦ Done))})))
 
 with_answers : Kind × List (Maybe Answer) → Kind
-  Asked is_blocking questions _, answers  ↦
-      Asked {is_blocking, questions, answers = Some (Rows answers)}
-  kind, _                                 ↦ kind
+  Asked is_blocking questions _ _, answers  ↦ Asked {
+      is_blocking,
+      questions,
+      answers = Some (Rows answers),
+      told = None}
+  kind, _  ↦ kind
 
 sent : Change × Text × Inquiry × List (Maybe (List Text)) → Change
   change, key, Requested rpc ids, labels  ↦ change {

@@ -25,8 +25,11 @@ tool_kind : Text × Json → Kind ✗ Text
       "TodoWrite"       ↦ Plan {steps = Rows (todo_steps input), proposal = None, approval = None};
       "ExitPlanMode"    ↦
           Plan {steps = Rows [], proposal = some_content (text_at input "plan"), approval = None};
-      "AskUserQuestion" ↦
-          Asked {is_blocking = True, questions = Rows (questions input), answers = None};
+      "AskUserQuestion" ↦ Asked {
+          is_blocking = True,
+          questions = Rows (questions input),
+          answers = None,
+          told = None};
       _                 ↦ Use {
           tool = tool_used name input,
           title = text_at input "description",
