@@ -24,7 +24,7 @@ pub(crate) fn image_paint(
     aqua_ui::tree::TextInlinePaintContent::Image {
         image,
         size: text_size_px,
-        roundness: 0.30,
+        roundness: 0.22,
         rings: Outline::of(theme).rings(),
     }
 }
