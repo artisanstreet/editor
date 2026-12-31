@@ -22,6 +22,7 @@ aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-ui = { workspace = true }
 aqua-text.workspace = true
+chrono.workspace = true
 artisan-account.workspace = true
 artisan-api = { workspace = true, features = ["tls"] }
 artisan-payload.workspace = true

@@ -276,9 +276,17 @@ fn add_model_rule() -> Window {
     )
 }
 
+fn account_name() -> Window {
+    settings_form(SettingsPage::Account, "account-name")
+}
+
 type Open = fn() -> Window;
 
-const DIALOGS: [(&str, Open); 8] = [
+const DIALOGS: [(&str, Open); 9] = [
+    (
+        "How people see your name across Artisan Street.",
+        account_name,
+    ),
     ("Add an account", add_account),
     ("Add an account", add_api_key),
     ("Add an MCP server", add_mcp_server),

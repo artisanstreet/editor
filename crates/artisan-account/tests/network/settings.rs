@@ -35,6 +35,25 @@ fn the_session_list_shows_this_device_first_and_excludes_expired_and_revoked_tok
     );
 }
 
+#[test]
+fn a_session_is_named_after_whatever_the_server_knows_about_it() {
+    let label = |browser: Option<&str>, device: Option<&str>, device_name: &str| {
+        let sessions: Sessions = serde_json::from_value(json!({"sessions": [{
+            "id": "session", "device_name": device_name, "browser": browser, "device": device,
+            "created_at": "2026-01-15T08:00:00Z", "expires_at": "2026-02-15T08:00:00Z"
+        }]}))
+        .unwrap();
+        sessions.active(0)[0].label()
+    };
+    assert_eq!(
+        label(Some("Safari"), Some("iPhone"), "").as_deref(),
+        Some("Safari on iPhone")
+    );
+    assert_eq!(label(None, Some(""), "Studio").as_deref(), Some("Studio"));
+    assert_eq!(label(Some("Safari"), None, " ").as_deref(), Some("Safari"));
+    assert_eq!(label(None, Some(" "), ""), None);
+}
+
 #[tokio::test]
 async fn unlink_uses_the_current_session_and_includes_a_factor_only_when_required() {
     let router = axum::Router::new()

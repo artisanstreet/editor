@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 pub const OWNER: &str = "settings-dialog";
 const NARROW: f32 = 440.0;
+const LIST: f32 = 560.0;
 const WIDE: f32 = 680.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +22,7 @@ enum Subject {
     EngineAccount(EngineId),
     McpServer { existing: bool },
     ModelRule { existing: bool },
-    Passkey,
+    Account { title: &'static str, lists: bool },
 }
 
 impl Subject {
@@ -32,13 +33,14 @@ impl Subject {
             Self::McpServer { existing: true } => "Edit MCP server",
             Self::ModelRule { existing: false } => "Add a rule",
             Self::ModelRule { existing: true } => "Edit rule",
-            Self::Passkey => "Add a passkey",
+            Self::Account { title, .. } => title,
         }
     }
 
     const fn width(self) -> f32 {
         match self {
-            Self::EngineAccount(_) | Self::Passkey => NARROW,
+            Self::EngineAccount(_) | Self::Account { lists: false, .. } => NARROW,
+            Self::Account { lists: true, .. } => LIST,
             Self::McpServer { .. } | Self::ModelRule { .. } => WIDE,
         }
     }
@@ -48,7 +50,7 @@ impl Subject {
             Self::EngineAccount(engine) => ViewAction::DismissEngineAccount(engine, reason),
             Self::McpServer { .. } => ViewAction::McpCancel,
             Self::ModelRule { .. } => ViewAction::ModelOptions(model_options::Action::Cancel),
-            Self::Passkey => ViewAction::Manage(management::Action::Cancel),
+            Self::Account { .. } => ViewAction::Manage(management::Action::Dismiss),
         }
     }
 }
@@ -69,12 +71,20 @@ fn open_form(
         return None;
     };
     if controller.shows(core, SettingsPage::Account)
-        && let Some(content) = management::passkey_form(controller, core, theme, emit)
+        && core.account().profile().is_some()
+        && let Some(edit) = &controller.management.edit
     {
         return Some(OpenForm {
-            subject: Subject::Passkey,
-            content,
-            focus: Some("account-field".to_owned()),
+            subject: Subject::Account {
+                title: management::title(edit),
+                lists: edit.lists(),
+            },
+            content: management::form(controller, core, theme, emit, edit),
+            focus: controller
+                .management
+                .field
+                .is_some()
+                .then(|| "account-field".to_owned()),
         });
     }
     let host = core.active_host().filter(|host| host.outage().is_none())?;

@@ -31,6 +31,7 @@ pub enum Surface {
     SettingsLicences,
     SettingsArchive,
     SettingsPrompt,
+    SettingsList,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,8 +88,9 @@ pub fn kept_offset(ui: &UiApp, key: &str) -> Point {
 }
 
 impl Surface {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Select,
+        Self::SettingsList,
         Self::Model,
         Self::Tree,
         Self::SettingsLicences,
@@ -120,6 +122,7 @@ impl Surface {
             Self::SettingsLicences => SETTINGS_LICENCES,
             Self::SettingsArchive => SETTINGS_ARCHIVE,
             Self::SettingsPrompt => SETTINGS_PROMPT,
+            Self::SettingsList => crate::settings::ui::LIST,
         }
     }
 
@@ -160,7 +163,8 @@ impl Surface {
             | Self::Tree
             | Self::SettingsPage
             | Self::SettingsNav
-            | Self::SettingsPrompt => self
+            | Self::SettingsPrompt
+            | Self::SettingsList => self
                 .node(ui)
                 .is_some_and(|node| ui.tree_mut().scroll_to(node, Point::new(metrics.x, offset))),
         }

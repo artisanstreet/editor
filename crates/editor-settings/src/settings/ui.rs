@@ -262,6 +262,19 @@ pub fn button(
         .build()
 }
 
+pub(crate) fn sized_button(
+    theme: &ArtisanTheme,
+    id: impl Into<String>,
+    label: &str,
+    width: f32,
+    on_activate: impl Fn() + 'static,
+) -> Element {
+    CarvedButton::label(id.into(), *theme, CarvedTone::Secondary, label)
+        .width(width)
+        .on_activate(move |_| on_activate())
+        .build()
+}
+
 pub fn carved(
     theme: &ArtisanTheme,
     id: impl Into<String>,
@@ -498,6 +511,158 @@ pub fn row(
             .build()
     };
     row_of(theme, text, control, !description.is_empty())
+}
+
+pub(crate) enum Value {
+    Empty,
+    Loading,
+    Text(String),
+    Shown(Element),
+}
+
+impl Value {
+    pub(crate) fn text(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+
+    fn build(self, theme: &ArtisanTheme) -> Option<Element> {
+        match self {
+            Self::Empty => None,
+            Self::Loading => Some(
+                Container::new()
+                    .width(72.0)
+                    .height(8.0)
+                    .style(
+                        Style::new()
+                            .flex_shrink(0.0)
+                            .radius(Length::Px(4.0))
+                            .background(Carve::of(theme).ink.with_alpha(0.08).to_paint()),
+                    )
+                    .build()
+                    .aria_label("Loading"),
+            ),
+            Self::Text(value) => Some(
+                LABEL
+                    .text(theme, ink_color(theme, Ink::Muted), value)
+                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                    .style(Style::new().min_width(Length::Px(0.0)).flex_shrink(1.0))
+                    .build(),
+            ),
+            Self::Shown(element) => Some(element),
+        }
+    }
+}
+
+pub(crate) fn value_row(
+    theme: &ArtisanTheme,
+    title: &str,
+    value: Value,
+    control: Option<Element>,
+) -> Element {
+    value_row_inset(theme, PAD_X, title, value, control)
+}
+
+fn value_row_inset(
+    theme: &ArtisanTheme,
+    inset: f32,
+    title: &str,
+    value: Value,
+    control: Option<Element>,
+) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .height(ROW_HEIGHT)
+        .style(
+            Style::new()
+                .gap(24.0)
+                .align(AlignItems::CENTER)
+                .justify(JustifyContent::SPACE_BETWEEN)
+                .flex_shrink(0.0)
+                .padding_insets(aqua_core::Insets {
+                    left: inset,
+                    right: inset,
+                    top: 0.0,
+                    bottom: 0.0,
+                }),
+        )
+        .child(
+            LABEL
+                .text(theme, ink_color(theme, Ink::Plain), title.to_owned())
+                .wrap(false)
+                .build(),
+        )
+        .child(
+            Container::new()
+                .style(
+                    Style::new()
+                        .gap(16.0)
+                        .flex_grow(1.0)
+                        .min_width(Length::Px(0.0))
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::END),
+                )
+                .children(value.build(theme))
+                .children(control)
+                .build(),
+        )
+        .build()
+}
+
+const LIST_ROWS: f32 = 5.5;
+
+pub const LIST: &str = "settings-dialog-list";
+pub const LIST_EDGE_TOP: &str = "settings-dialog-list-edge-top";
+pub const LIST_EDGE_BOTTOM: &str = "settings-dialog-list-edge-bottom";
+
+#[must_use]
+pub fn list_edge_color(theme: &ArtisanTheme) -> editor_ui::theme::Oklch {
+    editor_ui::chrome::card::Surfaces::of(theme).inner
+}
+
+pub(crate) struct Entry {
+    pub(crate) title: String,
+    pub(crate) value: Value,
+    pub(crate) control: Option<Element>,
+}
+
+pub(crate) fn list(
+    theme: &ArtisanTheme,
+    edges: &editor_ui::scroll_edge::ScrollEdges,
+    entries: Vec<Entry>,
+) -> Element {
+    use editor_ui::scroll_edge::Edge;
+    let rows = entries.into_iter().enumerate().map(|(index, entry)| {
+        let row = value_row_inset(theme, 0.0, &entry.title, entry.value, entry.control);
+        if index == 0 { row } else { ruled(theme, row) }
+    });
+    let color = list_edge_color(theme);
+    Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().flex_shrink(0.0))
+        .child(
+            aqua_ui::element::Scroll::new()
+                .preserve_offset(true)
+                .width(Length::Pct(100.0))
+                .style(
+                    Style::new()
+                        .axis(aqua_ui::style::Axis::Column)
+                        .max_height(Length::Px(LIST_ROWS * ROW_HEIGHT)),
+                )
+                .children(rows)
+                .build()
+                .with_key(LIST),
+        )
+        .child(edges.band(LIST_EDGE_TOP, Edge::Top, color))
+        .child(edges.band(LIST_EDGE_BOTTOM, Edge::Bottom, color))
+        .build()
+}
+
+pub(crate) fn centered(child: Element) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(Style::new().justify(JustifyContent::CENTER))
+        .child(child)
+        .build()
 }
 
 pub(crate) fn stack_gap(pixels: f32) -> Container {
@@ -890,46 +1055,6 @@ fn licence_well(theme: &ArtisanTheme, carve: &Carve, body: &str) -> Element {
                 )
                 .child(outline_layer(carve, RADIUS_MD))
                 .build(),
-        )
-        .build()
-}
-
-pub(crate) fn hero(identity: Element, actions: Element) -> Element {
-    Container::new()
-        .width(Length::Pct(100.0))
-        .style(
-            Style::new()
-                .gap(20.0)
-                .align(AlignItems::CENTER)
-                .justify(JustifyContent::SPACE_BETWEEN)
-                .padding_insets(aqua_core::Insets {
-                    left: PAD_X,
-                    right: PAD_X,
-                    top: 22.0,
-                    bottom: 22.0,
-                }),
-        )
-        .child(identity)
-        .child(actions)
-        .build()
-}
-
-pub(crate) fn overlap(width: f32, height: f32, layers: Vec<(f32, Element)>) -> Element {
-    layers
-        .into_iter()
-        .fold(
-            Container::new()
-                .width(width)
-                .height(height)
-                .style(Style::new().flex_shrink(0.0)),
-            |stack, (top, layer)| {
-                stack.child(
-                    Container::new()
-                        .style(Style::new().absolute_at(Some(0.0), Some(top), None, None))
-                        .child(layer)
-                        .build(),
-                )
-            },
         )
         .build()
 }
