@@ -26,6 +26,7 @@ async fn fixture_on_disk(
             }
             Ok(available)
         }),
+        disk_of: Arc::new(disk::DiskId::holding),
         every: Duration::from_millis(10),
     };
     let fixture = fixture_with_parts(
@@ -419,4 +420,119 @@ async fn a_full_disk_stops_every_running_thread() {
             "{shown:?}"
         );
     }
+}
+
+#[cfg(unix)]
+fn numbered_disk(number: u8) -> disk::DiskId {
+    disk::DiskId::Device(u64::from(number))
+}
+
+#[cfg(windows)]
+fn numbered_disk(number: u8) -> disk::DiskId {
+    disk::DiskId(PathBuf::from(format!("disk {number}")))
+}
+
+struct TwoDisks {
+    watch: disk::Watch,
+    project: Arc<AtomicU64>,
+    data: Arc<AtomicU64>,
+    folders: [tempfile::TempDir; 2],
+}
+
+impl TwoDisks {
+    fn with_free(project: u64, data: u64) -> Self {
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let [project_folder, data_folder] = folders.each_ref().map(|dir| dir.path().to_path_buf());
+        let (project, data) = (
+            Arc::new(AtomicU64::new(project)),
+            Arc::new(AtomicU64::new(data)),
+        );
+        let (project_free, data_free) = (Arc::clone(&project), Arc::clone(&data));
+        let (measured, identified) = (project_folder.clone(), project_folder.clone());
+        let probe = disk::Probe {
+            free_space: Arc::new(move |path| {
+                Ok(if path == measured {
+                    project_free.load(Ordering::Relaxed)
+                } else {
+                    data_free.load(Ordering::Relaxed)
+                })
+            }),
+            disk_of: Arc::new(move |path| Ok(numbered_disk(u8::from(path == identified)))),
+            every: Duration::from_millis(10),
+        };
+        Self {
+            watch: disk::Watch::new(probe, project_folder, data_folder),
+            project,
+            data,
+            folders,
+        }
+    }
+
+    async fn full(&mut self) -> Option<(PathBuf, u64)> {
+        self.watch
+            .check()
+            .await
+            .into_iter()
+            .find_map(|finding| match finding {
+                disk::Finding::Full { path, free } => Some((path, free)),
+                disk::Finding::Low(_) | disk::Finding::Recovered(..) => None,
+            })
+    }
+}
+
+#[tokio::test]
+async fn a_low_project_disk_without_forge_data_asks_for_space_and_stops_only_when_exhausted() {
+    let mut disks = TwoDisks::with_free(2 * GIB, 50 * GIB);
+    let folder = disks.folders[0].path().to_path_buf();
+    let asked = disks
+        .watch
+        .check()
+        .await
+        .into_iter()
+        .find_map(|finding| match finding {
+            disk::Finding::Low(shortage) => Some(disk::steer(&shortage, 1)),
+            disk::Finding::Full { .. } | disk::Finding::Recovered(..) => None,
+        })
+        .expect("the agent is asked to free space");
+    assert!(asked.contains("Below 0.25 GiB,"), "{asked}");
+    assert!(asked.contains(&folder.display().to_string()), "{asked}");
+    disks.project.store(GIB / 2, Ordering::Relaxed);
+    assert_eq!(disks.full().await, None);
+    disks.project.store(GIB / 10, Ordering::Relaxed);
+    assert_eq!(disks.full().await, Some((folder, GIB / 10)));
+}
+
+#[tokio::test]
+async fn a_low_project_disk_leaves_the_stop_line_of_the_forge_disk_alone() {
+    let mut disks = TwoDisks::with_free(GIB, 50 * GIB);
+    let folder = disks.folders[1].path().to_path_buf();
+    assert_eq!(disks.full().await, None);
+    disks.data.store(5 * GIB / 2, Ordering::Relaxed);
+    assert_eq!(disks.full().await, Some((folder, 5 * GIB / 2)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn btrfs_subvolumes_mounted_from_one_disk_are_the_same_disk() {
+    let mounts = "166 85 0:78 /@home /home rw,noatime - btrfs /dev/sde rw,subvol=/@home\n\
+                  167 166 0:78 /@projects /home/me/projects rw,noatime shared:9 - btrfs /dev/sde rw\n\
+                  168 85 8:48 / /mnt/games rw,noatime - ext4 /dev/sdd rw\n";
+    let device = |mount| disk::identity::device_of_mount(mounts, mount).expect("a listed mount");
+    assert_eq!(device(166), device(167));
+    assert_ne!(device(166), device(168));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apfs_volumes_in_one_container_are_the_same_disk() {
+    let container = disk::identity::apfs_container;
+    assert_eq!(
+        container("apfs", "/dev/disk3s1s1"),
+        container("apfs", "/dev/disk3s5")
+    );
+    assert_ne!(
+        container("apfs", "/dev/disk3s5"),
+        container("apfs", "/dev/disk13s5")
+    );
+    assert_eq!(container("exfat", "/dev/disk4s1"), None);
 }

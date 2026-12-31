@@ -919,7 +919,8 @@ async fn execute(
     let harness = (hub.inner.harness_for)(engine);
     let mut disk = crate::disk::Watch::new(
         hub.inner.disk.clone(),
-        vec![turn.cwd.clone(), hub.data_dir().to_path_buf()],
+        turn.cwd.clone(),
+        hub.data_dir().to_path_buf(),
     );
     let io = RunIo {
         inbox: adapter_inbox,
