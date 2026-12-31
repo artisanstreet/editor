@@ -85,6 +85,21 @@ pub enum InstallError {
 #[derive(Clone, Copy, Debug)]
 pub struct MacService;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Guide {
+    Always,
+    WhenPermissionsAreMissing,
+}
+
+impl Guide {
+    const fn mode(self) -> &'static str {
+        match self {
+            Self::Always => "setup",
+            Self::WhenPermissionsAreMissing => "review",
+        }
+    }
+}
+
 fn failed(step: &'static str, path: &Path) -> impl FnOnce(io::Error) -> InstallError {
     let path = path.to_owned();
     move |source| InstallError::File { step, path, source }
@@ -434,7 +449,12 @@ fn place(installation: &Installation) -> Result<(), InstallError> {
     if let Err(error) = retire_artisan_screen(&owner) {
         tracing::warn!(%owner, error = %diagnostics::chain(&error), "remove the old Artisan Screen app");
     }
-    if first && let Err(error) = open_setup(&owner) {
+    let guide = if first {
+        Guide::Always
+    } else {
+        Guide::WhenPermissionsAreMissing
+    };
+    if let Err(error) = open_setup(&owner, guide) {
         tracing::warn!(%owner, error = %diagnostics::chain(&error), "open the permission setup");
     }
     Ok(())
@@ -475,7 +495,7 @@ fn retire_artisan_screen(owner: &Account) -> Result<(), InstallError> {
     )
 }
 
-fn open_setup(owner: &Account) -> Result<(), InstallError> {
+fn open_setup(owner: &Account, guide: Guide) -> Result<(), InstallError> {
     if !signed_in_accounts()?.contains(owner) {
         return Ok(());
     }
@@ -486,7 +506,7 @@ fn open_setup(owner: &Account) -> Result<(), InstallError> {
             "-n".as_ref(),
             places::app().as_os_str(),
             "--args".as_ref(),
-            "setup".as_ref(),
+            guide.mode().as_ref(),
         ],
     )
 }

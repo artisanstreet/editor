@@ -5,7 +5,8 @@ use super::{
 use crate::shared::{clipboard::ClipboardItem, held::Action};
 use artisan_api::desktop::shared::{
     CaptureFailure, ClipboardCommand, ClipboardFailure, Cursor, DecodeError, EncodeError,
-    EntryFailure, Envelope, Host, InputFailure, Obstacle, ParticipantId, Setup, Stage, Upkeep,
+    EntryFailure, Envelope, Host, InputFailure, Obstacle, ParticipantId, Permission, Setup, Stage,
+    Upkeep,
 };
 use desktop_service::{
     ipc::{
@@ -63,6 +64,27 @@ struct Wiring {
     pending: Pending,
     attention: VecDeque<oneshot::Sender<bool>>,
     next: u64,
+    access: Option<Access>,
+}
+
+fn admitting(access: Access, stage: Stage) -> Setup {
+    match stage {
+        Stage::Hidden {
+            obstacle:
+                Obstacle::Permission(
+                    missing @ (Permission::ScreenRecording | Permission::RemoteDesktop),
+                ),
+            ..
+        } => Setup::PermissionsMissing(vec![missing]),
+        Stage::Hidden { .. } | Stage::Starting | Stage::NoDisplay | Stage::Showing { .. } => {
+            Setup::Ready {
+                access: match access {
+                    Access::Unattended => artisan_api::desktop::shared::Access::Unattended,
+                    Access::AskSomeone => artisan_api::desktop::shared::Access::AskSomeone,
+                },
+            }
+        }
+    }
 }
 
 struct Shared {
@@ -147,6 +169,7 @@ impl Shared {
     }
 
     fn moving(&self, reason: Withdrawal) {
+        let access = self.wiring().access;
         self.facts.send_modify(|facts| {
             facts.session = Session::Moving(reason);
             facts.stage = match reason {
@@ -162,10 +185,20 @@ impl Shared {
             };
             facts.displays = None;
             facts.cursor = Cursor::Hidden;
+            if let Some(access) = access {
+                facts.host.setup = admitting(access, facts.stage);
+            }
         });
     }
 
-    fn setup(&self, setup: Setup) {
+    fn admit(&self, access: Access) {
+        self.wiring().access = Some(access);
+        self.facts
+            .send_modify(|facts| facts.host.setup = admitting(access, facts.stage));
+    }
+
+    fn unavailable(&self, setup: Setup) {
+        self.wiring().access = None;
         self.facts.send_modify(|facts| facts.host.setup = setup);
     }
 
@@ -177,8 +210,12 @@ impl Shared {
                 Some(given)
             }
             FromHelper::Sight(sight) => {
+                let access = self.wiring().access;
                 self.facts.send_modify(|facts| {
                     facts.stage = sight.stage;
+                    if let Some(access) = access {
+                        facts.host.setup = admitting(access, sight.stage);
+                    }
                     facts.displays = sight.displays;
                     facts.cursor = sight.cursor;
                     if sight.touched {
@@ -330,12 +367,7 @@ async fn attend<C: Connector>(
                         shared.follow(&session);
                     }
                     ForgeMessage::Event(BrokerEvent::Access(access)) => {
-                        shared.setup(Setup::Ready {
-                            access: match access {
-                                Access::Unattended => artisan_api::desktop::shared::Access::Unattended,
-                                Access::AskSomeone => artisan_api::desktop::shared::Access::AskSomeone,
-                            },
-                        });
+                        shared.admit(access);
                     }
                     ForgeMessage::Reply(BrokerReply::Leased(_)) => {}
                     ForgeMessage::Reply(BrokerReply::Done) => {
@@ -390,7 +422,7 @@ impl Link {
                 tracing::info!(error = %diagnostics::chain(&error), "the desktop service connection ended");
                 shared.hang_up();
                 shared.wiring().attention.clear();
-                shared.setup(match error {
+                shared.unavailable(match error {
                     LinkError::Greet(HandshakeError::Version { .. })
                     | LinkError::Refused(BrokerRefusal::UnrecognizedForge) => {
                         Setup::ServiceOutdated
