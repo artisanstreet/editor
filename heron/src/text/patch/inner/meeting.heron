@@ -1,0 +1,87 @@
+gives Span ⊎, meeting, same_after, same_before, least
+
+Span   = Span {old : ℤ, old_end : ℤ, new : ℤ, new_end : ℤ}
+Search = Search {a : Array ℤ, b : Array ℤ, span : Span, width : ℤ, height : ℤ, room : ℤ}
+Way    = Forward ⊎ Backward
+Met    = Met ℤ ℤ (Array ℤ)
+
+meeting : Array ℤ × Array ℤ × Span → Maybe (ℤ × ℤ)
+  a, b, span ↦ deeper (Search {a, b, span, width, height, room}) 0 (array (4 * room + 6) 0) ▷ (
+      _               ↦ None;
+      ✗ Met old new _ ↦ Some (old, new))
+      where width  = span.old_end - span.old,
+            height = span.new_end - span.new,
+            room   = (width + height + 1) / 2 + 1
+
+deeper : Search × ℤ × (Array ℤ)¹ → Array ℤ ✗ Met
+  shrinks search, depth, _ ↦ search.room - depth
+  search, depth, reached  ↦ freeze reached   when depth ≥ search.room
+  search, depth, reached  ↦ deeper search (depth + 1)
+      (pass search Backward depth depth (pass search Forward depth depth reached))
+
+pass : Search × Way × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹ ✗ Met
+  shrinks _, _, depth, k, _ ↦ depth + k
+  _, _, depth, k, reached         ↦ reached   when k < -depth
+  search, way, depth, k, reached  ↦
+      first_reached reached (place search way k) (k = -depth) (k = depth) ▷ (reached, start ↦
+      start + run search way start (start - k) ▷ (x ↦
+      put_at reached (place search way k) x ▷ (reached ↦
+      pass search way depth (k - 2) (may_meet search way k depth ▷ (
+          True  ↦ parted search way start x k reached;
+          False ↦ reached)))))
+
+parted : Search × Way × ℤ × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹ ✗ Met
+  search, way, start, x, k, reached ↦ look_at reached
+          (place search (other way) (search.width - search.height - k))
+      ▷ (reached, across ↦ x + across ≥ search.width ▷ (
+          True  ✗ met search way start x k (freeze reached);
+          False ↦ reached))
+
+first_reached : (Array ℤ)¹ × ℤ × Bool × Bool → (Array ℤ)¹ × ℤ
+  reached, at, is_lowest, is_highest ↦
+      look_at reached (at - 1) ▷ (reached, below ↦
+      look_at reached (at + 1) ▷ (reached, above ↦ (
+      reached,
+      is_lowest ∨ ¬ is_highest ∧ below < above ▷ (True ↦ above; False ↦ below + 1))))
+
+place : Search × Way × ℤ → ℤ
+  search, Forward, k   ↦ search.room + 1 + k
+  search, Backward, k  ↦ 3 * search.room + 4 + k
+
+other : Way → Way
+  Forward   ↦ Backward
+  Backward  ↦ Forward
+
+may_meet : Search × Way × ℤ × ℤ → Bool
+  search, way, k, depth ↦ way ▷ (
+      Forward  ↦ slant mod 2 = 1 ∧ -depth < k - slant ∧ k - slant < depth;
+      Backward ↦ slant mod 2 = 0 ∧ -depth ≤ k - slant ∧ k - slant ≤ depth)
+      where slant = search.width - search.height
+
+met : Search × Way × ℤ × ℤ × ℤ × Array ℤ → Met
+  search, Forward, start, _, k, reached  ↦
+      Met (search.span.old + start) (search.span.new + start - k) reached
+  search, Backward, _, x, k, reached     ↦
+      Met (search.span.old_end - x) (search.span.new_end - (x - k)) reached
+
+run : Search × Way × ℤ × ℤ → ℤ
+  search, Forward, x, y   ↦ same_after search.a search.b (search.span.old + x) (search.span.new + y)
+      (least (search.width - x) (search.height - y))
+  search, Backward, x, y  ↦ same_before search.a search.b (search.span.old_end - x)
+      (search.span.new_end - y) (least (search.width - x) (search.height - y))
+
+same_after : Array ℤ × Array ℤ × ℤ × ℤ × ℤ → ℤ
+  a, b, old, new, limit ↦ matching a b old new 1 0 limit
+
+same_before : Array ℤ × Array ℤ × ℤ × ℤ × ℤ → ℤ
+  a, b, old, new, limit ↦ matching a b (old - 1) (new - 1) (-1) 0 limit
+
+matching : Array ℤ × Array ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  shrinks _, _, _, _, _, count, limit ↦ limit - count
+  a, b, old, new, way, count, limit  ↦ matching a b (old + way) (new + way) way (count + 1) limit
+      when count < limit ∧ item_at a old = item_at b new
+  _, _, _, _, _, count, _            ↦ count
+
+least : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a < b
+  _, b  ↦ b

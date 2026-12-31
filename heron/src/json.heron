@@ -1,0 +1,235 @@
+gives Unread ⊎, read, written, at, text_at, count_at, is_true, items_at, number_at, fraction,
+    with_member
+
+use std/data/array (array_by)
+use std/data/list (any, try_map, unique_by)
+use std/data/map as maps
+use std/data/set as sets
+use std/format/json (Json, json_text, member, read_json)
+use std/number/float (is_finite, read_float, show_float, with_sign)
+use std/number/integer (whole)
+use std/text/text (
+    characters, holds, lower, repeat, replace, split_once, starts_with, without_start)
+
+Unread  = NotJson ⊎ TooDeep ⊎ TooLarge
+Counted = Counted {kept : ℤ, power : ℤ, is_full : Bool}
+
+deepest = 127
+
+largest_count = 2^64 - 1
+
+smallest_whole = -(2^63)
+
+largest_exponent = 2^31 - 1
+
+read : Text → Json ✗ Unread
+  source ↦ settled (read_json source ▷ (✗ _ ✗ NotJson)) deepest
+
+settled : Json × ℤ → Json ✗ Unread
+  Arr items, room   ↦ Arr (try_map items (item ↦ settled item (room - 1)))   when room > 0
+  Obj fields, room  ↦
+      Obj (try_map (last_of_each fields) (name, value ↦ (name, settled value (room - 1))))
+      when room > 0
+  Arr _, _          ✗ TooDeep
+  Obj _, _          ✗ TooDeep
+  Whole n, _        ↦ Whole n   when smallest_whole ≤ n ∧ n ≤ largest_count
+  Whole n, _        ↦ Num (float_text (rounded (decimal n)))
+  Num digits, _     ↦ Num (float_text (rounded digits))
+  value, _          ↦ value
+
+float_text : F64 → Text
+  size ↦ split_once (show_float size) "e" ▷ (
+      Some (digits, "-5")  ↦ without_start digits "-" ▷ (
+          Some above ↦ "-0.0000" ⧺ replace above "." "";
+          None       ↦ "0.0000" ⧺ replace digits "." "");
+      Some (digits, power) ↦
+          digits ⧺ "e" ⧺ (starts_with power "-" ▷ (True ↦ ""; False ↦ "+")) ⧺ power;
+      None                 ↦ show_float size)
+
+last_of_each : List (Text × Json) → List (Text × Json)
+  fields ↦ maps.size values = #fields ▷ (
+      True  ↦ fields;
+      False ↦ first_of_each fields sets.empty (name, value ↦ (
+          name,
+          maps.find values name ▷ (Some last ↦ last; None ↦ value))))
+      where values = maps.map_from fields
+
+first_of_each : List (Text × Json) × sets.Set Text × (Text × Json → Text × Json)
+    → List (Text × Json)
+  [], _, _                          ↦ []
+  (name, value) ∷ more, seen, held  ↦ sets.has seen name ▷ (
+      True  ↦ first_of_each more seen held;
+      False ↦ held name value ∷ first_of_each more (sets.put seen name) held)
+
+rounded : Text → F64 ✗ Unread
+  digits ↦ without_start digits "-" ▷ (
+      Some size ↦ with_sign (magnitude size) (-1);
+      None      ↦ magnitude digits)
+
+magnitude : Text → F64 ✗ Unread
+  digits ↦ split_once (lower digits) "e" ▷ (
+      Some (size, power) ↦ raised (counted size) (whole_power power);
+      None               ↦ scaled (float size.kept) size.power where size = counted digits)
+
+whole_power : Text → ℤ
+  digits ↦ whole (without_start digits "+" ▷ (Some n ↦ n; None ↦ digits)) ▷ (✗ _ ↦ 0)
+
+raised : Counted × ℤ → F64 ✗ Unread
+  size, power  ↦ scaled (float size.kept) (size.power + power)
+      when -largest_exponent ≤ power ∧ power ≤ largest_exponent
+  size, power  ✗ TooLarge   when power > 0 ∧ size.kept > 0
+  _, _         ↦ 0.0
+
+counted : Text → Counted
+  digits ↦ split_once digits "." ▷ (
+      Some (before, after) ↦
+          fold (characters after) (whole_digits before) {is_full = False} with_fraction_digit;
+      None                 ↦ whole_digits digits)
+
+whole_digits : Text → Counted
+  digits ↦
+      fold (characters digits) (Counted {kept = 0, power = 0, is_full = False}) with_whole_digit
+
+with_whole_digit : Counted × Char → Counted
+  size, digit  ↦ size {kept = more}   when ¬ size.is_full ∧ more ≤ largest_count
+      where more = longer size digit
+  size, _      ↦ size {power = size.power + 1, is_full = True}
+
+with_fraction_digit : Counted × Char → Counted
+  size, digit  ↦ size {kept = more, power = size.power - 1}
+      when ¬ size.is_full ∧ more ≤ largest_count
+      where more = longer size digit
+  size, _      ↦ size {is_full = True}
+
+longer : Counted × Char → ℤ
+  size, digit ↦ size.kept * 10 + code digit - code '0'
+
+powers_of_ten : Array F64 = array_by 309 (power ↦ read_float ("1e" ⧺ decimal power) ▷ (✗ _ ↦ 1.0))
+
+scaled : F64 × ℤ → F64 ✗ Unread
+  shrinks _, power ↦ -power
+  size, power  ↦ size / item_at powers_of_ten (-power)               when -308 ≤ power ∧ power < 0
+  size, power  ↦ within_reach (size * item_at powers_of_ten power)   when 0 ≤ power ∧ power ≤ 308
+  size, _      ↦ size   when size ≤ 0.0
+  _, power     ✗ TooLarge   when power > 308
+  size, power  ↦ scaled (size / item_at powers_of_ten 308) (power + 308)
+
+within_reach : F64 → F64 ✗ Unread
+  size  ↦ size   when is_finite size
+  _     ✗ TooLarge
+
+written : Json → Text
+  value ↦ holds plain "\\u000" ▷ (True ↦ join (short_escapes plain) ""; False ↦ plain)
+      where plain = json_text value
+
+short_escapes : Char ⇝ Text
+  Plain
+  Plain        ? ⊣     ⇒ ⊣
+  Plain        ? '\\'  ⇒ Escape
+  Plain        ? c     ! text c                 ⇒ Plain
+  Escape       ? 'u'   ⇒ Digits ""
+  Escape       ? ⊣     ! "\\"
+  Escape       ? c     ! "\\" ⧺ text c          ⇒ Plain
+  Digits seen  ? ⊣     ! "\\u" ⧺ seen
+  Digits "000" ? '8'   ! "\\b"                  ⇒ Plain
+  Digits "000" ? 'c'   ! "\\f"                  ⇒ Plain
+  Digits seen  ? c     ⇒ Digits (seen ⧺ text c)   when scalars seen < 3
+  Digits seen  ? c     ! "\\u" ⧺ seen ⧺ text c  ⇒ Plain
+
+at : Json × Text → Json
+  value, name ↦ member value name ▷ (Some found ↦ found; None ↦ Null)
+
+text_at : Json × Text → Maybe Text
+  value, name ↦ at value name ▷ (Str found ↦ Some found; _ ↦ None)
+
+count_at : Json × Text → Maybe ℤ
+  value, name ↦ at value name ▷ (Whole n ↦ Some n when n ≥ 0; _ ↦ None)
+
+is_true : Json × Text → Bool
+  value, name ↦ at value name = Flag True
+
+items_at : Json × Text → Maybe (List Json)
+  value, name ↦ at value name ▷ (Arr items ↦ Some items; _ ↦ None)
+
+number_at : Json × Text → Maybe F64
+  value, name ↦ at value name ▷ (
+      Whole n    ↦ Some (float n);
+      Num digits ↦ read_float digits ▷ (size ↦ Some size; ✗ _ ↦ None);
+      _          ↦ None)
+
+fraction : F64 → Json
+  size  ↦ Num (float_text size)   when is_finite size
+  _     ↦ Null
+
+with_member : Json × Text × Json → Json
+  Obj fields, name, value  ↦ any fields (known, _ ↦ known = name) ▷ (
+      True  ↦ Obj (map fields (known, old ↦ (known, known = name ▷ (True ↦ value; False ↦ old))));
+      False ↦ Obj (fields ⧺ [(name, value)]))
+  other, _, _              ↦ other
+
+law read
+  ∀ value : Json. read (json_text (without_rounding value)) ▷ (
+      kept    ↦ read (json_text kept) = kept;
+      ✗ wrong ↦ wrong ≠ TooDeep)
+  ∀ depth : 120‥135. read (nested depth) ▷ (
+      _       ↦ depth ≤ deepest;
+      ✗ wrong ↦ depth > deepest ∧ wrong = TooDeep)
+
+without_rounding : Json → Json
+  Arr items   ↦ Arr (map items without_rounding)
+  Obj fields  ↦ Obj (map fields (name, value ↦ (name, without_rounding value)))
+  Whole n     ↦ Whole n   when smallest_whole ≤ n ∧ n ≤ largest_count
+  Whole _     ↦ Null
+  Num _       ↦ Null
+  value       ↦ value
+
+law written
+  ∀ text : Text. read_again (written (Str (with_controls text))) = Some (Str (with_controls text))
+  ∀ text : Text. written (Str (with_controls text))
+      = replace (replace (json_text (Str (with_controls text))) "\\u0008" "\\b") "\\u000c" "\\f"
+      when ¬ holds text "\\"
+
+with_controls : Text → Text
+  text ↦ "\u{8}" ⧺ text ⧺ "\u{c}\u{1f}"
+
+read_again : Text → Maybe Json
+  source ↦ read_json source ▷ (value ↦ Some value; ✗ _ ↦ None)
+
+test written from "serde_json 1.0.157"
+  Str "\u{8}\u{c}\u{1f}\\u0008é\u{7f}" ↦ "\"\\b\\f\\u001f\\\\u0008é\u{7f}\""
+
+nested : ℤ → Text
+  depth ↦ repeat "[" depth ⧺ repeat "]" depth
+
+law last_of_each
+  ∀ fields. maps.map_from (last_of_each fields) = maps.map_from fields
+  ∀ fields. map (last_of_each fields) (name, _ ↦ name)
+      = unique_by (map fields (name, _ ↦ name)) (name ↦ name)
+
+law with_member
+  ∀ fields, name, value. member (with_member (Obj fields) name value) name = Some value
+  ∀ fields, name, value, other.
+      at (with_member (Obj fields) name value) other = at (Obj fields) other   when other ≠ name
+
+law rounded
+  ∀ size : 0‥9007199254740992, power : -22‥22.
+      same_float (rounded (in_powers size power)) (read_float (in_powers size power))
+
+in_powers : ℤ × ℤ → Text
+  size, power ↦ decimal size ⧺ "e" ⧺ decimal power
+
+same_float : F64 × F64 → Bool
+  a, b ↦ float_bits a = float_bits b
+
+test read from "serde_json 1.0.157"
+  "{\"a\":1,\"b\":2,\"a\":3}"  ↦ Obj [("a", Whole 3), ("b", Whole 2)]
+  "-0"                         ↦ Num "-0.0"
+  "18446744073709551615"       ↦ Whole 18446744073709551615
+  "18446744073709551616"       ↦ Num "1.8446744073709552e+19"
+  "-9223372036854775808"       ↦ Whole (-9223372036854775808)
+  "-9223372036854775809"       ↦ Num "-9.223372036854776e+18"
+  "8.5e-5"                     ↦ Num "0.000085"
+  "-1e-5"                      ↦ Num "-0.00001"
+  "1e-6"                       ↦ Num "1e-6"
+  "1e999"                      ✗ TooLarge
+  "0e999"                      ↦ Num "0.0"

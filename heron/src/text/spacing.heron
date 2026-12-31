@@ -1,0 +1,91 @@
+gives is_space, trimmed, trimmed_start, trimmed_end, is_blank, words, cut_to_bytes
+
+use std/data/list (every, find_first, item)
+use std/text/text as t (characters, from_characters)
+use std/text/unicode (is_white_space)
+
+space = " \t\r\n\u{b}\u{c}\u{85}\u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    ∪ '\u{2000}'‥'\u{200a}'
+
+rare_spaces : List Text = [
+    "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}",
+    "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}",
+    "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}"]
+
+is_space : Char → Bool
+  c ↦ c ∈ space
+
+trimmed : Text → Text
+  text ↦ trimmed_end (trimmed_start text)
+
+trimmed_start : Text → Text
+  text ↦ t.drop text (leading_spaces text)
+
+leading_spaces : Char ⇝¹ ℤ
+  Seen 0
+  Seen n ? ⊣  ! n
+  Seen n ? c  ⇒ Seen (n + 1)   when is_space c
+  Seen n ? _  ! n
+
+trimmed_end : Text → Text
+  shrinks text ↦ #(bytes text)
+  text  ↦ find_first rare_spaces (space ↦ t.ends_with rest space) ▷ (
+      Some space ↦ trimmed_end (t.without_end rest space ▷ (Some less ↦ less; None ↦ ""));
+      None       ↦ rest)
+      where rest = t.trim_end text
+
+is_blank : Char ⇝¹ Bool
+  Blank
+  Blank ? ⊣  ! True
+  Blank ? c  ⇒ Blank   when is_space c
+  Blank ? _  ! False
+
+words : Char ⇝ Text
+  Between
+  Between  ? ⊣  ⇒ ⊣
+  Between  ? c  ⇒ Between        when is_space c
+  Between  ? c  ⇒ Inside (text c)
+  Inside w ? ⊣  ! w
+  Inside w ? c  ! w  ⇒ Between   when is_space c
+  Inside w ? c  ⇒ Inside (w ⧺ text c)
+
+cut_to_bytes : Text × ℤ → Text
+  text, limit ↦ #b ≤ limit ▷ (
+      True  ↦ text;
+      False ↦ text_of_bytes (part b 0 (whole_until b limit)) ▷ (Some kept ↦ kept; None ↦ ""))
+      where b = bytes text
+
+whole_until : Array Byte × ℤ → ℤ
+  b, at  ↦ whole_until b (at - 1)   when 0 < at ∧ at < #b ∧ item_at b at ∈ 128‥191
+  b, at  ↦ at                       when 0 ≤ at ∧ at ≤ #b
+  _, _   ↦ 0
+
+law trimmed_start
+  ∀ text : Text. t.ends_with text (trimmed_start text)
+  ∀ text : Text. is_blank (t.without_end text (trimmed_start text) ▷ (Some cut ↦ cut; None ↦ "x"))
+  ∀ text : Text. leading_spaces (trimmed_start text) = 0
+
+law trimmed_end
+  ∀ text : Text. t.starts_with text (trimmed_end text)
+  ∀ text : Text. is_blank (t.without_start text (trimmed_end text) ▷ (Some cut ↦ cut; None ↦ "x"))
+  ∀ text : Text, n : 0‥20. trimmed_end (text ⧺ "x" ⧺ rare_space n) = text ⧺ "x"
+
+rare_space : ℤ → Text
+  n ↦ item rare_spaces n ▷ (Some space ↦ space; None ↦ "")
+
+law trimmed
+  ∀ text : Text. (trimmed text = "") = is_blank text
+
+law words
+  ∀ text : Text. every (words text) (word ↦ word ≠ "" ∧ trimmed word = word)
+  ∀ text : Text. join (words text) "" = from_characters (keep (characters text) (c ↦ ¬ is_space c))
+
+law cut_to_bytes
+  ∀ text : Text, limit : 0‥40. t.starts_with text (cut_to_bytes text limit)
+  ∀ text : Text, limit : 0‥40. #(bytes (cut_to_bytes text limit)) ≤ limit
+  ∀ text : Text, limit : 0‥40. #(bytes (cut_to_bytes text limit)) > limit - 4
+      when #(bytes text) ≥ limit
+
+law is_space
+  ∀ c. is_space c = is_white_space c
+  ∀ n : 0‥12288. is_space (scalar n) = is_white_space (scalar n)

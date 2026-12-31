@@ -1,0 +1,47 @@
+gives Change ⊎, changes, hunks
+
+use text/patch/edits
+
+Change = Same {old : ℤ, new : ℤ, size : ℤ} ⊎ Changed {old : ℤ, gone : ℤ, new : ℤ, size : ℤ}
+
+context = 3
+
+changes : Edit ⇝ Change
+  Idle
+  Idle ? ⊣                          ⇒ ⊣
+  Idle ? Edit Kept old new size     ⇒ Keeping old new size
+  Idle ? Edit Removed old new size  ⇒ Changing old size new 0
+  Idle ? Edit Added old new size    ⇒ Changing old 0 new size
+
+  Keeping old new size ? Edit Kept _ _ more  ⇒ Keeping old new (size + more)
+  Keeping old new size ? ⊣  ! Same {old, new, size}
+  Keeping old new size ? _  ! Same {old, new, size}  ⇒ Idle ↩
+
+  Changing _ 0 new size      ? Edit Removed from _ more  ⇒ Changing from more new size
+  Changing old gone new size ? Edit Removed _ _ more     ⇒ Changing old (gone + more) new size
+  Changing old gone _ 0      ? Edit Added _ from more    ⇒ Changing old gone from more
+  Changing old gone new size ? Edit Added _ _ more       ⇒ Changing old gone new (size + more)
+  Changing old gone new size ? ⊣                         ! Changed {old, gone, new, size}
+  Changing old gone new size ? _                         ! Changed {old, gone, new, size}  ⇒ Idle ↩
+
+hunks : List Change → List (List Change)
+  found ↦ grouped (reverse (shortened_end (reverse (shortened_start found))))
+
+shortened_start : List Change → List Change
+  Same old new size ∷ rest  ↦ Same (old + size - context) (new + size - context) context ∷ rest
+      when size > context
+  found                     ↦ found
+
+shortened_end : List Change → List Change
+  Same old new size ∷ rest  ↦ Same old new context ∷ rest   when size > context
+  found                     ↦ found
+
+grouped : Change ⇝ List Change
+  Group []
+  Group []           ? ⊣       ⇒ ⊣
+  Group [Same _ _ _] ? ⊣       ⇒ ⊣
+  Group found        ? ⊣       ! reverse found
+  Group found        ? Same old new size  ! reverse (Same old new context ∷ found)
+      ⇒ Group [Same (old + size - context) (new + size - context) context]
+      when size > 2 * context
+  Group found        ? change  ⇒ Group (change ∷ found)
