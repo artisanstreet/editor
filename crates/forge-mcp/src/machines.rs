@@ -6,7 +6,7 @@ use artisan_api::{
     AgentQuestion, AgentState, Answer, InspectorSummary, Item, ItemId, ItemKind, PeerAgent,
     PeerWatch, QuestionAnswer, ThreadId,
 };
-use forge_runs::{Hub, WatchedAgent};
+use forge_runs::{Hub, RemoteMove, WatchedAgent};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -371,6 +371,7 @@ async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
     let mut after = agent.state;
     let mut retry = FIRST_RETRY;
     loop {
+        let observation = hub.observe_remote_agent();
         let peer = match machines.reach(&agent.machine.id).await {
             Ok(Some(machine)) => {
                 machines
@@ -408,16 +409,23 @@ async fn follow(hub: &Hub, machines: &Machines, agent: WatchedAgent) {
         };
         retry = FIRST_RETRY;
         let state = peer.state;
-        if (state != after || state == AgentState::WaitingForUser)
-            && let Err(error) = hub.remote_agent_moved(&agent.agent, peer, questions).await
-        {
-            tracing::error!(
-                agent = %agent.agent,
-                machine = %agent.machine.id,
-                "updating an agent on another machine: {}",
-                diagnostics::chain(&error)
-            );
-            return;
+        if state != after || state == AgentState::WaitingForUser {
+            match hub
+                .remote_agent_moved(&agent.agent, observation, peer, questions)
+                .await
+            {
+                Ok(RemoteMove::Applied) => {}
+                Ok(RemoteMove::Superseded) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        agent = %agent.agent,
+                        machine = %agent.machine.id,
+                        "updating an agent on another machine: {}",
+                        diagnostics::chain(&error)
+                    );
+                    return;
+                }
+            }
         }
         if state.is_settled() {
             return;

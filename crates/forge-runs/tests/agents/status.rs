@@ -91,6 +91,7 @@ async fn a_remote_agent_keeps_its_last_reply_until_the_peer_finishes_again() {
         let before = hub.store().read_count();
         hub.remote_agent_moved(
             &agent,
+            hub.observe_remote_agent(),
             artisan_api::PeerAgent {
                 state,
                 result: Some(reply.to_owned()),
@@ -106,6 +107,71 @@ async fn a_remote_agent_keeps_its_last_reply_until_the_peer_finishes_again() {
         assert_eq!(status.error.as_deref(), error);
         assert_eq!(status.result.as_deref(), Some(expected));
     }
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn an_answered_remote_agent_does_not_go_back_to_asking_when_an_older_reading_arrives_late() {
+    let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let parent = &fixture.thread_id;
+    let agent = hub
+        .track_remote_agent(parent, remote())
+        .await
+        .unwrap()
+        .agent;
+    let peer = |state| artisan_api::PeerAgent {
+        state,
+        result: None,
+        error: None,
+    };
+    let question = artisan_api::AgentQuestion {
+        id: ItemId::new(),
+        blocking: true,
+        questions: Vec::new(),
+    };
+    let asking = || async {
+        !hub.agent_status(parent, agent.as_str())
+            .await
+            .unwrap()
+            .questions
+            .is_empty()
+    };
+
+    let first = hub.observe_remote_agent();
+    let moved = hub
+        .remote_agent_moved(
+            &agent,
+            first,
+            peer(AgentState::WaitingForUser),
+            vec![question.clone()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, RemoteMove::Applied);
+    assert!(asking().await);
+
+    let before_the_answer = hub.observe_remote_agent();
+    let after_the_answer = hub.observe_remote_agent();
+    hub.remote_agent_moved(
+        &agent,
+        after_the_answer,
+        peer(AgentState::Working),
+        Vec::new(),
+    )
+    .await
+    .unwrap();
+    let late = hub
+        .remote_agent_moved(
+            &agent,
+            before_the_answer,
+            peer(AgentState::WaitingForUser),
+            vec![question],
+        )
+        .await
+        .unwrap();
+    assert_eq!(late, RemoteMove::Superseded);
+    assert!(!asking().await);
     hub.shutdown();
 }
 

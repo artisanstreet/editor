@@ -669,6 +669,15 @@ pub enum TrackRemoteAgentError {
     Save(#[from] forge_store::UpsertItemError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RemoteObservation(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteMove {
+    Applied,
+    Superseded,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteAgentMovedError {
     #[error("agent {agent} does not exist")]
@@ -1967,13 +1976,22 @@ impl Hub {
         })
     }
 
+    #[must_use]
+    pub fn observe_remote_agent(&self) -> RemoteObservation {
+        self.inner.agents.begin_observation()
+    }
+
     pub async fn remote_agent_moved(
         &self,
         agent: &ItemId,
+        observation: RemoteObservation,
         mut peer: PeerAgent,
         questions: Vec<AgentQuestion>,
-    ) -> Result<(), RemoteAgentMovedError> {
+    ) -> Result<RemoteMove, RemoteAgentMovedError> {
         let _admission = self.inner.admission.lock().await;
+        if self.inner.agents.superseded(agent, observation) {
+            return Ok(RemoteMove::Superseded);
+        }
         let item =
             self.store()
                 .item(agent)
@@ -2039,8 +2057,9 @@ impl Hub {
         };
         self.settle(&item, &info, update, ReportSource::Remote, &[])
             .await?;
+        self.inner.agents.applied(agent, observation);
         self.agent_moved(&item.id, None);
-        Ok(())
+        Ok(RemoteMove::Applied)
     }
 
     pub async fn watched_remote_agents(
@@ -2231,6 +2250,7 @@ enum AgentWatchKey {
 }
 
 type RemoteQuestions = std::collections::HashMap<ItemId, Vec<AgentQuestion>>;
+type LatestObservations = std::collections::HashMap<ItemId, RemoteObservation>;
 type ScopedWatchers = std::collections::HashMap<AgentWatchKey, tokio::sync::watch::Sender<u64>>;
 
 #[derive(Debug)]
@@ -2241,6 +2261,8 @@ pub(crate) struct AgentWatch {
     waiters: std::sync::Mutex<std::collections::HashMap<ItemId, usize>>,
     remote_errors: std::sync::Mutex<std::collections::HashMap<ItemId, String>>,
     remote_questions: std::sync::Mutex<RemoteQuestions>,
+    observations: std::sync::atomic::AtomicU64,
+    latest_observations: std::sync::Mutex<LatestObservations>,
     told: std::sync::Mutex<std::collections::HashSet<ItemId>>,
 }
 
@@ -2253,6 +2275,8 @@ impl Default for AgentWatch {
             waiters: std::sync::Mutex::default(),
             remote_errors: std::sync::Mutex::default(),
             remote_questions: std::sync::Mutex::default(),
+            observations: std::sync::atomic::AtomicU64::default(),
+            latest_observations: std::sync::Mutex::default(),
             told: std::sync::Mutex::default(),
         }
     }
@@ -2324,6 +2348,30 @@ impl AgentWatch {
         self.remote_questions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin_observation(&self) -> RemoteObservation {
+        RemoteObservation(
+            self.observations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    fn latest_observations(&self) -> std::sync::MutexGuard<'_, LatestObservations> {
+        self.latest_observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn superseded(&self, agent: &ItemId, observation: RemoteObservation) -> bool {
+        self.latest_observations()
+            .get(agent)
+            .is_some_and(|latest| *latest > observation)
+    }
+
+    fn applied(&self, agent: &ItemId, observation: RemoteObservation) {
+        self.latest_observations()
+            .insert(agent.clone(), observation);
     }
 
     fn told(&self, question: &ItemId) -> bool {

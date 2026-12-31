@@ -7,7 +7,8 @@ use artisan_api::{
     Project, ProjectId, Sender, SenderMachine, Thread, ThreadId,
 };
 use forge_runs::{
-    AgentChild, AgentInfo, GivenAnswer, Hub, RemoteAgent, WatchedAgent, error::Refused,
+    AgentChild, AgentInfo, GivenAnswer, Hub, RemoteAgent, RemoteObservation, WatchedAgent,
+    error::Refused,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -163,7 +164,8 @@ async fn agent_there(
         "message_agent" => {
             let message = MessageThere::parse(arguments, &reachable)?;
             message_there(hub, machines, caller, &reachable, &thread, message).await?;
-            moved(hub, &agent, working(), Vec::new()).await?;
+            let observation = hub.observe_remote_agent();
+            moved(hub, &agent, observation, working(), Vec::new()).await?;
             machines.follow(
                 hub,
                 WatchedAgent {
@@ -193,8 +195,9 @@ async fn agent_there(
                 })?;
             let answers = forge_runs::chosen_answers(&asked, answer.answers)?;
             machines.answer(&reachable, &question, answers).await?;
+            let observation = hub.observe_remote_agent();
             let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
-            moved(hub, &agent, now, questions).await?;
+            moved(hub, &agent, observation, now, questions).await?;
             Ok(Some(format!(
                 "Answered {}",
                 format::agent(&agent_status(hub, caller, &agent).await?)
@@ -212,8 +215,9 @@ async fn agent_there(
                     None,
                 )
                 .await?;
+            let observation = hub.observe_remote_agent();
             let (now, questions) = machines.observe(&reachable, &thread, None, 0).await?;
-            moved(hub, &agent, now, questions).await?;
+            moved(hub, &agent, observation, now, questions).await?;
             Ok(Some(format::agent(
                 &agent_status(hub, caller, &agent).await?,
             )))
@@ -516,11 +520,13 @@ const fn working() -> PeerAgent {
 async fn moved(
     hub: &Hub,
     agent: &ItemId,
+    observation: RemoteObservation,
     peer: PeerAgent,
     questions: Vec<AgentQuestion>,
 ) -> Result<()> {
-    hub.remote_agent_moved(agent, peer, questions)
+    hub.remote_agent_moved(agent, observation, peer, questions)
         .await
+        .map(drop)
         .map_err(|source| CallToolError::Forge {
             step: "update the agent on another machine",
             source: Box::new(source.into()),
