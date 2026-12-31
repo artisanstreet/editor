@@ -1,9 +1,10 @@
-gives chosen_labels
+gives chosen_labels, invalid_answer
 
 use std/data/list (find_first, item, numbered, try_map, unique_by, zip)
 use std/data/set as sets
 use content
-use item (Answer, Choice, Question)
+use event (Event)
+use item (Answer, Choice, ErrorKind, Item, Kind, Question, Status)
 use text/spacing (is_blank)
 
 most_answer_bytes = 16 * 1024
@@ -39,6 +40,13 @@ label_of : Question × Text → Text ✗ Text
       Rows options   ↦ find_first options (choice ↦ choice.id = id) ▷ (
           Some choice ↦ choice.label;
           None        ✗ "unknown choice " ⧺ id ⧺ " for question " ⧺ question.id))
+
+invalid_answer : Text × Text → Event
+  key, message ↦ Shown (Item {
+      key = "answer-error:" ⧺ key,
+      parent = None,
+      status = Done,
+      kind = Problem {problem = Execution, message, is_retryable = True}})
 
 law chosen_labels
   ∀ questions. chosen_labels (Rows questions) (map questions (_ ↦ None)) = map questions (_ ↦ None)

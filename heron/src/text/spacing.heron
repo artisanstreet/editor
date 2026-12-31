@@ -1,6 +1,8 @@
-gives is_space, trimmed, trimmed_start, trimmed_end, is_blank, words, cut_to_bytes
+gives is_space, trimmed, trimmed_start, trimmed_end, is_blank, words, cut_to_bytes,
+    cut_to_last_bytes
 
 use std/data/list (every, find_first, item)
+use std/number/integer (larger)
 use std/text/text as t (characters, from_characters)
 use std/text/unicode (is_white_space)
 
@@ -60,6 +62,19 @@ whole_until : Array Byte × ℤ → ℤ
   b, at  ↦ at                       when 0 ≤ at ∧ at ≤ #b
   _, _   ↦ 0
 
+cut_to_last_bytes : Text × ℤ → Text
+  text, limit ↦ #b ≤ limit ▷ (
+      True  ↦ text;
+      False ↦ text_of_bytes (part b from (#b - from)) ▷ (Some kept ↦ kept; None ↦ "")
+          where from = whole_from b (#b - larger limit 0))
+      where b = bytes text
+
+whole_from : Array Byte × ℤ → ℤ
+  shrinks b, at ↦ #b - at
+  b, at  ↦ whole_from b (at + 1)   when 0 ≤ at ∧ at < #b ∧ item_at b at ∈ 128‥191
+  b, at  ↦ at                      when 0 ≤ at ∧ at ≤ #b
+  b, _   ↦ #b
+
 law trimmed_start
   ∀ text : Text. t.ends_with text (trimmed_start text)
   ∀ text : Text. is_blank (t.without_end text (trimmed_start text) ▷ (Some cut ↦ cut; None ↦ "x"))
@@ -84,6 +99,12 @@ law cut_to_bytes
   ∀ text : Text, limit : 0‥40. t.starts_with text (cut_to_bytes text limit)
   ∀ text : Text, limit : 0‥40. #(bytes (cut_to_bytes text limit)) ≤ limit
   ∀ text : Text, limit : 0‥40. #(bytes (cut_to_bytes text limit)) > limit - 4
+      when #(bytes text) ≥ limit
+
+law cut_to_last_bytes
+  ∀ text : Text, limit : 0‥40. t.ends_with text (cut_to_last_bytes text limit)
+  ∀ text : Text, limit : 0‥40. #(bytes (cut_to_last_bytes text limit)) ≤ limit
+  ∀ text : Text, limit : 0‥40. #(bytes (cut_to_last_bytes text limit)) > limit - 4
       when #(bytes text) ≥ limit
 
 law is_space

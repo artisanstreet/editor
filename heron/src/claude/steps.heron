@@ -1,14 +1,11 @@
 gives Step ⊎, UnknownStep ⊎, step_from, played
 
-use std/data/list (try_map)
 use std/format/json (Json)
-use claude/asks (Given)
 use claude/decoder as decoder
 use claude/frame (Unreadable)
-use content
+use reply
 use event (event_json, outcome_json)
-use item (Answer, Decision)
-use json (at, items_at, text_at)
+use json (at, text_at)
 
 Step = Hear ℤ
      ⊎ Frame Text
@@ -41,36 +38,11 @@ step_from : Json → Step ✗ UnknownStep
       Obj [("ask_title", Str words)] ↦ AskTitle words;
       Obj [("replay", replay)]       ↦ Replay (text_at replay "steer") (at replay "content");
       Obj [("answer", answer)]       ↦ text_at answer "key" ▷ (
-          Some key ↦ Reply key (given_from (at answer "answer"));
+          Some key ↦ given_from (at answer "answer") ▷ (
+              chosen ↦ Reply key chosen;
+              ✗ _    ✗ UnknownStep step);
           None     ✗ UnknownStep step);
       _                              ✗ UnknownStep step)
-
-given_from : Json → Given ✗ UnknownStep
-  answer ↦ text_at answer "type" ▷ (
-      Some "approval" ↦ Decided (decision_from (at answer "decision"));
-      Some "question" ↦ items_at answer "answers" ▷ (
-          Some answers ↦ Told (try_map answers answer_from);
-          None         ✗ UnknownStep answer);
-      _               ✗ UnknownStep answer)
-
-decision_from : Json → Decision ✗ UnknownStep
-  Str "allow_once"    ↦ AllowOnce
-  Str "allow_always"  ↦ AllowAlways
-  Str "deny_once"     ↦ DenyOnce
-  Str "deny_always"   ↦ DenyAlways
-  Str "cancelled"     ↦ Cancel
-  other               ✗ UnknownStep other
-
-answer_from : Json → Maybe Answer ✗ UnknownStep
-  Null    ↦ None
-  answer  ↦ (text_at answer "text", items_at answer "ids") ▷ (
-      (Some words, _) ↦ Some (Typed words);
-      (_, Some ids)   ↦ Some (Chosen (Rows (try_map ids id_from)));
-      _               ✗ UnknownStep answer)
-
-id_from : Json → Text ✗ UnknownStep
-  Str id  ↦ id
-  other   ✗ UnknownStep other
 
 played : decoder.Decoder × Step × Array Text → decoder.Decoder × Json
   current, step, transcript ↦ taken current step transcript ▷ (after, said, result ↦ (

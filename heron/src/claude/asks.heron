@@ -1,4 +1,4 @@
-gives Asks, Ask ⊎, Given ⊎, no_asks, is_asking, asked, answered, refusal_reply
+gives Asks, Ask ⊎, no_asks, is_asking, asked, answered, refusal_reply
 
 use std/data/map as maps
 use std/data/list (is_empty, zip)
@@ -6,9 +6,10 @@ use std/format/json (Json)
 use claude/jobs (Job, Jobs, job, with_job)
 use content
 use event (Event)
+use reply (Given)
 use item
 use json (text_at, with_member)
-use question (chosen_labels)
+use question (chosen_labels, invalid_answer)
 
 Asks    = Asks {waiting : maps.Map Text Pending}
 Ask     = Ask {request : Text, name : Text, input : Json, rules : List Json, reason : Maybe Text}
@@ -23,14 +24,15 @@ is_asking : Asks × Text → Bool
 asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
   asks, jobs, id, ask ↦ job jobs id ▷ (
       Some known ↦ known.kind ▷ (
-          Use tool title output _ ↦ waiting asks jobs id ask Running
+          Use tool title output exit_code _ ↦ waiting asks jobs id ask Running
               (known {
                   kind = Use {
                       tool,
                       title,
                       output,
+                      exit_code,
                       approval = Some (approval_for ask (request_for tool ask))}});
-          Plan steps proposal _   ↦ waiting asks jobs id ask Running
+          Plan steps proposal _             ↦ waiting asks jobs id ask Running
               (known {
                   kind = Plan {
                       steps,
@@ -40,10 +42,10 @@ asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
                           reason = None,
                           options = [AllowOnce, DenyOnce],
                           decision = None})}});
-          Asked _ _               ↦ waiting asks jobs id ask Running known;
-          Agent _ _ _ _ _ _ _ _   ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
+          Asked _ _ _                       ↦ waiting asks jobs id ask Running known;
+          Agent _ _ _ _ _ _ _ _             ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
               (gate ("approval:" ⧺ id) known.parent ask);
-          _                       ✗ unanswerable ask);
+          _                                 ✗ unanswerable ask);
       None       ✗ unanswerable ask)
 
 unanswerable : Ask → Text
@@ -57,9 +59,9 @@ waiting : Asks × Jobs × Text × Ask × Status × Job → Asks × Jobs × List 
           events))
 
 request_for : Tool × Ask → Request
-  Shell command _ _, _  ↦ RunCommand command
-  Edit _, _             ↦ ChangeFile
-  _, ask                ↦ Act (Inline (ask.reason ▷ (
+  Shell command cwd _ _, _  ↦ RunCommand command cwd
+  Edit _, _                 ↦ ChangeFile
+  _, ask                    ↦ Act (Inline (ask.reason ▷ (
       Some reason ↦ reason;
       None        ↦ "Use " ⧺ ask.name)))
 
@@ -80,6 +82,7 @@ gate : Text × Maybe Text × Ask → Job
           tool = Other {name = ask.name, input = None},
           title = None,
           output = None,
+          exit_code = None,
           approval = Some (approval_for ask (Act (Inline ("Start " ⧺ agent_in ask.input))))},
       status = AwaitingUser,
       is_background = False}
@@ -90,15 +93,13 @@ agent_in : Json → Text
       (None, Some name)     ↦ name;
       _                     ↦ "an agent")
 
-Given = Decided Decision ⊎ Told (List (Maybe Answer))
-
 answered : Asks × Jobs × Text × Given → Asks × Jobs × List Event × List Json
   asks, jobs, id, given_answer ↦ (job jobs id, given_answer) ▷ (
       (Some known, Told answers)     ↦ known.kind ▷ (
-          Asked questions _ ↦ chosen_labels questions answers ▷ (
+          Asked _ questions _ ↦ chosen_labels questions answers ▷ (
               labels    ↦ replied asks jobs id known (told questions answers labels);
               ✗ message ↦ (asks, jobs, [invalid_answer id message], []));
-          _                 ↦ (asks, jobs, [], []));
+          _                   ↦ (asks, jobs, [], []));
       (Some known, Decided decision) ↦ replied asks jobs id known (decided known.kind decision);
       (None, Told _)                 ↦ (asks, jobs, [], []);
       (None, Decided _)              ↦ (without asks id, jobs, [], []))
@@ -126,11 +127,11 @@ told : Rows Question × List (Maybe Answer) × List (Maybe (List Text)) → (Pen
       Obj []   ↦ Reply {
           response = denied "The user skipped the question." False,
           status = Declined,
-          kind = Asked {questions, answers = Some (Rows answers)}};
+          kind = Asked {is_blocking = True, questions, answers = Some (Rows answers)}};
       labelled ↦ Reply {
           response = allowed (with_member pending.ask.input "answers" labelled) [],
           status = Running,
-          kind = Asked {questions, answers = Some (Rows answers)}}))
+          kind = Asked {is_blocking = True, questions, answers = Some (Rows answers)}}))
 
 labelled_answers : Rows Question × List (Maybe (List Text)) → Json
   Rows questions, labels  ↦ fold (zip questions labels) (Obj []) (answers, (question, chosen) ↦
@@ -159,12 +160,13 @@ decided : Kind × Decision → (Pending → Reply)
       kind = with_decision kind decision})
 
 with_decision : Kind × Decision → Kind
-  Use tool title output (Some approval), decision  ↦ Use {
+  Use tool title output exit_code (Some approval), decision  ↦ Use {
       tool,
       title,
       output,
+      exit_code,
       approval = Some (approval {decision = Some decision})}
-  Plan steps proposal (Some approval), decision    ↦
+  Plan steps proposal (Some approval), decision              ↦
       Plan {steps, proposal, approval = Some (approval {decision = Some decision})}
   kind, _  ↦ kind
 
@@ -174,13 +176,6 @@ allowed : Json × List (Text × Json) → Json
 denied : Text × Bool → Json
   message, interrupts ↦
       Obj [("behavior", Str "deny"), ("message", Str message), ("interrupt", Flag interrupts)]
-
-invalid_answer : Text × Text → Event
-  key, message ↦ Shown (Item {
-      key = "answer-error:" ⧺ key,
-      parent = None,
-      status = Done,
-      kind = Problem {problem = Execution, message, is_retryable = True}})
 
 refusal_reply : Text × Text → Json
   request, message ↦ reply_json

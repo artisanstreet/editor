@@ -4,6 +4,7 @@ use std/data/list (any, find_first, first, numbered)
 use std/number/integer (whole)
 use std/text/text (characters, replace, split)
 use std/text/unicode as unicode
+use content (Content)
 use item (Kind, NoticeKind)
 use text/spacing (is_blank, trimmed)
 
@@ -22,11 +23,12 @@ explained_after : Text × Text × Maybe Text → Text
 rerouted : Text × Text × Text × Maybe Text → Kind
   from, to, reason, explanation ↦ Notice {
       notice = Reroute {model = to, from, reason = spaced reason ▷ ("" ↦ None; words ↦ Some words)},
-      text = is_downgrade from to
-          ▷ (
-              True  ↦ "Stopped before " ⧺ to ⧺ " could answer instead of " ⧺ from ⧺ ".";
-              False ↦ to ⧺ " answered instead of " ⧺ from ⧺ ".")
-          ▷ (handed ↦ explained_after handed " " explanation)}
+      text = Inline
+          (is_downgrade from to
+              ▷ (
+                  True  ↦ "Stopped before " ⧺ to ⧺ " could answer instead of " ⧺ from ⧺ ".";
+                  False ↦ to ⧺ " answered instead of " ⧺ from ⧺ ".")
+              ▷ (handed ↦ explained_after handed " " explanation))}
 
 is_downgrade : Text × Text → Bool
   from, to ↦ (tier before, tier after) ▷ (

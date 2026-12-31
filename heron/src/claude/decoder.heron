@@ -16,6 +16,7 @@ use claude/tools (agent_kind)
 use claude/turn
 use event
 use final_reply as final
+use reply (Given)
 use item
 use reasoning
 use content (Content)
@@ -137,14 +138,6 @@ final_said : Decoder → Decoder
   decoder ↦ through decoder.said decoder.final_reply final.normalized ▷ (final_reply, events ↦
       decoder {final_reply, said = events})
 
-through : ∀ S. List Event × S × (S × Event → S × List Event) → S × List Event
-  events, state, change ↦ fold events (state, []) ((state, before), event ↦
-          change state event ▷ (state, after ↦ (state, reversed_onto after before)))
-      ▷ (state, events ↦ (state, reverse events))
-
-reversed_onto : List Event × List Event → List Event
-  events, before ↦ fold events before (all, event ↦ event ∷ all)
-
 tidied : Decoder → Decoder
   decoder ↦
       decoder {jobs = jobs.tidied decoder.jobs decoder.said (id ↦ asks.is_asking decoder.asks id)}
@@ -200,7 +193,7 @@ took : Decoder × Frame → Decoder ✗ Unheard
           key = parent ▷ (Some agent ↦ "goal:" ⧺ agent; None ↦ "goal"),
           parent,
           status = Done,
-          kind = Notice {notice = Goal state, text = objective}})];
+          kind = Notice {notice = Goal state, text = Inline objective}})];
       SignInLost                             ↦ decoder {has_lost_sign_in = True};
       Answered parent id model context cache blocks ends_turn ↦
           agent_used decoder parent model context cache
@@ -370,6 +363,7 @@ peer_said : Decoder × Maybe Text × Text × Text × Maybe Text → Decoder
                   direction = Received},
               title = None,
               output = None,
+              exit_code = None,
               approval = None}})])
 
 finished : Decoder × account.Account × Ending → Decoder
@@ -435,7 +429,7 @@ title_answered : Decoder × Maybe Text → Decoder
       (TitleAsked, None)       ↦ decoder {title = Untitled};
       _                        ↦ decoder)
 
-answer : Decoder × Text × asks.Given → Decoder × Said
+answer : Decoder × Text × Given → Decoder × Said
   decoder, id, chosen ↦
       asks.answered decoder.asks decoder.jobs id chosen ▷ (waiting, answered, events, replies ↦
           taken (tidied (decoder {
@@ -545,10 +539,9 @@ law interrupt
       interrupt (after story) ▷ (decoder, _ ↦ interrupt decoder ▷ (_, again ↦ again = None))
 
 law answer
-  ∀ story : List (0‥22). answer (after (story ⧺ [3])) "t1" (asks.Decided AllowOnce)
-      ▷ (decoder, said ↦
-          #(said_from (after story) [3]).replies + #said.replies = 1
-              ∧ (said_from decoder [21]).replies = [])
+  ∀ story : List (0‥22). answer (after (story ⧺ [3])) "t1" (Decided AllowOnce) ▷ (decoder, said ↦
+      #(said_from (after story) [3]).replies + #said.replies = 1
+          ∧ (said_from decoder [21]).replies = [])
 
 law said_from
   ∀ story : List (0‥22).
@@ -598,8 +591,8 @@ said_from : Decoder × List (0‥22) → Said
       ▷ (_, said ↦ said)
 
 acted : Decoder × 0‥22 → Decoder × Said
-  decoder, 21   ↦ answer decoder "t1" (asks.Decided AllowOnce)
-  decoder, 22   ↦ answer decoder "approval:t2" (asks.Decided DenyOnce)
+  decoder, 21   ↦ answer decoder "t1" (Decided AllowOnce)
+  decoder, 22   ↦ answer decoder "approval:t2" (Decided DenyOnce)
   decoder, act  ↦ heed decoder (Heard {begins_turn = act < 8, frame = frame_of act})
 
 frame_of : ℤ → Frame

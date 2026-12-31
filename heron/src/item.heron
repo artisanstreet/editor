@@ -1,7 +1,7 @@
-gives Item ⊎, Status ⊎, Kind ⊎, Phase ⊎, Tool ⊎, Direction ⊎, SearchMode ⊎, FileOp ⊎, FileChange ⊎,
-    Approval ⊎, Request ⊎, Decision ⊎, Question ⊎, Choice ⊎, Answer ⊎, PlanStep ⊎, StepStatus ⊎,
-    NoticeKind ⊎, ErrorKind ⊎, Progress ⊎, Phased ⊎, Worker ⊎, WorkerState ⊎, is_settled, compacted,
-    item_json, status_name
+gives Item ⊎, Status ⊎, advanced, Kind ⊎, Phase ⊎, Tool ⊎, Direction ⊎, SearchMode ⊎, FileOp ⊎,
+    FileChange ⊎, Approval ⊎, Request ⊎, Decision ⊎, Question ⊎, Choice ⊎, Answer ⊎, PlanStep ⊎,
+    StepStatus ⊎, NoticeKind ⊎, ErrorKind ⊎, Progress ⊎, Phased ⊎, Worker ⊎, WorkerState ⊎,
+    is_settled, compacted, item_json, status_name
 
 use std/format/json (Json)
 use content
@@ -11,7 +11,12 @@ Item = Item {key : Text, parent : Maybe Text, status : Status, kind : Kind}
 Status = Running ⊎ AwaitingUser ⊎ Done ⊎ Failed ⊎ Declined ⊎ Cancelled
 
 Kind = Message {text : Text, phase : Phase}
-     ⊎ Use {tool : Tool, title : Maybe Text, output : Maybe Content, approval : Maybe Approval}
+     ⊎ Use {
+           tool : Tool,
+           title : Maybe Text,
+           output : Maybe Content,
+           exit_code : Maybe ℤ,
+           approval : Maybe Approval}
      ⊎ Agent {
            name : Maybe Text,
            description : Content,
@@ -21,15 +26,15 @@ Kind = Message {text : Text, phase : Phase}
            model : Maybe Text,
            is_background : Bool,
            result : Maybe Content}
-     ⊎ Asked {questions : Rows Question, answers : Maybe (Rows (Maybe Answer))}
+     ⊎ Asked {is_blocking : Bool, questions : Rows Question, answers : Maybe (Rows (Maybe Answer))}
      ⊎ Plan {steps : Rows PlanStep, proposal : Maybe Content, approval : Maybe Approval}
      ⊎ Compaction {before : Maybe ℤ, after : Maybe ℤ}
-     ⊎ Notice {notice : NoticeKind, text : Text}
+     ⊎ Notice {notice : NoticeKind, text : Content}
      ⊎ Problem {problem : ErrorKind, message : Text, is_retryable : Bool}
 
 Phase = Commentary ⊎ Final
 
-Tool = Shell {command : Content, is_background : Bool, is_watch : Bool}
+Tool = Shell {command : Content, cwd : Maybe Text, is_background : Bool, is_watch : Bool}
      ⊎ Read {path : Text, range : Maybe (ℤ × ℤ)}
      ⊎ Edit (Rows FileChange)
      ⊎ Search {pattern : Text, path : Maybe Text, mode : SearchMode}
@@ -38,6 +43,8 @@ Tool = Shell {command : Content, is_background : Bool, is_watch : Bool}
      ⊎ AgentMessage {recipient : Text, summary : Maybe Text, text : Content, direction : Direction}
      ⊎ ListAgents
      ⊎ StopAgents (List Text)
+     ⊎ WaitForAgents (List Text)
+     ⊎ ViewImage Text
      ⊎ Mcp {server : Text, tool : Text, input : Maybe Content}
      ⊎ Workflow {name : Maybe Text, input : Maybe Content, progress : Maybe Progress}
      ⊎ Other {name : Text, input : Maybe Content}
@@ -46,7 +53,7 @@ Direction = Sent ⊎ Received ⊎ Report
 
 SearchMode = Grep ⊎ Glob
 
-FileOp = Add ⊎ Modify
+FileOp = Add ⊎ Modify ⊎ Delete ⊎ MovedFrom Text
 
 FileChange = FileChange {path : Text, op : FileOp, patch : Maybe Content}
 
@@ -56,7 +63,7 @@ Approval = Approval {
     options : List Decision,
     decision : Maybe Decision}
 
-Request = RunCommand Content ⊎ ChangeFile ⊎ Act Content
+Request = RunCommand Content (Maybe Text) ⊎ ChangeFile ⊎ Act Content
 
 Decision = AllowOnce ⊎ AllowAlways ⊎ DenyOnce ⊎ DenyAlways ⊎ Cancel
 
@@ -75,7 +82,11 @@ PlanStep = PlanStep {text : Content, status : StepStatus}
 
 StepStatus = StepPending ⊎ StepInProgress ⊎ StepDone ⊎ StepCancelled
 
-NoticeKind = Goal Text ⊎ Reroute {model : Text, from : Text, reason : Maybe Text}
+NoticeKind = Goal Text
+           ⊎ Reroute {model : Text, from : Text, reason : Maybe Text}
+           ⊎ ProviderWarning
+           ⊎ Safety
+           ⊎ UnsupportedInput
 
 ErrorKind = Api ⊎ Refusal ⊎ MaxTurns ⊎ UsageLimit (Maybe ℤ) ⊎ Execution ⊎ SignedOut
 
@@ -92,18 +103,23 @@ is_settled : Status → Bool
   AwaitingUser  ↦ False
   _             ↦ True
 
+advanced : Status × Status → Status
+  status, next ↦ is_settled status ▷ (True ↦ status; False ↦ next)
+
 compacted : Kind → Kind
-  Use tool title output approval  ↦ Use {
+  Use tool title output exit_code approval  ↦ Use {
       tool = compacted_tool tool,
       title,
       output = shortened_some output,
+      exit_code,
       approval = compacted_approval approval}
-  Asked questions answers         ↦ Asked {
+  Asked is_blocking questions answers       ↦ Asked {
+      is_blocking,
       questions = gathered (each_row questions compacted_question) question_json,
       answers = answers ▷ (
           Some chosen ↦ Some (gathered (each_row chosen compacted_answer) answer_json);
           None        ↦ None)}
-  Plan steps proposal approval    ↦ Plan {
+  Plan steps proposal approval              ↦ Plan {
       steps = gathered (each_row steps (step ↦ step {text = shortened step.text})) step_json,
       proposal = shortened_some proposal,
       approval = compacted_approval approval}
@@ -116,7 +132,8 @@ compacted : Kind → Kind
       model,
       is_background,
       result = shortened_some result}
-  kind                            ↦ kind
+  Notice notice body                        ↦ Notice {notice, text = shortened body}
+  kind  ↦ kind
 
 compacted_tool : Tool → Tool
   AgentMessage recipient summary body direction  ↦ AgentMessage {
@@ -124,24 +141,28 @@ compacted_tool : Tool → Tool
       summary,
       text = shortened body,
       direction}
-  Shell command is_background is_watch  ↦
-      Shell {command = shortened command, is_background, is_watch}
-  Mcp server tool input                 ↦ Mcp {server, tool, input = shortened_some input}
-  Workflow name input progress          ↦ Workflow {name, input = shortened_some input, progress}
-  Other name input                      ↦ Other {name, input = shortened_some input}
-  Edit changes                          ↦ Edit
+  Shell command cwd is_background is_watch  ↦ Shell {
+      command = shortened command,
+      cwd,
+      is_background,
+      is_watch}
+  Mcp server tool input                     ↦ Mcp {server, tool, input = shortened_some input}
+  Workflow name input progress              ↦
+      Workflow {name, input = shortened_some input, progress}
+  Other name input                          ↦ Other {name, input = shortened_some input}
+  Edit changes                              ↦ Edit
       (gathered (each_row changes (change ↦ change {patch = shortened_some change.patch}))
           change_json)
-  tool                                  ↦ tool
+  tool  ↦ tool
 
 compacted_approval : Maybe Approval → Maybe Approval
   Some approval  ↦ Some
       (approval {
           reason = shortened_some approval.reason,
           request = approval.request ▷ (
-              RunCommand command ↦ RunCommand (shortened command);
-              ChangeFile         ↦ ChangeFile;
-              Act description    ↦ Act (shortened description))})
+              RunCommand command cwd ↦ RunCommand (shortened command) cwd;
+              ChangeFile             ↦ ChangeFile;
+              Act description        ↦ Act (shortened description))})
   None           ↦ None
 
 compacted_question : Question → Question
@@ -198,13 +219,14 @@ count_json : ℤ → Json
   count ↦ Whole count
 
 kind_json : Kind → Json
-  Message body phase                    ↦ Obj [
+  Message body phase                        ↦ Obj [
       ("type", Str "assistant_message"),
       ("text", Str body),
       ("phase", Str (phase ▷ (Commentary ↦ "commentary"; Final ↦ "final")))]
-  Use tool title output approval        ↦ Obj
+  Use tool title output exit_code approval  ↦ Obj
       ([("type", Str "tool"), ("tool", tool_json tool)] ⧺ when_some "title" title words_json
           ⧺ when_some "output" output (body ↦ Obj [("text", content_json body)])
+          ⧺ when_some "exit_code" exit_code count_json
           ⧺ when_some "approval" approval approval_json)
   Agent name description prompt agent_id context_used model is_background result  ↦
       Obj
@@ -214,22 +236,22 @@ kind_json : Kind → Json
               ⧺ when_some "context_used" context_used count_json
               ⧺ when_some "model" model words_json ⧺ when_true "background" is_background
               ⧺ when_some "result" result content_json)
-  Asked questions answers               ↦ Obj
+  Asked is_blocking questions answers       ↦ Obj
       ([
               ("type", Str "question"),
-              ("blocking", Flag True),
+              ("blocking", Flag is_blocking),
               ("questions", rows_json questions question_json)]
           ⧺ when_some "answers" answers (chosen ↦ rows_json chosen answer_json))
-  Plan steps proposal approval          ↦ Obj
+  Plan steps proposal approval              ↦ Obj
       ([("type", Str "plan"), ("steps", rows_json steps step_json)]
           ⧺ when_some "proposal" proposal content_json
           ⧺ when_some "approval" approval approval_json)
-  Compaction before after               ↦ Obj
+  Compaction before after                   ↦ Obj
       ([("type", Str "compaction")] ⧺ when_some "tokens_before" before count_json
           ⧺ when_some "tokens_after" after count_json)
-  Notice notice body                    ↦
-      Obj [("type", Str "notice"), ("kind", notice_json notice), ("text", Str body)]
-  Problem problem message is_retryable  ↦ Obj
+  Notice notice body                        ↦
+      Obj [("type", Str "notice"), ("kind", notice_json notice), ("text", content_json body)]
+  Problem problem message is_retryable      ↦ Obj
       ([("type", Str "error"), ("kind", problem_json problem), ("message", Str message)]
           ⧺ when_true "retryable" is_retryable)
 
@@ -242,36 +264,45 @@ tool_json : Tool → Json
                   Sent     ↦ [];
                   Received ↦ [("direction", Str "received")];
                   Report   ↦ [("direction", Str "report")])))
-  ListAgents                            ↦ Obj [("kind", Str "agents"), ("action", Str "list")]
-  StopAgents addresses                  ↦ Obj
+  ListAgents                                ↦ Obj [("kind", Str "agents"), ("action", Str "list")]
+  StopAgents addresses                      ↦ Obj
       ([("kind", Str "agents"), ("action", Str "stop")] ⧺ when_any "addresses" addresses words_json)
-  Shell command is_background is_watch  ↦ Obj
-      ([("kind", Str "shell"), ("command", content_json command)]
+  WaitForAgents addresses                   ↦ Obj
+      ([("kind", Str "agents"), ("action", Str "wait")] ⧺ when_any "addresses" addresses words_json)
+  ViewImage path                            ↦ Obj [("kind", Str "view_image"), ("path", Str path)]
+  Shell command cwd is_background is_watch  ↦ Obj
+      ([("kind", Str "shell"), ("command", content_json command)] ⧺ when_some "cwd" cwd words_json
           ⧺ when_true "background" is_background ⧺ when_true "watch" is_watch)
-  Read path range                       ↦ Obj
+  Read path range                           ↦ Obj
       ([("kind", Str "read"), ("path", Str path)]
           ⧺ when_some "range" range (from, to ↦ Arr [Whole from, Whole to]))
-  Edit changes                          ↦
+  Edit changes                              ↦
       Obj [("kind", Str "edit"), ("changes", rows_json changes change_json)]
-  Search pattern path mode              ↦ Obj
+  Search pattern path mode                  ↦ Obj
       ([("kind", Str "search"), ("pattern", Str pattern)] ⧺ when_some "path" path words_json
           ⧺ [("mode", Str (mode ▷ (Grep ↦ "grep"; Glob ↦ "glob")))])
-  WebFetch url                          ↦ Obj [("kind", Str "web_fetch"), ("url", Str url)]
-  WebSearch query                       ↦ Obj [("kind", Str "web_search"), ("query", Str query)]
-  Mcp server tool input                 ↦ Obj
+  WebFetch url                              ↦ Obj [("kind", Str "web_fetch"), ("url", Str url)]
+  WebSearch query                           ↦ Obj [("kind", Str "web_search"), ("query", Str query)]
+  Mcp server tool input                     ↦ Obj
       ([("kind", Str "mcp"), ("server", Str server), ("tool", Str tool)]
           ⧺ when_some "input" input content_json)
-  Workflow name input progress          ↦ Obj
+  Workflow name input progress              ↦ Obj
       ([("kind", Str "workflow")] ⧺ when_some "name" name words_json
           ⧺ when_some "input" input content_json ⧺ when_some "progress" progress progress_json)
-  Other name input                      ↦
+  Other name input                          ↦
       Obj ([("kind", Str "other"), ("name", Str name)] ⧺ when_some "input" input content_json)
 
 change_json : FileChange → Json
   change ↦ Obj
       ([
               ("path", Str change.path),
-              ("op", Obj [("op", Str (change.op ▷ (Add ↦ "add"; Modify ↦ "modify")))])]
+              (
+                  "op",
+                  change.op ▷ (
+                      Add            ↦ Obj [("op", Str "add")];
+                      Modify         ↦ Obj [("op", Str "modify")];
+                      Delete         ↦ Obj [("op", Str "delete")];
+                      MovedFrom from ↦ Obj [("op", Str "move"), ("from", Str from)]))]
           ⧺ when_some "diff" change.patch content_json)
 
 progress_json : Progress → Json
@@ -302,9 +333,11 @@ approval_json : Approval → Json
           ⧺ when_some "decision" approval.decision decision_json)
 
 request_json : Request → Json
-  RunCommand command  ↦ Obj [("type", Str "command"), ("command", content_json command)]
-  ChangeFile          ↦ Obj [("type", Str "file_change")]
-  Act description     ↦ Obj [("type", Str "action"), ("description", content_json description)]
+  RunCommand command cwd  ↦ Obj
+      ([("type", Str "command"), ("command", content_json command)]
+          ⧺ when_some "cwd" cwd words_json)
+  ChangeFile              ↦ Obj [("type", Str "file_change")]
+  Act description         ↦ Obj [("type", Str "action"), ("description", content_json description)]
 
 decision_json : Decision → Json
   AllowOnce    ↦ Str "allow_once"
@@ -345,6 +378,9 @@ notice_json : NoticeKind → Json
   Reroute model from reason  ↦ Obj
       ([("type", Str "reroute"), ("model", Str model), ("from", Str from)]
           ⧺ when_some "reason" reason words_json)
+  ProviderWarning            ↦ Obj [("type", Str "provider_warning")]
+  Safety                     ↦ Obj [("type", Str "safety")]
+  UnsupportedInput           ↦ Obj [("type", Str "unsupported_input")]
 
 problem_json : ErrorKind → Json
   Api                   ↦ Str "api"
@@ -354,6 +390,11 @@ problem_json : ErrorKind → Json
   SignedOut             ↦ Str "signed_out"
   UsageLimit resets_at  ↦
       Obj [("usage_limit", Obj [("resets_at", resets_at ▷ (Some at ↦ Whole at; None ↦ Null))])]
+
+law advanced
+  ∀ status, next. advanced status next = (status = Running ∨ status = AwaitingUser ▷ (
+      True  ↦ next;
+      False ↦ status))
 
 law compacted
   ∀ kind. compacted (compacted kind) = compacted kind

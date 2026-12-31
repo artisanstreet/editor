@@ -25,11 +25,13 @@ tool_kind : Text × Json → Kind ✗ Text
       "TodoWrite"       ↦ Plan {steps = Rows (todo_steps input), proposal = None, approval = None};
       "ExitPlanMode"    ↦
           Plan {steps = Rows [], proposal = some_content (text_at input "plan"), approval = None};
-      "AskUserQuestion" ↦ Asked {questions = Rows (questions input), answers = None};
+      "AskUserQuestion" ↦
+          Asked {is_blocking = True, questions = Rows (questions input), answers = None};
       _                 ↦ Use {
           tool = tool_used name input,
           title = text_at input "description",
           output = None,
+          exit_code = None,
           approval = None})
 
 started_agent : Text × Json → Kind ✗ Text
@@ -56,6 +58,7 @@ tool_used : Text × Json → Tool ✗ Text
   "PowerShell", input        ↦ shell "PowerShell" input
   "Monitor", input           ↦ Shell {
       command = Inline (wanted "Monitor" input "command"),
+      cwd = None,
       is_background = True,
       is_watch = True}
   "Read", input              ↦ Read {
@@ -108,6 +111,7 @@ omitted : Text × Text → Text
 shell : Text × Json → Tool ✗ Text
   name, input ↦ Shell {
       command = Inline (wanted name input "command"),
+      cwd = None,
       is_background = is_true input "run_in_background",
       is_watch = False}
 
