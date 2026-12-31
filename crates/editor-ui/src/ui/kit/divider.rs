@@ -1,8 +1,10 @@
+use crate::ui::chrome::card::{POLAR_BLUE, POLAR_HAZE, POLAR_NAVY, POLAR_SKY};
+use crate::ui::kit::control::link::gradient_label;
 use crate::ui::kit::tokens::{Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Insets};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Container, Element, Text, TextSource};
+use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::style::{Length, Style};
 
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
@@ -39,9 +41,13 @@ fn rule(theme: &ArtisanTheme) -> Container {
 }
 
 impl Divider {
-    pub fn leading_label(theme: &ArtisanTheme, label: impl TextSource) -> Element {
-        let line = theme.colors.line;
-        let rule = |fade_to| {
+    pub fn leading_label(theme: &ArtisanTheme, label: &str) -> Element {
+        let (ink, outer) = if theme.colors.mode.is_dark() {
+            (POLAR_SKY.animate_to(POLAR_HAZE, 0.28), POLAR_NAVY)
+        } else {
+            (POLAR_BLUE, POLAR_SKY)
+        };
+        let rule = |start: Oklch, end: Oklch| {
             Container::new()
                 .height(LINE)
                 .style(
@@ -51,11 +57,11 @@ impl Divider {
                         stops: [
                             BackgroundStop {
                                 percentage: 0.0,
-                                color: line.to_reference_paint(),
+                                color: start.to_reference_paint(),
                             },
                             BackgroundStop {
                                 percentage: 1.0,
-                                color: line.fade(fade_to).to_reference_paint(),
+                                color: end.to_reference_paint(),
                             },
                         ],
                     }),
@@ -65,15 +71,10 @@ impl Divider {
             .width(Length::Pct(100.0))
             .spaced(Space::S8)
             .style(Style::new().align(AlignItems::CENTER))
-            .child(rule(1.0).width(Space::S32.px()).build())
+            .child(rule(outer, ink).width(Space::S32.px()).build())
+            .child(gradient_label(theme, label))
             .child(
-                TextRole::Label
-                    .text(theme, label)
-                    .style(Style::new().text_wrap(false))
-                    .build(),
-            )
-            .child(
-                rule(0.0)
+                rule(ink, outer.fade(0.0))
                     .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                     .build(),
             )
