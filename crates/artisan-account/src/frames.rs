@@ -195,6 +195,11 @@ pub enum ServerFrame {
         code: RelayErrorCode,
         message: String,
     },
+    Mcp {
+        id: String,
+        connection: String,
+        message: serde_json::Value,
+    },
 }
 
 impl ServerFrame {

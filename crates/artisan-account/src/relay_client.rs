@@ -1492,7 +1492,7 @@ fn control(text: &str, shared: bool) -> Result<Option<Inbound>, SocketError> {
             forge_online: false,
         } if shared => Err(SocketError::Offline),
         ServerFrame::Presence { forge_online: true } if shared => Ok(Some(Inbound::Online)),
-        ServerFrame::Presence { .. } => Ok(None),
+        ServerFrame::Presence { .. } | ServerFrame::Mcp { .. } => Ok(None),
         ServerFrame::Error { code, message } => Err(SocketError::Refused { code, message }),
         ServerFrame::Challenge { nonce } => Ok(Some(Inbound::Challenge { nonce })),
         ServerFrame::Ready { hop, .. } => Ok(Some(Inbound::Ready { hop })),

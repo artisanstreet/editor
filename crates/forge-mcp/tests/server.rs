@@ -115,6 +115,7 @@ fn bounded_titles() -> Value {
 
 impl ToolSet for Gated {
     type Error = NeverFails;
+    type Caller = ThreadId;
 
     fn name(&self) -> &'static str {
         "gated"

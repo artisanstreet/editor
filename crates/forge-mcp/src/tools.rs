@@ -51,8 +51,8 @@ pub enum CallToolError {
     Attach(#[from] crate::images::AttachError),
 }
 
-impl CallToolError {
-    pub(crate) fn failure(&self) -> Failure {
+impl crate::server::ToolError for CallToolError {
+    fn failure(&self) -> Failure {
         match self {
             Self::Refused(refused) => Failure::Refused(refused.to_string()),
             Self::MissingThread { .. } => Failure::Refused(self.to_string()),

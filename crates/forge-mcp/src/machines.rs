@@ -73,7 +73,7 @@ impl Machines {
         }))
     }
 
-    pub(crate) async fn list(&self) -> Result<Vec<(ReachableMachine, bool)>, MachinesError> {
+    pub async fn list(&self) -> Result<Vec<(ReachableMachine, bool)>, MachinesError> {
         match self {
             Self::Unenrolled => Ok(Vec::new()),
             Self::Enrolled(enrolled) => {
@@ -193,7 +193,7 @@ impl Machines {
             }))
     }
 
-    pub(crate) async fn call<T: serde::de::DeserializeOwned>(
+    pub async fn call<T: serde::de::DeserializeOwned>(
         &self,
         machine: &ReachableMachine,
         method: &'static str,
@@ -208,6 +208,32 @@ impl Machines {
         };
         let route = enrolled.route(machine).await?;
         exchange(&route, machine, method, path, body, ANSWER_LIMIT).await
+    }
+
+    pub async fn tell(
+        &self,
+        machine: &ReachableMachine,
+        method: &'static str,
+        path: &str,
+    ) -> Result<(), MachinesError> {
+        let Self::Enrolled(enrolled) = self else {
+            unreachable!(
+                "a remote machine {} resolved on an unenrolled Forge",
+                machine.id
+            );
+        };
+        enrolled
+            .route(machine)
+            .await?
+            .raw_bytes(method, path, None, ANSWER_LIMIT)
+            .await
+            .map(drop)
+            .map_err(|source| MachinesError::Call {
+                machine: machine.id.clone(),
+                method,
+                path: path.to_owned(),
+                source,
+            })
     }
 
     pub async fn call_alone<T: serde::de::DeserializeOwned>(

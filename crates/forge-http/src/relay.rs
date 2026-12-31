@@ -417,6 +417,7 @@ struct Connection {
     channels: HashMap<ChannelId, Channel>,
     reassembly: Reassembly,
     admissions: tokio::task::JoinSet<Admission>,
+    outside: tokio::task::JoinSet<crate::outside::Reply>,
     outbound: Outbound,
     peer: Peer,
 }
@@ -426,6 +427,13 @@ impl Connection {
         self.channels.remove(&channel);
         self.reassembly.drop_channel(&channel.to_string());
     }
+}
+
+#[derive(serde::Serialize)]
+struct ForgeHello {
+    v: u32,
+    ticket: String,
+    mcp: bool,
 }
 
 pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelError> {
@@ -445,9 +453,10 @@ pub(crate) async fn serve_channel(tunnel: Tunnel) -> Result<(), ServeChannelErro
     send_control(
         &mut sink,
         "hello",
-        &HelloFrame {
+        &ForgeHello {
             v: PROTOCOL_VERSION,
             ticket: tunnel.ticket,
+            mcp: true,
         },
     )
     .await?;
@@ -661,6 +670,7 @@ async fn serve_frames(
         channels: HashMap::new(),
         reassembly: Reassembly::new(),
         admissions: tokio::task::JoinSet::new(),
+        outside: tokio::task::JoinSet::new(),
         outbound: Outbound {
             tx: stream_tx,
             budget: Arc::new(tokio::sync::Semaphore::new(QUEUED_BYTES)),
@@ -724,6 +734,10 @@ async fn serve_frames(
                     close_channel(channel, "channel-failed", &mut connection, &mut sink).await?;
                 }
             }
+            Some(answered) = connection.outside.join_next(), if !connection.outside.is_empty() => {
+                let reply = answered.expect("invariant: a connected app's call never panics and is only aborted with its connection");
+                send_control(&mut sink, "mcp_reply", &reply).await?;
+            }
             Some(admitted) = connection.admissions.join_next(), if !connection.admissions.is_empty() => {
                 let admission = admitted.expect("invariant: client verification never panics and is only aborted with its connection");
                 let channel = admission.channel;
@@ -783,7 +797,7 @@ async fn send_frame(
 async fn handle_control(
     text: &str,
     sink: &mut WsSink,
-    connection: &Connection,
+    connection: &mut Connection,
 ) -> Result<(), ServeChannelError> {
     match ServerFrame::read(text).map_err(ServeChannelError::Control)? {
         ServerFrame::Challenge { nonce } => {
@@ -806,6 +820,23 @@ async fn handle_control(
         }
         ServerFrame::Ready { .. } | ServerFrame::Presence { .. } => Ok(()),
         ServerFrame::Error { code, message } => Err(ServeChannelError::Refused { code, message }),
+        ServerFrame::Mcp {
+            id,
+            connection: app,
+            message,
+        } => {
+            let door = crate::outside::Door {
+                core: connection.core.clone(),
+                app: connection.app.clone(),
+                account: connection.account.clone(),
+                machine: connection.machine.clone(),
+                secret: connection.machine_secret,
+            };
+            connection
+                .outside
+                .spawn(crate::outside::answer(door, id, app, message));
+            Ok(())
+        }
     }
 }
 
@@ -1441,7 +1472,7 @@ async fn send_payload(
     Ok(())
 }
 
-async fn dispatch_request(
+pub(crate) async fn dispatch_request(
     request: &artisan_api::TunnelRequest,
     app: &axum::Router,
     auth: crate::routes::TunnelAuth,
@@ -1539,7 +1570,7 @@ async fn dispatch_request(
 
 #[cfg(test)]
 #[path = "../tests/relay.rs"]
-mod relay_tests;
+pub(crate) mod relay_tests;
 
 #[cfg(test)]
 #[path = "../tests/relay/unit.rs"]

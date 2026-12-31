@@ -223,6 +223,22 @@ impl CoreClient {
             .await
     }
 
+    pub(crate) async fn confirm_connection(
+        &self,
+        machine_id: &str,
+        secret: &[u8; 32],
+        connection: &str,
+    ) -> Result<ConfirmedConnection, CoreCallError> {
+        self.machine_post(
+            "connected app",
+            "/v1/connections/confirm",
+            machine_id,
+            secret,
+            &serde_json::json!({ "connection": connection }),
+        )
+        .await
+    }
+
     pub(crate) async fn publish_endpoints(
         &self,
         machine_id: &str,
@@ -295,6 +311,13 @@ impl std::fmt::Debug for RelayTicket {
 pub(crate) enum RemoteDesktop {
     Included,
     Excluded,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConfirmedConnection {
+    pub(crate) id: String,
+    pub(crate) account_id: String,
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Deserialize)]

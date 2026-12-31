@@ -17,6 +17,7 @@ mod generation;
 mod handshakes;
 mod json;
 mod memories;
+mod outside;
 mod punch;
 mod push;
 mod query;
@@ -512,6 +513,7 @@ async fn start_services(
         settled: Arc::default(),
         desktop,
         computers: computers.clone(),
+        machines: machines.clone(),
     };
     tasks.spawn(Arc::clone(&routes_app.folders).expire(shutdown.clone()));
     let core = core::CoreClient::new(&core::core_base_url(None)).map_err(StartError::LocalRelay)?;

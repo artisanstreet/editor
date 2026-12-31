@@ -2,8 +2,8 @@ use super::*;
 use crate::events::EnvelopeSink as _;
 use artisan_account::NoiseChannel;
 
-pub(super) const ACCOUNT: &str = "acct_00000000000000000000000000";
-pub(super) const MACHINE: &str = "mch_11111111111111111111111111";
+pub(crate) const ACCOUNT: &str = "acct_00000000000000000000000000";
+pub(crate) const MACHINE: &str = "mch_11111111111111111111111111";
 
 pub(super) fn ctx(channel: u16) -> ChannelCtx {
     ChannelCtx {
@@ -251,5 +251,6 @@ pub(crate) fn app_with(hub: forge_runs::Hub) -> crate::routes::App {
             crate::desktop::place::WindowsComputer::named("Office"),
         ))),
         computers: crate::desktop::computer::tests::office(),
+        machines: forge_mcp::machines::Machines::Unenrolled,
     }
 }

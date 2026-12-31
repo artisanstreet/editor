@@ -191,7 +191,7 @@ async fn forget(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<Stri
     })
 }
 
-async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
+pub async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<String> {
     #[derive(Deserialize)]
     struct Recall {
         #[serde(default)]
