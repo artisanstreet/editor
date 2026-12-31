@@ -264,6 +264,7 @@ fn one_pending_question_tool_call_badges_as_one_question_whatever_else_is_unread
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     state
         .threads

@@ -253,6 +253,7 @@ fn project_threads_merge_across_forges_without_losing_ownership() {
             seq: 0,
             created_at: 0,
             removed: false,
+            web_url: None,
         };
         let mut work = thread(&project.id, seq, age);
         work.id = ThreadId::from("shared-id");
@@ -317,6 +318,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     for (seq, title) in [
         (3, "Review the conversation spacing and alignment"),
@@ -465,6 +467,7 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         seq: 0,
         created_at: 0,
         removed: false,
+        web_url: None,
     };
     core.remove_host(&id).unwrap();
     assert!(core.host_if_instance(&id, first).is_none());
@@ -965,6 +968,7 @@ pub(super) fn work_project(id: &ProjectId, seq: u64, removed: bool) -> Project {
         seq,
         created_at: 0,
         removed,
+        web_url: None,
     }
 }
 

@@ -2832,3 +2832,79 @@ async fn compact_state_omits_commands_and_commands_route_supplies_them_on_demand
     assert!(engines_claude.commands.is_empty());
     assert!(engines_claude.partial_commands);
 }
+
+fn git(path: &Path, arguments: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(arguments)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_carries_its_repository_address_and_writes_only_when_it_moves() {
+    let (dir, address, store) = forge().await;
+    let invite = invite(&store).await.unwrap();
+    let editor = device(&invite.forge_certificate, address);
+    let paired = editor
+        .http
+        .post(editor.url("/pair"))
+        .json(&PairRequest {
+            code: invite.code,
+            device_name: "repository address".into(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(paired.status().is_success());
+    let folder = dir.path().join("repository");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-b", "main"]);
+    git(
+        &folder,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://user:secret@github.com/artisanstreet/editor.git",
+        ],
+    );
+    let mut changes = store.subscribe_only(|event| matches!(event, Event::Project { .. }));
+    let id = ProjectId::new();
+    let created = editor
+        .http
+        .post(editor.url("/projects"))
+        .json(&CreateProject {
+            id: id.clone(),
+            path: folder.display().to_string(),
+            name: None,
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(created.status().is_success());
+    let learned = test_support::wait::within(
+        "the project's repository address",
+        test_support::wait::LIVENESS,
+        async {
+            loop {
+                if let Event::Project { project } = &changes.recv().await.unwrap().event
+                    && let Some(web_url) = &project.web_url
+                {
+                    return web_url.clone();
+                }
+            }
+        },
+    )
+    .await;
+    assert_eq!(learned, "https://github.com/artisanstreet/editor");
+    let head = store.head();
+    store.set_project_web_url(&id, Some(learned)).await.unwrap();
+    assert_eq!(store.head(), head);
+}

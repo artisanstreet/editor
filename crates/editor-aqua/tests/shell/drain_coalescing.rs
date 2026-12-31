@@ -39,6 +39,7 @@ fn seeded_workspace(
                 seq: 1,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
         for i in 0..thread_count {

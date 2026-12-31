@@ -1095,6 +1095,14 @@ impl HostData {
     }
 
     #[must_use]
+    pub fn repository_url(&self, project: &ProjectId) -> Option<&str> {
+        self.projects
+            .get(project)
+            .and_then(|project| project.web_url.as_deref())
+            .or_else(|| self.repository(project)?.web_url.as_deref())
+    }
+
+    #[must_use]
     pub fn repository_standing(&self, project: &ProjectId) -> ReadStanding {
         if self.repository_reads.contains_key(project)
             || self.repositories_waiting.contains(project)
@@ -1817,15 +1825,15 @@ impl HostData {
         events.changed(HostChange::Engines);
     }
     fn apply_project(&mut self, project: Project, events: &HostEffects) {
-        self.repositories.remove(&project.id);
-        self.repository_reads.remove(&project.id);
-        self.repositories_waiting.retain(|id| *id != project.id);
-        self.start_repository_reads();
         let moved = self
             .projects
             .get(&project.id)
             .is_none_or(|old| old.path != project.path);
         if project.removed || moved {
+            self.repositories.remove(&project.id);
+            self.repository_reads.remove(&project.id);
+            self.repositories_waiting.retain(|id| *id != project.id);
+            self.start_repository_reads();
             self.project_icons.forget(&project.id);
         } else {
             self.project_icons.refresh(&project.id);

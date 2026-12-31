@@ -22,6 +22,7 @@ fn forge_with_clock(clock: &std::sync::Arc<ManualClock>) -> StubbedHost {
         seq: 1,
         created_at: 0,
         removed: false,
+        web_url: None,
     });
     let mut forge = StubbedHost::start_with_clock(state, axum::Router::new(), clock.clock());
     forge.core.set_image_assets(ImageAssets::default());
@@ -222,6 +223,7 @@ fn every_requested_project_gets_an_icon_read_even_when_the_first_batch_is_busy()
             seq: i + 1,
             created_at: 0,
             removed: false,
+            web_url: None,
         });
     }
     let projects: Vec<_> = state

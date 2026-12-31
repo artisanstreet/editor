@@ -277,13 +277,15 @@ pub(crate) fn conversation_groups(core: &Core) -> BTreeMap<(HostId, ProjectId), 
                     project: project.id.clone(),
                     name: project.name.clone(),
                     path: project.path.clone(),
-                    repository: host
-                        .repository(&project.id)
-                        .and_then(|repo| repo.web_url.clone()),
+                    repository: host.repository_url(&project.id).map(str::to_owned),
                 })
         })
         .collect();
     groups(members)
+}
+
+fn age(project: &artisan_api::Project) -> (artisan_api::Timestamp, ProjectId) {
+    (project.created_at, project.id.clone())
 }
 
 #[must_use]
@@ -314,13 +316,13 @@ pub fn conversations(core: &Core) -> Vec<Conversation<'_>> {
         let target = chosen.entry(candidate.group.key.clone());
         match target {
             std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert((candidate, project.seq));
+                slot.insert((candidate, age(project)));
             }
             std::collections::btree_map::Entry::Occupied(mut previous) => {
                 let current = &mut previous.get_mut().0;
                 if candidate.priority(core) > current.priority(core) {
                     candidate.pending_peer = current.pending_peer || preparing(current.host);
-                    previous.insert((candidate, project.seq));
+                    previous.insert((candidate, age(project)));
                 } else {
                     current.pending_peer |= preparing(candidate.host);
                 }
@@ -328,6 +330,6 @@ pub fn conversations(core: &Core) -> Vec<Conversation<'_>> {
         }
     }
     let mut rows = chosen.into_values().collect::<Vec<_>>();
-    rows.sort_by_key(|(_, seq)| std::cmp::Reverse(*seq));
+    rows.sort_by(|(_, left), (_, right)| right.cmp(left));
     rows.into_iter().map(|(row, _)| row).collect()
 }

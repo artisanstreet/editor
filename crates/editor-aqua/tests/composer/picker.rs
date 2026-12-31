@@ -168,6 +168,7 @@ fn scrolling_over_the_project_actions_moves_the_list_without_opening_a_project()
                 seq,
                 created_at: 0,
                 removed: false,
+                web_url: None,
             },
         );
     }

@@ -546,6 +546,8 @@ async fn start_services(
             }
         }
     });
+    let learning = routes_app.clone();
+    tasks.spawn(async move { learning.learn_repositories().await });
     generation::start(data_dir.to_path_buf(), routes_app, control, drain);
     let watching = hub.mcp().watch_server_changes();
     let stop = shutdown.clone();

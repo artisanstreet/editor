@@ -504,6 +504,7 @@ impl ProjectsHost {
                     seq: u64::try_from(index).unwrap(),
                     created_at: 1_000 - index,
                     removed: false,
+                    web_url: None,
                 },
             );
         }
