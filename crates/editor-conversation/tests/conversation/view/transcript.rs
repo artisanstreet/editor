@@ -91,6 +91,50 @@ fn open_tail(
 }
 
 #[test]
+fn a_queued_layout_keeps_its_order_until_the_next_refresh_reorders_the_same_replies() {
+    use crate::conversation::controller::Conversation;
+    use crate::conversation::view::transcript::{layout_batched_list, row_key_hash};
+    use aqua_ui::collection::BatchedCollectionRow;
+    use aqua_ui::element::Container;
+    use aqua_ui::style::Length;
+    use test_support::editor::core::StubbedHost;
+    use test_support::editor::forge::empty_state;
+    use test_support::editor::ui::mounted;
+
+    let mut stub = StubbedHost::start(empty_state(), axum::Router::new());
+    let mut conversation = open_tail(&mut stub);
+    let first = conversation.rows[1].0.key();
+    let second = conversation.rows[2].0.key();
+    let list = |conversation: &Conversation| {
+        layout_batched_list(
+            conversation,
+            24.0,
+            Rc::new(|_, _, _| {
+                Ok(BatchedCollectionRow {
+                    element: Container::column().height(Length::Px(24.0)).build(),
+                    batches: Vec::new(),
+                })
+            }),
+            Rc::new(|_, _| Some(1)),
+            Rc::new(|_| {}),
+            Rc::new(|_, _| 24.0),
+        )
+    };
+    let top = |app: &aqua::UiApp, key| {
+        let node = app.tree().last_node_with_key(row_key_hash(key)).unwrap();
+        app.tree().pre_transform_rect(node).unwrap().y
+    };
+    let queued = list(&conversation);
+    conversation.rows.make_mut().swap(1, 2);
+    let mut app = mounted(800.0, 600.0, queued);
+    app.build_frame().unwrap();
+    assert!(top(&app, &first) < top(&app, &second));
+    app.refresh(vec![list(&conversation)]).unwrap();
+    app.build_frame().unwrap();
+    assert!(top(&app, &second) < top(&app, &first));
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "the landing is followed from its first row to the last paint"

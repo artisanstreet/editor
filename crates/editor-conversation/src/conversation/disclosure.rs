@@ -561,6 +561,13 @@ impl DisclosureState {
             released,
         }
     }
+    pub(crate) fn has_row_disclosures(&self) -> bool {
+        !self.disclosure_clips.is_empty()
+            || !self.disclosure_hidden.is_empty()
+            || !self.disclosure_fractions.is_empty()
+            || !self.disclosure_gaps.is_empty()
+    }
+
     pub(crate) fn row_disclosure(&self, row: &Row) -> RowDisclosure {
         let key = row.key();
         RowDisclosure {

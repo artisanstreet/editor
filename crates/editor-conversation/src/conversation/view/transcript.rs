@@ -812,12 +812,6 @@ pub fn apply_heights(
     changed
 }
 
-#[derive(Clone)]
-struct TranscriptRow {
-    index: usize,
-    key: RowKey,
-}
-
 pub type BatchedRowFactory = Rc<
     dyn Fn(
         usize,
@@ -851,25 +845,10 @@ pub fn layout_batched_list(
     viewport: Rc<dyn Fn(CollectionViewport)>,
     initial_height: InitialHeight,
 ) -> Element {
-    let rows: Vec<_> = conversation
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, (row, _))| TranscriptRow {
-            index,
-            key: row.key(),
-        })
-        .collect();
-    let heights = rows.clone();
-    let epoch = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        conversation.rows_epoch().hash(&mut hasher);
-        rows.len().hash(&mut hasher);
-        rows.first().map(|row| &row.key).hash(&mut hasher);
-        rows.last().map(|row| &row.key).hash(&mut hasher);
-        hasher.finish()
-    };
+    let keys = conversation.rows.clone();
+    let revisions = keys.clone();
+    let rows = keys.clone();
+    let heights = keys.clone();
     let alignment = match conversation
         .view
         .as_ref()
@@ -879,19 +858,17 @@ pub fn layout_batched_list(
         Some(ShortAlignment::Start) | None => aqua_ui::JustifyContent::START,
     };
     let list = List::new()
-        .items(rows)
-        .shape_epoch(epoch)
-        .key(|row: &TranscriptRow| format!("{:?}", row.key))
-        .revision(move |entry: &TranscriptRow| revision(entry.index, &entry.key))
-        .try_batched_row_with_layout(move |entry: &TranscriptRow, layout| {
-            row(entry.index, &entry.key, layout)
-        })
+        .items(0..keys.len())
+        .shape_epoch(keys.revision())
+        .key(move |&index| format!("{:?}", keys[index].0.key()))
+        .revision(move |&index| revision(index, &revisions[index].0.key()))
+        .try_batched_row_with_layout(move |&index, layout| row(index, &rows[index].0.key(), layout))
         .width_class(|width| width.min(TRANSCRIPT_MAX_WIDTH))
         .virtualize()
         .estimated_row_height(Length::Px(estimated_height))
         .overscan(0)
         .overscan_pixels(transcript_overscan_pixels(conversation))
-        .initial_height(move |index| initial_height(index, &heights[index].key))
+        .initial_height(move |index| initial_height(index, &heights[index].0.key()))
         .on_viewport(move |event| viewport(event))
         .style(
             Style::new()
