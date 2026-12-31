@@ -1,0 +1,290 @@
+gives Frame ⊎, Notice ⊎, Failure ⊎, Tokens ⊎, Newcomer ⊎, Unreadable ⊎, Started ⊎, heard, started_in
+
+use std/data/list (any, every)
+use std/format/json (Json)
+use std/text/text (ends_with)
+use codex/seen
+use content
+use event (Retry)
+use item (PlanStep, Status, StepStatus)
+use json as json (at, count_at, is_true, text_at)
+use shape
+use text/spacing (is_blank, trimmed)
+
+Frame = Answered {id : Json, result : Json, error : Json}
+      ⊎ Requested {id : Json, method : Text, params : Json}
+      ⊎ Notified {thread : Text, notice : Notice}
+      ⊎ ThreadBegan Newcomer
+      ⊎ ThreadNamed {thread : Text, title : Text}
+      ⊎ Skipped
+
+Newcomer = Newcomer {thread : Text, parent : Text, nickname : Maybe Text}
+
+Notice = TurnBegan Text
+       ⊎ TurnEnded {status : Status, failure : Maybe Failure}
+       ⊎ ItemSeen {seen : Seen, is_completed : Bool}
+       ⊎ TextGrew {key : Text, text : Text}
+       ⊎ ReasoningGrew Text
+       ⊎ ReasoningPart ℤ
+       ⊎ OutputGrew {key : Text, text : Text}
+       ⊎ ToolReported {key : Text, text : Text}
+       ⊎ Planned (Maybe (List PlanStep))
+       ⊎ Counted Tokens
+       ⊎ Moved {turn : Text, from : Text, to : Text, reason : Text}
+       ⊎ HeldForSafety Text
+       ⊎ GoalSet {objective : Text, state : Text}
+       ⊎ GoalCleared
+       ⊎ Failing
+       ⊎ FailedWith Failure
+       ⊎ Warned Text
+       ⊎ RequestSettled Json
+       ⊎ Ignored
+
+Failure = Failure {
+    message : Maybe Text,
+    is_explained : Bool,
+    is_refusal : Bool,
+    retry : Maybe Retry}
+
+Tokens = Tokens {
+    total : ℤ,
+    input : ℤ,
+    cached : ℤ,
+    written : ℤ,
+    output : ℤ,
+    reasoning : ℤ,
+    window : Maybe ℤ}
+
+Started = Started {thread : Maybe Text, model : Maybe Text, turn : Maybe Text}
+
+Unreadable = NoFrame ⊎ NoAddress ⊎ BadTurnEnd {thread : Maybe Text, why : Text}
+
+frame_shape = Record "Frame" [
+    may "method" Words,
+    may "id" AnyJson,
+    or_default "params" AnyJson,
+    may "result" AnyJson,
+    may "error" AnyJson]
+
+heard : Text → Frame ✗ Unreadable
+  line ↦ json.read line ▷ (
+      ✗ _   ✗ NoFrame;
+      value ↦ fitted value frame_shape ▷ (
+          ✗ _   ✗ NoFrame;
+          frame ↦ (text_at frame "method", at frame "id") ▷ (
+              (Some method, Null) ↦ told method (at frame "params");
+              (Some method, id)   ↦ Requested {id, method, params = at frame "params"};
+              (None, Null)        ✗ NoAddress;
+              (None, id)          ↦
+                  Answered {id, result = at frame "result", error = at frame "error"})))
+
+told : Text × Json → Frame ✗ Unreadable
+  method, params ↦ notice_shape method ▷ (
+      None       ↦ Skipped;
+      Some shape ↦ fitted params shape ▷ (
+          fit   ↦ frame_in method fit;
+          ✗ why ✗ BadTurnEnd {thread = text_at params "threadId", why}
+              when method = "turn/completed";
+          ✗ _   ↦ Skipped))
+
+threaded : Text × List Field → Maybe Shape
+  name, fields ↦ Some (Record name (must "threadId" Words ∷ fields))
+
+item_notice = [must "item" item_shape]
+
+delta = [may "itemId" Words, may "delta" Words]
+
+notice_shape : Text → Maybe Shape
+  "thread/started"                     ↦ Some
+      (Record "ThreadStarted" [must "thread"
+          (Record "ThreadInfo" [
+              must "id" Words,
+              may "parentThreadId" Words,
+              may "agentNickname" Words])])
+  "thread/name/updated"                ↦ threaded "ThreadNameUpdated" [may "threadName" Words]
+  "turn/started"                       ↦
+      threaded "TurnStarted" [must "turn" (Record "TurnId" [must "id" Words])]
+  "turn/completed"                     ↦ threaded "TurnCompleted" [must "turn"
+      (Record "CompletedTurn" [
+          must "status" (Named ["completed", "interrupted", "failed"] False),
+          may "error" error_shape])]
+  "item/started"                       ↦ threaded "ItemNotice" item_notice
+  "item/completed"                     ↦ threaded "ItemNotice" item_notice
+  "item/agentMessage/delta"            ↦ threaded "Delta" delta
+  "item/plan/delta"                    ↦ threaded "Delta" delta
+  "item/reasoning/summaryTextDelta"    ↦ threaded "Delta" delta
+  "item/reasoning/summaryPartAdded"    ↦ threaded "ReasoningPart" [may "summaryIndex" Count]
+  "item/commandExecution/outputDelta"  ↦ threaded "Delta" delta
+  "item/mcpToolCall/progress"          ↦
+      threaded "McpProgress" [may "itemId" Words, may "message" Words]
+  "turn/plan/updated"                  ↦ threaded "PlanUpdated" [or_default "plan" AnyJson]
+  "thread/tokenUsage/updated"          ↦ threaded "TokenUsageUpdated" [must "tokenUsage"
+      (Record "TokenUsage" [
+          must "last"
+              (Record "TokenCounts" [
+                  must "totalTokens" Count,
+                  must "inputTokens" Count,
+                  must "cachedInputTokens" Count,
+                  or_default "cacheWriteInputTokens" Count,
+                  must "outputTokens" Count,
+                  must "reasoningOutputTokens" Count]),
+          may "modelContextWindow" Count])]
+  "model/rerouted"                     ↦ threaded "Rerouted" [
+      must "turnId" Words,
+      must "fromModel" Words,
+      must "toModel" Words,
+      must "reason" Words]
+  "model/safetyBuffering/updated"      ↦
+      threaded "SafetyBuffering" [must "turnId" Words, must "showBufferingUi" Truth]
+  "thread/goal/updated"                ↦ threaded "GoalUpdated" [must "goal"
+      (Record "Goal" [must "objective" Words, must "status" Words])]
+  "thread/goal/cleared"                ↦ threaded "Scoped" []
+  "error"                              ↦
+      threaded "ErrorNotice" [must "error" error_shape, or_default "willRetry" Truth]
+  "warning"                            ↦
+      Some (Record "Warning" [may "threadId" Words, may "message" Words])
+  "serverRequest/resolved"             ↦
+      Some (Record "RequestResolved" [may "threadId" Words, must "requestId" AnyJson])
+  _  ↦ None
+
+frame_in : Text × Json → Frame
+  "thread/started", params       ↦ text_at begun "parentThreadId" ▷ (
+      Some parent ↦ ThreadBegan
+          (Newcomer {
+              thread = words_at begun "id",
+              parent,
+              nickname = text_at begun "agentNickname"});
+      None        ↦ Skipped)
+      where begun = at params "thread"
+  "thread/name/updated", params  ↦ trimmed (words_at params "threadName") ▷ (
+      ""    ↦ Skipped;
+      title ↦ ThreadNamed {thread = words_at params "threadId", title})
+  method, params                 ↦ text_at params "threadId" ▷ (
+      Some thread ↦ Notified {thread, notice = notice_in method params};
+      None        ↦ Skipped)
+
+notice_in : Text × Json → Notice
+  method, params ↦ method ▷ (
+      "turn/started"                      ↦ TurnBegan (words_at (at params "turn") "id");
+      "turn/completed"                    ↦ ended_in (at params "turn");
+      "item/started"                      ↦
+          ItemSeen {seen = seen_in (at params "item") False, is_completed = False};
+      "item/completed"                    ↦
+          ItemSeen {seen = seen_in (at params "item") True, is_completed = True};
+      "item/reasoning/summaryTextDelta"   ↦ text_at params "delta" ▷ (
+          Some words ↦ ReasoningGrew words;
+          None       ↦ Ignored);
+      "item/reasoning/summaryPartAdded"   ↦ count_at params "summaryIndex" ▷ (
+          Some index ↦ ReasoningPart index;
+          None       ↦ Ignored);
+      "item/commandExecution/outputDelta" ↦
+          about params "delta" (key, text ↦ OutputGrew {key, text});
+      "item/mcpToolCall/progress"         ↦
+          about params "message" (key, text ↦ ToolReported {key, text});
+      "turn/plan/updated"                 ↦ Planned (steps_in (at params "plan"));
+      "thread/tokenUsage/updated"         ↦ Counted (tokens_in (at params "tokenUsage"));
+      "model/rerouted"                    ↦ moved (words_at params "turnId")
+          (words_at params "fromModel") (words_at params "toModel") (words_at params "reason");
+      "model/safetyBuffering/updated"     ↦ is_true params "showBufferingUi" ∧ ¬ is_blank turn ▷ (
+          True  ↦ HeldForSafety turn;
+          False ↦ Ignored)
+          where turn = words_at params "turnId";
+      "thread/goal/updated"               ↦ is_blank objective ▷ (
+          True  ↦ Ignored;
+          False ↦ GoalSet {objective, state = words_at (at params "goal") "status"})
+          where objective = words_at (at params "goal") "objective";
+      "thread/goal/cleared"               ↦ GoalCleared;
+      "error"                             ↦ is_true params "willRetry" ▷ (
+          True  ↦ Failing;
+          False ↦ FailedWith (failure_in (at params "error")));
+      "warning"                           ↦ is_blank (words_at params "message") ▷ (
+          True  ↦ Ignored;
+          False ↦ Warned (words_at params "message"));
+      "serverRequest/resolved"            ↦ RequestSettled (at params "requestId");
+      _ ↦ about params "delta" (key, text ↦ TextGrew {key, text}))
+
+about : Json × Text × (Text × Text → Notice) → Notice
+  params, name, notice_of ↦ (words_at params "itemId", text_at params name) ▷ (
+      ("", _)          ↦ Ignored;
+      (_, None)        ↦ Ignored;
+      (key, Some text) ↦ notice_of key text)
+
+moved : Text × Text × Text × Text → Notice
+  turn, from, to, reason ↦ any [turn, from, to] (words ↦ is_blank words) ▷ (
+      True  ↦ Ignored;
+      False ↦ Moved {turn, from, to, reason})
+
+ended_in : Json → Notice
+  turn ↦ TurnEnded {
+      status = words_at turn "status" ▷ ("completed" ↦ Done; "interrupted" ↦ Cancelled; _ ↦ Failed),
+      failure = at turn "error" ▷ (Null ↦ None; error ↦ Some (failure_in error))}
+
+failure_in : Json → Failure
+  error ↦ Failure {
+      message = text_at error "message",
+      is_explained = info ≠ Null,
+      is_refusal = info ▷ (
+          Str code ↦ ends_with code "Policy" ∨ ends_with code "PolicyViolation";
+          _        ↦ False),
+      retry = retry_in info}
+      where info = at error "codexErrorInfo"
+
+retry_in : Json → Maybe Retry
+  Str "usageLimitExceeded"   ↦ Some (AfterReset None)
+  Str "serverOverloaded"     ↦ Some Overloaded
+  Str "internalServerError"  ↦ Some Overloaded
+  Str "rateLimitExceeded"    ↦ Some Overloaded
+  Obj ((kind, detail) ∷ _)   ↦
+      any connection_troubles (known ↦ known = kind) ∧ is_passing detail ▷ (
+          True  ↦ Some Overloaded;
+          False ↦ None)
+  _                          ↦ None
+
+connection_troubles = [
+    "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+    "responseTooManyFailedAttempts"]
+
+is_passing : Json → Bool
+  detail ↦ count_at detail "httpStatusCode" ▷ (Some code ↦ code = 429 ∨ code ≥ 500; None ↦ True)
+
+steps_in : Json → Maybe (List PlanStep)
+  plan ↦ fits plan plan_shape ∧ every steps (step ↦ ¬ is_blank (words_at step "step")) ▷ (
+      True  ↦ Some
+          (map steps (step ↦ PlanStep {
+              text = Inline (words_at step "step"),
+              status = words_at step "status" ▷ (
+                  "pending"    ↦ StepPending;
+                  "inProgress" ↦ StepInProgress;
+                  _            ↦ StepDone)}));
+      False ↦ None)
+      where steps = plan ▷ (Arr rows ↦ rows; _ ↦ [])
+
+plan_shape = Listed
+    (Record "PlanEntry" [
+        must "step" Words,
+        must "status" (Named ["pending", "inProgress", "completed"] False)])
+
+tokens_in : Json → Tokens
+  usage ↦ Tokens {
+      total = counted "totalTokens",
+      input = counted "inputTokens",
+      cached = counted "cachedInputTokens",
+      written = counted "cacheWriteInputTokens",
+      output = counted "outputTokens",
+      reasoning = counted "reasoningOutputTokens",
+      window = count_at usage "modelContextWindow"}
+      where last    = at usage "last",
+            counted = (name ↦ count_at last name ▷ (Some count ↦ count; None ↦ 0))
+
+started_in : Json → Started
+  result ↦ fits result started_shape ▷ (
+      True  ↦ Started {
+          thread = text_at (at result "thread") "id",
+          model = text_at result "model",
+          turn = text_at (at result "turn") "id"};
+      False ↦ Started {thread = None, model = None, turn = None})
+
+started_shape = Record "Started" [
+    may "thread" (Record "StartedThread" [must "id" Words]),
+    may "model" Words,
+    may "turn" (Record "TurnId" [must "id" Words])]

@@ -1,0 +1,112 @@
+gives Citations, no_citations, cited
+
+use std/data/map as maps
+use std/text/text (characters, repeat, starts_with)
+use event (Event, Target)
+use item (Kind, is_settled)
+
+Citations = Citations {streams : maps.Map Text Stream}
+
+Stream = Stream {pending : Text, fence : Maybe ℤ, ticks : ℤ, is_escaped : Bool}
+
+most_pending_bytes = 4096
+
+no_citations = Citations {streams = maps.empty}
+
+quiet = Stream {pending = "", fence = None, ticks = 0, is_escaped = False}
+
+cited : Citations × Event → Citations × List Event
+  citations, Live (Words key) words is_added  ↦
+      grown (streams_at citations key is_added) words ▷ (stream, shown ↦ (
+          kept citations key stream,
+          shown ▷ ("" ↦ []; _ ↦ [Live {target = Words key, text = shown, is_added}])))
+  citations, Shown item                       ↦ (
+      is_message item.kind ∧ is_settled item.status ▷ (
+          True  ↦ dropped citations item.key;
+          False ↦ citations),
+      [Shown (item {kind = clean item.kind})])
+  citations, Settled key status               ↦
+      (is_settled status ▷ (True ↦ dropped citations key; False ↦ citations), [Settled key status])
+  citations, event                            ↦ (citations, [event])
+
+streams_at : Citations × Text × Bool → Stream
+  citations, key, True  ↦ maps.find citations.streams key ▷ (Some stream ↦ stream; None ↦ quiet)
+  _, _, False           ↦ quiet
+
+kept : Citations × Text × Stream → Citations
+  citations, key, stream ↦ Citations {streams = maps.put citations.streams key stream}
+
+dropped : Citations × Text → Citations
+  citations, key ↦ Citations {streams = maps.drop citations.streams key}
+
+is_message : Kind → Bool
+  Message _ _  ↦ True
+  _            ↦ False
+
+clean : Kind → Kind
+  Message body phase  ↦ Message {text = without_citations body, phase}
+  kind                ↦ kind
+
+without_citations : Text → Text
+  words ↦ grown quiet words ▷ (_, shown ↦ shown)
+
+grown : Stream × Text → Stream × Text
+  stream, words ↦ fold (characters words) (stream, []) ((stream, before), c ↦
+          one_more stream c ▷ (stream, shown ↦ (stream, shown ∷ before)))
+      ▷ (stream, shown ↦ (stream, join (reverse shown) ""))
+
+one_more : Stream × Char → Stream × Text
+  stream, c ↦ stream.pending ▷ (
+      "" ↦ c = '`' ∧ ¬ stream.is_escaped ▷ (
+          True  ↦ (stream {ticks = stream.ticks + 1}, "`");
+          False ↦ in_prose (fenced stream) c);
+      _  ↦ in_marker stream (stream.pending ⧺ text c) c)
+
+fenced : Stream → Stream
+  stream  ↦ stream   when stream.ticks = 0
+  stream  ↦ stream {
+      ticks = 0,
+      fence = stream.fence ▷ (
+          None       ↦ Some stream.ticks;
+          Some ticks ↦ ticks = stream.ticks ▷ (True ↦ None; False ↦ Some ticks))}
+
+in_prose : Stream × Char → Stream × Text
+  stream, c ↦ c = '\u{e200}' ∧ stream.fence = None ▷ (
+      True  ↦ (after {pending = text c}, "");
+      False ↦ (after, text c))
+      where after = stream {is_escaped = c = '\\' ∧ ¬ stream.is_escaped}
+
+in_marker : Stream × Text × Char → Stream × Text
+  stream, pending, '\u{e201}'  ↦ (
+      stream {pending = ""},
+      starts_with pending "\u{e200}cite\u{e202}" ▷ (
+          True  ↦ " [source unavailable]";
+          False ↦ pending))
+  stream, pending, _           ↦ (stream {pending = ""}, " [invalid provider citation]")
+      when #(bytes pending) > most_pending_bytes
+  stream, pending, _           ↦ (stream {pending}, "")
+
+law in_chunks
+  ∀ chunks : List (0‥9). in_chunks chunks = without_citations (join (map chunks sketch) "")
+
+in_chunks : List (0‥9) → Text
+  chunks ↦ fold chunks (quiet, "") ((stream, before), chunk ↦
+          grown stream (sketch chunk) ▷ (stream, shown ↦ (stream, before ⧺ shown)))
+      ▷ (_, shown ↦ shown)
+
+sketch : 0‥9 → Text
+  chunk ↦ item_at sketches chunk
+
+sketches : Array Text = [
+    "Fact.", "\u{e200}", "cite\u{e202}", "turn0", "\u{e201}", "`", "``", "\\", " Next",
+    "\u{e200}cite\u{e202}a\u{e201}"]
+
+law without_citations
+  ∀ before, inside, after : 0‥9999. without_citations
+          (decimal before ⧺ "\u{e200}cite\u{e202}" ⧺ decimal inside ⧺ "\u{e201}" ⧺ decimal after)
+      = decimal before ⧺ " [source unavailable]" ⧺ decimal after
+  ∀ ticks : 1‥4, inside : 0‥9999. without_citations (in_code ticks inside) = in_code ticks inside
+
+in_code : ℤ × ℤ → Text
+  ticks, inside ↦
+      repeat "`" ticks ⧺ "\u{e200}cite\u{e202}" ⧺ decimal inside ⧺ "\u{e201}" ⧺ repeat "`" ticks

@@ -1,0 +1,86 @@
+gives Tracked ⊎, Items, no_items, found, is_past, has, track, renewed, altered, tidied, unfinished,
+    cancelled
+
+use std/data/map as maps
+use event (Event)
+use item
+use retired
+
+Tracked = Tracked {parent : Maybe Text, status : Status, kind : Kind}
+
+Items = Items {open : maps.Map Text Tracked, past : Retired}
+
+no_items = Items {open = maps.empty, past = none_retired}
+
+found : Items × Text → Maybe Tracked
+  items, key ↦ maps.find items.open key
+
+has : Items × Text → Bool
+  items, key ↦ maps.has items.open key
+
+is_past : Items × Text → Bool
+  items, key ↦ is_retired items.past key
+
+shown : Text × Tracked → Event
+  key, tracked ↦ Shown (Item {
+      key,
+      parent = tracked.parent,
+      status = tracked.status,
+      kind = tracked.kind})
+
+placed : Items × Text × Tracked → Items × List Event
+  items, key, tracked ↦ (items {open = maps.put items.open key tracked}, [shown key tracked])
+
+track : Items × Text × Maybe Text × Status × Kind → Items × List Event
+  items, key, parent, status, kind ↦ placed items key (found items key ▷ (
+      Some known ↦ known {status = advanced known.status status, kind};
+      None       ↦ Tracked {parent, status, kind}))
+
+renewed : Items × Text × Maybe Text × Status × Kind → Items × List Event
+  items, key, parent, status, kind ↦ placed items key (Tracked {parent, status, kind})
+
+altered : Items × Text × (Tracked → Maybe Tracked) → Items × List Event
+  items, key, change ↦ found items key ▷ (
+      None       ↦ (items, []);
+      Some known ↦ change known ▷ (Some next ↦ placed items key next; None ↦ (items, [])))
+
+tidied : Items × List Event × (Text → Bool) → Items
+  items, events, is_held ↦
+      fold events items with_compacted ▷ (items ↦
+      keep (maps.entries items.open) (key, known ↦ is_over known ∧ ¬ is_held key) ▷ (over ↦ Items {
+      open = fold over items.open (open, (key, _) ↦ maps.drop open key),
+      past = fold over items.past (past, (key, _) ↦ retired past key)}))
+
+is_over : Tracked → Bool
+  known ↦ is_settled known.status
+      ∧ (known.kind ▷ (
+          Agent _ _ _ _ _ _ _ _ ↦ False;
+          Plan _ _ _            ↦ False;
+          Notice (Goal _) _     ↦ False;
+          _                     ↦ True))
+
+with_compacted : Items × Event → Items
+  items, Shown item          ↦ kept_small items item.key item.status
+  items, Settled key status  ↦ kept_small items key status
+  items, _                   ↦ items
+
+kept_small : Items × Text × Status → Items
+  items, key, status ↦ (is_settled status, found items key) ▷ (
+      (True, Some known) ↦
+          items {open = maps.put items.open key (known {kind = compacted known.kind})};
+      _                  ↦ items)
+
+unfinished : Items → List (Text × Tracked)
+  items ↦ keep (maps.entries items.open) (_, known ↦
+      ¬ is_settled known.status ∧ (known.kind ▷ (Asked False _ _ ↦ False; _ ↦ True)))
+
+cancelled : Items → Items × List Event
+  items ↦ (
+      items {
+          open = fold ended items.open (open, (key, known, status) ↦
+              maps.put open key (known {status}))},
+      map ended (key, _, status ↦ Settled key status))
+      where ended = map (unfinished items) (key, known ↦ (
+                key,
+                known,
+                known.kind ▷ (Plan _ _ _ ↦ Done; _ ↦ Cancelled)))

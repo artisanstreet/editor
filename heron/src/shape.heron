@@ -1,0 +1,143 @@
+gives Shape ⊎, Field ⊎, Need ⊎, must, may, or_default, fitted, fits
+
+use std/data/list (any, find_first, try_map)
+use std/format/json (Json, member)
+use std/text/text (holds)
+use json (written)
+
+Shape = AnyJson
+      ⊎ Words
+      ⊎ Truth
+      ⊎ Count
+      ⊎ Signed
+      ⊎ Listed Shape
+      ⊎ Mapped Shape
+      ⊎ Named {names : List Text, is_open : Bool}
+      ⊎ Record {name : Text, fields : List Field}
+      ⊎ Tagged {tag : Text, name : Text, cases : List (Text × List Field), is_open : Bool}
+
+Field = Field {name : Text, shape : Shape, need : Need}
+
+Need = Must ⊎ May ⊎ OrDefault
+
+must : Text × Shape → Field
+  name, shape ↦ Field {name, shape, need = Must}
+
+may : Text × Shape → Field
+  name, shape ↦ Field {name, shape, need = May}
+
+or_default : Text × Shape → Field
+  name, shape ↦ Field {name, shape, need = OrDefault}
+
+fits : Json × Shape → Bool
+  value, shape ↦ fitted value shape ▷ (_ ↦ True; ✗ _ ↦ False)
+
+fitted : Json × Shape → Json ✗ Text
+  value, AnyJson                 ↦ value
+  Str words, Words               ↦ Str words
+  Flag flag, Truth               ↦ Flag flag
+  Whole n, Count                 ↦ Whole n   when 0 ≤ n ∧ n < 2^64
+  Whole n, Count                 ✗ "invalid value: integer `" ⧺ decimal n ⧺ "`, expected u64"
+  Whole n, Signed                ↦ Whole n   when -(2^63) ≤ n ∧ n < 2^63
+  Whole n, Signed                ✗ "invalid value: integer `" ⧺ decimal n ⧺ "`, expected i64"
+  Arr items, Listed shape        ↦ Arr (try_map items (item ↦ fitted item shape))
+  Obj fields, Mapped shape       ↦ Obj (try_map fields (name, value ↦ (name, fitted value shape)))
+  Str name, Named names is_open  ↦ Str (known_name name names is_open)
+  Obj fields, Record _ known     ↦ Obj (with_fields fields known)
+  Obj fields, Tagged tag _ cases is_open  ↦ Obj (with_case fields tag cases is_open)
+  value, shape                   ✗
+      "invalid type: " ⧺ described value ⧺ ", expected " ⧺ expectation shape
+
+known_name : Text × List Text × Bool → Text ✗ Text
+  name, names, is_open  ↦ name   when is_open ∨ any names (known ↦ known = name)
+  name, names, _        ✗ "unknown variant `" ⧺ name ⧺ "`, expected " ⧺ alternatives names
+
+alternatives : List Text → Text
+  [a]     ↦ quoted a
+  [a, b]  ↦ quoted a ⧺ " or " ⧺ quoted b
+  names   ↦ "one of " ⧺ join (map names quoted) ", "
+
+quoted : Text → Text
+  name ↦ "`" ⧺ name ⧺ "`"
+
+with_fields : List (Text × Json) × List Field → List (Text × Json) ✗ Text
+  fields, known ↦ try_map fields (name, value ↦ (name, field_fitted name value known)) ▷ (fitted ↦
+      find_first known (field ↦ is_missing fields field) ▷ (
+          Some field ✗ "missing field " ⧺ quoted field.name;
+          None       ↦ fitted))
+
+is_missing : List (Text × Json) × Field → Bool
+  fields, Field name _ Must  ↦ ¬ any fields (given_name, _ ↦ given_name = name)
+  _, _                       ↦ False
+
+field_fitted : Text × Json × List Field → Json ✗ Text
+  name, value, known ↦ find_first known (field ↦ field.name = name) ▷ (
+      None                   ↦ value;
+      Some (Field _ _ May)   ↦ Null when value = Null;
+      Some (Field _ shape _) ↦ fitted value shape)
+
+with_case : List (Text × Json) × Text × List (Text × List Field) × Bool → List (Text × Json) ✗ Text
+  fields, tag, cases, is_open ↦ member (Obj fields) tag ▷ (
+      None            ✗ "missing field " ⧺ quoted tag;
+      Some (Str name) ↦ find_first cases (known, _ ↦ known = name) ▷ (
+          Some (_, known) ↦ with_fields fields known;
+          None            ↦ fields when is_open;
+          None            ✗ "unknown variant " ⧺ quoted name ⧺ ", expected "
+              ⧺ alternatives (map cases (known, _ ↦ known)));
+      Some value      ✗ "invalid type: " ⧺ described value ⧺ ", expected variant identifier")
+
+described : Json → Text
+  Null        ↦ "null"
+  Flag True   ↦ "boolean `true`"
+  Flag False  ↦ "boolean `false`"
+  Whole n     ↦ "integer `" ⧺ decimal n ⧺ "`"
+  Num digits  ↦ "floating point `" ⧺ digits ⧺ "`"
+  Str words   ↦ "string " ⧺ written (Str words)
+  Arr _       ↦ "sequence"
+  Obj _       ↦ "map"
+
+expectation : Shape → Text
+  AnyJson            ↦ "any value"
+  Words              ↦ "a string"
+  Truth              ↦ "a boolean"
+  Count              ↦ "u64"
+  Signed             ↦ "i64"
+  Listed _           ↦ "a sequence"
+  Mapped _           ↦ "a map"
+  Named _ _          ↦ "string or map"
+  Record name _      ↦ "struct " ⧺ name
+  Tagged _ name _ _  ↦ "internally tagged enum " ⧺ name
+
+law fitted
+  ∀ value : Json, name : Text. fitted value (Record "Thing" [must name Words]) ▷ (
+      kept    ↦ kept = value ∧ (member value name ▷ (Some (Str _) ↦ True; _ ↦ False));
+      ✗ wrong ↦ member value name ▷ (Some (Str _) ↦ False; _ ↦ holds wrong " "))
+
+law fits
+  ∀ value : Json. fits (Obj [("a", value)]) (Record "Thing" [or_default "a" Count]) = (value ▷ (
+      Whole n ↦ 0 ≤ n ∧ n < 2^64;
+      _       ↦ False))
+  ∀ name : Text, names : List Text.
+      fits (Str name) (Named names False) = any names (known ↦ known = name)
+  ∀ name : Text. fits (Obj [("type", Str name), ("a", Null)])
+          (Tagged "type" "Kind" [("x", [must "a" Words])] True)
+      = (name ≠ "x")
+
+unfit : Json → Text
+  value ↦ fitted value
+          (Record "Approval" [
+              must "threadId" Words,
+              may "itemId" Words,
+              or_default "count" Count,
+              or_default "status" (Named ["completed", "interrupted", "failed"] False)])
+      ▷ (_ ↦ "fits"; ✗ wrong ↦ wrong)
+
+test unfit from "serde 1.0.228 with serde_json 1.0.157"
+  Obj []  ↦ "missing field `threadId`"
+  Obj [("itemId", Whole 5)]                      ↦ "invalid type: integer `5`, expected a string"
+  Obj [("threadId", Null)]                       ↦ "invalid type: null, expected a string"
+  Obj [("count", Whole (-1))]                    ↦ "invalid value: integer `-1`, expected u64"
+  Obj [("status", Str "paused")]                 ↦
+      "unknown variant `paused`, expected one of `completed`, `interrupted`, `failed`"
+  Obj [("threadId", Str "a"), ("itemId", Null)]  ↦ "fits"
+  Str "a"  ↦ "invalid type: string \"a\", expected struct Approval"

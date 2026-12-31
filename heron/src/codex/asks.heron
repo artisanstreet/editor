@@ -1,0 +1,291 @@
+gives Asks, Change ⊎, Reply ⊎, no_asks, gated, inquired, asked_later, answered, resolved, is_gated,
+    is_held, settled_ask, settled_question
+
+use std/data/list (any, every, find_first, first, flat_map, is_empty, numbered, take, zip)
+use std/data/map as maps
+use std/data/set as sets
+use std/format/json (Json)
+use std/text/text (lines)
+use codex/items
+use content
+use event (Event)
+use reply (Given)
+use item
+use json (at)
+use question (chosen_labels, invalid_answer)
+use rpc (replied)
+
+Asks = Asks {
+    gates : maps.Map Text (List Gate),
+    inquiries : maps.Map Text Inquiry,
+    answered : sets.Set Text}
+
+Gate = Gate {rpc : Json, reply : Reply, approval : Approval}
+
+Reply = Deciding ⊎ Widening {permissions : Json, is_alone : Bool}
+
+Inquiry = Requested {rpc : Json, ids : List Text} ⊎ Written (List Text)
+
+Change = Change {
+    asks : Asks,
+    items : Items,
+    events : List Event,
+    replies : List Json,
+    messages : List Text}
+
+no_asks = Asks {gates = maps.empty, inquiries = maps.empty, answered = sets.empty}
+
+is_gated : Asks × Text → Bool
+  asks, key ↦ maps.has asks.gates key
+
+is_held : Asks × Text → Bool
+  asks, key ↦ maps.has asks.gates key ∨ maps.has asks.inquiries key ∨ sets.has asks.answered key
+
+settled_ask : Asks × Text → Asks
+  asks, key ↦ Asks {
+      gates = maps.drop asks.gates key,
+      inquiries = maps.drop asks.inquiries key,
+      answered = sets.drop asks.answered key}
+
+settled_question : Asks × Text → Asks
+  asks, key ↦
+      asks {inquiries = maps.drop asks.inquiries key, answered = sets.drop asks.answered key}
+
+unchanged : Asks × Items → Change
+  asks, items ↦ Change {asks, items, events = [], replies = [], messages = []}
+
+with_items : Change × (Items × List Event) → Change
+  change, (items, events) ↦ change {items, events = change.events ⧺ events}
+
+is_alone : Reply → Bool
+  Widening _ alone  ↦ alone
+  Deciding          ↦ False
+
+gated : Asks × Items × Text × Maybe Text × Request × Maybe Text × Json × Reply × Tool → Change
+  asks, items, key, parent, request, reason, rpc, reply, host ↦ can_wait items key ▷ (
+      False ↦ (unchanged asks items) {replies = [replied rpc (reply_with reply DenyOnce)]};
+      True  ↦ waiting ▷ (
+          [] ↦ with_items (unchanged later items) (found items key ▷ (
+              Some _ ↦ altered items key (known ↦
+                  Some
+                      (known {
+                          status = advanced known.status AwaitingUser,
+                          kind = with_approval known.kind approval}));
+              None   ↦ track items key parent AwaitingUser (Use {
+                  tool = host,
+                  title = None,
+                  output = None,
+                  exit_code = None,
+                  approval = Some approval})));
+          _  ↦ unchanged later items))
+      where approval = Approval {
+                request,
+                reason = reason ▷ (Some words ↦ Some (Inline words); None ↦ None),
+                options = [AllowOnce, AllowAlways, DenyOnce, Cancel],
+                decision = None},
+            waiting  = gates_at asks key,
+            later    =
+                asks {gates = maps.put asks.gates key (waiting ⧺ [Gate {rpc, reply, approval}])}
+
+can_wait : Items × Text → Bool
+  items, key ↦ ¬ is_past items key
+      ∧ (found items key ▷ (
+          None       ↦ True;
+          Some known ↦
+              ¬ is_settled known.status ∧ (known.kind ▷ (Use _ _ _ _ _ ↦ True; _ ↦ False))))
+
+gates_at : Asks × Text → List Gate
+  asks, key ↦ maps.find asks.gates key ▷ (Some gates ↦ gates; None ↦ [])
+
+with_gates : Asks × Text × List Gate → Asks
+  asks, key, []     ↦ asks {gates = maps.drop asks.gates key}
+  asks, key, gates  ↦ asks {gates = maps.put asks.gates key gates}
+
+with_approval : Kind × Approval → Kind
+  Use tool title output exit_code _, approval  ↦ Use {
+      tool,
+      title,
+      output,
+      exit_code,
+      approval = Some approval}
+  kind, _  ↦ kind
+
+reply_with : Reply × Decision → Json
+  Deciding, decision                ↦ Obj [(
+      "decision",
+      Str (decision ▷ (
+          AllowOnce   ↦ "accept";
+          AllowAlways ↦ "acceptForSession";
+          Cancel      ↦ "cancel";
+          _           ↦ "decline")))]
+  Widening permissions _, decision  ↦ decision ▷ (
+      AllowOnce   ↦ widened permissions "turn";
+      AllowAlways ↦ widened permissions "session";
+      _           ↦ widened (Obj []) "turn")
+
+widened : Json × Text → Json
+  permissions, scope ↦ Obj [("permissions", permissions), ("scope", Str scope)]
+
+inquired : Asks × Items × Text × Maybe Text × Bool × Json × List Question → Change
+  asks, items, key, parent, is_blocking, rpc, questions ↦
+      with_items
+          (unchanged
+              (asks {
+                  inquiries = maps.put asks.inquiries key
+                      (Requested {rpc, ids = map questions (question ↦ question.id)})})
+              items)
+          (renewed items key parent AwaitingUser
+              (Asked {is_blocking, questions = Rows questions, answers = None}))
+
+asked_later : Asks × Items × Text × Maybe Text × List Question → Change
+  asks, items, _, _, []                ↦ unchanged asks items
+  asks, items, key, parent, questions  ↦ with_items
+      (unchanged
+          (asks {
+              inquiries = maps.put asks.inquiries key
+                  (Written (map questions (question ↦ words_of question.text)))})
+          items)
+      (track items key parent AwaitingUser
+          (Asked {is_blocking = False, questions = Rows questions, answers = None}))
+
+words_of : Content → Text
+  Inline words  ↦ words
+  Stored _      ↦ ""
+
+answered : Asks × Items × Text × Given → Change
+  asks, items, key, Decided decision  ↦ gates_at asks key ▷ (
+      []           ↦ unchanged asks items;
+      gate ∷ later ↦ decided asks items key decision gate later)
+  asks, items, key, Told answers      ↦ (maps.find asks.inquiries key, found items key) ▷ (
+      (Some inquiry, Some (Tracked {kind = Asked _ questions _})) ↦
+          chosen_labels questions answers ▷ (
+              labels ↦ told asks items key inquiry answers labels;
+              ✗ why  ↦ (unchanged asks items) {events = [invalid_answer key why]});
+      _ ↦ unchanged asks items)
+
+decided : Asks × Items × Text × Decision × Gate × List Gate → Change
+  asks, items, key, decision, gate, later ↦ with_items
+          ((unchanged (with_gates asks key later) items) {
+              replies = [replied gate.rpc (reply_with gate.reply decision)]})
+          (altered items key (known ↦
+              Some
+                  (known {
+                      kind = with_approval known.kind (first later ▷ (
+                          Some next ↦ next.approval;
+                          None      ↦ gate.approval {decision = Some decision})),
+                      status = advanced known.status (is_empty later ▷ (
+                          False ↦ AwaitingUser;
+                          True  ↦ status_after decision (is_alone gate.reply)))})))
+      ▷ (change ↦ is_over change.items key ∧ ¬ is_alone gate.reply ▷ (
+          True  ↦ change {asks = awaited change.asks key};
+          False ↦ change))
+
+status_after : Decision × Bool → Status
+  AllowOnce, True    ↦ Done
+  AllowAlways, True  ↦ Done
+  AllowOnce, _       ↦ Running
+  AllowAlways, _     ↦ Running
+  Cancel, _          ↦ Cancelled
+  _, _               ↦ Declined
+
+is_over : Items × Text → Bool
+  items, key ↦ found items key ▷ (Some known ↦ is_settled known.status; None ↦ False)
+
+awaited : Asks × Text → Asks
+  asks, key ↦ asks {answered = sets.put asks.answered key}
+
+told : Asks × Items × Text × Inquiry × List (Maybe Answer) × List (Maybe (List Text)) → Change
+  asks, items, key, inquiry, answers, labels ↦ with_items
+      (sent (unchanged (asks {inquiries = maps.drop asks.inquiries key}) items) key inquiry labels)
+      (altered items key (known ↦
+          Some
+              (known {
+                  kind = with_answers known.kind answers,
+                  status = advanced known.status (every answers (answer ↦ answer = None) ▷ (
+                      True  ↦ Declined;
+                      False ↦ Done))})))
+
+with_answers : Kind × List (Maybe Answer) → Kind
+  Asked is_blocking questions _, answers  ↦
+      Asked {is_blocking, questions, answers = Some (Rows answers)}
+  kind, _                                 ↦ kind
+
+sent : Change × Text × Inquiry × List (Maybe (List Text)) → Change
+  change, key, Requested rpc ids, labels  ↦ change {
+      asks = awaited change.asks key,
+      replies = [replied rpc
+          (Obj [(
+              "answers",
+              Obj (flat_map (zip ids labels) (id, chosen ↦ chosen ▷ (
+                  Some (one ∷ more) ↦
+                      [(id, Obj [("answers", Arr (map (one ∷ more) (label ↦ Str label)))])];
+                  _                 ↦ []))))])]}
+  change, _, Written texts, labels        ↦ flat_map (zip texts labels) (words, chosen ↦ chosen ▷ (
+          Some (one ∷ more) ↦ [quoted words ⧺ "\n\n" ⧺ join (one ∷ more) ", "];
+          _                 ↦ []))
+      ▷ ([] ↦ change; parts ↦ change {messages = [join parts "\n\n"]})
+
+quoted : Text → Text
+  words ↦ join (map (lines words) (line ↦ "> " ⧺ line)) "\n"
+
+resolved : Asks × Items × Json → Change
+  asks, items, rpc ↦ gate_for asks rpc ▷ (
+      Some (key, place, gate) ↦ withdrawn asks items key place gate;
+      None                    ↦
+          find_first (maps.entries asks.inquiries) (_, inquiry ↦ asks_with inquiry rpc) ▷ (
+              None          ↦ unchanged asks items;
+              Some (key, _) ↦ with_items
+                  (unchanged (asks {inquiries = maps.drop asks.inquiries key}) items)
+                  (altered items key (known ↦ known.status = AwaitingUser ▷ (
+                      True  ↦ Some (known {status = Running});
+                      False ↦ None)))))
+
+asks_with : Inquiry × Json → Bool
+  Requested id _, rpc  ↦ id = rpc
+  Written _, _         ↦ False
+
+gate_for : Asks × Json → Maybe (Text × ℤ × Gate)
+  asks, rpc ↦ first (flat_map (maps.entries asks.gates) (key, gates ↦
+      flat_map (numbered gates) (place, gate ↦ gate.rpc = rpc ▷ (
+          True  ↦ [(key, place, gate)];
+          False ↦ []))))
+
+withdrawn : Asks × Items × Text × ℤ × Gate → Change
+  asks, items, key, place, gate ↦ place > 0 ▷ (
+      True  ↦ unchanged later items;
+      False ↦ with_items (unchanged later items) (altered items key (known ↦
+          known.status = AwaitingUser ▷ (
+              False ↦ None;
+              True  ↦ Some (first left ▷ (
+                  Some next ↦ known {kind = with_approval known.kind next.approval};
+                  None      ↦
+                      known {status = is_alone gate.reply ▷ (True ↦ Done; False ↦ Running)}))))))
+      where left  = flat_map (numbered (gates_at asks key)) (at, each ↦ at = place ▷ (
+                True  ↦ [];
+                False ↦ [each])),
+            later = with_gates asks key left
+
+queue_of : List (0‥9) → Change
+  ids ↦ fold ids (unchanged no_asks no_items) (change, id ↦
+      after change
+          (gated change.asks change.items "gate" None ChangeFile None (Whole id) Deciding
+              ListAgents))
+
+after : Change × Change → Change
+  before, change ↦
+      change {events = before.events ⧺ change.events, replies = before.replies ⧺ change.replies}
+
+law queue_of
+  ∀ ids : List (0‥9), decisions : List Decision.
+      fold decisions (queue_of ids) (change, decision ↦
+              after change (answered change.asks change.items "gate" (Decided decision)))
+          ▷ (change ↦
+              map change.replies (reply ↦ at reply "id")
+                      = take (map ids (id ↦ Whole id)) (#decisions)
+                  ∧ is_gated change.asks "gate" = (#decisions < #ids))
+  ∀ ids : List (0‥9), id : 0‥9.
+      queue_of ids ▷ (change ↦
+      resolved change.asks change.items (Whole id) ▷ (later ↦
+      later.replies = []
+          ∧ #(gates_at later.asks "gate")
+              = #ids - (any ids (known ↦ known = id) ▷ (True ↦ 1; False ↦ 0))))

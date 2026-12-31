@@ -1,0 +1,89 @@
+gives Rpc, Response ⊎, Refusal ⊎, no_requests, request, replied, refused, responded, refusal_words,
+    invalid_params, method_not_found
+
+use std/data/map as maps
+use std/format/json (Json)
+use std/text/text (starts_with)
+use json (at, text_at)
+
+Rpc      = Rpc {count : ℤ, methods : maps.Map ℤ Text}
+Response = Response {id : ℤ, method : Text, result : Json, refusal : Maybe Refusal}
+Refusal  = Refusal {code : Maybe ℤ, said : Maybe Text} ⊎ WithoutResult
+
+invalid_params = -32602
+
+method_not_found = -32601
+
+no_requests = Rpc {count = 0, methods = maps.empty}
+
+request : Rpc × Text × Json → Rpc × ℤ × Json
+  rpc, method, params ↦ (
+      Rpc {count = id, methods = maps.put rpc.methods id method},
+      id,
+      Obj [("id", Whole id), ("method", Str method), ("params", params)])
+      where id = rpc.count + 1
+
+replied : Json × Json → Json
+  id, result ↦ Obj [("id", id), ("result", result)]
+
+refused : Json × ℤ × Text → Json
+  id, code, message ↦
+      Obj [("id", id), ("error", Obj [("code", Whole code), ("message", Str message)])]
+
+responded : Rpc × Json × Json × Json → Rpc × Maybe Response
+  rpc, Whole id, result, error  ↦ maps.find rpc.methods id ▷ (
+      None        ↦ (rpc, None);
+      Some method ↦ (
+          rpc {methods = maps.drop rpc.methods id},
+          Some (Response {id, method, result, refusal = refusal_in result error})))
+  rpc, _, _, _                  ↦ (rpc, None)
+
+refusal_in : Json × Json → Maybe Refusal
+  Null, Null  ↦ Some WithoutResult
+  _, Null     ↦ None
+  _, error    ↦ Some (refusal_from error)
+
+refusal_from : Json → Refusal
+  error ↦ Refusal {
+      code = at error "code" ▷ (Whole code ↦ Some code when -(2^63) ≤ code ∧ code < 2^63; _ ↦ None),
+      said = (words_in (text_at error "message"), words_in detail) ▷ (
+          (Some message, Some detail) ↦ starts_with detail message ▷ (
+              True  ↦ Some detail;
+              False ↦ Some (message ⧺ ": " ⧺ detail));
+          (None, detail)              ↦ detail;
+          (message, None)             ↦ message)}
+      where detail = text_at (at error "data") "message" ▷ (
+                Some words ↦ Some words;
+                None       ↦ text_at error "data")
+
+words_in : Maybe Text → Maybe Text
+  Some ""  ↦ None
+  words    ↦ words
+
+refusal_words : Refusal → Text
+  Refusal _ (Some said)     ↦ said
+  Refusal (Some code) None  ↦ "the engine refused with code " ⧺ decimal code
+  Refusal None None         ↦ "the engine refused"
+  WithoutResult             ↦ "the engine answered without a result"
+
+law responded
+  ∀ methods : List Text, at : 0‥9. responded (after methods) (Whole (at + 1)) (Flag True) Null
+      ▷ (later, response ↦
+          (response ▷ (Some known ↦ known.id = at + 1 ∧ known.refusal = None; None ↦ at ≥ #methods))
+              ∧ (responded later (Whole (at + 1)) (Flag True) Null ▷ (_, again ↦ again = None)))
+
+after : List Text → Rpc
+  methods ↦ fold methods no_requests (rpc, method ↦ request rpc method Null ▷ (rpc, _, _ ↦ rpc))
+
+law refusal_from
+  ∀ message, detail : Text. refusal_words
+          (refusal_from (Obj [("message", Str message), ("data", Str (message ⧺ detail))]))
+      = message ⧺ detail   when message ≠ ""
+  ∀ code : -99999‥99999. refusal_words
+          (refusal_from (Obj [("code", Whole code), ("message", Str "")]))
+      = "the engine refused with code " ⧺ decimal code
+
+test refusal_from from "crates/forge-engines/tests/rpc/unit.rs"
+  Obj [("message", Str "rejected"), ("data", Obj [("message", Str "details")])]  ↦
+      Refusal None (Some "rejected: details")
+  Obj [("code", Whole (-32001))]  ↦ Refusal (Some (-32001)) None
