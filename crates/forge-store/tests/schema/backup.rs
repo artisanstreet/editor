@@ -732,9 +732,18 @@ fn a_copy_made_beside_a_writer_that_never_pauses_leaves_only_the_log_to_copy_aft
     filled(&database);
     let writing = keep_writing(&database);
 
-    let CopiedAhead::Held(held) = copy_ahead_with(&database, previous, refusing, &every())
-        .expect("copy the database while Forge writes")
-    else {
+    let copied = test_support::wait::wait_for(
+        "a copy dated after the last write to the database",
+        test_support::wait::LIVENESS,
+        || {
+            copied_in_full();
+            match copy_ahead_with(&database, previous, refusing, &every()) {
+                Err(CopyAheadError::TooRecent { .. }) => None,
+                copied => Some(copied.expect("copy the database while Forge writes")),
+            }
+        },
+    );
+    let CopiedAhead::Held(held) = copied else {
         panic!("a disk that can't clone needs the copy");
     };
     let written = writing.stop();
