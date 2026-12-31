@@ -122,10 +122,10 @@ impl ForgeClient {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         address: &str,
-        fingerprint: &str,
+        pin: impl Into<artisan_api::tls::ForgePin>,
         identity: &Identity,
     ) -> Result<Self, NewClientError> {
-        let tls = artisan_api::tls::client_config(identity, fingerprint).map_err(|source| {
+        let tls = artisan_api::tls::client_config(identity, pin).map_err(|source| {
             NewClientError::Tls {
                 address: address.to_owned(),
                 source,
@@ -1459,6 +1459,15 @@ impl ForgeClient {
 
     pub(crate) async fn pair(&self, request: &PairRequest) -> Result<PairResponse, CallError> {
         self.call(self.json(reqwest::Method::POST, "/pair", request))
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn retire_certificate(&self, certificate: &str) -> Result<(), CallError> {
+        let retired = artisan_api::RetireCertificate {
+            certificate: certificate.to_owned(),
+        };
+        self.call_empty(self.json(reqwest::Method::POST, "/pair/retire", &retired))
             .await
     }
 }

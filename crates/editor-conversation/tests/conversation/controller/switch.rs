@@ -12,13 +12,13 @@ fn fixture() -> (tempfile::TempDir, std::net::TcpListener, Core, Conversation) {
         id: HostId(HOST.into()),
         name: "Switch Forge".into(),
         address: listener.local_addr().unwrap().to_string(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Local,
     };
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client);

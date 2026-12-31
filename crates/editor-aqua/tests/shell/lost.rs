@@ -105,7 +105,7 @@ fn open_lost(forge: &TlsServer, clock: editor_aqua::core::Clock) -> (HostConfig,
         id: HostId("studio".into()),
         name: "Forge".into(),
         address: forge.address().to_owned(),
-        fingerprint: forge.fingerprint().to_owned(),
+        fingerprint: forge.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     };
     let opened = ThreadShell::open_on_at(config.clone(), "lost-thread", Motion::Reduced, clock);
@@ -206,7 +206,7 @@ fn a_window_with_no_reachable_machine_shows_only_the_loading_screen() {
         id: HostId("unreachable".into()),
         name: "Forge".into(),
         address: forge.address().to_owned(),
-        fingerprint: forge.fingerprint().to_owned(),
+        fingerprint: forge.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     };
     let mut opened = ThreadShell::open_on(config.clone(), "first-thread", Motion::Reduced);
@@ -513,7 +513,7 @@ fn a_saved_snapshot_shows_the_workspace_on_frame_one_while_connecting_and_falls_
                 id: HostId(machine.into()),
                 name: "Local Forge".into(),
                 address,
-                fingerprint: "0".repeat(64),
+                fingerprint: "0".repeat(64).into(),
                 kind: HostKind::Local,
             }],
             "last": machine,
@@ -608,7 +608,7 @@ fn an_outdated_forge_is_asked_to_update_from_the_loading_screen() {
         id: HostId("studio".into()),
         name: "Studio".into(),
         address: forge.address().to_owned(),
-        fingerprint: forge.fingerprint().to_owned(),
+        fingerprint: forge.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     };
     let manual = test_support::clock::ManualClock::starting_at(1_700_000_000_000);

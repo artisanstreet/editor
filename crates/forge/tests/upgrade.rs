@@ -116,7 +116,7 @@ async fn device(data: &std::path::Path, address: std::net::SocketAddr) -> reqwes
         .use_preconfigured_tls(
             tls::client_config(
                 &identity,
-                &tls::fingerprint_of(&invite.forge_certificate).unwrap(),
+                tls::fingerprint_of(&invite.forge_certificate).unwrap(),
             )
             .unwrap(),
         )

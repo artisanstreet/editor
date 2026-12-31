@@ -464,7 +464,7 @@ fn connect_host(
         id: HostId(id.into()),
         name: name.into(),
         address: forge.address().to_string(),
-        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
+        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()).into(),
         kind: HostKind::Local,
     };
     let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
@@ -914,7 +914,7 @@ fn model_picker_locks_single_option_axes_and_labels_unset_effort_as_default() {
         id: HostId("models".into()),
         name: "Forge".into(),
         address: forge.address().to_string(),
-        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
+        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()).into(),
         kind: HostKind::Local,
     };
     let client =

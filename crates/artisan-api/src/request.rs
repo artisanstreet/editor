@@ -631,6 +631,11 @@ pub struct PairRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetireCertificate {
+    pub certificate: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairResponse {
     pub device_id: crate::DeviceId,
 }

@@ -47,9 +47,10 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tower::Service;
 
-pub use tls::Identity;
+pub use tls::{Identities, Identity};
 
 const IDENTITY_KEY: &str = "forge_identity";
+const ML_DSA_IDENTITY_KEY: &str = "forge_identity_ml_dsa";
 const PAIR_CODE_LIFETIME_MS: Timestamp = 10 * 60 * 1000;
 
 #[derive(Clone, Debug)]
@@ -62,6 +63,7 @@ pub struct ServeConfig {
 pub struct PairInvite {
     pub code: String,
     pub forge_certificate: String,
+    pub forge_ml_dsa_certificate: String,
     pub expires_at: Timestamp,
 }
 
@@ -336,9 +338,9 @@ async fn start_mode(
         dir: config.data_dir.clone(),
         source: Box::new(source),
     })?;
-    let identity = identity(&store).await?;
+    let identities = identities(&store).await?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
-        tls::server_config(&identity).map_err(|error| StartError::Tls(Box::new(error)))?,
+        tls::server_config(&identities).map_err(|error| StartError::Tls(Box::new(error)))?,
     ));
     let shutdown = CancellationToken::new();
     let drain = shutdown.child_token();
@@ -906,28 +908,51 @@ pub enum InviteError {
     SaveOffline(#[source] forge_store::admin::PairCodeError),
 }
 
-pub async fn identity(store: &Store) -> Result<Identity, IdentityError> {
-    if let Some(stored) = store
-        .secret(IDENTITY_KEY)
-        .await
-        .map_err(IdentityError::Read)?
-    {
-        return serde_json::from_str(&stored).map_err(IdentityError::Decode);
-    }
-    let stored = store
-        .secret_or_insert(IDENTITY_KEY, fresh_identity()?)
-        .await
-        .map_err(IdentityError::Save)?;
+pub async fn identities(store: &Store) -> Result<Identities, IdentityError> {
+    Ok(Identities {
+        classical: identity(store, IDENTITY_KEY, Identity::generate).await?,
+        ml_dsa: identity(store, ML_DSA_IDENTITY_KEY, Identity::generate_ml_dsa).await?,
+    })
+}
+
+type Generate = fn(&str) -> Result<Identity, artisan_api::tls::GenerateIdentityError>;
+
+async fn identity(
+    store: &Store,
+    key: &'static str,
+    generate: Generate,
+) -> Result<Identity, IdentityError> {
+    let stored = match store.secret(key).await.map_err(IdentityError::Read)? {
+        Some(stored) => stored,
+        None => store
+            .secret_or_insert(key, fresh_identity(generate)?)
+            .await
+            .map_err(IdentityError::Save)?,
+    };
     serde_json::from_str(&stored).map_err(IdentityError::Decode)
 }
 
-fn fresh_identity() -> Result<String, IdentityError> {
-    let identity = Identity::generate("artisan-forge").map_err(IdentityError::Generate)?;
+fn identity_offline(
+    admin: &forge_store::admin::Admin,
+    key: &'static str,
+    generate: Generate,
+) -> Result<Identity, IdentityError> {
+    let stored = match admin.secret(key).map_err(IdentityError::ReadOffline)? {
+        Some(stored) => stored,
+        None => admin
+            .secret_or_insert(key, &fresh_identity(generate)?)
+            .map_err(IdentityError::SaveOffline)?,
+    };
+    serde_json::from_str(&stored).map_err(IdentityError::Decode)
+}
+
+fn fresh_identity(generate: Generate) -> Result<String, IdentityError> {
+    let identity = generate("artisan-forge").map_err(IdentityError::Generate)?;
     serde_json::to_string(&identity).map_err(IdentityError::Encode)
 }
 
 pub async fn invite(store: &Store) -> Result<PairInvite, InviteError> {
-    let identity = identity(store).await?;
+    let identities = identities(store).await?;
     let (code, expires_at) = new_code(store.now())?;
     store
         .add_pair_code(forge_store::PairCodeHash::of(&code), expires_at)
@@ -935,30 +960,23 @@ pub async fn invite(store: &Store) -> Result<PairInvite, InviteError> {
         .map_err(InviteError::Save)?;
     Ok(PairInvite {
         code,
-        forge_certificate: identity.certificate,
+        forge_certificate: identities.classical.certificate,
+        forge_ml_dsa_certificate: identities.ml_dsa.certificate,
         expires_at,
     })
 }
 
 pub fn invite_offline(admin: &forge_store::admin::Admin) -> Result<PairInvite, InviteError> {
-    let stored = if let Some(stored) = admin
-        .secret(IDENTITY_KEY)
-        .map_err(IdentityError::ReadOffline)?
-    {
-        stored
-    } else {
-        admin
-            .secret_or_insert(IDENTITY_KEY, &fresh_identity()?)
-            .map_err(IdentityError::SaveOffline)?
-    };
-    let identity: Identity = serde_json::from_str(&stored).map_err(IdentityError::Decode)?;
+    let classical = identity_offline(admin, IDENTITY_KEY, Identity::generate)?;
+    let ml_dsa = identity_offline(admin, ML_DSA_IDENTITY_KEY, Identity::generate_ml_dsa)?;
     let (code, expires_at) = new_code(artisan_api::now())?;
     admin
         .add_pair_code(&forge_store::PairCodeHash::of(&code), expires_at)
         .map_err(InviteError::SaveOffline)?;
     Ok(PairInvite {
         code,
-        forge_certificate: identity.certificate,
+        forge_certificate: classical.certificate,
+        forge_ml_dsa_certificate: ml_dsa.certificate,
         expires_at,
     })
 }

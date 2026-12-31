@@ -13,7 +13,7 @@ pub(crate) struct Device {
 fn device(forge_certificate: &str, address: SocketAddr) -> Device {
     let identity = Identity::generate("artisan-editor").unwrap();
     let config =
-        tls::client_config(&identity, &tls::fingerprint_of(forge_certificate).unwrap()).unwrap();
+        tls::client_config(&identity, tls::fingerprint_of(forge_certificate).unwrap()).unwrap();
     let http = reqwest::Client::builder()
         .use_preconfigured_tls(config)
         .build()
@@ -69,6 +69,76 @@ impl Device {
     pub(crate) const fn http(&self) -> &reqwest::Client {
         &self.http
     }
+}
+
+fn ml_dsa_device(forge_certificate: &str, address: SocketAddr) -> Device {
+    let identity = Identity::generate_ml_dsa("artisan-editor").unwrap();
+    let config =
+        tls::client_config(&identity, tls::ml_dsa_pin(forge_certificate).unwrap()).unwrap();
+    Device {
+        http: reqwest::Client::builder()
+            .use_preconfigured_tls(config)
+            .build()
+            .unwrap(),
+        base: format!("https://localhost:{}", address.port()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_moves_to_ml_dsa_before_its_old_certificate_is_retired() {
+    let (_dir, address, store) = forge().await;
+    let kept = paired(&store, address, "another device").await;
+    let old_identity = Identity::generate("artisan-editor").unwrap();
+    let invited = invite(&store).await.unwrap();
+    let pin = tls::fingerprint_of(&invited.forge_certificate).unwrap();
+    let old = Device {
+        http: reqwest::Client::builder()
+            .use_preconfigured_tls(tls::client_config(&old_identity, &pin).unwrap())
+            .build()
+            .unwrap(),
+        base: format!("https://localhost:{}", address.port()),
+    };
+    let new = ml_dsa_device(&invited.forge_ml_dsa_certificate, address);
+    let retired = artisan_api::RetireCertificate {
+        certificate: old_identity.certificate.clone(),
+    };
+    let state = |device: &Device| device.http.get(device.url("/state")).send();
+    let retire = |device: &Device| {
+        device
+            .http
+            .post(device.url("/pair/retire"))
+            .json(&retired)
+            .send()
+    };
+    let codes = [invited.code, invite(&store).await.unwrap().code];
+    for (device, code) in [&old, &new].into_iter().zip(codes) {
+        assert_eq!(state(device).await.unwrap().status(), 401);
+        assert_eq!(retire(device).await.unwrap().status(), 401);
+        let pair = PairRequest {
+            code,
+            device_name: "editor".into(),
+        };
+        let paired = device.http.post(device.url("/pair")).json(&pair).send();
+        assert_eq!(paired.await.unwrap().status(), 200);
+    }
+    assert_eq!(
+        state(&old).await.unwrap().status(),
+        200,
+        "the open connection survives the move"
+    );
+    assert_eq!(
+        retire(&old).await.unwrap().status(),
+        204,
+        "a device never retires the certificate it connects with"
+    );
+    assert_eq!(state(&old).await.unwrap().status(), 200);
+
+    for _ in 0..2 {
+        assert_eq!(retire(&new).await.unwrap().status(), 204);
+    }
+    assert_eq!(state(&old).await.unwrap().status(), 401);
+    assert_eq!(state(&new).await.unwrap().status(), 200);
+    assert_eq!(state(&kept).await.unwrap().status(), 200);
 }
 
 pub(crate) async fn paired(store: &Store, address: SocketAddr, name: &str) -> Device {
@@ -309,9 +379,11 @@ async fn a_paired_device_sends_a_message_and_follows_the_run() {
         .text()
         .await
         .unwrap();
-    let forge_key = identity(&store).await.unwrap().key;
+    let forge = identities(&store).await.unwrap();
     assert!(
-        !body.contains(forge_key.expose()),
+        [forge.classical, forge.ml_dsa]
+            .iter()
+            .all(|identity| !body.contains(identity.key.expose())),
         "Forge's private key never reaches a client"
     );
     let state: State = serde_json::from_str(&body).unwrap();
@@ -1281,7 +1353,7 @@ async fn event_data_leaves_before_the_editor_acknowledges_the_headers() {
 
 #[tokio::test(start_paused = true)]
 async fn a_client_that_never_finishes_tls_is_dropped_and_frees_its_slot() {
-    let identity = Identity::generate("artisan-forge").unwrap();
+    let identity = Identities::generate("artisan-forge").unwrap();
     let acceptor =
         tokio_rustls::TlsAcceptor::from(Arc::new(tls::server_config(&identity).unwrap()));
     let handshakes = handshakes::Handshakes::new(1, 1);
@@ -1340,7 +1412,7 @@ impl Served {
 
     async fn connect(&mut self) -> tokio_rustls::client::TlsStream<tokio::io::DuplexStream> {
         use tokio_rustls::rustls::pki_types::ServerName;
-        let forge = Identity::generate("artisan-forge").unwrap();
+        let forge = Identities::generate("artisan-forge").unwrap();
         let acceptor =
             tokio_rustls::TlsAcceptor::from(Arc::new(tls::server_config(&forge).unwrap()));
         let (client, socket) = tokio::io::duplex(64 * 1024);
@@ -1353,7 +1425,7 @@ impl Served {
             self.store.clone(),
             CancellationToken::new(),
         ));
-        let fingerprint = tls::fingerprint(forge.certificate_der().unwrap().as_ref());
+        let fingerprint = tls::fingerprint(forge.classical.certificate_der().unwrap().as_ref());
         let mut config = tls::client_config(&self.device, &fingerprint).unwrap();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         tokio_rustls::TlsConnector::from(Arc::new(config))

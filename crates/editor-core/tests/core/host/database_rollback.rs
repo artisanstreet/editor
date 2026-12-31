@@ -70,7 +70,7 @@ fn forge(dismissal: StatusCode) -> Forge {
         id: HostId("stub-forge".into()),
         name: "Stub".into(),
         address: server.address().to_owned(),
-        fingerprint: server.fingerprint().to_owned(),
+        fingerprint: server.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     };
     test_support::editor::core::connect(&mut core, &config);

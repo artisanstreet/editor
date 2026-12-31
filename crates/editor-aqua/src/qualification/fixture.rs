@@ -368,8 +368,19 @@ impl std::fmt::Debug for ForgeServer {
 pub struct PairingInput {
     pub address: String,
     pub code: String,
-    pub fingerprint: String,
+    pub fingerprint: artisan_api::ForgePin,
     pub expires_at: artisan_api::Timestamp,
+}
+
+impl PairingInput {
+    #[must_use]
+    pub fn invitation(&self) -> crate::core::hosts::Invitation {
+        crate::core::hosts::Invitation {
+            address: self.address.clone(),
+            code: self.code.clone(),
+            pin: self.fingerprint.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1070,7 +1081,7 @@ impl ForgeServer {
         let invite = forge_http::invite(&self.store)
             .await
             .map_err(|source| PairingError::Invite(source.into()))?;
-        let fingerprint = artisan_api::tls::fingerprint_of(&invite.forge_certificate)
+        let fingerprint = artisan_api::tls::ml_dsa_pin(&invite.forge_ml_dsa_certificate)
             .map_err(PairingError::Fingerprint)?;
         Ok(PairingInput {
             address: self.address.to_string(),

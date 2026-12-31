@@ -50,7 +50,7 @@ impl Core {
                 .hosts
                 .iter()
                 .find(|host| &host.id == id)
-                .map(|host| host.fingerprint.as_str()),
+                .map(|host| host.fingerprint.digest()),
             EntryGate::Restoring | EntryGate::SignedOut => None,
         }
     }

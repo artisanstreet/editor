@@ -274,6 +274,7 @@ pub enum Phase {
 }
 
 struct Open {
+    exchange: KeyExchange,
     transport: snow::TransportState,
     handshake_hash: Vec<u8>,
     confirm_sent: bool,
@@ -316,6 +317,7 @@ enum Encapsulation {
 }
 
 struct Handshake {
+    exchange: KeyExchange,
     noise: snow::HandshakeState,
     encapsulation: Encapsulation,
 }
@@ -488,6 +490,7 @@ impl NoiseChannel {
         };
         Ok(Self {
             state: State::Handshake(Box::new(Handshake {
+                exchange,
                 noise,
                 encapsulation,
             })),
@@ -520,6 +523,15 @@ impl NoiseChannel {
             State::Open(open) if open.confirmed() => Phase::Open,
             State::Open(_) => Phase::Confirm,
             State::Closed => Phase::Closed,
+        }
+    }
+
+    #[must_use]
+    pub fn exchange(&self) -> Option<KeyExchange> {
+        match &self.state {
+            State::Handshake(handshake) => Some(handshake.exchange),
+            State::Open(open) => Some(open.exchange),
+            State::Listening(_) | State::Closed => None,
         }
     }
 
@@ -574,6 +586,7 @@ impl NoiseChannel {
     fn accept(keys: &Keys, first_message: &[u8]) -> Result<Handshake, NoiseFailure> {
         let exchange = KeyExchange::opened_by(first_message);
         let mut handshake = Handshake {
+            exchange,
             noise: keys.build(exchange, false)?,
             encapsulation: Encapsulation::Unused,
         };
@@ -594,12 +607,14 @@ impl NoiseChannel {
         let State::Handshake(handshake) = std::mem::replace(&mut self.state, State::Closed) else {
             return Ok(());
         };
+        let exchange = handshake.exchange;
         let handshake_hash = handshake.noise.get_handshake_hash().to_vec();
         let transport = handshake
             .noise
             .into_transport_mode()
             .map_err(NoiseFailure::FinishHandshake)?;
         self.state = State::Open(Box::new(Open {
+            exchange,
             transport,
             handshake_hash,
             confirm_sent: false,

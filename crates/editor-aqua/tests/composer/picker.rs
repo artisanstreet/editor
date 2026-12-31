@@ -127,7 +127,7 @@ fn picker_host(
             id: host.clone(),
             name: "Forge".into(),
             address: "127.0.0.1:1".into(),
-            fingerprint: print,
+            fingerprint: print.into(),
             kind: HostKind::Local,
         },
         client,

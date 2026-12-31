@@ -192,7 +192,7 @@ async fn the_hosted_relay_rejects_an_untrusted_certificate_without_losing_the_ht
         .await
         .unwrap();
     let session = cookie(&signed, "artisan_editor_session=");
-    let identity = artisan_api::tls::Identity::generate("relay").unwrap();
+    let identity = artisan_api::tls::Identities::generate("relay").unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
         artisan_api::tls::server_config(&identity).unwrap(),
     ));
@@ -550,7 +550,7 @@ const LOCAL_FORGE_ANSWER: &str = "answered by the local Forge";
 async fn local_forge() -> std::net::SocketAddr {
     let forge = listener().await;
     let address = forge.local_addr().unwrap();
-    let identity = artisan_api::tls::Identity::generate("forge").unwrap();
+    let identity = artisan_api::tls::Identities::generate("forge").unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
         artisan_api::tls::server_config(&identity).unwrap(),
     ));

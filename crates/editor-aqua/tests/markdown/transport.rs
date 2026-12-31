@@ -119,21 +119,14 @@ fn real_forge_stored_markdown_loads_bounded_pages_and_revokes_leaf_proof() {
     let pairing = runtime().block_on(server.pairing_input()).unwrap();
     let config = runtime()
         .block_on(hosts::pair(
-            &pairing.address,
-            &pairing.code,
-            &pairing.fingerprint,
-            core.identity().unwrap(),
+            &pairing.invitation(),
+            core.identities().unwrap(),
             "stored-test",
             "Forge".to_owned(),
             HostKind::Local,
         ))
         .unwrap();
-    let client = ForgeClient::new(
-        &config.address,
-        &config.fingerprint,
-        core.identity().unwrap(),
-    )
-    .unwrap();
+    let client = hosts::client_of(&config, core.identities().unwrap()).unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client.clone());
     let deadline = Instant::now() + Duration::from_secs(30);
     while core.pending_work() > 0 {

@@ -1,4 +1,4 @@
-use artisan_api::tls::{Identity, fingerprint, server_config};
+use artisan_api::tls::{Identities, Identity, fingerprint, server_config};
 use artisan_api::{Envelope, Event, Seq, State, ThreadEdits};
 use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -146,14 +146,16 @@ enum Streams {
 pub struct TlsServer {
     address: String,
     fingerprint: String,
+    identities: Identities,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl TlsServer {
     pub async fn serve(router: axum::Router) -> Self {
         let identity =
-            Identity::generate("stub-forge").expect("generate the stub Forge's identity");
+            Identities::generate("stub-forge").expect("generate the stub Forge's identity");
         let certificate = identity
+            .classical
             .certificate_der()
             .expect("decode the stub Forge's certificate");
         let fingerprint = fingerprint(certificate.as_ref());
@@ -177,6 +179,7 @@ impl TlsServer {
         Self {
             address,
             fingerprint,
+            identities: identity,
             task,
         }
     }
@@ -187,6 +190,16 @@ impl TlsServer {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    pub fn invite(&self) -> String {
+        serde_json::json!({
+            "code": "STUB2345",
+            "address": self.address,
+            "forge_certificate": self.identities.classical.certificate,
+            "forge_ml_dsa_certificate": self.identities.ml_dsa.certificate,
+        })
+        .to_string()
     }
 
     pub fn client(&self) -> editor_core::ForgeClient {

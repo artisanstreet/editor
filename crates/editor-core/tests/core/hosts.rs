@@ -1,6 +1,11 @@
 use editor_core::{EditorFiles, HostConfig};
 use std::sync::Barrier;
 
+fn encoded(identities: &editor_core::hosts::Identities) -> [String; 2] {
+    [&identities.classical, &identities.ml_dsa]
+        .map(|identity| serde_json::to_string(identity).expect("identity encodes"))
+}
+
 fn host(id: &str) -> HostConfig {
     HostConfig {
         name: id.to_owned(),
@@ -13,7 +18,7 @@ fn concurrent_first_launches_agree_on_the_stored_identity() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let launches = 8;
     let barrier = Barrier::new(launches);
-    let identities: Vec<String> = std::thread::scope(|scope| {
+    let identities: Vec<[String; 2]> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..launches)
             .map(|_| {
                 scope.spawn(|| {
@@ -21,8 +26,8 @@ fn concurrent_first_launches_agree_on_the_stored_identity() {
                         dir: directory.path().to_owned(),
                     };
                     barrier.wait();
-                    let identity = files.identity().expect("identity opens");
-                    serde_json::to_string(&identity).expect("identity encodes")
+                    let identities = files.identities().expect("identities open");
+                    encoded(&identities)
                 })
             })
             .collect();
@@ -31,14 +36,13 @@ fn concurrent_first_launches_agree_on_the_stored_identity() {
             .map(|handle| handle.join().expect("launch thread"))
             .collect()
     });
-    let stored = serde_json::to_string(
+    let stored = encoded(
         &EditorFiles {
             dir: directory.path().to_owned(),
         }
-        .identity()
-        .expect("stored identity"),
-    )
-    .expect("identity encodes");
+        .identities()
+        .expect("stored identities"),
+    );
     for identity in identities {
         assert_eq!(
             identity, stored,

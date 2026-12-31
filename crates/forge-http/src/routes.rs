@@ -268,6 +268,7 @@ fn browser_routes() -> Router<App> {
             "/browsers/calls/{id}",
             get(browsing_for_peer).delete(stop_browsing_for_peer),
         )
+        .route("/pair/retire", post(retire_certificate))
         .route("/browsers/pair", post(pair_browser))
         .route("/browsers/{id}", delete(remove_browser))
 }
@@ -746,6 +747,8 @@ route_errors! {
     Inspector(forge_store::InspectorError) => |error| wire::content(&error.cause),
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
+    Certificate(forge_store::CertificateError) => |_| artisan_api::Failure::Auth(artisan_api::AuthFailure::NoCertificate),
+    RevokeDevice(forge_store::RevokeDeviceError) => internal,
     PutBlob(forge_store::PutBlobError) => |error| wire::blob(&error.cause),
     StoreUpload(forge_store::StoreUploadError) => wire::upload,
     ReadDraft(forge_store::ReadDraftError) => internal,
@@ -2344,6 +2347,21 @@ async fn pair(
         return Err(Unauthorized::PairCode.into());
     };
     Ok(Json(PairResponse { device_id }))
+}
+
+async fn retire_certificate(
+    AppState(app): AppState<App>,
+    Extension(device): Extension<artisan_api::DeviceId>,
+    Json(retired): Json<artisan_api::RetireCertificate>,
+) -> Result<StatusCode> {
+    let store = app.hub.store();
+    let certificate = forge_store::DeviceCertificate::parse(&retired.certificate)?;
+    if let Some(previous) = store.is_authorized(&certificate).await?
+        && previous != device
+    {
+        store.revoke_device(&previous).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

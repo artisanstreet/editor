@@ -1806,7 +1806,7 @@ fn a_forge_backed_page_says_what_to_do_about_a_forge_that_refuses_this_editor() 
         id: editor_aqua::core::HostId("desk".into()),
         name: "Desk".into(),
         address: "10.255.255.1:47900".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: editor_aqua::core::HostKind::Remote,
     };
     test_support::editor::core::connect(&mut core, &config);

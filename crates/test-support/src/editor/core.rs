@@ -6,7 +6,7 @@ use super::forge::StubForge;
 use super::wsl::RecordedWsl;
 use editor_core::{
     Ae, Clock, Core, EditorFiles, ForgeClient, HostConfig, HostId, HostKind, RelayRoute, Services,
-    Wsl,
+    Wsl, hosts,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -122,14 +122,15 @@ fn restore(files: EditorFiles, ae: Ae, clock: Clock, wsl: RecordedWsl, saved: &[
 
 fn sign_in(files: &EditorFiles) -> (String, Vec<HostId>) {
     let saved = files.hosts().expect("read the test's saved hosts");
-    let identity = files.identity().expect("open the test Editor's identity");
+    let identities = files
+        .identities()
+        .expect("open the test Editor's identities");
     let profile = open_account(Vec::new());
     let account_id = profile.account_id.clone();
     for config in &saved.hosts {
-        let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
-            .unwrap_or_else(|error| {
-                panic!("build a client for saved host {}: {error:#}", config.id)
-            });
+        let client = hosts::client_of(config, &identities).unwrap_or_else(|error| {
+            panic!("build a client for saved host {}: {error:#}", config.id)
+        });
         add_machine(
             &profile.account_id,
             machine(&config.id.0, &config.name),
@@ -169,7 +170,7 @@ pub fn local_client(label: &str, id: &str, name: &str, address: &str) -> (HostCo
         id: HostId(id.into()),
         name: name.into(),
         address: address.into(),
-        fingerprint: pin,
+        fingerprint: pin.into(),
         kind: HostKind::Local,
     };
     (host, client)
@@ -180,7 +181,7 @@ pub fn remote_host(id: &str) -> HostConfig {
         id: HostId(id.into()),
         name: "Forge".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     }
 }
@@ -190,16 +191,16 @@ pub fn stub_host(id: &str, name: &str, forge: &StubForge) -> HostConfig {
         id: HostId(id.into()),
         name: name.into(),
         address: forge.address().to_owned(),
-        fingerprint: forge.fingerprint().to_owned(),
+        fingerprint: forge.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     }
 }
 
 fn client(core: &Core, config: &HostConfig) -> ForgeClient {
-    let identity = core
-        .identity()
-        .expect("invariant: a component-test Core has an identity");
-    ForgeClient::new(&config.address, &config.fingerprint, identity)
+    let identities = core
+        .identities()
+        .expect("invariant: a component-test Core has its identities");
+    hosts::client_of(config, identities)
         .unwrap_or_else(|error| panic!("build a client for host {}: {error:#}", config.id))
 }
 
