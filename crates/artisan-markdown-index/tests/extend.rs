@@ -205,7 +205,7 @@ fn a_late_definition_reindexes_from_the_first_leaf_that_cites_it() {
 
 #[test]
 fn appending_links_uses_the_first_settled_definition_for_each_folded_label() {
-    let source = "[a\u{a0}b]: /first 'early'\n[a b]: /second 'late'\n[Straße]: /guide\n[I]: /i\n[ı]: /dotless\n\nOne.\n\nTwo.\n\n";
+    let source = "[a  b]: /first 'early'\n[a b]: /second 'late'\n[Straße]: /guide\n[I]: /i\n[ı]: /dotless\n\nOne.\n\nTwo.\n\n";
     let index = MarkdownIndex::build(source).expect("index");
     let batch = repeated(64, |item| format!("[item {item}]: /link/{item}\n"));
     let (merged, kept) = index

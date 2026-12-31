@@ -155,7 +155,7 @@ pub(crate) fn may_refer(text: &str, labels: &[&str], nested: bool) -> bool {
     if labels.is_empty() || !text.contains('[') {
         return false;
     }
-    let text = folded(text);
+    let text = folded(text.trim());
     labels.iter().any(|label| {
         text.contains(label)
             || label.contains('|') && text.contains("\\|")
