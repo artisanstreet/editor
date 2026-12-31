@@ -213,7 +213,7 @@ pub(super) fn open_file(
     followed(opened, FILE_GENERIC_READ, FILE_FLAGS_AND_ATTRIBUTES(0), &at)
 }
 
-pub(crate) fn final_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
+fn final_path(file: &std::fs::File) -> std::io::Result<PathBuf> {
     let handle = HANDLE(file.as_raw_handle());
     let mut buffer = vec![0_u16; 512];
     loop {

@@ -52,11 +52,9 @@ pub(super) fn axis_title(axis: ModelAxis) -> &'static str {
         ModelAxis::Special => "Special reasoning",
         ModelAxis::Thinking => "Reasoning level",
         ModelAxis::Activation => "Thinking switch",
-        ModelAxis::Variant
-        | ModelAxis::Speed
-        | ModelAxis::Context
-        | ModelAxis::Compaction
-        | ModelAxis::Permission => axis.title(),
+        ModelAxis::Variant | ModelAxis::Speed | ModelAxis::Context | ModelAxis::Compaction => {
+            axis.title()
+        }
     }
 }
 
@@ -134,7 +132,6 @@ impl Catalog {
                     ModelAxis::Speed,
                     ModelAxis::Context,
                     ModelAxis::Compaction,
-                    ModelAxis::Permission,
                 ]
                 .into_iter()
                 .map(|axis| (Choice::Axis(axis), axis_title(axis).to_owned()))
@@ -218,7 +215,7 @@ fn meanings(axis: ModelAxis) -> Vec<(Choice, String)> {
                 add(ChoiceSemantic::Speed(level));
             }
         }
-        ModelAxis::Context | ModelAxis::Compaction | ModelAxis::Permission => return choices,
+        ModelAxis::Context | ModelAxis::Compaction => return choices,
     }
     add(ChoiceSemantic::Native);
     choices

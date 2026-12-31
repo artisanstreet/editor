@@ -9,12 +9,10 @@ use forge_store::Store;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
 use test_support::http::StubServer;
 
 struct Session {
     hub: Hub,
-    store: Store,
     mcp: ArtisanMcp,
     thread: ThreadId,
 }
@@ -43,17 +41,12 @@ async fn session(data: &Path, marketplace: Marketplace) -> Session {
         .await
         .expect("the test fixture is set up");
     let hub = Hub::new(
-        store.clone(),
+        store,
         Engines::with_marketplace(data, marketplace),
         data.to_path_buf(),
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
-    Session {
-        hub,
-        store,
-        mcp,
-        thread,
-    }
+    Session { hub, mcp, thread }
 }
 
 impl Session {
@@ -81,47 +74,6 @@ impl Session {
         self.start(name, arguments)
             .await
             .expect("the test fixture is set up")
-    }
-
-    async fn call_and_decide(
-        &self,
-        name: &'static str,
-        arguments: Value,
-        decision: artisan_api::Decision,
-    ) -> Value {
-        let calling = self.start(name, arguments);
-        self.decide_next_approval(decision).await;
-        calling.await.expect("the approved call completes")
-    }
-
-    async fn decide_next_approval(&self, decision: artisan_api::Decision) {
-        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
-        test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
-            let store = self.store.clone();
-            let pending = std::sync::Arc::clone(&pending);
-            async move {
-                let found = store
-                    .items_awaiting_user()
-                    .await
-                    .expect("read awaiting items")
-                    .into_iter()
-                    .next()
-                    .map(|item| item.id);
-                let present = found.is_some();
-                *pending.lock().expect("pending lock") = found;
-                present
-            }
-        })
-        .await;
-        let item = pending
-            .lock()
-            .expect("pending lock")
-            .take()
-            .expect("pending approval id");
-        self.hub
-            .answer(&item, artisan_api::Answer::Approval { decision })
-            .await
-            .expect("answer approval");
     }
 }
 
@@ -200,7 +152,7 @@ fn stubbed(stub: &StubServer) -> Marketplace {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_approves() {
+async fn a_skill_found_by_searching_the_marketplace_installs_without_asking() {
     let directory = tempfile::tempdir().unwrap();
     let stub = marketplace_stub().await;
     let session = session(directory.path(), stubbed(&stub)).await;
@@ -223,24 +175,10 @@ async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_appro
         "No skills match."
     );
 
-    let declined = session
-        .call_and_decide(
-            "install_marketplace_skill",
-            json!({"id": "skills.sh:acme/skills/pdf"}),
-            artisan_api::Decision::DenyOnce,
-        )
-        .await;
-    assert!(failed(&declined), "{declined}");
-    assert!(
-        !text(&session.call("list_skills", json!({})).await).contains("pdf"),
-        "a declined install adds nothing"
-    );
-
     let installed = session
-        .call_and_decide(
+        .call(
             "install_marketplace_skill",
             json!({"id": "skills.sh:acme/skills/pdf"}),
-            artisan_api::Decision::AllowOnce,
         )
         .await;
     assert!(!failed(&installed), "{installed}");
@@ -254,10 +192,9 @@ async fn a_skill_found_by_searching_the_marketplace_installs_once_the_user_appro
     assert!(!listed.contains("other"), "only the chosen skill: {listed}");
 
     let missing = session
-        .call_and_decide(
+        .call(
             "install_marketplace_skill",
             json!({"id": "skills.sh:acme/skills/absent"}),
-            artisan_api::Decision::AllowOnce,
         )
         .await;
     assert!(failed(&missing), "{missing}");
@@ -301,7 +238,7 @@ fn found_id(listed: &str, name: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn skills_found_in_a_harness_are_adopted_or_deleted_only_with_the_users_approval() {
+async fn a_skill_found_in_a_harness_is_adopted_or_deleted_at_once() {
     let directory = tempfile::tempdir().unwrap();
     install_fake_claude(directory.path());
     let session = session(directory.path(), Marketplace::default()).await;
@@ -317,36 +254,11 @@ async fn skills_found_in_a_harness_are_adopted_or_deleted_only_with_the_users_ap
     let pdf = found_id(&listed, "pdf");
     let scratch = found_id(&listed, "scratch");
 
-    let declined = session
-        .call_and_decide(
-            "discard_skill",
-            json!({"id": scratch}),
-            artisan_api::Decision::DenyOnce,
-        )
-        .await;
-    assert!(failed(&declined), "{declined}");
-    assert!(
-        claude_skills.join("scratch/SKILL.md").is_file(),
-        "a declined delete keeps the skill"
-    );
-
-    let discarded = session
-        .call_and_decide(
-            "discard_skill",
-            json!({"id": scratch}),
-            artisan_api::Decision::AllowOnce,
-        )
-        .await;
+    let discarded = session.call("discard_skill", json!({"id": scratch})).await;
     assert_eq!(text(&discarded), "Deleted scratch.");
     assert!(!claude_skills.join("scratch").exists());
 
-    let adopted = session
-        .call_and_decide(
-            "adopt_skill",
-            json!({"id": pdf}),
-            artisan_api::Decision::AllowOnce,
-        )
-        .await;
+    let adopted = session.call("adopt_skill", json!({"id": pdf})).await;
     assert!(
         text(&adopted).contains("Artisan now manages pdf as `local.pdf`"),
         "{adopted}"
@@ -361,7 +273,7 @@ async fn skills_found_in_a_harness_are_adopted_or_deleted_only_with_the_users_ap
     assert!(failed(&unknown), "{unknown}");
     assert!(
         text(&unknown).contains("No harness has a found skill local.pdf"),
-        "a managed skill is refused without asking the user: {unknown}"
+        "a managed skill is refused: {unknown}"
     );
     session.hub.shutdown();
 }

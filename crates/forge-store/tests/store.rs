@@ -1,7 +1,7 @@
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind,
-    ItemsQuery, MessageDirection, Permissions, Phase, ProjectId, Question, Run, RunId, RunStatus,
-    Status, ThreadId, ToolKind, now,
+    ItemsQuery, MessageDirection, Phase, ProjectId, Question, Run, RunId, RunStatus, Status,
+    ThreadId, ToolKind, now,
 };
 use forge_store::{Acceptance, BlobRejected, DeviceCertificate, NewItem, PairCodeHash, Store};
 use std::path::Path;
@@ -649,7 +649,7 @@ async fn a_device_revoked_by_another_process_is_refused_next() {
 }
 
 #[tokio::test]
-async fn old_permission_choices_become_auto_or_full() {
+async fn threads_and_defaults_saved_with_an_old_approval_choice_still_open() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let seed = tempfile::tempdir().expect("create the test's temporary directory");
     let (asks, never_asks) = {
@@ -681,18 +681,12 @@ async fn old_permission_choices_become_auto_or_full() {
     drop(conn);
 
     let state = Store::open(dir.path()).unwrap().state().await.unwrap();
-    let permissions = |id: &ThreadId| {
-        state
-            .threads
-            .iter()
-            .find(|thread| &thread.id == id)
-            .map(|thread| thread.config.permissions)
-    };
-    assert_eq!(permissions(&asks), Some(Permissions::Auto));
-    assert_eq!(permissions(&never_asks), Some(Permissions::Full));
+    for id in [&asks, &never_asks] {
+        assert!(state.threads.iter().any(|thread| &thread.id == id), "{id}");
+    }
     let default: EngineConfig =
         serde_json::from_value(state.settings["default_engine_config"].clone()).unwrap();
-    assert_eq!(default.permissions, Permissions::Full);
+    assert_eq!(default.engine, EngineId::Codex);
 }
 
 #[tokio::test]
@@ -2418,7 +2412,6 @@ async fn an_engine_subagent_shows_the_threads_settings_with_its_own_model() {
     let config = summary.agents[0].config.clone().expect("agent settings");
     assert_eq!(config.engine, EngineId::Claude);
     assert_eq!(config.model.as_deref(), Some("claude-haiku-5-5"));
-    assert_eq!(config.permissions, Permissions::Auto);
 }
 
 #[tokio::test]

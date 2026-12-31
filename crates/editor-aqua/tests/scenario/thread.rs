@@ -171,7 +171,7 @@ fn stopping_returns_a_queued_message_to_the_composer_instead_of_dropping_it() {
 }
 
 #[test]
-fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
+fn a_permission_the_engine_asks_for_is_allowed_and_the_turn_finishes() {
     let mut editor = Scenario::replaying(EngineId::OpenCode, "permission")
         .thread("thread-a", "Echo")
         .open(Opening::Thread("thread-a"));
@@ -179,19 +179,9 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
     editor.type_text("Echo hello");
     editor.press(Key::Named(NamedKey::Enter), Modifiers::NONE);
     insta::assert_snapshot!(
-        "asking",
-        editor.settle("the command to wait for approval", |view| {
-            view.find(Role::Button, "Yes").is_some()
-                && view.shows("Waiting for you")
-                && view.shows("OpenCode is waiting for you")
-                && view.find(Role::Button, "Stop").is_some()
-        })
-    );
-    editor.click(Role::Button, "Yes");
-    insta::assert_snapshot!(
-        "answered",
+        "allowed",
         editor.settle_on(
-            "the approved turn to finish",
+            "the turn to finish without the user",
             |view| {
                 view.find(Role::Button, "Yes").is_none()
                     && view.find(Role::Button, "Stop").is_none()
@@ -200,8 +190,9 @@ fn an_approval_answered_in_the_thread_lets_the_turn_finish() {
                         .is_some_and(|send| send.disabled)
                     && view.find(Role::Button, "Show work").is_some()
                     && view
-                        .list_showing("It printed hello.", 3)
-                        .is_some_and(|list| list.focused)
+                        .find(Role::MultilineTextInput, COMPOSER)
+                        .is_some_and(|composer| composer.focused)
+                    && view.find_showing(Role::List, "It printed hello.").is_some()
             },
             |view| view.part_showing(Role::List, "It printed hello.")
         )

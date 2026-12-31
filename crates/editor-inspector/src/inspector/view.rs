@@ -194,16 +194,6 @@ pub fn agent_card(
         };
         settings.push((AssetId::TABLER_ARROWS_HORIZONTAL, label));
     }
-    if let Some(config) = config {
-        settings.push((
-            AssetId::TABLER_LOCK,
-            match config.permissions {
-                artisan_api::Permissions::Auto => "Auto",
-                artisan_api::Permissions::Full => "Full access",
-            }
-            .into(),
-        ));
-    }
     AgentCard {
         engine,
         model: model.map(|model| model.name.clone()).or(id),

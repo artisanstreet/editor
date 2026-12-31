@@ -498,10 +498,7 @@ async fn summarize(
         .session
         .as_ref()
         .and_then(|run| run.config.clone())
-        .unwrap_or_else(|| EngineConfig {
-            permissions: source.thread.config.permissions,
-            ..EngineConfig::new(engine)
-        });
+        .unwrap_or_else(|| EngineConfig::new(engine));
     thread.config.engine = engine;
     thread.config.model = model;
     let launch = crate::launch::LaunchSession::current(engine, source.session.as_ref());

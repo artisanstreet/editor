@@ -171,24 +171,6 @@ impl Sends {
         matches!(self.creations.get(id), Some(Creation::Sending { .. }))
     }
 
-    pub(super) fn posting(&self, id: &ThreadId, attempt: SendAttempt) -> bool {
-        self.messages.get(id).is_some_and(|messages| {
-            messages
-                .iter()
-                .any(|message| message.attempt == attempt && message.posting == Posting::Sending)
-        })
-    }
-
-    pub(super) fn posting_attempts(&self, id: &ThreadId) -> Vec<SendAttempt> {
-        self.messages
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|message| message.posting == Posting::Sending)
-            .map(|message| message.attempt)
-            .collect()
-    }
-
     fn attempted(&self, attempt: SendAttempt) -> Option<(ThreadId, ItemId)> {
         self.messages.iter().find_map(|(thread, messages)| {
             messages

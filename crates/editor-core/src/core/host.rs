@@ -25,7 +25,7 @@ mod wsl;
 pub use change::{HostChange, ThreadChange};
 pub use database_rollback::RollbackNotice;
 pub use forge_update::ForgeUpdate;
-pub use overlay::{EditReport, EditThreadError, PostGate, ThreadEdit};
+pub use overlay::{EditReport, EditThreadError, ThreadEdit};
 pub use pages::{LoadThreadError, ThreadHold, ThreadPage, ThreadPageDirection, ThreadUnavailable};
 pub use project_icons::ReadStanding;
 pub use sending::{HandBack, LocalSend, NewThread, SendAttempt, SendReceipt, SendSettlement};
@@ -480,9 +480,6 @@ pub struct HostData {
     suggestions: HashMap<ThreadId, String>,
     observed: watch::Sender<Option<ThreadId>>,
     demand: watch::Sender<connection::Subscription>,
-    permission_written: watch::Sender<BTreeMap<ThreadId, u64>>,
-    permission_queue: HashMap<ThreadId, VecDeque<u64>>,
-    permission_serial: u64,
     summary: Option<summary::Observed>,
     summary_generation: u64,
     retry: Arc<Notify>,
@@ -603,9 +600,6 @@ impl HostData {
             suggestions: HashMap::new(),
             observed,
             demand,
-            permission_written: watch::Sender::new(BTreeMap::new()),
-            permission_queue: HashMap::new(),
-            permission_serial: 0,
             summary: None,
             summary_generation: 0,
             retry,

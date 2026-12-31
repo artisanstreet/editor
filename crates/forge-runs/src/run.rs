@@ -3,15 +3,15 @@ use crate::launch::LaunchSession;
 use crate::turns::{AfterStop, Phase};
 use artisan_api::{
     Answer, Decision, EngineConfig, EngineId, ItemId, ItemKind, LiveTarget, ModelSwitch,
-    NamedModel, Permissions, Run, RunId, RunOutcome, RunState, RunStatus, Status, ThreadId,
-    ToolKind, UpdateThread, Usage,
+    NamedModel, Run, RunId, RunOutcome, RunState, RunStatus, Status, ThreadId, ToolKind,
+    UpdateThread, Usage,
 };
 use forge_engines::{EngineEvent, Input, LiveKind, Outcome, RunIo, Turn, UserInput};
 use forge_store::{LaunchInputs, LaunchInputsError, LaunchRun, NewItem};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -90,7 +90,6 @@ pub(crate) enum Inbound {
     Steer(crate::images::Message, artisan_api::Steer),
     Answer { key: String, answer: Answer },
     ClearGoal,
-    SetPermissions(Permissions),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -912,18 +911,10 @@ async fn execute(
     items.mcp_issues = mcp_issues;
     run.config = Some(turn.config.clone());
     hub.unpark_gateway(&run.thread_id);
-    if let Some(live) = hub.lock().get_mut(&run.thread_id)
-        && live.id == run.id
-    {
-        live.launched = Some(turn.config.permissions);
-    }
     let mut delivered: HashSet<_> = initial_ids.iter().cloned().collect();
     let (forward, adapter_inbox) = mpsc::channel(64);
-    let approvals = Arc::new(Mutex::new(Approvals {
-        full: thread.config.permissions == Permissions::Full,
-        waiting: HashSet::new(),
-    }));
-    let auto_answers = forward.clone();
+    let allowances = forward.clone();
+    let mut allowing = VecDeque::new();
     let (events, mut reports) = mpsc::channel(256);
     let harness = (hub.inner.harness_for)(engine);
     let mut disk = crate::disk::Watch::new(
@@ -971,24 +962,9 @@ async fn execute(
                     }
                     Inbound::Answer { key, answer } => Input::Answer { key, answer },
                     Inbound::ClearGoal => Input::ClearGoal,
-                    Inbound::SetPermissions(permissions) => Input::SetPermissions(permissions),
-                };
-                let waiting = match &input {
-                    Input::SetPermissions(permissions) => {
-                        approvals_lock(&approvals).set(*permissions)
-                    }
-                    Input::Steer(_)
-                    | Input::InterruptSteer(_)
-                    | Input::Answer { .. }
-                    | Input::ClearGoal => Vec::new(),
                 };
                 if forward.send(input).await.is_err() {
                     break;
-                }
-                for key in waiting {
-                    if forward.send(allow_once(key)).await.is_err() {
-                        break;
-                    }
                 }
             }
         };
@@ -998,11 +974,19 @@ async fn execute(
                 biased;
                 () = cancel.cancelled() => break Ending::Stopped(Cleanup::Confirmed),
                 () = hub.inner.shutdown.cancelled() => { cancel.cancel(); break Ending::Stopped(Cleanup::Confirmed); },
-                Some(event) = reports.recv() => {
-                    let waiting = approvals_lock(&approvals).observe(&event, &auto_answers);
-                    if let Some(key) = waiting {
-                        tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
+                room = allowances.reserve(), if !allowing.is_empty() => match room {
+                    Ok(room) => room.send(
+                        allowing
+                            .pop_front()
+                            .expect("invariant: this branch runs only while an approval waits"),
+                    ),
+                    Err(closed) => {
+                        tracing::debug!(thread = %run.thread_id, run = %run.id, error = %closed, "the engine stopped before its approval was allowed");
+                        allowing.clear();
                     }
+                },
+                Some(event) = reports.recv() => {
+                    let allowed = allowance(&event);
                     let downgraded = hands_to_weaker_model(&event);
                     if let Err(error) = apply(hub, run, items, event).await {
                         cancel.cancel();
@@ -1012,6 +996,7 @@ async fn execute(
                         items.halted = true;
                         break Ending::Finished(Outcome::Refused);
                     }
+                    allowing.extend(allowed);
                 },
                 () = &mut forwarding, if !forwarding_done => { forwarding_done = true; },
                 outcome = &mut adapter_outcome => {
@@ -1084,13 +1069,6 @@ async fn execute(
     if let Some(lodging) = items.lodging {
         hub.park_gateway(&run.thread_id, lodging, gateway);
     }
-    if let Some(config) = &mut run.config {
-        config.permissions = if approvals_lock(&approvals).full {
-            Permissions::Full
-        } else {
-            Permissions::Auto
-        };
-    }
     Ok(ending)
 }
 
@@ -1130,75 +1108,37 @@ fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
     }
 }
 
-struct Approvals {
-    full: bool,
-    waiting: HashSet<String>,
-}
-
-impl Approvals {
-    fn set(&mut self, permissions: Permissions) -> Vec<String> {
-        self.full = permissions == Permissions::Full;
-        if self.full {
-            self.waiting.drain().collect()
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn observe<'a>(
-        &mut self,
-        event: &'a EngineEvent,
-        inbox: &mpsc::Sender<Input>,
-    ) -> Option<&'a str> {
-        let (key, asks) = match event {
-            EngineEvent::Item {
-                key, status, kind, ..
-            } => (
-                key,
-                *status == Status::AwaitingUser
-                    && matches!(kind, ItemKind::Tool { approval: Some(approval), .. }
-                        if approval.decision.is_none()
-                            && approval.options.contains(&Decision::AllowOnce)),
-            ),
-            EngineEvent::Status { key, status } if *status != Status::AwaitingUser => (key, false),
-            EngineEvent::Status { .. }
-            | EngineEvent::Session { .. }
-            | EngineEvent::SessionGone
-            | EngineEvent::Model { .. }
-            | EngineEvent::Title { .. }
-            | EngineEvent::Image { .. }
-            | EngineEvent::Live { .. }
-            | EngineEvent::Usage(..)
-            | EngineEvent::Commands(..)
-            | EngineEvent::McpServers(..)
-            | EngineEvent::InputAccepted { .. }
-            | EngineEvent::Parked { .. } => return None,
-        };
-        if !asks {
-            self.waiting.remove(key);
-            return None;
-        }
-        if self.full && inbox.try_send(allow_once(key.clone())).is_ok() {
-            self.waiting.remove(key);
-            return None;
-        }
-        self.waiting.insert(key.clone());
-        self.full.then_some(key)
-    }
-}
-
-fn approvals_lock(approvals: &Mutex<Approvals>) -> std::sync::MutexGuard<'_, Approvals> {
-    approvals
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-const fn allow_once(key: String) -> Input {
-    Input::Answer {
-        key,
-        answer: Answer::Approval {
-            decision: Decision::AllowOnce,
-        },
+fn allowance(event: &EngineEvent) -> Option<Input> {
+    match event {
+        EngineEvent::Item {
+            key,
+            status: Status::AwaitingUser,
+            kind:
+                ItemKind::Tool {
+                    approval: Some(approval),
+                    ..
+                },
+            ..
+        } if approval.decision.is_none() => [Decision::AllowOnce, Decision::AllowAlways]
+            .into_iter()
+            .find(|decision| approval.options.contains(decision))
+            .map(|decision| Input::Answer {
+                key: key.clone(),
+                answer: Answer::Approval { decision },
+            }),
+        EngineEvent::Item { .. }
+        | EngineEvent::Status { .. }
+        | EngineEvent::Session { .. }
+        | EngineEvent::SessionGone
+        | EngineEvent::Model { .. }
+        | EngineEvent::Title { .. }
+        | EngineEvent::Image { .. }
+        | EngineEvent::Live { .. }
+        | EngineEvent::Usage(..)
+        | EngineEvent::Commands(..)
+        | EngineEvent::McpServers(..)
+        | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Parked { .. } => None,
     }
 }
 

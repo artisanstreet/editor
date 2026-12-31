@@ -1,7 +1,7 @@
 use crate::format;
 use crate::server::Tool;
-use crate::tools::{CallToolError, approve, args, forge};
-use artisan_api::{CatalogSkill, Listing, SkillOrigin, ThreadId};
+use crate::tools::{CallToolError, args, forge};
+use artisan_api::{CatalogSkill, Listing, SkillOrigin};
 use forge_runs::{Hub, Refused};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_marketplace_skill",
-            description: "Installs a marketplace skill for every harness, by an id from search_marketplace. Asks the user first.",
+            description: "Installs a marketplace skill for every harness, by an id from search_marketplace.",
             properties: || json!({ "id": { "type": "string", "description": "skills.sh:<owner>/<repository>/<skill>" } }),
             required: &["id"],
             output_schema: None,
@@ -30,7 +30,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "adopt_skill",
-            description: "Takes over a skill that list_skills marks as found in a harness: Artisan keeps it and gives it to every harness. Asks the user first.",
+            description: "Takes over a skill that list_skills marks as found in a harness: Artisan keeps it and gives it to every harness.",
             properties: || json!({ "id": { "type": "string", "description": "A found skill's id from list_skills" } }),
             required: &["id"],
             output_schema: None,
@@ -39,7 +39,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "discard_skill",
-            description: "Deletes a skill that list_skills marks as found in a harness. Asks the user first.",
+            description: "Deletes a skill that list_skills marks as found in a harness.",
             properties: || json!({ "id": { "type": "string", "description": "A found skill's id from list_skills" } }),
             required: &["id"],
             output_schema: None,
@@ -49,17 +49,12 @@ pub(crate) fn tools() -> Vec<Tool> {
     ]
 }
 
-pub(crate) async fn call(
-    hub: &Hub,
-    caller: &ThreadId,
-    name: &str,
-    arguments: &mut Value,
-) -> Result<Option<String>> {
+pub(crate) async fn call(hub: &Hub, name: &str, arguments: &mut Value) -> Result<Option<String>> {
     let text = match name {
         "search_marketplace" => search(hub, arguments.take()).await?,
-        "install_marketplace_skill" => install(hub, caller, name, arguments.take()).await?,
-        "adopt_skill" => adopt(hub, caller, name, arguments.take()).await?,
-        "discard_skill" => discard(hub, caller, name, arguments.take()).await?,
+        "install_marketplace_skill" => install(hub, arguments.take()).await?,
+        "adopt_skill" => adopt(hub, arguments.take()).await?,
+        "discard_skill" => discard(hub, arguments.take()).await?,
         _ => return Ok(None),
     };
     Ok(Some(text))
@@ -134,18 +129,8 @@ async fn catalog(hub: &Hub) -> Result<Vec<CatalogSkill>> {
         .map_err(forge("list the skills"))
 }
 
-async fn install(hub: &Hub, caller: &ThreadId, tool: &str, arguments: Value) -> Result<String> {
+async fn install(hub: &Hub, arguments: Value) -> Result<String> {
     let chosen: Chosen = args(arguments)?;
-    approve(
-        hub,
-        caller,
-        tool,
-        format!(
-            "Install the marketplace skill {} for every harness",
-            chosen.id
-        ),
-    )
-    .await?;
     let before = catalog(hub).await?;
     let after = hub
         .extensions()
@@ -183,19 +168,9 @@ async fn found_skill(hub: &Hub, id: &str) -> Result<CatalogSkill> {
         })
 }
 
-async fn adopt(hub: &Hub, caller: &ThreadId, tool: &str, arguments: Value) -> Result<String> {
+async fn adopt(hub: &Hub, arguments: Value) -> Result<String> {
     let chosen: Chosen = args(arguments)?;
     let skill = found_skill(hub, &chosen.id).await?;
-    approve(
-        hub,
-        caller,
-        tool,
-        format!(
-            "Take over the skill {} found in a harness and give it to every harness",
-            skill.name
-        ),
-    )
-    .await?;
     let after = hub
         .extensions()
         .adopt_skill(&chosen.id)
@@ -211,16 +186,9 @@ async fn adopt(hub: &Hub, caller: &ThreadId, tool: &str, arguments: Value) -> Re
     ))
 }
 
-async fn discard(hub: &Hub, caller: &ThreadId, tool: &str, arguments: Value) -> Result<String> {
+async fn discard(hub: &Hub, arguments: Value) -> Result<String> {
     let chosen: Chosen = args(arguments)?;
     let skill = found_skill(hub, &chosen.id).await?;
-    approve(
-        hub,
-        caller,
-        tool,
-        format!("Delete the skill {} found in a harness", skill.name),
-    )
-    .await?;
     hub.extensions()
         .discard_skill(&chosen.id)
         .await

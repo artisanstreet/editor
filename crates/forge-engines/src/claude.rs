@@ -2,7 +2,6 @@ mod cost;
 mod decoder;
 mod door;
 mod mcp;
-pub mod permissions;
 mod resident;
 mod side;
 pub(crate) mod tools;
@@ -15,7 +14,7 @@ pub use side::SideQueryError;
 
 use crate::process::{self, EngineProcess, Exit, ReadError, SendError, StderrWritten};
 use crate::{EngineEvent, Harness, Input, Outcome, RunIo, SideReply, Turn, UserInput};
-use artisan_api::{EngineConfig, ItemId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, ItemId, ThreadId};
 use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -215,6 +214,9 @@ fn set_title(turn: &Turn, title: &str) -> Result<(), SetTitleError> {
         .map_err(|source| SetTitleError::Append { path, source })
 }
 
+#[cfg(unix)]
+const ALLOWS_FULL_ACCESS_AS_ROOT: (&str, &str) = ("IS_SANDBOX", "1");
+
 fn apply_env(turn: &mut Turn) {
     let key = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS";
     turn.launch.env.retain(|(existing, _)| existing != key);
@@ -224,6 +226,12 @@ fn apply_env(turn: &mut Turn) {
     if let Some((key, value)) = context_window_env(&turn.config) {
         turn.launch.env.retain(|(existing, _)| existing != key);
         turn.launch.env.push((key.to_owned(), value));
+    }
+    #[cfg(unix)]
+    if rustix::process::geteuid().is_root() {
+        let (key, value) = ALLOWS_FULL_ACCESS_AS_ROOT;
+        turn.launch.env.retain(|(existing, _)| existing != key);
+        turn.launch.env.push((key.to_owned(), value.to_owned()));
     }
 }
 
@@ -279,21 +287,7 @@ async fn follow_settings(held: &mut resident::Held, turn: &Turn) {
     held.tenancy.applied = turn.config.clone();
 }
 
-fn permission_request(permissions: Permissions) -> Value {
-    let mode = match permissions {
-        Permissions::Auto => "auto",
-        Permissions::Full => "bypassPermissions",
-    };
-    json!({
-        "type": "control_request",
-        "request_id": format!("artisan-mode-{mode}"),
-        "request": { "subtype": "set_permission_mode", "mode": mode },
-    })
-}
-
 fn setting_requests(applied: &EngineConfig, wanted: &EngineConfig) -> Vec<Value> {
-    let permissions =
-        (applied.permissions != wanted.permissions).then(|| permission_request(wanted.permissions));
     let model = (applied.model != wanted.model).then(|| {
         let mut request = json!({ "subtype": "set_model" });
         if let Some(model) = wanted.model.as_deref().filter(|model| !model.is_empty()) {
@@ -320,7 +314,7 @@ fn setting_requests(applied: &EngineConfig, wanted: &EngineConfig) -> Vec<Value>
             "request": { "subtype": "apply_flag_settings", "settings": flags },
         })
     });
-    [permissions, model, flags].into_iter().flatten().collect()
+    [model, flags].into_iter().flatten().collect()
 }
 
 fn fast_mode(config: &EngineConfig) -> Option<bool> {
@@ -383,7 +377,7 @@ async fn run(
 
     while (!next.is_empty() || adopted.is_some()) && !io.cancel.is_cancelled() {
         let took_over = adopted.is_some();
-        let (mut engine, mut tenancy) = if let Some(held) = adopted.take() {
+        let (mut engine, tenancy) = if let Some(held) = adopted.take() {
             decoder = held.decoder;
             (held.engine, held.tenancy)
         } else {
@@ -421,7 +415,6 @@ async fn run(
             &mut io,
             &mut next,
             &mut inbox_open,
-            &mut tenancy.applied,
         )
         .await;
         let finished = match finished {
@@ -609,7 +602,6 @@ async fn drive(
     io: &mut RunIo,
     next: &mut VecDeque<(UserInput, bool)>,
     inbox_open: &mut bool,
-    applied: &mut EngineConfig,
 ) -> Result<Finished, ExchangeError> {
     let mut cancelling = false;
     let interrupted = tokio::time::sleep(Duration::from_secs(u64::from(u32::MAX)));
@@ -665,14 +657,6 @@ async fn drive(
                     }
                 }
                 Some(Input::ClearGoal) => {}
-                Some(Input::SetPermissions(permissions)) => {
-                    match engine.send(&permission_request(permissions)).await {
-                        Ok(()) => applied.permissions = permissions,
-                        Err(error) => {
-                            tracing::warn!(%thread, session = ?decoder.session(), ?permissions, "switching Claude's permission mode: {error:#}");
-                        }
-                    }
-                }
                 None => *inbox_open = false,
             },
             () = io.cancel.cancelled(), if !cancelling => {
@@ -857,22 +841,12 @@ fn launch_args(config: &EngineConfig, session: Option<&str>, readable: &[PathBuf
         "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
+        "--dangerously-skip-permissions",
         "--thinking-display",
         "summarized",
     ]
     .map(str::to_owned)
     .into();
-    match config.permissions {
-        Permissions::Auto => args.extend(
-            [
-                "--permission-mode",
-                "auto",
-                "--allow-dangerously-skip-permissions",
-            ]
-            .map(str::to_owned),
-        ),
-        Permissions::Full => args.push("--dangerously-skip-permissions".to_owned()),
-    }
     if let Some(effort) = config.effort.as_deref().filter(|effort| !effort.is_empty()) {
         args.extend(["--effort".to_owned(), effort.to_owned()]);
     }

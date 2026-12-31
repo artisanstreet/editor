@@ -5,7 +5,7 @@ use crate::servers;
 use crate::transcript::{self, Options, RenderError};
 use artisan_api::{
     EditorCall, EditorReply, EngineId, InstallState, ItemId, ItemsQuery, McpMutation, McpServer,
-    Permissions, ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
+    ProjectId, SettingOwner, SignInState, ThreadId, UpdateThread, setting_decl,
 };
 use forge_runs::{ConfigChange, Hub, Refused, SpawnAgent, ThreadMessage};
 use forge_store::{GrepCursor, GrepQuery, RecallKind, RecallScope, SearchCursor};
@@ -210,7 +210,7 @@ fn thread_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "create_thread",
-            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window, engine options and permissions default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
+            description: "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window and engine options default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -224,7 +224,6 @@ fn thread_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "images": images_schema(),
                 })
             },
@@ -244,13 +243,13 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "message_thread",
-            description: "Sends a message to an existing thread, as this thread. Asks the user first, every time. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
+            description: "Sends a message to an existing thread, as this thread. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
             properties: || {
                 json!({
                     "thread": { "type": "string", "description": "The thread's id or artisan:// link. A thread on another machine takes text only." },
                     "text": { "type": "string" },
                     "images": images_schema(),
-                    "interrupt": { "type": "boolean", "description": "Claude threads only: stop what the thread is doing and hand it the message now. Default false, which waits for its next step." },
+                    "interrupt": { "type": "boolean", "description": "Stop what the thread is doing and hand it the message now. Default false, which waits for its next step. Only Claude threads need it; the others take a message while they work." },
                 })
             },
             required: &["thread", "text"],
@@ -260,7 +259,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "update_thread",
-            description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. Permissions never exceed this thread's. The thread defaults to this one.",
+            description: "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. The thread defaults to this one.",
             properties: || {
                 json!({
                     "thread": { "type": "string" },
@@ -275,7 +274,6 @@ fn thread_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over the thread's options when harness and model stay the same." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                 })
             },
             required: &[],
@@ -299,7 +297,7 @@ fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "spawn_agent",
-            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
+            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -312,7 +310,6 @@ fn agent_tools() -> Vec<Tool> {
                     "variant": { "type": "string", "description": "A variant id from list_models (including OpenCode reasoning choices)." },
                     "context_window": { "type": "integer", "minimum": 1, "maximum": 100_000_000, "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window." },
                     "options": { "type": "object", "additionalProperties": true, "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window." },
-                    "permissions": { "type": "string", "enum": ["auto", "full"] },
                     "background": { "type": "boolean" },
                     "images": images_schema(),
                     "project": { "type": "string", "description": "On another machine, the project there; default this project's name." },
@@ -420,7 +417,7 @@ fn host_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_host",
-            description: "Removes a computer from the Editor's list (by id or name). Asks the user first. Computers join by signing in to the account, so there is no tool to add one.",
+            description: "Removes a computer from the Editor's list (by id or name). Computers join by signing in to the account, so there is no tool to add one.",
             properties: || json!({ "host": { "type": "string" } }),
             required: &["host"],
             output_schema: None,
@@ -452,7 +449,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_project",
-            description: "Adds a folder on this host as a project. Asks the user first.",
+            description: "Adds a folder on this host as a project.",
             properties: || json!({ "path": { "type": "string" }, "name": { "type": "string" } }),
             required: &["path"],
             output_schema: None,
@@ -461,7 +458,7 @@ fn project_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_project",
-            description: "Removes a project from Artisan (the folder stays). Asks the user first.",
+            description: "Removes a project from Artisan (the folder and its threads stay).",
             properties: || json!({ "project": { "type": "string" } }),
             required: &["project"],
             output_schema: None,
@@ -488,7 +485,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "add_mcp_server",
-            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. Asks the user first. New threads get it.",
+            description: "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. New threads get it.",
             properties: || {
                 json!({
                     "name": { "type": "string" },
@@ -509,7 +506,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "remove_mcp_server",
-            description: "Removes an MCP server from every harness. Asks the user first.",
+            description: "Removes an MCP server from every harness.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -518,7 +515,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_mcp_server_enabled",
-            description: "Turns a saved MCP server on or off in every harness without changing it. Asks the user first. New threads follow it.",
+            description: "Turns a saved MCP server on or off in every harness without changing it. New threads follow it.",
             properties: || json!({ "name": { "type": "string" }, "enabled": { "type": "boolean" } }),
             required: &["name", "enabled"],
             output_schema: None,
@@ -536,7 +533,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "sign_out_mcp_server",
-            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again. Asks the user first.",
+            description: "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again.",
             properties: || json!({ "name": { "type": "string" } }),
             required: &["name"],
             output_schema: None,
@@ -563,7 +560,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_skill",
-            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. Asks the user first; `replace` updates a skill of the same name.",
+            description: "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. `replace` updates a skill of the same name.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "Absolute path of the skill folder" },
@@ -586,7 +583,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "set_global_prompt",
-            description: "Replaces the global prompt every harness reads. Asks the user first.",
+            description: "Replaces the global prompt every harness reads.",
             properties: || json!({ "text": { "type": "string" }, "navigate_user": navigate_user_schema() }),
             required: &["text"],
             output_schema: None,
@@ -604,7 +601,7 @@ fn extension_tools() -> Vec<Tool> {
         },
         Tool {
             name: "install_harness",
-            description: "Installs or updates a harness. Asks the user first; the install continues in the background (watch list_harnesses).",
+            description: "Installs or updates a harness. The install continues in the background (watch list_harnesses).",
             properties: || json!({ "harness": { "type": "string", "description": HARNESS }, "navigate_user": navigate_user_schema() }),
             required: &["harness"],
             output_schema: None,
@@ -763,15 +760,6 @@ pub(crate) fn harness(name: &str) -> Result<EngineId> {
             ))
             .into()
         })
-}
-
-fn permissions(name: Option<&str>) -> Result<Option<Permissions>> {
-    match name {
-        None => Ok(None),
-        Some("auto") => Ok(Some(Permissions::Auto)),
-        Some("full") => Ok(Some(Permissions::Full)),
-        Some(other) => Err(Refused(format!("Permissions are auto or full, not {other}.")).into()),
-    }
 }
 
 #[derive(Deserialize)]
@@ -935,17 +923,6 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
     Ok(out)
 }
 
-pub(crate) async fn approve(
-    hub: &Hub,
-    caller: &ThreadId,
-    tool: &str,
-    description: String,
-) -> Result<()> {
-    hub.ask_approval(caller, tool, description)
-        .await
-        .map_err(forge("ask the user's approval"))
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per MCP tool, in the order tools() lists them"
@@ -1043,7 +1020,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
                 #[serde(default)]
                 images: Vec<String>,
             }
@@ -1063,7 +1039,6 @@ pub(crate) async fn call(
                         variant: create.variant,
                         context_window: create.context_window,
                         options: create.options,
-                        permissions: permissions(create.permissions.as_deref())?,
                         background: false,
                         images,
                     },
@@ -1111,7 +1086,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
             }
             let update: Update = args(arguments)?;
             let change = ConfigChange {
@@ -1122,7 +1096,6 @@ pub(crate) async fn call(
                 variant: update.variant,
                 context_window: update.context_window,
                 options: update.options,
-                permissions: permissions(update.permissions.as_deref())?,
             };
             let thread = update
                 .thread
@@ -1319,7 +1292,6 @@ pub(crate) async fn call(
                 variant: Option<String>,
                 context_window: Option<u64>,
                 options: Option<serde_json::Map<String, Value>>,
-                permissions: Option<String>,
                 #[serde(default)]
                 background: bool,
                 #[serde(default)]
@@ -1341,7 +1313,6 @@ pub(crate) async fn call(
                         variant: spawn.variant,
                         context_window: spawn.context_window,
                         options: spawn.options,
-                        permissions: permissions(spawn.permissions.as_deref())?,
                         background: spawn.background,
                         images,
                     },
@@ -1533,15 +1504,6 @@ pub(crate) async fn call(
             let decl = current_setting(&set.key)?;
             decl.check(&set.value)
                 .map_err(|error| Refused(error.to_string()))?;
-            if decl.needs_approval {
-                approve(
-                    hub,
-                    caller,
-                    name,
-                    format!("Set {} to {}", decl.label, set.value),
-                )
-                .await?;
-            }
             match decl.owner {
                 SettingOwner::Forge => {
                     store
@@ -1606,13 +1568,6 @@ pub(crate) async fn call(
                 host: String,
             }
             let remove: Remove = args(arguments)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Unpair the host {}", remove.host),
-            )
-            .await?;
             hub.call_editor(EditorCall::HostRemove {
                 host: remove.host.clone(),
             })
@@ -1656,13 +1611,6 @@ pub(crate) async fn call(
             if !std::path::Path::new(&add.path).is_dir() {
                 return Err(Refused(format!("{} is not a folder on this host.", add.path)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Add {} as a project in Artisan", add.path),
-            )
-            .await?;
             let project = store
                 .create_project(artisan_api::CreateProject {
                     id: ProjectId::new(),
@@ -1688,16 +1636,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("load the project"))?
                 .ok_or_else(|| Refused(format!("There is no project {id}.")))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Remove the project {} ({}) from Artisan; the folder stays",
-                    project.name, project.path
-                ),
-            )
-            .await?;
             store
                 .remove_project(&id)
                 .await
@@ -1753,23 +1691,6 @@ pub(crate) async fn call(
                 .into_iter()
                 .find(|server| server.name == added);
             let server = add.server(previous.as_ref())?;
-            let what = server
-                .url
-                .clone()
-                .unwrap_or_else(|| format!("{} {}", server.command, server.args.join(" ")));
-            let headers = if server.headers.is_empty() {
-                String::new()
-            } else {
-                format!(", sending the headers {}", servers::header_names(&server))
-            };
-            let off = if server.disabled { ", turned off" } else { "" };
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Give every harness the MCP server {added} ({what}){headers}{off}"),
-            )
-            .await?;
             let saved_off = server.disabled;
             let servers = hub
                 .mcp()
@@ -1819,16 +1740,6 @@ pub(crate) async fn call(
             if previous.disabled != enable.enabled {
                 return Ok(format!("{} is already {state}.", enable.name));
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Turn the MCP server {} {state} in every harness",
-                    enable.name
-                ),
-            )
-            .await?;
             let server = McpServer {
                 disabled: !enable.enabled,
                 ..previous.clone()
@@ -1857,13 +1768,6 @@ pub(crate) async fn call(
                 .into_iter()
                 .find(|server| server.name == remove.name)
                 .ok_or_else(|| Refused(format!("There is no MCP server {}.", remove.name)))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Remove the MCP server {} from every harness", remove.name),
-            )
-            .await?;
             hub.mcp()
                 .mutate(McpMutation::Remove { previous })
                 .await
@@ -1922,13 +1826,6 @@ pub(crate) async fn call(
             if !signed_in {
                 return Err(Refused(format!("{} is not signed in.", sign_out.name)).into());
             }
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Sign out of the MCP server {}", sign_out.name),
-            )
-            .await?;
             hub.mcp()
                 .sign_out(&sign_out.name)
                 .await
@@ -2003,12 +1900,6 @@ pub(crate) async fn call(
                 replace: bool,
             }
             let install: Install = args(arguments)?;
-            let description = if install.replace {
-                format!("Replace a skill with the one in {}", install.path)
-            } else {
-                format!("Install the skill in {} for every harness", install.path)
-            };
-            approve(hub, caller, name, description).await?;
             let skill = hub
                 .extensions()
                 .install_skill(install.path.into(), install.replace)
@@ -2044,16 +1935,6 @@ pub(crate) async fn call(
                 .global_prompt()
                 .await
                 .map_err(forge("load the global prompt"))?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!(
-                    "Replace the global prompt every harness reads ({} characters)",
-                    set.text.chars().count()
-                ),
-            )
-            .await?;
             let saved = hub
                 .extensions()
                 .save_global_prompt(artisan_api::SavePrompt {
@@ -2110,13 +1991,6 @@ pub(crate) async fn call(
             }
             let install: Install = args(arguments)?;
             let engine = harness(&install.harness)?;
-            approve(
-                hub,
-                caller,
-                name,
-                format!("Install or update {}", engine.display_name()),
-            )
-            .await?;
             let background = hub.clone();
             tokio::spawn(async move {
                 let engines = background.engines().clone();

@@ -413,17 +413,12 @@ impl RowFactory {
             match &item.kind {
                 ItemKind::Plan { .. } => None,
                 ItemKind::Notice { .. } => self.notice_row(row_owner, item, &mut out.batches)?,
-                ItemKind::Agent { .. } => work::agent(
-                    item,
-                    &self.theme,
-                    |text, color| truncate(text, color, false, &self.theme),
-                    Rc::clone(&self.dispatch),
-                ),
                 ItemKind::Question { .. } => {
                     self.question_card(row_owner, item, &mut out.batches)?
                 }
                 ItemKind::UserMessage { .. }
                 | ItemKind::AssistantMessage { .. }
+                | ItemKind::Agent { .. }
                 | ItemKind::Tool { .. }
                 | ItemKind::Image { .. }
                 | ItemKind::Compaction { .. }

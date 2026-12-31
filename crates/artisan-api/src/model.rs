@@ -5,7 +5,7 @@ mod specification;
 pub use customization::ModelCustomizationsError;
 pub(crate) use customization::validate_model_customizations;
 
-use crate::{EngineConfig, EngineId, Model, Permissions, Timestamp};
+use crate::{EngineConfig, EngineId, Model, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub const HIDE_BAD_MODEL_OPTIONS_KEY: &str = "hide_bad_model_options";
@@ -81,18 +81,16 @@ pub enum ModelAxis {
     Speed,
     Context,
     Compaction,
-    Permission,
 }
 
 impl ModelAxis {
-    pub const PICKER: [Self; 7] = [
+    pub const PICKER: [Self; 6] = [
         Self::Activation,
         Self::Thinking,
         Self::Special,
         Self::Variant,
         Self::Speed,
         Self::Context,
-        Self::Permission,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -103,7 +101,6 @@ impl ModelAxis {
             Self::Speed => "Speed",
             Self::Context => "Context Window",
             Self::Compaction => "Compaction window",
-            Self::Permission => "Permissions",
         }
     }
 }
@@ -241,7 +238,6 @@ pub enum ConfigBinding {
     Speed(Option<String>),
     Context(Option<u64>),
     Compaction(Option<u64>),
-    Permission(Permissions),
 }
 
 impl ConfigBinding {
@@ -252,7 +248,6 @@ impl ConfigBinding {
             Self::Speed(value) => config.speed == *value,
             Self::Context(value) => config.context_window_override() == *value,
             Self::Compaction(value) => config.compaction_window_override() == *value,
-            Self::Permission(value) => config.permissions == *value,
         }
     }
 
@@ -278,7 +273,6 @@ impl ConfigBinding {
                     }
                 }
             }
-            Self::Permission(value) => result.permissions = *value,
         }
         result
     }
@@ -387,10 +381,18 @@ pub struct ModelCustomization {
     pub hidden: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ModelCustomizationSet {
+#[derive(Serialize)]
+struct ModelCustomizationSet {
     version: u32,
     rules: Vec<ModelCustomization>,
+}
+
+const REMOVED_PERMISSION_AXIS: &str = "permission";
+
+#[derive(Deserialize)]
+struct StoredCustomizationSet {
+    version: u32,
+    rules: Vec<serde_json::Value>,
 }
 
 pub fn model_customizations_value(
@@ -406,15 +408,24 @@ pub fn model_customizations_value(
 pub fn model_customizations(
     value: &serde_json::Value,
 ) -> Result<Vec<ModelCustomization>, ModelCustomizationsError> {
-    let set =
-        ModelCustomizationSet::deserialize(value).map_err(ModelCustomizationsError::Decode)?;
-    if set.version != 1 {
+    let stored =
+        StoredCustomizationSet::deserialize(value).map_err(ModelCustomizationsError::Decode)?;
+    if stored.version != 1 {
         return Err(ModelCustomizationsError::Version {
-            version: set.version,
+            version: stored.version,
         });
     }
-    validate_model_customizations(&set.rules)?;
-    Ok(set.rules)
+    let rules = stored
+        .rules
+        .into_iter()
+        .filter(|rule| {
+            rule.get("axis").and_then(serde_json::Value::as_str) != Some(REMOVED_PERMISSION_AXIS)
+        })
+        .map(ModelCustomization::deserialize)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ModelCustomizationsError::Decode)?;
+    validate_model_customizations(&rules)?;
+    Ok(rules)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -82,7 +82,7 @@ impl Harness for Script {
                                 io.emit(EngineEvent::Status {key,status:Status::Done}).await;
                                 io.emit(EngineEvent::Live {target:LiveKind::Reasoning,text:format!("{name}:answered"),append:false}).await;
                             }
-                            Some(Input::ClearGoal|Input::SetPermissions(_)|Input::InterruptSteer(_))=>{}
+                            Some(Input::ClearGoal|Input::InterruptSteer(_))=>{}
                             None=>return Outcome::failed("inbox closed during handoff"),
                         }
                     }

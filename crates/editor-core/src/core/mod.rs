@@ -46,9 +46,9 @@ pub use host::{
     CatalogRead, DEFAULT_ENGINE_CONFIG_KEY, EditReport, EditThreadError, ForgeLocation, HandBack,
     HostChange, HostData, HostEvent, HostInstance, HostSettingError, HostSettings, HostSwitch,
     LiveSnapshot, LoadThreadError, LocalSend, MCP_SERVERS_KEY, McpServersError, NewThread, Outage,
-    PostGate, ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging,
-    SummaryChange, ThreadChange, ThreadEdit, ThreadHold, ThreadPage, ThreadPageDirection,
-    ThreadSummary, ThreadUnavailable, WslMachine, WslRecovery, WslStatus,
+    ProjectionLoad, Restaged, SendAttempt, SendReceipt, SendSettlement, Staging, SummaryChange,
+    ThreadChange, ThreadEdit, ThreadHold, ThreadPage, ThreadPageDirection, ThreadSummary,
+    ThreadUnavailable, WslMachine, WslRecovery, WslStatus,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use hosts::IdentityError;

@@ -75,7 +75,7 @@ impl Protection {
             Self::Vault => "Password managers are always left to the user.",
             Self::Prompt => "System security prompts and lock screens are always left to the user.",
             Self::Artisan => {
-                "Artisan's own window holds the user's approvals, so agents can't use it."
+                "Artisan's own window is for the user to control, so agents can't use it."
             }
         }
     }

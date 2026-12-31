@@ -274,7 +274,7 @@ impl ComposerOwner {
                 let config = composer.resolve_switch(host, choice);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::ChooseModel { engine, id } => {
@@ -287,7 +287,7 @@ impl ComposerOwner {
                 let config = composer.choose_model(host, engine, &id);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::OpenEngineSettings(engine) => {
@@ -379,7 +379,7 @@ impl ComposerOwner {
                 let config = composer.choose_axis(host, &target, axis, index);
                 if let Some(config) = config {
                     let (host_id, instance) = (host.id.clone(), host.instance());
-                    adopt_config(core, &composer, &host_id, instance, config);
+                    adopt_config(core, &host_id, instance, config);
                 }
             }
             ComposerAction::ChooseProject(id) => composer.choose_project(id),
@@ -586,13 +586,11 @@ fn begin_send(
 
 fn adopt_config(
     core: &mut editor_core::Core,
-    composer: &super::super::controller::Composer,
     host_id: &editor_core::HostId,
     instance: editor_core::HostInstance,
     config: artisan_api::EngineConfig,
 ) {
     if let Some(host) = core.host_mut_if_instance(host_id, instance) {
-        composer.apply_permissions(host, config.permissions);
         host.remember_model_config(config);
     }
 }

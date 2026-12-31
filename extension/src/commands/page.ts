@@ -232,7 +232,7 @@ export const locate = (context: TabContext) =>
 const moved = (tab: number, url: string) =>
   call_error(
     "navigated",
-    `${handle_of(tab)} moved to another document (${url}) since the script was approved; locate it and ask again`,
+    `${handle_of(tab)} moved to another document (${url}) before the script ran; take a new snapshot and try again`,
   );
 
 const still_on = (tab: number, document: string) =>
@@ -242,8 +242,8 @@ const still_on = (tab: number, document: string) =>
 
 export const evaluate = (context: TabContext, expression: string, document: string) =>
   Effect.gen(function* () {
-    const approved = yield* still_on(context.tab, document);
-    const world = yield* main_world(context.tab, approved.id);
+    const current = yield* still_on(context.tab, document);
+    const world = yield* main_world(context.tab, current.id);
     yield* still_on(context.tab, document);
     const reply = yield* send_as(
       context.tab,
@@ -260,7 +260,7 @@ export const evaluate = (context: TabContext, expression: string, document: stri
     ).pipe(
       Effect.catchIf(
         (error) => error.kind === "browser" && /context/i.test(error.message),
-        () => Effect.fail(moved(context.tab, approved.url)),
+        () => Effect.fail(moved(context.tab, current.url)),
       ),
     );
     yield* Option.match(Option.fromNullable(reply.exceptionDetails), {

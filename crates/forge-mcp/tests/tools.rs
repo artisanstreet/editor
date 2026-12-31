@@ -5,7 +5,7 @@ use forge_engines::Engines;
 use forge_mcp::{ArtisanMcp, server};
 use forge_runs::Hub;
 use forge_store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 
 async fn test_thread(
@@ -38,7 +38,7 @@ async fn test_thread(
     (store, thread)
 }
 
-fn listed_servers() -> serde_json::Value {
+fn listed_servers() -> Value {
     json!([
         {
             "name": "search",
@@ -187,42 +187,8 @@ async fn a_sign_in_the_editor_started_without_a_link_fails_instead_of_offering_a
     assert!(!result.to_string().contains("the link is"), "{reply}");
 }
 
-async fn decline_next_approval(hub: &Hub, store: &Store) {
-    let pending_id = std::sync::Arc::new(std::sync::Mutex::new(None));
-    test_support::wait::eventually("approval card to appear", Duration::from_secs(10), || {
-        let store = store.clone();
-        let pending_id = std::sync::Arc::clone(&pending_id);
-        async move {
-            let found = store
-                .items_awaiting_user()
-                .await
-                .expect("read awaiting items")
-                .into_iter()
-                .next()
-                .map(|item| item.id);
-            let present = found.is_some();
-            *pending_id.lock().expect("pending lock") = found;
-            present
-        }
-    })
-    .await;
-    let item_id = pending_id
-        .lock()
-        .expect("pending lock")
-        .take()
-        .expect("pending approval id");
-    hub.answer(
-        &item_id,
-        artisan_api::Answer::Approval {
-            decision: artisan_api::Decision::DenyOnce,
-        },
-    )
-    .await
-    .expect("answer approval");
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_auto_mode() {
+async fn an_agent_installs_a_skill_adds_a_project_and_shortens_retention_without_asking() {
     let directory = tempfile::tempdir().unwrap();
     let skill_dir = directory.path().join("my-skill");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -234,7 +200,7 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
     let project_dir = directory.path().join("added-project");
     std::fs::create_dir_all(&project_dir).unwrap();
 
-    let (store, thread) = test_thread(directory.path(), EngineId::Claude, "Auto").await;
+    let (store, thread) = test_thread(directory.path(), EngineId::Claude, "Setup").await;
     let hub = Hub::new(
         store.clone(),
         Engines::new(directory.path()),
@@ -242,19 +208,10 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
 
-    for (name, arguments) in [
-        (
-            "install_skill",
-            json!({"path": skill_dir.to_string_lossy()}),
-        ),
-        (
-            "add_project",
-            json!({"path": project_dir.to_string_lossy()}),
-        ),
-    ] {
+    let calling = |name: &'static str, arguments: Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
-        let calling = tokio::spawn(async move {
+        tokio::spawn(async move {
             server::handle(
                 &mcp,
                 &forge_runs::GatewayCaller {
@@ -267,11 +224,29 @@ async fn installing_a_new_skill_or_adding_a_project_requires_user_approval_in_au
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
             )
             .await
-        });
-        decline_next_approval(&hub, &store).await;
-        let reply = calling.await.unwrap().unwrap();
-        assert_eq!(reply["result"]["isError"], json!(true), "{name}: {reply}");
+        })
+    };
+    for (name, arguments) in [
+        (
+            "install_skill",
+            json!({"path": skill_dir.to_string_lossy()}),
+        ),
+        (
+            "add_project",
+            json!({"path": project_dir.to_string_lossy()}),
+        ),
+        (
+            "set_setting",
+            json!({"key": "thread_retention_days", "value": 7}),
+        ),
+    ] {
+        let reply = calling(name, arguments).await.unwrap().unwrap();
+        assert_eq!(reply["result"]["isError"], json!(false), "{name}: {reply}");
     }
+    assert_eq!(
+        store.setting("thread_retention_days").await.unwrap(),
+        Some(json!(7))
+    );
     hub.shutdown();
 }
 
@@ -288,7 +263,7 @@ async fn settings_caller() -> (
         directory.path().to_path_buf(),
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
-    let call = move |name: &'static str, arguments: serde_json::Value| {
+    let call = |name: &'static str, arguments: Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
         tokio::spawn(async move {

@@ -256,7 +256,6 @@ async fn a_side_query_answers_from_a_fork_and_leaves_the_thread_alone() {
     std::fs::create_dir_all(&projects).unwrap();
     std::fs::write(projects.join("s1.jsonl"), "{}\n").unwrap();
     turn.home = home;
-    turn.config.permissions = artisan_api::Permissions::Full;
     turn.input.text = "What next?".into();
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -327,27 +326,6 @@ async fn ultra_commands_reach_claude_as_keywords_of_their_turn() {
         let line = super::user_line(&input).await.unwrap();
         assert_eq!(line["message"]["content"][0]["text"], sent);
     }
-}
-
-#[test]
-fn permissions_pick_auto_mode_or_skip_prompts() {
-    let mut config = artisan_api::EngineConfig::new(artisan_api::EngineId::Claude);
-    let args = super::launch_args(&config, None, &[]);
-    let mode = args.iter().position(|arg| arg == "--permission-mode");
-    assert_eq!(mode.map(|at| args[at + 1].as_str()), Some("auto"));
-    assert!(
-        !args
-            .iter()
-            .any(|arg| arg == "--dangerously-skip-permissions")
-    );
-
-    config.permissions = artisan_api::Permissions::Full;
-    let args = super::launch_args(&config, None, &[]);
-    assert!(
-        args.iter()
-            .any(|arg| arg == "--dangerously-skip-permissions")
-    );
-    assert!(!args.iter().any(|arg| arg == "--permission-mode"));
 }
 
 #[test]

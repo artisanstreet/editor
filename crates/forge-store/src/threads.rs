@@ -501,16 +501,6 @@ impl Store {
         id: &ThreadId,
         update: UpdateThread,
     ) -> Result<Option<Thread>, UpdateThreadError> {
-        self.update_thread_with_previous_permissions(id, update)
-            .await
-            .map(|edited| edited.map(|(thread, _)| thread))
-    }
-
-    pub async fn update_thread_with_previous_permissions(
-        &self,
-        id: &ThreadId,
-        update: UpdateThread,
-    ) -> Result<Option<(Thread, artisan_api::Permissions)>, UpdateThreadError> {
         let thread = id.clone();
         let id = id.clone();
         self.write(move |tx| tx.update_thread(&id, update))

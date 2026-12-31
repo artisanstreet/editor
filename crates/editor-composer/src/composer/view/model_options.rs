@@ -39,11 +39,10 @@ const TEXT_LINE: f32 = 20.0;
 const NOTE: f32 = 11.5;
 const NOTE_LINE: f32 = 15.0;
 
-pub(super) const TUNING_AXES: [Axis; 7] = [
+pub(super) const TUNING_AXES: [Axis; 6] = [
     Axis::Thinking,
     Axis::Context,
     Axis::Speed,
-    Axis::Permission,
     Axis::Variant,
     Axis::Activation,
     Axis::Compaction,
@@ -65,6 +64,19 @@ pub(super) struct Tuning {
 impl Tuning {
     pub(super) fn row_key(axis: Axis) -> String {
         format!("composer-tuning-{axis:?}")
+    }
+
+    fn choice_key(axis: Axis, index: usize) -> String {
+        format!("composer-tuning-{axis:?}-{index}")
+    }
+
+    pub(super) fn current_choice_key(&self) -> String {
+        let current = self
+            .options
+            .iter()
+            .position(|option| option.selected)
+            .unwrap_or(0);
+        Self::choice_key(self.axis, current)
     }
 
     pub(super) fn choosable(&self) -> bool {
@@ -305,7 +317,7 @@ pub(super) fn choices(
                     });
                 })
                 .build()
-                .with_key(format!("composer-tuning-{axis:?}-{index}"))
+                .with_key(Tuning::choice_key(axis, index))
                 .role(Role::RadioButton)
                 .aria_label(option.label.clone())
                 .aria_checked(option.selected)

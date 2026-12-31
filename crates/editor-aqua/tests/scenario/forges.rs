@@ -11,7 +11,7 @@ fn parser_agent(machine: Option<SenderMachine>) -> ItemKind {
         model: None,
         background: false,
         result: None,
-        label: None,
+        label: Some("Ada".to_owned()),
         engine: Some(EngineId::Claude),
         thread: Some(ThreadId::from("thread-b")),
         machine,
@@ -67,7 +67,7 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
             "thread-a",
             test_support::items::user_message("Port the parser on the Studio"),
         )
-        .item(
+        .running_item(
             "thread-a",
             parser_agent(Some(SenderMachine {
                 id: "mch_scenario1".to_owned(),
@@ -95,20 +95,21 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
             },
         )
         .open(Opening::Thread("thread-a"));
+    editor.resize(1600.0, 900.0);
     insta::assert_snapshot!(
         "delegated",
-        editor.settle("the agent row to name its machine", |view| {
-            view.shows("on Studio")
+        editor.settle("the panel and the activity to name the agent", |view| {
+            view.find(Role::Button, "Ada").is_some() && view.shows("Spawned Ada")
         })
     );
-    editor.click(Role::Button, "Open agent");
+    editor.click(Role::Button, "Ada");
     insta::assert_snapshot!(
         "opened",
         editor.settle("the agent's thread on the other machine", |view| {
             view.shows("From \u{201c}Greeting\u{201d} on Forge")
                 && view
                     .find_showing(Role::List, "Port the parser to the new grammar")
-                    .is_some_and(|list| list.focused)
+                    .is_some()
         })
     );
 }
@@ -121,17 +122,18 @@ fn an_agent_on_this_machine_opens_its_own_thread_with_a_composer() {
             "thread-a",
             test_support::items::user_message("Have an agent port the parser"),
         )
-        .item("thread-a", parser_agent(None))
+        .running_item("thread-a", parser_agent(None))
         .thread("thread-b", "Port the parser")
         .item(
             "thread-b",
             test_support::items::user_message("Port the parser to the new grammar"),
         )
         .open(Opening::Thread("thread-a"));
-    editor.settle("the agent row", |view| {
-        view.find(Role::Button, "Open agent").is_some()
+    editor.resize(1600.0, 900.0);
+    editor.settle("the agent in the panel", |view| {
+        view.find(Role::Button, "Ada").is_some()
     });
-    editor.click(Role::Button, "Open agent");
+    editor.click(Role::Button, "Ada");
     editor.settle("the agent's own thread, ready for a message", |view| {
         view.find_showing(Role::List, "Port the parser to the new grammar")
             .is_some()

@@ -219,7 +219,7 @@ impl SharedPreference {
             }
             artisan_api::MODEL_GROUPS_KEY => Some(Self::Groups),
             _ => artisan_api::setting_decl(key)
-                .filter(|decl| !decl.needs_approval)
+                .filter(|decl| !decl.stays_on_this_computer)
                 .map(Self::Setting),
         }
     }

@@ -181,7 +181,6 @@ struct LiveRun {
     inbox: mpsc::Sender<Inbound>,
     cancel: CancellationToken,
     engine: Option<EngineId>,
-    launched: Option<artisan_api::Permissions>,
     live: std::collections::BTreeMap<LiveTarget, LivePreview>,
     foreground_bytes: usize,
     phase: turns::Phase,
@@ -995,31 +994,11 @@ impl Hub {
             self.inner.side.titled(thread_id);
         }
         let archiving = update.archived == Some(true);
-        let Some((thread, before)) = self
-            .store()
-            .update_thread_with_previous_permissions(thread_id, update)
-            .await?
-        else {
-            return Ok(None);
-        };
-        if archiving {
+        let updated = self.store().update_thread(thread_id, update).await?;
+        if archiving && updated.is_some() {
             self.end_parked_session(thread_id);
         }
-        if before != thread.config.permissions {
-            if thread.config.permissions == artisan_api::Permissions::Full {
-                self.allow_own_approvals(thread_id);
-            }
-            let inbox = self.lock().get(thread_id).map(|run| run.inbox.clone());
-            if let Some(inbox) = inbox
-                && inbox
-                    .send(Inbound::SetPermissions(thread.config.permissions))
-                    .await
-                    .is_err()
-            {
-                tracing::debug!(thread = %thread_id, "the run ended before its access changed");
-            }
-        }
-        Ok(Some(thread))
+        Ok(updated)
     }
 
     pub async fn clear_goal(&self, thread_id: &ThreadId) -> Result<(), ClearGoalError> {
@@ -1516,7 +1495,6 @@ impl Hub {
             inbox,
             cancel: cancel.clone(),
             engine: None,
-            launched: None,
             live: std::collections::BTreeMap::new(),
             foreground_bytes: 0,
             phase: turns::Phase::Working,

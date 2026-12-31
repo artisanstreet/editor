@@ -86,22 +86,6 @@ pub(super) fn under_selector() -> aqua_ui::popup::PopupOptions {
     options
 }
 
-fn chosen_choice(app: &aqua::UiApp, root: aqua_core::NodeId) -> Option<aqua_core::NodeId> {
-    let choices: Vec<_> = aqua_ui::events::focusable_nodes(app.tree())
-        .into_iter()
-        .filter(|node| *node != root && editor_ui::menu_keys::within(app, *node, root))
-        .collect();
-    choices
-        .iter()
-        .copied()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.semantics.selected)
-        })
-        .or_else(|| choices.first().copied())
-}
-
 pub(super) fn beside_row() -> aqua_ui::popup::PopupOptions {
     use aqua_ui::overlay::{Align, Side};
     let mut options = aqua_ui::popup::PopupOptions::menu();
@@ -164,18 +148,18 @@ impl ComposerOwner {
             .as_ref()
             .filter(|options| !options.popup.is_closing())
             .and_then(|_| self.model_choices(theme, host, app.overlay_area().size()))
-            .and_then(|(axis, menu)| {
-                let row = editor_ui::scroll_edge::keyed(app, &Tuning::row_key(axis))?;
-                Some((axis, menu, row))
+            .and_then(|(tuning, menu)| {
+                let row = editor_ui::scroll_edge::keyed(app, &Tuning::row_key(tuning.axis))?;
+                Some((tuning, menu, row))
             });
-        let Some((axis, menu, row)) = wanted else {
+        let Some((tuning, menu, row)) = wanted else {
             return match &mut self.choices_popup {
                 Some(choices) if !choices.popup.is_closing() => choices.popup.begin_close(app, at),
                 Some(_) | None => Ok(()),
             };
         };
         if let Some(choices) = &self.choices_popup
-            && choices.axis == axis
+            && choices.axis == tuning.axis
             && !choices.popup.is_closing()
         {
             return choices.popup.refresh_content(app, menu);
@@ -183,13 +167,14 @@ impl ComposerOwner {
         self.dispose_choices(app);
         let keyed = app.tree().focused() == Some(row);
         let popup = AnimatedPickerHost::open_options(app, row, menu, under_selector(), at)?;
-        if keyed
-            && let Some(root) = popup.root(app)
-            && let Some(chosen) = chosen_choice(app, root)
-        {
-            app.tree_mut().set_focused(Some(chosen));
+        if keyed {
+            let current = editor_ui::scroll_edge::keyed(app, &tuning.current_choice_key());
+            app.tree_mut().set_focused(current);
         }
-        self.choices_popup = Some(ChoicesPopup { axis, popup });
+        self.choices_popup = Some(ChoicesPopup {
+            axis: tuning.axis,
+            popup,
+        });
         Ok(())
     }
 

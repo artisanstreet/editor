@@ -2,7 +2,7 @@ use super::{Core, Entry, EntryGate};
 use crate::core::Problem;
 use crate::ui::text::{Editor, Mode};
 use aqua::Instant;
-use artisan_api::{EngineCommand, EngineId, InstallState, Permissions, SettingOwner, SignInState};
+use artisan_api::{EngineCommand, EngineId, InstallState, SettingOwner, SignInState};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -84,7 +84,6 @@ enum Action {
     Pair,
     #[cfg(not(target_arch = "wasm32"))]
     ConfirmVoice(Option<crate::settings::view::VoiceSetup>),
-    Permissions(Permissions),
     Install(EngineId),
     Enable(EngineId),
     Feature(Feature, bool),
@@ -99,7 +98,6 @@ pub(crate) struct Setup {
     instructions: Rc<RefCell<Editor>>,
     selected: BTreeSet<EngineId>,
     preferred: Option<EngineId>,
-    permissions: Permissions,
     features: BTreeMap<Feature, bool>,
     enrollment: Enrollment,
     patience: Patience,
@@ -119,7 +117,6 @@ impl Default for Setup {
             instructions: Rc::new(RefCell::new(Editor::new("", Mode::Prompt))),
             selected: BTreeSet::new(),
             preferred: None,
-            permissions: Permissions::Auto,
             features: BTreeMap::new(),
             enrollment: Enrollment::Waiting,
             patience: Patience::Fresh,
@@ -446,7 +443,6 @@ impl Entry {
                     }
                 }
             }
-            Action::Permissions(value) => self.setup.permissions = value,
             Action::Install(engine) => self.install_selected(core, engine),
             Action::Enable(engine) => {
                 self.setup.selected.insert(engine);

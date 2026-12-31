@@ -117,7 +117,7 @@ pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptSnapshot,
     ReadDraftError, ReadPromptError, ReadPromptSwitchError, ReadSecretError, ReadSettingError,
-    ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError, SetDefaultModelError,
+    ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultEngineError, SetDefaultModelError,
     SetDraftError, SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError,
     SetSettingError, SetSettingsError, SetSkillEnabledError, SetSkillsEnabledError, SettingFailure,
     SyncMemories, SyncProjects, SyncSettings,

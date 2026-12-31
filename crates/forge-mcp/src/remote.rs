@@ -99,13 +99,6 @@ pub(crate) async fn call(
                         object.remove("thread");
                     }
                     let message = MessageThere::parse(arguments, &machine)?;
-                    hub.ask_user(
-                        caller,
-                        name,
-                        format!("Send a message to a thread on {}", machine.label),
-                    )
-                    .await
-                    .map_err(crate::tools::forge("ask the user's approval"))?;
                     message_there(hub, machines, caller, &machine, &thread, message)
                         .await
                         .map(Some)

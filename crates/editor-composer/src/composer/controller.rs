@@ -79,19 +79,13 @@ enum TurnAction {
     ClearGoal,
     Unpark,
     Compact,
-    Permissions,
 }
 struct TurnCompletion {
     instance: HostInstance,
     generation: u64,
     thread: ThreadId,
     action: TurnAction,
-    error: Option<TurnFailure>,
-}
-
-enum TurnFailure {
-    Call(editor_core::client::CallError),
-    Edit(editor_core::EditThreadError),
+    error: Option<editor_core::client::CallError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -476,7 +470,7 @@ impl Composer {
                     .await
                     .map(drop),
             };
-            let error = result.err().map(TurnFailure::Call);
+            let error = result.err();
             delivery
                 .offer(TurnUpdate::Action(TurnCompletion {
                     instance,
@@ -488,45 +482,6 @@ impl Composer {
                 .await;
         });
         matches!(action, TurnAction::Stop).then_some(issued)
-    }
-
-    pub(crate) fn apply_permissions(
-        &self,
-        host: &mut HostData,
-        permissions: artisan_api::Permissions,
-    ) {
-        let ComposerTarget::Thread { thread, .. } = &self.target else {
-            return;
-        };
-        if !self.matches_host(host)
-            || host
-                .threads
-                .get(thread)
-                .is_none_or(|known| known.config.permissions == permissions)
-        {
-            return;
-        }
-        let instance = host.instance();
-        let generation = self.target_generation;
-        let delivery = self.turn_completions.sender();
-        let completed = thread.clone();
-        host.edit_thread(
-            thread,
-            editor_core::ThreadEdit::Permissions(permissions),
-            Box::new(move |result| {
-                Box::pin(async move {
-                    delivery
-                        .offer(TurnUpdate::Action(TurnCompletion {
-                            instance,
-                            generation,
-                            thread: completed,
-                            action: TurnAction::Permissions,
-                            error: result.err().map(TurnFailure::Edit),
-                        }))
-                        .await;
-                })
-            }),
-        );
     }
 
     pub(crate) fn drain_turn_actions(&mut self, core: &Core) -> bool {
@@ -567,46 +522,16 @@ impl Composer {
                     }
                 }
                 TurnAction::Continue => self.continuing = false,
-                TurnAction::ClearGoal
-                | TurnAction::Unpark
-                | TurnAction::Compact
-                | TurnAction::Permissions => {}
+                TurnAction::ClearGoal | TurnAction::Unpark | TurnAction::Compact => {}
             }
-            match &completion.error {
-                Some(TurnFailure::Call(error)) => {
-                    if let Some(problem) = turn_problem(completion.action, error) {
-                        tracing::warn!(thread = %completion.thread, action = ?completion.action, error = %diagnostics::chain(error), "turn action failed");
-                        self.notice = Some(problem);
-                    }
-                }
-                Some(TurnFailure::Edit(error)) => {
-                    tracing::warn!(thread = %completion.thread, action = ?completion.action, error = %diagnostics::chain(error), "turn action failed");
-                    self.notice = Some(error.problem());
-                    if let editor_core::ThreadEdit::Permissions(refused) = error.edit() {
-                        self.restore_permissions(core, &completion.thread, *refused);
-                    }
-                }
-                None => {}
+            if let Some(error) = &completion.error
+                && let Some(problem) = turn_problem(completion.action, error)
+            {
+                tracing::warn!(thread = %completion.thread, action = ?completion.action, error = %diagnostics::chain(error), "turn action failed");
+                self.notice = Some(problem);
             }
         }
         before != (self.cancelling, self.continuing, self.notice.clone())
-    }
-
-    fn restore_permissions(
-        &mut self,
-        core: &Core,
-        thread: &ThreadId,
-        refused: artisan_api::Permissions,
-    ) {
-        let shown = core
-            .host(self.target.host())
-            .and_then(|host| host.threads.get(thread))
-            .map(|known| known.config.permissions);
-        if let (Some(config), Some(shown)) = (&mut self.config, shown)
-            && config.permissions == refused
-        {
-            config.permissions = shown;
-        }
     }
 
     pub fn draft_editable(&self) -> bool {
@@ -1891,12 +1816,10 @@ impl Composer {
         let (images, config) = self.readiness(host)?;
         self.refused = None;
         self.send_state = SendState::Idle;
-        let (create, thread_config, settling, thread) = match &self.target {
+        let (create, thread_config, thread) = match &self.target {
             ComposerTarget::Thread { thread, .. } => (
                 None,
-                host.confirmed_thread(thread)
-                    .map(|thread| thread.config.clone()),
-                host.permissions_changing(thread),
+                host.threads.get(thread).map(|thread| thread.config.clone()),
                 thread.clone(),
             ),
             ComposerTarget::NewThread { .. } => {
@@ -1912,7 +1835,6 @@ impl Composer {
                         spawned_by: None,
                     }),
                     Some(config.clone()),
-                    false,
                     thread,
                 )
             }
@@ -1928,13 +1850,12 @@ impl Composer {
             id: ItemId::new(),
             text: file_links(text, &self.files),
             images,
-            config: (settling || thread_config.as_ref() != Some(&config)).then_some(config),
+            config: (thread_config.as_ref() != Some(&config)).then_some(config),
             draft: None,
             steer: self.steer(host),
         };
         self.save();
         let session = self.session.as_ref().ok_or(SendRefusal::NoDraft)?;
-        let gate = host.post_gate(&thread);
         let receipt = host.send_receipt();
         let attempt = receipt.attempt();
         let accepted = session.submit(
@@ -1943,7 +1864,6 @@ impl Composer {
                 create,
                 thread,
             },
-            gate,
             Some(receipt),
         )?;
         let sent = local_send(&accepted, attempt);
@@ -2142,7 +2062,6 @@ fn turn_problem(
         (TurnAction::ClearGoal, _) => "Couldn't clear the goal.",
         (TurnAction::Unpark, _) => "Couldn't cancel the pickup.",
         (TurnAction::Compact, _) => "Couldn't compact the conversation.",
-        (TurnAction::Permissions, _) => "Couldn't change access.",
     };
     Some(editor_core::Problem::calling_forge(headline, error))
 }

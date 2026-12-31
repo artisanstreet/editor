@@ -1,9 +1,8 @@
 use crate::tests::{Device, paired};
 use crate::{ServeConfig, start_in};
 use artisan_api::{
-    Answer, CreateProject, CreateThread, EngineConfig, EngineId, Envelope, Event, Item, ItemId,
-    ItemKind, Permissions, ProjectId, Run, RunId, RunStatus, SendMessage, Seq, State, TextContent,
-    ThreadId, ToolKind,
+    CreateProject, CreateThread, EngineConfig, EngineId, Envelope, Event, Item, ItemId, ItemKind,
+    ProjectId, Run, RunId, RunStatus, SendMessage, Seq, State, TextContent, ThreadId, ToolKind,
 };
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -106,13 +105,11 @@ impl Replay {
             .head
     }
 
-    async fn thread(&self, permissions: Permissions) -> ThreadId {
-        let mut config = EngineConfig::new(self.engine);
-        config.permissions = permissions;
+    async fn thread(&self) -> ThreadId {
         let thread = CreateThread {
             id: ThreadId::new(),
             project_id: self.project.clone(),
-            config,
+            config: EngineConfig::new(self.engine),
             title: None,
             parent_thread_id: None,
             spawned_by: None,
@@ -138,42 +135,6 @@ impl Replay {
             },
         )
         .await;
-    }
-
-    async fn approve_command(&self, since: Seq, thread: &ThreadId, what: &str) {
-        use artisan_api::{Decision, Status};
-        let asking = self
-            .events(since, what, |screen| {
-                screen
-                    .item(thread, |item| {
-                        item.status == Status::AwaitingUser
-                            && matches!(item.kind, ItemKind::Tool { .. })
-                    })
-                    .is_some()
-                    || screen.finished(thread) > 0
-            })
-            .await;
-        let gated = asking
-            .item(thread, |item| item.status == Status::AwaitingUser)
-            .unwrap_or_else(|| {
-                panic!(
-                    "the command waits for the user, but the run ended: {:?}",
-                    asking.runs(thread)
-                )
-            })
-            .id
-            .clone();
-        self.answer(
-            &gated,
-            &Answer::Approval {
-                decision: Decision::AllowAlways,
-            },
-        )
-        .await;
-    }
-
-    async fn answer(&self, item: &ItemId, answer: &Answer) {
-        self.post(&format!("/items/{item}/answer"), answer).await;
     }
 
     async fn stop(&self, thread: &ThreadId) {

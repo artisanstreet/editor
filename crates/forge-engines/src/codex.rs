@@ -23,7 +23,7 @@ pub use server::{AttachError, Ended, InitializeError, ReleaseError, StartError};
 pub use side::SideQueryError;
 
 use crate::{EngineEvent, Harness, Input, Outcome, RunIo, SideReply, Turn, UserInput};
-use artisan_api::{EngineConfig, ItemId, Permissions, ThreadId};
+use artisan_api::{EngineConfig, ItemId, ThreadId};
 use decoder::Decoder;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -179,7 +179,6 @@ impl Harness for CodexHarness {
                 admitted: 0,
                 phase: Phase::Idle,
                 steering: HashMap::new(),
-                permissions: None,
             };
             let outcome = run.run(&turn).await.unwrap_or_else(|failure| {
                 let error: &dyn std::error::Error = &failure;
@@ -364,7 +363,6 @@ struct Run {
     admitted: u64,
     phase: Phase,
     steering: HashMap<u64, Queued>,
-    permissions: Option<Permissions>,
 }
 
 enum Step {
@@ -662,7 +660,6 @@ impl Run {
                 self.emit(events).await;
                 self.flush()?;
             }
-            Input::SetPermissions(permissions) => self.permissions = Some(permissions),
             Input::ClearGoal => {
                 let thread = self.decoder.thread().ok_or(RunError::NoThread)?.to_owned();
                 self.decoder
@@ -714,9 +711,6 @@ impl Run {
             let input = user_input(&inputs).await?;
             let mut params = json!({ "threadId": thread, "input": input });
             turn_overrides(turn, &mut params);
-            if let Some(permissions) = self.permissions {
-                access_overrides(permissions, &mut params);
-            }
             let request = self.decoder.request("turn/start", params);
             let held: Vec<Reserved> = queued
                 .iter()
@@ -884,18 +878,9 @@ fn thread_params(turn: &Turn) -> (&'static str, Value) {
     let mut params = json!({
         "cwd": turn.cwd,
         "config": settings,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
     });
-    match config.permissions {
-        Permissions::Auto => {
-            params["approvalPolicy"] = json!("on-request");
-            params["approvalsReviewer"] = json!("auto_review");
-            params["sandbox"] = json!("workspace-write");
-        }
-        Permissions::Full => {
-            params["approvalPolicy"] = json!("never");
-            params["sandbox"] = json!("danger-full-access");
-        }
-    }
     if let Some(model) = non_empty(config.model.as_deref()) {
         params["model"] = json!(model);
     }
@@ -922,21 +907,8 @@ fn turn_overrides(turn: &Turn, params: &mut Value) {
         params["effort"] = json!(effort);
     }
     params["serviceTierForTurn"] = json!(service_tier(config).unwrap_or("default"));
-    access_overrides(config.permissions, params);
-}
-
-fn access_overrides(permissions: Permissions, params: &mut Value) {
-    match permissions {
-        Permissions::Auto => {
-            params["approvalPolicy"] = json!("on-request");
-            params["approvalsReviewer"] = json!("auto_review");
-            params["sandboxPolicy"] = json!({ "type": "workspaceWrite" });
-        }
-        Permissions::Full => {
-            params["approvalPolicy"] = json!("never");
-            params["sandboxPolicy"] = json!({ "type": "dangerFullAccess" });
-        }
-    }
+    params["approvalPolicy"] = json!("never");
+    params["sandboxPolicy"] = json!({ "type": "dangerFullAccess" });
 }
 
 fn service_tier(config: &EngineConfig) -> Option<&str> {

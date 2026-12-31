@@ -228,7 +228,7 @@ fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_s
             .session
             .as_ref()
             .unwrap()
-            .submit(bypassing(), None, None)
+            .submit(bypassing(), None)
             .map(drop),
         Err(SendRefusal::ChoosingDraft),
         "the draft itself refuses a send while a choice is open"
@@ -441,22 +441,6 @@ fn thread_composer() -> ThreadComposer {
     }
 }
 
-fn choose_permissions(setup: &mut ThreadComposer, permissions: artisan_api::Permissions) {
-    let mut config = chat_thread().config;
-    config.permissions = permissions;
-    setup.composer.config = Some(config);
-    setup
-        .composer
-        .apply_permissions(setup.forge.host_mut(), permissions);
-}
-
-fn answer_patch(setup: &mut ThreadComposer, seq: u64, permissions: artisan_api::Permissions) {
-    let mut reply = chat_thread();
-    reply.seq = seq;
-    reply.config.permissions = permissions;
-    setup.forge.take("PATCH", "/threads/chat").respond(reply);
-}
-
 fn drain_draft_writes(forge: &mut test_support::editor::core::StubbedHost) {
     use artisan_api::{DraftSnapshot, DraftWriteResult};
     forge.core.drain_with(|_, _| {});
@@ -469,79 +453,6 @@ fn drain_draft_writes(forge: &mut test_support::editor::core::StubbedHost) {
             },
         });
     }
-}
-
-#[test]
-fn a_message_sent_while_a_permission_change_is_queued_goes_out_after_it_in_the_chosen_mode() {
-    use artisan_api::{Permissions, SendMessage};
-    let mut setup = thread_composer();
-    choose_permissions(&mut setup, Permissions::Full);
-    let full = setup.forge.take("PATCH", "/threads/chat");
-    choose_permissions(&mut setup, Permissions::Auto);
-    setup.composer.editor.borrow_mut().set_text("hello");
-    setup
-        .composer
-        .send(setup.forge.host())
-        .expect("the message is sent");
-    for _ in 0..50 {
-        drain_draft_writes(&mut setup.forge);
-        assert!(
-            !setup.forge.forge.asked("POST", "/threads/chat/messages"),
-            "the message waits while the wider mode can still land on its run"
-        );
-        setup.forge.apply_published();
-    }
-    let mut reply = chat_thread();
-    reply.seq = 4;
-    reply.config.permissions = Permissions::Full;
-    full.respond(reply);
-    answer_patch(&mut setup, 5, Permissions::Auto);
-    let forge = &mut setup.forge;
-    let sent = test_support::wait::wait_for(
-        "the message goes out",
-        std::time::Duration::from_secs(10),
-        || {
-            drain_draft_writes(forge);
-            forge
-                .forge
-                .try_take("POST", "/threads/chat/messages")
-                .map(|post| post.json::<SendMessage>())
-        },
-    );
-    assert_eq!(
-        sent.config.map(|config| config.permissions),
-        Some(Permissions::Auto),
-        "the run starts in the chosen mode once no older mode can follow it"
-    );
-}
-
-#[test]
-fn a_refused_permission_change_keeps_a_newer_choice_of_the_same_mode() {
-    use artisan_api::Permissions;
-    use axum::http::StatusCode;
-    let mut setup = thread_composer();
-    choose_permissions(&mut setup, Permissions::Full);
-    let first = setup.forge.take("PATCH", "/threads/chat");
-    choose_permissions(&mut setup, Permissions::Auto);
-    choose_permissions(&mut setup, Permissions::Full);
-    first.fail(StatusCode::INTERNAL_SERVER_ERROR, "internal", "disk full");
-    let ThreadComposer {
-        forge, composer, ..
-    } = &mut setup;
-    test_support::wait::wait_until(
-        "the refusal reaches the composer",
-        std::time::Duration::from_secs(10),
-        || {
-            forge.core.drain_with(|_, _| {});
-            composer.drain_turn_actions(&forge.core);
-            composer.notice.is_some()
-        },
-    );
-    assert_eq!(
-        composer.config.as_ref().map(|config| config.permissions),
-        Some(Permissions::Full),
-        "the later Full choice still stands after the first Full is refused"
-    );
 }
 
 #[test]

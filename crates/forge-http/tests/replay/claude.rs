@@ -1,10 +1,10 @@
 use super::replaying;
-use artisan_api::{EngineId, Event, ItemKind, Permissions, RunStatus, Status};
+use artisan_api::{EngineId, Event, ItemKind, RunStatus, Status};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_thread() {
     let replay = replaying(EngineId::Claude, "reply").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Say hello").await;
     let screen = replay.settled(since, &thread, 1).await;
@@ -62,7 +62,7 @@ async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_t
 #[tokio::test(flavor = "multi_thread")]
 async fn a_malformed_claude_permission_request_is_refused_and_the_turn_finishes() {
     let replay = replaying(EngineId::Claude, "malformed-permission").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Create a file").await;
     let screen = replay.settled(since, &thread, 1).await;
@@ -80,7 +80,7 @@ async fn a_malformed_claude_permission_request_is_refused_and_the_turn_finishes(
 #[tokio::test(flavor = "multi_thread")]
 async fn continuing_a_stopped_claude_turn_does_not_send_its_delivered_message_again() {
     let replay = replaying(EngineId::Claude, "stop-before-acknowledgement").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Refactor the parser").await;
     replay
@@ -112,7 +112,7 @@ async fn continuing_a_stopped_claude_turn_does_not_send_its_delivered_message_ag
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_turn_leaves_a_complete_trace_of_its_frames() {
     let replay = replaying(EngineId::Claude, "reply").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Say hello").await;
     replay.settled(since, &thread, 1).await;
@@ -142,7 +142,7 @@ async fn a_claude_turn_leaves_a_complete_trace_of_its_frames() {
 async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_parent() {
     let replay = replaying(EngineId::Claude, "background-agent").await;
     let report = replay.engine_files.gate("report");
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay
         .send(&thread, "Have an agent review the parser")
@@ -221,7 +221,7 @@ async fn a_background_agent_spawned_through_the_gateway_reports_back_to_its_pare
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_the_same_run() {
     let replay = replaying(EngineId::Claude, "steer-interrupts-command").await;
-    let thread = replay.thread(Permissions::Auto).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Run the test suite").await;
     replay

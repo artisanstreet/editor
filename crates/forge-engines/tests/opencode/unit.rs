@@ -204,39 +204,16 @@ fn the_chosen_variant_is_the_model_variant() {
 }
 
 #[test]
-fn each_permission_level_is_an_agent_opencode_knows_and_auto_stays_in_its_worktree() {
+fn opencode_runs_an_agent_that_never_asks() {
     let home = tempfile::tempdir().unwrap();
-    let images = home.path().join("data/run-images/thread");
-    let agents = super::write_agents(home.path(), std::slice::from_ref(&images), None).unwrap();
+    let agents = super::write_agents(home.path(), None).unwrap();
     let dir = agents.path();
     let config: Value =
         serde_json::from_slice(&std::fs::read(dir.join("opencode.json")).unwrap()).unwrap();
-    let rules = |permissions| config["agent"][super::agent_name(permissions)]["permission"].clone();
-    let auto = rules(artisan_api::Permissions::Auto);
-    assert_eq!(auto["bash"], "ask");
-    assert_eq!(
-        auto["external_directory"],
-        serde_json::json!({
-            "*": "deny",
-            format!("{}/*", images.to_string_lossy().replace('\\', "/")): "allow",
-        }),
-        "Auto touches nothing outside its worktree but the folders Forge lets it read"
-    );
-    let order: Vec<&str> = auto["external_directory"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        order.first(),
-        Some(&"*"),
-        "OpenCode lets the last matching rule win, so the deny must come before the allowed folders"
-    );
-    let full = rules(artisan_api::Permissions::Full);
+    let full = &config["agent"][super::AGENT]["permission"];
     assert_eq!(full["external_directory"], "allow");
     assert!(full.get("bash").is_none(), "nothing asks: {full}");
-    assert_eq!(config["agent"].as_object().unwrap().len(), 3);
+    assert_eq!(config["agent"].as_object().unwrap().len(), 2);
     assert_eq!(
         config["agent"]["artisan-summary"]["permission"]["*"],
         "deny"

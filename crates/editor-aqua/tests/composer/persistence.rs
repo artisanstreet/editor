@@ -140,7 +140,6 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
                     "preserve this prompt",
                 ),
                 None,
-                None,
             )
             .unwrap();
         assert!(lease.read(editor_aqua::composer::draft_session::DraftSession::sending));
@@ -170,7 +169,6 @@ fn rejected_write_hands_the_message_back_and_sending_it_again_keeps_its_id() {
                     "second-attempt",
                     "preserve this prompt",
                 ),
-                None,
                 None,
             )
             .unwrap();
@@ -373,7 +371,6 @@ fn graceful_teardown_finishes_an_inflight_write_and_queued_post() {
                     "send survives teardown",
                 ),
                 None,
-                None,
             )
             .unwrap();
         let handle = DraftHandle::clone(&lease);
@@ -428,7 +425,6 @@ fn explicit_host_removal_cancels_an_inflight_write_and_queued_post() {
                     "stale-message",
                     "stale pairing",
                 ),
-                None,
                 None,
             )
             .unwrap();
@@ -1141,7 +1137,7 @@ fn a_send_left_unanswered_at_closing_is_finished_instead_of_coming_back_as_a_dra
         wait_for_session(&lease, DraftSession::is_loaded).await;
         type_into(&lease, typed("send me"));
         lease
-            .submit(message(&thread, "message", "send me"), None, None)
+            .submit(message(&thread, "message", "send me"), None)
             .unwrap();
         let (mut socket, route, body) = composer_request(&listener, &acceptor).await;
         assert!(route.starts_with("PUT /drafts/"), "{route}");

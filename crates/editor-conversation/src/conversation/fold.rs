@@ -49,7 +49,7 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActivityChain {
     items: Vec<ItemId>,
-    pub(crate) categories: Vec<activity::ActivityCategory>,
+    pub(crate) steps: Vec<activity::Step>,
     key: usize,
 }
 
@@ -59,16 +59,16 @@ impl ActivityChain {
             .iter()
             .rposition(|id| view.ui.get(id).is_some_and(|ui| ui.chain_key))
             .unwrap_or(0);
-        let mut categories = Vec::with_capacity(entries.len());
+        let mut steps = Vec::with_capacity(entries.len());
         for id in entries {
             if let Some((_, prefix)) = view.summary_before(id) {
-                categories.extend_from_slice(prefix);
+                steps.extend_from_slice(prefix);
             }
-            categories.extend(view.item(id).and_then(activity::category));
+            steps.extend(view.item(id).and_then(|item| view.step(item)));
         }
         Self {
             items: entries.to_vec(),
-            categories,
+            steps,
             key,
         }
     }
@@ -1819,10 +1819,8 @@ fn expand_entries(
         let count = entries[index..]
             .iter()
             .take_while(|id| {
-                view.item(id).is_some_and(|item| {
-                    !matches!(item.kind, ItemKind::Agent { .. })
-                        && activity::category(item).is_some()
-                })
+                view.item(id)
+                    .is_some_and(|item| activity::category(item).is_some())
             })
             .count();
         if count > 0 {

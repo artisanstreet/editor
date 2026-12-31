@@ -85,7 +85,7 @@ pub struct SettingDecl {
     pub default: &'static str,
     pub label: &'static str,
     pub description: &'static str,
-    pub needs_approval: bool,
+    pub stays_on_this_computer: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +259,7 @@ impl EngineBehaviour {
             default,
             label,
             description,
-            needs_approval: false,
+            stays_on_this_computer: false,
         }
     }
 }
@@ -272,7 +272,7 @@ const fn engine_setting(engine: crate::EngineId) -> SettingDecl {
         default: "true",
         label: engine.display_name(),
         description: "Allow this engine to start new turns.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     }
 }
 
@@ -284,7 +284,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Daemon",
         description: "One assistant, one conversation per project and a briefing on Home. Your existing threads stay available.",
-        needs_approval: true,
+        stays_on_this_computer: true,
     },
     SettingDecl {
         key: crate::daemon::PROFILE,
@@ -293,7 +293,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "{}",
         label: "Assistant",
         description: "Configure the shared voice, initiative and models in Daemon settings.",
-        needs_approval: true,
+        stays_on_this_computer: true,
     },
     engine_setting(crate::EngineId::Claude),
     engine_setting(crate::EngineId::Codex),
@@ -310,7 +310,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Hide bad model options",
         description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. If the selected level is hidden, the picker uses an available level or the model default. An explicit curated_models value takes priority.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: crate::MODEL_CUSTOMIZATIONS_KEY,
@@ -319,7 +319,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "{\"version\":1,\"rules\":[]}",
         label: "Model customizations",
         description: "Scoped labels, normalized semantics and visibility for discovered native model options.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "suggestions",
@@ -328,7 +328,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Suggest the next message",
         description: "After each turn, guess the user's next message and offer it in the composer.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "you_should_know",
@@ -337,7 +337,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "You should know",
         description: "Once a thread has done enough work, look for something the user might miss and note it.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "summary_titles",
@@ -346,7 +346,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Summary titles",
         description: "Name threads with the engine's generated summary. Off, a thread keeps the title from its first message.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "continue_after_restart",
@@ -355,7 +355,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Continue after a restart",
         description: "When Forge restarts (an update, a crash) while threads are working, carry on their turns where they stopped.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "retry_when_overloaded",
@@ -364,7 +364,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Keep retrying when the provider is overloaded",
         description: "When a turn fails because the provider is at capacity or briefly unavailable (overloaded, 5xx), park the thread and keep retrying it, waiting longer each time, until it goes through.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "continue_after_usage_limit",
@@ -373,7 +373,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Continue when the usage limit resets",
         description: "When a turn stops because the account ran out of usage, park the thread and carry its turn on once the limit resets.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: SUBAGENT_LIMIT_KEY,
@@ -382,7 +382,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "null",
         label: "Concurrent subagents",
         description: "Maximum number of subagents a thread can run at once across engines. Null means unlimited.",
-        needs_approval: true,
+        stays_on_this_computer: true,
     },
     SettingDecl {
         key: THREAD_RETENTION_DAYS_KEY,
@@ -393,7 +393,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "30",
         label: "Delete inactive threads",
         description: "Delete a thread, its messages and its images once nothing has happened in it for this many days; null keeps every thread. Working, waiting and parked threads, and threads whose agents or handoffs are still active, are kept.",
-        needs_approval: true,
+        stays_on_this_computer: true,
     },
     SettingDecl {
         key: CURATED_MODELS_KEY,
@@ -402,7 +402,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "null",
         label: "Curated models",
         description: "Turn on to show recommended models and options, or off to show all. Set to null to resume the separate show_all_models and hide_bad_model_options choices. Reads reflect the switch in Settings.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: SHOW_ALL_MODELS_KEY,
@@ -411,7 +411,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Show all models",
         description: "List every Claude and ChatGPT model in the picker. An explicit curated_models value takes priority.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "notifications",
@@ -420,7 +420,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Notifications",
         description: "Notify when a thread finishes or needs the user while the Editor is in the background.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "daemon_groove",
@@ -429,7 +429,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Groove",
         description: "Move the assistant to audio playing on this computer.",
-        needs_approval: true,
+        stays_on_this_computer: true,
     },
     SettingDecl {
         key: "cache_warnings",
@@ -438,7 +438,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Token cache warnings",
         description: "Warn above a thread when its token cache has expired and the next message may cost more.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: crate::desktop::SETTINGS_KEY,
@@ -447,7 +447,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "{}",
         label: "Remote Desktops",
         description: "Picture quality, bandwidth, display size and keyboard shortcuts for all remote desktops.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "lower_refresh_rate",
@@ -456,7 +456,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Lower refresh rate",
         description: "Cap the Editor's redraws at 60 frames per second; off, it matches the monitor's refresh rate.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "theme",
@@ -467,7 +467,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"system\"",
         label: "Theme",
         description: "Use a dark or light theme, or follow the system theme.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "voice_enabled",
@@ -476,7 +476,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Voice",
         description: "Transcribe speech on this computer.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "speech_model",
@@ -492,7 +492,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"auto\"",
         label: "Speech model",
         description: "Which model to use for local transcription.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "microphone",
@@ -503,7 +503,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"\"",
         label: "Microphone",
         description: "Use this input for speech on this computer.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "share_usage",
@@ -512,7 +512,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Usage analytics",
         description: "Share which engines, models and settings you use. Never your prompts, code or file names.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "share_crashes",
@@ -521,7 +521,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Crash reports",
         description: "Share where in the Editor's own code a crash happened. Never your prompts, code or file names.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "speech_language",
@@ -532,7 +532,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"auto\"",
         label: "Speech language",
         description: "Use this language for speech model recommendations.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "artisan_system_prompt",
@@ -541,7 +541,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "System prompt for Artisan Editor",
         description: "Include the built-in Artisan Editor instructions when starting an engine.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "dark_mode",
@@ -550,7 +550,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Dark mode",
         description: "Draw the Editor in its dark theme; off draws the light theme.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "font_set",
@@ -561,7 +561,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"spline\"",
         label: "Fonts",
         description: "Choose \"artisan\" for Artisan Neo and Artisan Neo Mono, \"spline\" for Spline Sans and Spline Sans Mono, or \"system\" for the platform's UI and monospace fonts.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "streaming_mode",
@@ -572,7 +572,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"smooth\"",
         label: "Text Streaming",
         description: "How a reply appears while it streams: \"smooth\" fades new text in briefly as it arrives, \"swift\" shows it immediately without reveal animation.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "displayed_artwork",
@@ -590,7 +590,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "\"none\"",
         label: "Artwork",
         description: "Show a grayscale watercolor along the edges of the conversation panel.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "graphics_vsync",
@@ -599,7 +599,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "true",
         label: "Match monitor refresh rate",
         description: "Synchronize presentation to the current monitor; with this and the lower refresh rate both off, rendering is uncapped.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "reduced_motion",
@@ -608,7 +608,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "null",
         label: "Reduce motion",
         description: "Turn off nonessential animation in the Editor; null follows the system's reduced motion setting.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: "high_contrast",
@@ -617,7 +617,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "false",
         label: "Higher contrast",
         description: "Draw text, borders and focus rings with stronger contrast.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
     SettingDecl {
         key: ZOOM_KEY,
@@ -628,7 +628,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         default: "100",
         label: "Scaling",
         description: "How large the Editor draws everything, in percent of the display's own scale: text, spacing, icons and images grow together, like zooming a page in a browser.",
-        needs_approval: false,
+        stays_on_this_computer: false,
     },
 ];
 

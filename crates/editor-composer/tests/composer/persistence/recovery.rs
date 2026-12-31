@@ -145,7 +145,7 @@ impl Device {
         let text = "typed while Forge was away";
         type_into(&lease, text);
         lease
-            .submit(sending(text, "unanswered", None), None, None)
+            .submit(sending(text, "unanswered", None), None)
             .unwrap();
         type_into(&lease, "typed after sending");
         (sessions, lease)
@@ -1352,7 +1352,7 @@ fn opening_and_retiring_a_draft_do_not_wait_for_the_device() {
             let lease = sessions.open(host, instance, "new".into(), client);
             let recovering = lease.read(DraftSession::recovering);
             let refused = lease
-                .submit(sending("too early", "early", None), None, None)
+                .submit(sending("too early", "early", None), None)
                 .map(drop);
             let typed = lease.read(|state| state.body().text.clone());
             type_into(&lease, "typed too early");
@@ -1565,11 +1565,7 @@ fn a_send_whose_composer_is_gone_still_settles_its_bubble() {
         create: None,
     });
     let accepted = lease
-        .submit(
-            sending("refused at once", "refused", None),
-            None,
-            Some(receipt),
-        )
+        .submit(sending("refused at once", "refused", None), Some(receipt))
         .unwrap();
     assert_eq!(
         accepted.message.id, message,

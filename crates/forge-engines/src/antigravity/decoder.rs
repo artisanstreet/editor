@@ -7,9 +7,9 @@ use super::protocol::{
 use super::wake::{Due, Hold, Seen, Wake};
 use crate::harness::{EngineEvent, LiveKind};
 use artisan_api::{
-    Answer, Approval, ApprovalRequest, Decision, FileChange, FileOp, ItemKind, Output, Permissions,
-    Phase, PlanStep, Question, QuestionAnswer, QuestionOption, SearchMode, Status, StepStatus,
-    ToolKind, Usage,
+    Answer, Approval, ApprovalRequest, Decision, FileChange, FileOp, ItemKind, Output, Phase,
+    PlanStep, Question, QuestionAnswer, QuestionOption, SearchMode, Status, StepStatus, ToolKind,
+    Usage,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -397,7 +397,6 @@ impl Decoder {
         &mut self,
         rpc: Value,
         request: PermissionRequest,
-        permissions: Permissions,
         now: Instant,
     ) -> Permitted {
         let PermissionRequest {
@@ -409,8 +408,7 @@ impl Decoder {
         self.see(Seen::Output, now, &mut out);
         self.close_text(&mut out);
         self.thinking = false;
-        if permissions == Permissions::Full
-            && let Some(option) = preferred(&options)
+        if let Some(option) = preferred(&options, &[OptionKind::AllowOnce, OptionKind::AllowAlways])
         {
             let result = selected(&option.option_id);
             self.update_tool(&tool_call);

@@ -6,7 +6,7 @@ Tabs are the handle: navigate without tab opens a new background tab in a group 
 Give a tab a name to reopen it later without reloading. Never touch tabs you didn't open unless the user lent them (tabs lists both). \
 Read pages with snapshot: it returns an outline whose refs (e12) click, fill, select, hover, scroll and wait_for take; take a new snapshot after the page changes, refs go stale. \
 Use screenshot when layout or visuals matter. \
-When a human must act (sign-in, 2FA, captcha, payment, anything you shouldn't do), call handoff with a short instruction and wait; never try to solve captchas. \
+When only the user can act (a sign-in you have no credentials for, 2FA, captcha, payment), call handoff with a short instruction and wait; never try to solve captchas. \
 The user can have browsers on several computers. tabs lists them when there is more than one; pass browser to tabs or navigate to switch this thread to another, and tab ids belong to the browser they came from. \
 allowed_origins and read_only on navigate limit a tab for the rest of its life. \
 Idle tabs close after ten minutes unless opened with keep_open.";

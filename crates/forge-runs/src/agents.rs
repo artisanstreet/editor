@@ -3,8 +3,8 @@ use crate::{CancelError, Hub, InputError, SendError};
 pub use artisan_api::AgentState;
 use artisan_api::{
     BlobHash, CreateThread, EngineConfig, EngineId, InstallState, Item, ItemId, ItemKind,
-    PeerAgent, PeerWatch, Permissions, RunStatus, SendMessage, SenderMachine, SignInState, Status,
-    Thread, ThreadId,
+    PeerAgent, PeerWatch, RunStatus, SendMessage, SenderMachine, SignInState, Status, Thread,
+    ThreadId,
 };
 use forge_store::NewItem;
 pub use forge_store::WatchedAgent;
@@ -26,7 +26,6 @@ pub struct SpawnAgent {
     pub variant: Option<String>,
     pub context_window: Option<u64>,
     pub options: Option<serde_json::Map<String, serde_json::Value>>,
-    pub permissions: Option<Permissions>,
     #[serde(default)]
     pub background: bool,
     #[serde(default)]
@@ -63,7 +62,6 @@ pub struct ConfigChange {
     pub variant: Option<String>,
     pub context_window: Option<u64>,
     pub options: Option<serde_json::Map<String, serde_json::Value>>,
-    pub permissions: Option<Permissions>,
 }
 
 impl ConfigChange {
@@ -76,7 +74,6 @@ impl ConfigChange {
             && self.variant.is_none()
             && self.context_window.is_none()
             && self.options.is_none()
-            && self.permissions.is_none()
     }
 }
 
@@ -100,12 +97,10 @@ impl AgentHarness {
 
 fn reconfigure(
     current: &EngineConfig,
-    acting: Permissions,
     change: ConfigChange,
     status: &AgentHarness,
 ) -> Result<(EngineConfig, Vec<String>), Refused> {
-    let asked = change.permissions;
-    let (mut config, mut warnings) = resolve(
+    resolve(
         current,
         &SpawnAgent {
             harness: change.harness,
@@ -118,19 +113,7 @@ fn reconfigure(
             ..SpawnAgent::default()
         },
         status,
-    )?;
-    config.permissions = match (asked, acting) {
-        (None, _) => current.permissions,
-        (Some(Permissions::Auto), _) => Permissions::Auto,
-        (Some(Permissions::Full), Permissions::Full) => Permissions::Full,
-        (Some(Permissions::Full), Permissions::Auto) => {
-            if current.permissions == Permissions::Auto {
-                warnings.push("Permissions stay auto: this thread runs with auto.".to_owned());
-            }
-            current.permissions
-        }
-    };
-    Ok((config, warnings))
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +126,6 @@ pub struct AgentInfo {
     pub effort: Option<String>,
     #[serde(default)]
     pub variant: Option<String>,
-    pub permissions: Permissions,
     pub state: AgentState,
     pub result: Option<String>,
     pub error: Option<String>,
@@ -324,14 +306,6 @@ fn resolve(
             ));
         }
     }
-    config.permissions = match request.permissions {
-        Some(Permissions::Full) if parent.permissions == Permissions::Auto => {
-            warnings.push("Permissions capped at auto (the parent's).".to_owned());
-            Permissions::Auto
-        }
-        Some(permissions) => permissions,
-        None => parent.permissions,
-    };
     Ok((config, warnings))
 }
 
@@ -604,13 +578,6 @@ pub enum MessageThreadError {
         #[source]
         refused: Refused,
     },
-    #[error("ask the user whether thread {caller} may message thread {thread}")]
-    Approval {
-        caller: ThreadId,
-        thread: ThreadId,
-        #[source]
-        source: Box<crate::ApprovalError>,
-    },
     #[error(transparent)]
     ReadThread(#[from] forge_store::ReadThreadError),
     #[error(transparent)]
@@ -623,7 +590,6 @@ impl MessageThreadError {
         match self {
             Self::Empty { .. } => ErrorClass::BadRequest,
             Self::Refused { .. } => ErrorClass::Conflict,
-            Self::Approval { source, .. } => source.class(),
             Self::Send(send) => send.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
@@ -639,8 +605,6 @@ pub enum ReconfigureThreadError {
         #[source]
         refused: Refused,
     },
-    #[error("thread {caller} does not exist")]
-    CallerNotFound { caller: ThreadId },
     #[error("There is no thread {thread}.")]
     TargetNotFound { caller: ThreadId, thread: ThreadId },
     #[error("thread {thread} disappeared while its settings changed")]
@@ -660,9 +624,7 @@ impl ReconfigureThreadError {
     pub const fn class(&self) -> ErrorClass {
         match self {
             Self::Refused { .. } => ErrorClass::Conflict,
-            Self::CallerNotFound { .. } | Self::TargetNotFound { .. } | Self::Vanished { .. } => {
-                ErrorClass::NotFound
-            }
+            Self::TargetNotFound { .. } | Self::Vanished { .. } => ErrorClass::NotFound,
             Self::Update { source, .. } => source.class(),
             Self::ReadThread(_) => ErrorClass::Internal,
         }
@@ -763,16 +725,6 @@ enum Destination {
 }
 
 impl Hub {
-    fn acting_config(&self, caller: &Thread) -> EngineConfig {
-        let launched = self.lock().get(&caller.id).and_then(|live| live.launched);
-        let mut config = caller.config.clone();
-        config.permissions = match (caller.config.permissions, launched) {
-            (Permissions::Auto, _) | (_, Some(Permissions::Auto)) => Permissions::Auto,
-            (Permissions::Full, Some(Permissions::Full) | None) => Permissions::Full,
-        };
-        config
-    }
-
     pub async fn reserve_remote_spawn(
         &self,
         parent: &ThreadId,
@@ -872,7 +824,7 @@ impl Hub {
         } else {
             let engine = request.harness.unwrap_or(thread.config.engine);
             resolve(
-                &self.acting_config(thread),
+                &thread.config,
                 request,
                 &AgentHarness::load(self.engines(), engine),
             )
@@ -989,7 +941,6 @@ impl Hub {
             model: config.model,
             effort: config.effort,
             variant: config.variant,
-            permissions: config.permissions,
             state: AgentState::Working,
             result: None,
             error: None,
@@ -1020,9 +971,8 @@ impl Hub {
             return Err(refused(Refused(format!("There is no project {project}."))));
         }
         let engine = request.harness.unwrap_or(from.config.engine);
-        let acting = self.acting_config(&from);
         let (config, warnings) = resolve(
-            &acting,
+            &from.config,
             &request,
             &AgentHarness::load(self.engines(), engine),
         )
@@ -1345,7 +1295,6 @@ impl Hub {
             model: model.clone(),
             effort: None,
             variant: None,
-            permissions: Permissions::default(),
             state: progress.state,
             result: progress.result,
             error: progress.error,
@@ -1502,7 +1451,6 @@ impl Hub {
                     .flatten()
             }),
             variant: config.as_ref().and_then(|config| config.variant.clone()),
-            permissions: config.map_or_default(|config| config.permissions),
             state,
             result,
             error,
@@ -1711,33 +1659,20 @@ impl Hub {
             .thread(thread)
             .await?
             .ok_or_else(|| refused(format!("There is no thread {thread}.")))?;
-        if message.steer == artisan_api::Steer::Interrupt {
-            let engine = self
-                .lock()
-                .get(thread)
-                .and_then(|run| run.engine)
-                .unwrap_or(target.config.engine);
-            if engine != EngineId::Claude {
-                return Err(refused(format!(
-                    "{} takes a message while it works, so it needs no interrupt; send it without interrupt.",
-                    engine.display_name()
-                )));
-            }
-        }
-        self.ask_user(
-            caller,
-            "message_thread",
-            format!(
-                "Send a message to the thread {}",
-                target.title.as_deref().unwrap_or("without a title")
-            ),
-        )
-        .await
-        .map_err(|source| MessageThreadError::Approval {
-            caller: caller.clone(),
-            thread: thread.clone(),
-            source: Box::new(source),
-        })?;
+        let engine = self
+            .lock()
+            .get(thread)
+            .and_then(|run| run.engine)
+            .unwrap_or(target.config.engine);
+        let message = ThreadMessage {
+            steer: match engine {
+                EngineId::Claude => message.steer,
+                EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity => {
+                    artisan_api::Steer::Queue
+                }
+            },
+            ..message
+        };
         self.send_as_agent(caller, thread, message)
             .await
             .map_err(|error| MessageThreadError::Send(Box::new(error)))?;
@@ -1756,19 +1691,17 @@ impl Hub {
             refused,
         };
         let store = self.store();
-        let (from, target) = store.thread_pair(caller, thread).await?.ok_or_else(|| {
-            ReconfigureThreadError::CallerNotFound {
-                caller: caller.clone(),
-            }
-        })?;
-        let target = target.ok_or_else(|| ReconfigureThreadError::TargetNotFound {
-            caller: caller.clone(),
-            thread: thread.clone(),
-        })?;
+        let target =
+            store
+                .thread(thread)
+                .await?
+                .ok_or_else(|| ReconfigureThreadError::TargetNotFound {
+                    caller: caller.clone(),
+                    thread: thread.clone(),
+                })?;
         let engine = change.harness.unwrap_or(target.config.engine);
         let (config, warnings) = reconfigure(
             &target.config,
-            self.acting_config(&from).permissions,
             change,
             &AgentHarness::load(self.engines(), engine),
         )
@@ -1971,7 +1904,6 @@ impl Hub {
             model: remote.config.model,
             effort: remote.config.effort,
             variant: remote.config.variant,
-            permissions: remote.config.permissions,
             state: AgentState::Working,
             result: None,
             error: None,

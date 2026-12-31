@@ -289,11 +289,11 @@ pub enum ResourceFailure {
     FileChanged { path: String },
     #[error("{path} isn't a regular file.")]
     NotAFile { path: String },
-    #[error("{path} is outside the thread's folder.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Outside { path: String },
-    #[error("{path} is reached through a symbolic link, which Forge won't follow for the agent.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Linked { path: String },
-    #[error("{path} is covered by a permission rule, so Forge won't read it for the agent.")]
+    #[error("This version of Forge won't open {path}. Update Forge to open it.")]
     Refused { path: String },
     #[error("{path} can't be listed.")]
     Unlistable { path: String },

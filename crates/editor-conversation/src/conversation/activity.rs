@@ -6,12 +6,14 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 mod call;
+mod step;
 
 pub use artisan_api::activity::ActivityCategory;
 pub(crate) use artisan_api::activity::category;
 use artisan_api::activity::{
     GoalEvent, TOOL_SEARCH, Target, edit_op, first_line, is_image_path, tool_search_query,
 };
+pub(crate) use step::{Step, chain_clause, chain_icon};
 
 fn count_label(category: ActivityCategory, count: usize) -> String {
     let counted = |one: &str, many: &str| {
@@ -37,7 +39,7 @@ fn count_label(category: ActivityCategory, count: usize) -> String {
         ActivityCategory::MemoryRead { .. } => counted("read a memory", "read {n} memories"),
         ActivityCategory::Workflow => counted("ran a workflow", "ran {n} workflows"),
         ActivityCategory::Message => counted("exchanged a message", "exchanged {n} messages"),
-        ActivityCategory::Subagent => counted("delegated a task", "delegated {n} tasks"),
+        ActivityCategory::Subagent => counted("spawned an agent", "spawned {n} agents"),
         ActivityCategory::Tool => counted("made a tool call", "made {n} tool calls"),
         ActivityCategory::WebSearch => counted("searched the web", "ran {n} web searches"),
         ActivityCategory::WebPage => counted("read a web page", "read {n} web pages"),
@@ -429,73 +431,6 @@ pub(crate) fn agent_message(item: &Item) -> Option<AgentMessage> {
         summary: summary.clone(),
         text: text.clone(),
     })
-}
-
-pub(crate) fn chain_clause(categories: impl Iterator<Item = ActivityCategory>) -> String {
-    let mut composition: Vec<(ActivityCategory, usize)> = Vec::new();
-    for category in categories {
-        match composition.iter_mut().find(|(known, _)| {
-            *known == category
-                || matches!(
-                    (known, category),
-                    (
-                        ActivityCategory::MemoryRead { .. },
-                        ActivityCategory::MemoryRead { .. }
-                    )
-                )
-        }) {
-            Some((_, count)) => *count += category.units(),
-            None => composition.push((category, category.units())),
-        }
-    }
-    let mut text = String::new();
-    for (index, (category, count)) in composition.iter().enumerate() {
-        let clause = count_label(*category, *count);
-        if index == 0 {
-            let mut characters = clause.chars();
-            if let Some(first) = characters.next() {
-                text.extend(first.to_uppercase());
-                text.push_str(characters.as_str());
-            }
-        } else {
-            text.push_str(", ");
-            text.push_str(&clause);
-        }
-    }
-    text
-}
-
-pub(crate) fn chain_icon(
-    categories: impl Iterator<Item = ActivityCategory>,
-) -> editor_assets::AssetId {
-    use editor_assets::AssetId;
-    let mut categories = categories;
-    let Some(first) = categories.next() else {
-        return AssetId::TABLER_LIST_DETAILS;
-    };
-    if categories.any(|category| category != first && !(category.is_memory() && first.is_memory()))
-    {
-        return AssetId::TABLER_LIST_DETAILS;
-    }
-    match first {
-        ActivityCategory::Command => AssetId::TABLER_TERMINAL_2,
-        ActivityCategory::FileRead | ActivityCategory::ImageView => AssetId::TABLER_FILE_TEXT,
-        ActivityCategory::FileEdit | ActivityCategory::FileMove => AssetId::TABLER_FILE_PENCIL,
-        ActivityCategory::FileCreate => AssetId::TABLER_FILE_SPARK,
-        ActivityCategory::FileDelete => AssetId::TABLER_FILE_X,
-        ActivityCategory::FileSearch => AssetId::TABLER_FILE_SEARCH,
-        ActivityCategory::FolderList => AssetId::TABLER_FOLDER,
-        ActivityCategory::WebSearch => AssetId::TABLER_WORLD_SEARCH,
-        ActivityCategory::WebPage => AssetId::TABLER_WORLD,
-        ActivityCategory::MemoryCheck
-        | ActivityCategory::MemoryForget
-        | ActivityCategory::MemoryMake
-        | ActivityCategory::MemoryRead { .. } => AssetId::TABLER_BRAIN,
-        ActivityCategory::Subagent => AssetId::TABLER_BOT_ID,
-        ActivityCategory::Message => AssetId::TABLER_MESSAGES,
-        ActivityCategory::Workflow | ActivityCategory::Tool => AssetId::TABLER_TOOL,
-        ActivityCategory::Goal(_) => AssetId::TABLER_TARGET_ARROW,
-    }
 }
 
 #[cfg(test)]

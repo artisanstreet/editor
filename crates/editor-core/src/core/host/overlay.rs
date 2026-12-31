@@ -1,7 +1,7 @@
 use super::{HostCompletion, HostData, HostMessage, ThreadChange};
 use crate::core::runtime::AbortOnDropHandle;
 use crate::core::{client::CallError, hosts::HostId};
-use artisan_api::{Permissions, Seq, Thread, ThreadId, UpdateThread};
+use artisan_api::{Seq, Thread, ThreadId, UpdateThread};
 use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use tokio_util::sync::CancellationToken;
@@ -17,7 +17,6 @@ pub enum ThreadEdit {
     Unarchive,
     Settle { observed_seq: Seq },
     MarkUnread,
-    Permissions(Permissions),
 }
 
 impl std::fmt::Display for ThreadEdit {
@@ -28,8 +27,6 @@ impl std::fmt::Display for ThreadEdit {
             Self::Unarchive => f.write_str("restore from the archive"),
             Self::Settle { observed_seq } => write!(f, "settle through seq {observed_seq}"),
             Self::MarkUnread => f.write_str("mark unread"),
-            Self::Permissions(Permissions::Auto) => f.write_str("set permissions to auto"),
-            Self::Permissions(Permissions::Full) => f.write_str("set permissions to full access"),
         }
     }
 }
@@ -85,7 +82,6 @@ impl EditThreadError {
             ThreadEdit::Unarchive => "Couldn't restore the thread.",
             ThreadEdit::Settle { .. } => "Couldn't mark this thread as read.",
             ThreadEdit::MarkUnread => "Couldn't mark this thread as unread.",
-            ThreadEdit::Permissions(_) => "Couldn't change this thread's permissions.",
         };
         let reason = match self {
             Self::Unknown { .. } => "This thread isn't on this Forge.".to_owned(),
@@ -99,30 +95,6 @@ impl EditThreadError {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct PostGate {
-    written: tokio::sync::watch::Receiver<BTreeMap<ThreadId, u64>>,
-    thread: ThreadId,
-    through: u64,
-}
-
-impl PostGate {
-    pub async fn opened(mut self) {
-        let (thread, through) = (self.thread, self.through);
-        if let Err(closed) = self
-            .written
-            .wait_for(|written| written.get(&thread).is_none_or(|done| *done >= through))
-            .await
-        {
-            tracing::debug!(
-                %thread,
-                error = %closed,
-                "the host went away while a message waited for its permission change"
-            );
-        }
-    }
-}
-
 pub type EditReport = Box<dyn FnOnce(Result<(), EditThreadError>) -> BoxFuture<'static, ()> + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,14 +103,12 @@ enum Field {
     Archived,
     Settled,
     Reading,
-    Permissions,
 }
 
 enum Pending {
     Edit {
         edit: ThreadEdit,
         report: EditReport,
-        after: Vec<super::sending::SendAttempt>,
     },
     Read(Seq),
 }
@@ -150,7 +120,6 @@ impl ThreadEdit {
             Self::Archive | Self::Unarchive => Field::Archived,
             Self::Settle { .. } => Field::Settled,
             Self::MarkUnread => Field::Reading,
-            Self::Permissions(_) => Field::Permissions,
         }
     }
 
@@ -168,11 +137,10 @@ impl ThreadEdit {
                     .max((*observed_seq).min(thread.activity_seq));
             }
             Self::MarkUnread => thread.marked_unread = true,
-            Self::Permissions(permissions) => thread.config.permissions = *permissions,
         }
     }
 
-    fn request(&self, base: &Thread) -> EditRequest {
+    fn request(&self) -> EditRequest {
         let update = |update: UpdateThread| EditRequest::Update(Box::new(update));
         match self {
             Self::Rename(title) => update(UpdateThread {
@@ -189,13 +157,6 @@ impl ThreadEdit {
             }),
             Self::Settle { observed_seq } => EditRequest::Settle(*observed_seq),
             Self::MarkUnread => EditRequest::MarkUnread,
-            Self::Permissions(permissions) => update(UpdateThread {
-                config: Some(artisan_api::EngineConfig {
-                    permissions: *permissions,
-                    ..base.config.clone()
-                }),
-                ..UpdateThread::default()
-            }),
         }
     }
 }
@@ -221,21 +182,11 @@ impl Pending {
         }
     }
 
-    fn request(&self, base: &Thread) -> EditRequest {
+    fn request(&self) -> EditRequest {
         match self {
-            Self::Edit { edit, .. } => edit.request(base),
+            Self::Edit { edit, .. } => edit.request(),
             Self::Read(seq) => EditRequest::Read(*seq),
         }
-    }
-
-    const fn writes_permissions(&self) -> bool {
-        matches!(
-            self,
-            Self::Edit {
-                edit: ThreadEdit::Permissions(_),
-                ..
-            }
-        )
     }
 
     const fn is_read(&self) -> bool {
@@ -421,7 +372,7 @@ impl ThreadOverlay {
                     .chain(lane.waiting)
             })
             .filter_map(|pending| match pending {
-                Pending::Edit { edit, report, .. } => Some((edit, report)),
+                Pending::Edit { edit, report } => Some((edit, report)),
                 Pending::Read(_) => None,
             })
             .collect()
@@ -492,24 +443,9 @@ impl HostData {
         } else {
             None
         };
-        let after = match edit {
-            ThreadEdit::Permissions(_) => self.sends.posting_attempts(id),
-            ThreadEdit::Rename(_)
-            | ThreadEdit::Archive
-            | ThreadEdit::Unarchive
-            | ThreadEdit::Settle { .. }
-            | ThreadEdit::MarkUnread => Vec::new(),
-        };
         match refusal {
             Some(error) => deliver(report, Err(error)),
-            None => self.enqueue(
-                id,
-                Pending::Edit {
-                    edit,
-                    report,
-                    after,
-                },
-            ),
+            None => self.enqueue(id, Pending::Edit { edit, report }),
         }
     }
 
@@ -518,31 +454,6 @@ impl HostData {
         self.thread_overlay
             .base(id)
             .or_else(|| self.threads.get(id))
-    }
-
-    #[must_use]
-    pub fn permissions_wait_for_send(&self, id: &ThreadId) -> bool {
-        self.thread_overlay
-            .patched
-            .get(id)
-            .and_then(|patched| patched.lanes.get(&Field::Permissions))
-            .is_some_and(|lane| {
-                lane.sending.is_none()
-                    && lane.waiting.front().is_some_and(|next| match next {
-                        Pending::Edit { after, .. } => {
-                            after.iter().any(|attempt| self.sends.posting(id, *attempt))
-                        }
-                        Pending::Read(_) => false,
-                    })
-            })
-    }
-
-    #[must_use]
-    pub fn permissions_changing(&self, id: &ThreadId) -> bool {
-        self.thread_overlay
-            .patched
-            .get(id)
-            .is_some_and(|patched| patched.lanes.contains_key(&Field::Permissions))
     }
 
     pub(super) fn acknowledge(&mut self, id: &ThreadId, seq: Seq) {
@@ -565,7 +476,6 @@ impl HostData {
         for (edit, report) in self.thread_overlay.forget(id) {
             deliver(report, Err(refusal(self.id.clone(), id.clone(), edit)));
         }
-        self.permission_written(id, true);
         self.unpark_reads();
     }
 
@@ -584,33 +494,6 @@ impl HostData {
         }
     }
 
-    #[must_use]
-    pub fn post_gate(&self, thread: &ThreadId) -> Option<PostGate> {
-        let through = *self.permission_queue.get(thread)?.back()?;
-        Some(PostGate {
-            written: self.permission_written.subscribe(),
-            thread: thread.clone(),
-            through,
-        })
-    }
-
-    fn permission_written(&mut self, id: &ThreadId, all: bool) {
-        let Some(queue) = self.permission_queue.get_mut(id) else {
-            return;
-        };
-        let done = if all { None } else { queue.pop_front() };
-        if let Some(done) = done.filter(|_| !queue.is_empty()) {
-            self.permission_written.send_modify(|written| {
-                written.insert(id.clone(), done);
-            });
-        } else {
-            self.permission_queue.remove(id);
-            self.permission_written.send_modify(|written| {
-                written.remove(id);
-            });
-        }
-    }
-
     fn enqueue(&mut self, id: &ThreadId, pending: Pending) {
         let current = self
             .threads
@@ -618,19 +501,6 @@ impl HostData {
             .cloned()
             .expect("invariant: thread edits are queued only for threads this host shows");
         let field = pending.field();
-        if pending.writes_permissions() {
-            let before = self.permission_serial;
-            if !self.permission_queue.contains_key(id) {
-                self.permission_written.send_modify(|written| {
-                    written.insert(id.clone(), before);
-                });
-            }
-            self.permission_serial = before.wrapping_add(1);
-            self.permission_queue
-                .entry(id.clone())
-                .or_default()
-                .push_back(self.permission_serial);
-        }
         let left_window = (field == Field::Archived)
             .then(|| self.window_mark(id, usize::from(current.archived)))
             .flatten();
@@ -705,13 +575,7 @@ impl HostData {
             lane.sending.is_none(),
             "invariant: lane {field:?} of thread {id} advances only once its request finished"
         );
-        let after_send = lane.waiting.front().is_some_and(|next| match next {
-            Pending::Edit { after, .. } => {
-                after.iter().any(|attempt| self.sends.posting(id, *attempt))
-            }
-            Pending::Read(_) => false,
-        });
-        if self.sends.creating(id) || after_send {
+        if self.sends.creating(id) {
             patched.lanes.insert(field, lane);
             return;
         }
@@ -728,8 +592,7 @@ impl HostData {
             }
             return;
         }
-        let base = patched.base.clone();
-        lane.sending = Some(self.send_edit(id, next, &base));
+        lane.sending = Some(self.send_edit(id, next));
         self.thread_overlay
             .patched
             .get_mut(id)
@@ -755,9 +618,9 @@ impl HostData {
         }
     }
 
-    fn send_edit(&mut self, id: &ThreadId, pending: Pending, base: &Thread) -> Sending {
+    fn send_edit(&mut self, id: &ThreadId, pending: Pending) -> Sending {
         let ticket = self.thread_overlay.next_ticket();
-        let request = pending.request(base);
+        let request = pending.request();
         let client = self.client.clone();
         let sender = self.delivery.sender().map(HostMessage::completion);
         let host = self.id.clone();
@@ -838,14 +701,11 @@ impl HostData {
             self.show_settled(id, rollback);
         }
         self.pending_events.thread(id, ThreadChange::Editing);
-        if sending.pending.writes_permissions() {
-            self.permission_written(id, false);
-        }
         if sending.pending.is_read() {
             self.unpark_reads();
         }
         match (sending.pending, result) {
-            (Pending::Edit { edit, report, .. }, result) => deliver(
+            (Pending::Edit { edit, report }, result) => deliver(
                 report,
                 result.map(drop).map_err(|source| EditThreadError::Refused {
                     host: self.id.clone(),

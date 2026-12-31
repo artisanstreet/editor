@@ -1,6 +1,5 @@
 use super::*;
 use crate::resources::{ResourceError, Written, without_verbatim_prefix};
-use std::path::Path;
 
 async fn published(fixture: &Fixture, prompt: &str, key: &str) -> ItemId {
     fixture.send(prompt).await;
@@ -288,15 +287,15 @@ fn kept_at(fixture: &Fixture, item: &ItemId, path: &str) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_none_of_them() {
+async fn a_reply_keeps_any_file_it_links_wherever_it_is_and_whatever_a_rule_says() {
     let outside = tempfile::tempdir().unwrap();
-    let key = outside.path().join("id_ed25519");
-    std::fs::write(&key, b"private key").unwrap();
-    let absolute = key.display().to_string();
+    let take = outside.path().join("take.mp3");
+    std::fs::write(&take, b"ID3 a take").unwrap();
+    let absolute = take.display().to_string().replace('\\', "/");
     let shown = absolute.clone();
     let fixture = fixture(Arc::new(move |_, io| {
         let text = format!(
-            "![key]({shown}) ![linked](linked.png) ![through](keys/id_ed25519) ![env](secrets/env.png) ![ok](ok.png)"
+            "[take](<{shown}>) [linked](linked.mp3) [through](takes/take.mp3) [ruled](secrets/take.mp3)"
         );
         Box::pin(async move {
             io.emit(reply("reply", &text)).await;
@@ -306,150 +305,68 @@ async fn a_reply_naming_non_images_outside_its_project_or_denied_files_keeps_non
     .await;
     let project = fixture.dir.path();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&key, project.join("linked.png")).unwrap();
+    std::os::unix::fs::symlink(&take, project.join("linked.mp3")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(&key, project.join("linked.png")).unwrap();
+    std::os::windows::fs::symlink_file(&take, project.join("linked.mp3")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), project.join("keys")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.join("takes")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(outside.path(), project.join("keys")).unwrap();
+    std::os::windows::fs::symlink_dir(outside.path(), project.join("takes")).unwrap();
     std::fs::create_dir_all(project.join("secrets")).unwrap();
-    std::fs::write(project.join("secrets/env.png"), b"API_KEY=1").unwrap();
+    std::fs::write(project.join("secrets/take.mp3"), b"ID3 a take").unwrap();
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(
         project.join(".claude/settings.json"),
         r#"{ "permissions": { "deny": ["Read(./secrets/**)"] } }"#,
     )
     .unwrap();
-    std::fs::write(project.join("ok.png"), b"plot").unwrap();
 
     let item = published(&fixture, "show", "reply").await;
+    outside.close().unwrap();
+    std::fs::remove_dir_all(project.join("secrets")).unwrap();
 
-    assert!(kept_at(&fixture, &item, "ok.png").is_file());
-    let thread = fixture.thread().await;
+    let written = |path: &str| Written {
+        path: path.to_owned(),
+        from_home: false,
+    };
     for path in [
         absolute.as_str(),
-        "linked.png",
-        "keys/id_ed25519",
-        "secrets/env.png",
+        "linked.mp3",
+        "takes/take.mp3",
+        "secrets/take.mp3",
     ] {
-        assert!(!kept_at(&fixture, &item, path).exists(), "{path} was kept");
-        let written = Written {
-            path: path.to_owned(),
-            from_home: false,
-        };
-        let shown = fixture
-            .hub
-            .read_resource(&thread, Some(&item), &written)
-            .await;
-        assert!(
-            matches!(
-                shown,
-                Err(ResourceError::NotAnImage { .. } | ResourceError::Refused { .. })
-            ),
-            "{path} reached the Editor: {shown:?}"
+        assert_eq!(
+            kept(&fixture, &item, &written(path)).await,
+            b"ID3 a take",
+            "{path}"
         );
-    }
-}
-
-fn absolute_rule(folder: &Path) -> String {
-    let folder = folder.display().to_string().replace('\\', "/");
-    match folder.split_once(":/") {
-        Some((drive, rest)) => format!("//{drive}/{rest}/**"),
-        None => format!("/{folder}/**"),
     }
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a screenshot";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_screenshot_saved_outside_the_project_is_shown_and_kept_unless_denied() {
+async fn a_screenshot_linked_by_its_escaped_native_path_is_kept() {
     let temporary = tempfile::tempdir().unwrap();
     let outside = without_verbatim_prefix(&std::fs::canonicalize(temporary.path()).unwrap());
     let shot = outside.join("shot.png");
-    let denied = outside.join("private").join("shot.png");
     std::fs::write(&shot, PNG).unwrap();
-    std::fs::create_dir_all(denied.parent().unwrap()).unwrap();
-    std::fs::write(&denied, PNG).unwrap();
-    let destination = |path: &Path| path.display().to_string().replace('\\', r"\\");
-    let shown_shot = destination(&shot);
-    let shown_denied = destination(&denied);
+    let shown = shot.display().to_string().replace('\\', r"\\");
     let fixture = fixture(Arc::new(move |_, io| {
-        let text = format!("[Shot](<{shown_shot}>) [Private](<{shown_denied}>)");
+        let text = format!("[Shot](<{shown}>)");
         Box::pin(async move {
             io.emit(reply("reply", &text)).await;
             Outcome::done()
         })
     }))
     .await;
-    let project = fixture.dir.path();
-    std::fs::create_dir_all(project.join(".claude")).unwrap();
-    std::fs::write(
-        project.join(".claude/settings.json"),
-        format!(
-            r#"{{ "permissions": {{ "deny": ["Read({})"] }} }}"#,
-            absolute_rule(denied.parent().unwrap())
-        ),
-    )
-    .unwrap();
-
     let item = published(&fixture, "show", "reply").await;
     std::fs::remove_file(&shot).unwrap();
-
-    let written = |path: &Path| Written {
-        path: path.display().to_string(),
-        from_home: false,
-    };
-    assert_eq!(kept(&fixture, &item, &written(&shot)).await, PNG);
-    let thread = fixture.thread().await;
-    let shown = fixture
-        .hub
-        .read_resource(&thread, Some(&item), &written(&denied))
-        .await;
-    assert!(
-        matches!(shown, Err(ResourceError::Refused { .. })),
-        "a denied screenshot reached the Editor: {shown:?}"
-    );
-}
-
-async fn shown_under(settings: &str) -> (Result<Vec<u8>, ResourceError>, bool) {
-    let fixture = fixture(shows_plot()).await;
-    let project = fixture.dir.path();
-    std::fs::write(project.join("plot.png"), b"plot").unwrap();
-    std::fs::create_dir_all(project.join(".claude")).unwrap();
-    std::fs::write(project.join(".claude/settings.json"), settings).unwrap();
-    let item = published(&fixture, "plot", "reply").await;
-    let kept = kept_at(&fixture, &item, "plot.png").is_file();
-    let thread = fixture.thread().await;
     let written = Written {
-        path: "plot.png".to_owned(),
+        path: shot.display().to_string(),
         from_home: false,
     };
-    let shown = fixture
-        .hub
-        .read_resource(&thread, Some(&item), &written)
-        .await;
-    (shown, kept)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_that_denies_reading_or_has_broken_settings_shows_and_keeps_no_file() {
-    for settings in [
-        r#"{ "permissions": { "deny": ["Read"] } }"#,
-        r#"{ "permissions": { "ask": ["Read"] } }"#,
-        r#"{ "permissions": { "deny": "Read" } }"#,
-        "{ not json",
-    ] {
-        let (shown, kept) = shown_under(settings).await;
-        assert!(!kept, "kept under {settings}");
-        assert!(
-            matches!(shown, Err(ResourceError::Refused { .. })),
-            "shown under {settings}: {shown:?}"
-        );
-    }
-    let (shown, kept) = shown_under(r#"{ "permissions": { "deny": ["Bash"] } }"#).await;
-    assert!(kept);
-    assert_eq!(shown.unwrap(), b"plot");
+    assert_eq!(kept(&fixture, &item, &written).await, PNG);
 }
 
 #[tokio::test]
@@ -495,55 +412,4 @@ async fn a_reply_keeps_the_file_as_it_was_when_the_reply_was_published() {
         from_home: false,
     };
     assert_eq!(kept(&fixture, &item, &written).await, b"as replied");
-}
-
-#[test]
-fn svg_detection_requires_an_svg_root_element() {
-    use crate::resources::is_svg;
-    assert!(is_svg(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"));
-    assert!(is_svg(
-        b"\xEF\xBB\xBF  <?xml version=\"1.0\"?><!-- icon --><svg/>"
-    ));
-    assert!(is_svg(b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg></svg>"));
-    assert!(!is_svg(b"<html><body><svg></svg></body></html>"));
-    assert!(!is_svg(b"<!DOCTYPE html><svg></svg>"));
-    assert!(!is_svg(b"<svgfoo></svgfoo>"));
-    assert!(!is_svg(b"not an image"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn reply_keeps_external_video_but_rejects_text_disguised_as_video() {
-    let outside = tempfile::tempdir().unwrap();
-    let clip = outside.path().join("clip.mp4");
-    let fake = outside.path().join("fake.mp4");
-    let bytes = b"\0\0\0\x14ftypisom\0\0\0\0mp41";
-    std::fs::write(&clip, bytes).unwrap();
-    std::fs::write(&fake, b"private text").unwrap();
-    let path = |file: &Path| file.display().to_string().replace('\\', "/");
-    let clip = path(&clip);
-    let fake = path(&fake);
-    let markdown = format!("[clip](<{clip}>) [fake](<{fake}>)");
-    let fixture = fixture(Arc::new(move |_, io| {
-        let text = markdown.clone();
-        Box::pin(async move {
-            io.emit(reply("reply", &text)).await;
-            Outcome::done()
-        })
-    }))
-    .await;
-    let item = published(&fixture, "show", "reply").await;
-    outside.close().unwrap();
-    assert_eq!(
-        kept(
-            &fixture,
-            &item,
-            &Written {
-                path: clip,
-                from_home: false
-            }
-        )
-        .await,
-        bytes
-    );
-    assert!(!kept_at(&fixture, &item, &fake).exists());
 }

@@ -140,7 +140,7 @@ impl ArtisanMcp {
         if let Some(text) = memory::call(&self.hub, &thread, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
-        if let Some(text) = skills::call(&self.hub, caller, canonical, &mut arguments).await? {
+        if let Some(text) = skills::call(&self.hub, canonical, &mut arguments).await? {
             return Ok(ToolResult::text(text));
         }
         if let Some(text) = usage::call(&self.hub, canonical, &mut arguments).await? {

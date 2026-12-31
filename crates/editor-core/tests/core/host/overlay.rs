@@ -1,6 +1,5 @@
 use artisan_api::{
-    EngineConfig, EngineId, Event, Permissions, ProjectId, Thread, ThreadCursor, ThreadId,
-    ThreadsPage,
+    EngineConfig, EngineId, Event, ProjectId, Thread, ThreadCursor, ThreadId, ThreadsPage,
 };
 use axum::http::StatusCode;
 use editor_core::{EditReport, LocalSend, NewThread, ThreadEdit, ThreadPageDirection};
@@ -434,31 +433,6 @@ fn a_failed_archive_returns_the_row_to_the_older_window_it_was_in() {
     assert!(
         inbox(&forge).contains(&row.to_owned()),
         "the row comes back to the window it was archived from"
-    );
-}
-
-#[test]
-fn a_permission_change_in_flight_leaves_the_confirmed_config_alone() {
-    let mut forge = streamed(thread("chat", 3, 3));
-    let _outcome = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let _held = forge.take("PATCH", "/threads/chat");
-    let id = ThreadId("chat".into());
-    assert_eq!(
-        forge.host().threads[&id].config.permissions,
-        Permissions::Full,
-        "the picker shows the new mode at once"
-    );
-    assert_eq!(
-        forge
-            .host()
-            .confirmed_thread(&id)
-            .map(|thread| thread.config.permissions),
-        Some(Permissions::Auto),
-        "a message sent now compares against what Forge has, so it carries the new mode"
     );
 }
 
@@ -978,36 +952,6 @@ fn a_refused_read_is_sent_again_once_there_is_more_to_read() {
 }
 
 #[test]
-fn a_message_waits_only_for_permission_writes_queued_before_it() {
-    let mut forge = streamed(thread("chat", 3, 3));
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let first = forge.take("PATCH", "/threads/chat");
-    let gate = forge
-        .host()
-        .post_gate(&id)
-        .expect("a permission write is queued");
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    first.respond(reply);
-    let _second = forge.take("PATCH", "/threads/chat");
-    editor_core::runtime::runtime().block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), gate.opened())
-            .await
-            .expect("the gate opens once the writes queued before the message are done");
-    });
-}
-
-#[test]
 fn an_edit_refused_by_a_failed_creation_says_why_the_creation_failed() {
     use std::error::Error as _;
     let mut forge = StubbedHost::start(empty_state(), axum::Router::new());
@@ -1108,54 +1052,6 @@ fn retrying_a_first_message_whose_thread_forge_already_has_keeps_the_real_row() 
 }
 
 #[test]
-fn a_permission_change_made_after_sending_goes_out_after_the_message() {
-    let mut forge = streamed(thread("chat", 3, 3));
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let full = forge.take("PATCH", "/threads/chat");
-    let message = LocalSend {
-        attempt: forge.host().send_receipt().attempt(),
-        thread: id.clone(),
-        message: artisan_api::ItemId("message".into()),
-        text: "hello".into(),
-        images: Vec::new(),
-        create: None,
-    };
-    forge.host_mut().begin_send(message.clone());
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    full.respond(reply);
-    forge.settle("Full is saved", |core, host| {
-        core.host(host).is_some_and(|data| {
-            data.confirmed_thread(&ThreadId("chat".into()))
-                .is_some_and(|thread| thread.config.permissions == Permissions::Full)
-        })
-    });
-    assert!(
-        forge.host().permissions_wait_for_send(&id),
-        "Auto waits for the message sent before it, which carries Full"
-    );
-    forge
-        .host_mut()
-        .settle_send(message.attempt, editor_core::SendSettlement::Accepted);
-    let auto = forge.take("PATCH", "/threads/chat");
-    assert_eq!(
-        auto.json::<serde_json::Value>()["config"]["permissions"],
-        serde_json::json!("auto"),
-        "the later choice is written after the message, so it wins"
-    );
-}
-
-#[test]
 fn a_failed_archive_returns_the_row_after_a_page_load_that_kept_it_in_view() {
     let mut forge = scrolled_history();
     let row = "old-09000";
@@ -1168,37 +1064,4 @@ fn a_failed_archive_returns_the_row_after_a_page_load_that_kept_it_in_view() {
         inbox(&forge).contains(&row.to_owned()),
         "the row comes back to a window that still spans it"
     );
-}
-
-#[test]
-fn a_message_gate_stays_open_once_its_writes_are_done_and_new_ones_start() {
-    let mut forge = streamed(thread("chat", 3, 3));
-    let id = ThreadId("chat".into());
-    let _full = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Full),
-    );
-    let gate = forge
-        .host()
-        .post_gate(&id)
-        .expect("a permission write is queued");
-    let mut reply = thread("chat", 4, 3);
-    reply.config.permissions = Permissions::Full;
-    forge.take("PATCH", "/threads/chat").respond(reply);
-    forge.settle("Full is saved", |core, host| {
-        core.host(host)
-            .is_some_and(|data| !data.permissions_changing(&ThreadId("chat".into())))
-    });
-    let _auto = edit(
-        &mut forge,
-        "chat",
-        ThreadEdit::Permissions(Permissions::Auto),
-    );
-    let _held = forge.take("PATCH", "/threads/chat");
-    editor_core::runtime::runtime().block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), gate.opened())
-            .await
-            .expect("a later write on the thread does not close a gate whose writes are done");
-    });
 }

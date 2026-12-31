@@ -94,7 +94,6 @@ fn axes_offer_only_concrete_choices_and_resolve_inherited_selections() {
         let selected = options.iter().find(|option| option.selected).unwrap();
         assert_eq!(selected.label, expected);
         assert_eq!(selected.apply.variant, config.variant);
-        assert_eq!(selected.apply.permissions, config.permissions);
     }
     let selected = picker
         .axis_options(Axis::Thinking, &config, Some(&model))
