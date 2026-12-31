@@ -1,6 +1,6 @@
 use super::super::{
     controller::Composer,
-    swap::{Faces, tool_glyph},
+    swap::{Faces, Tool, tool_glyph},
     transcript::Transcript,
 };
 use super::{
@@ -153,7 +153,7 @@ impl ComposerOwner {
         .still()
         .disabled(finishing)
         .on_activate(move |_| emit(ComposerAction::Voice))
-        .build_with_glyph(tool_glyph(Faces::at(tint), icon));
+        .build_with_glyph(tool_glyph(Tool::Voice, Faces::at(tint), icon));
         (
             Some(button),
             trouble,

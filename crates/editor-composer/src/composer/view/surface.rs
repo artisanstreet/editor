@@ -518,7 +518,7 @@ impl ComposerOwner {
             && matches!(face, Primary::Send | Primary::InterruptSteer)
             && !disabled
             && controller.can_queue(host))
-        .then(|| queue::button(theme, Rc::clone(&self.dispatch)));
+        .then(|| queue::button(theme, swap.solar_level(now), Rc::clone(&self.dispatch)));
         let edges = self.prompt_edges(theme);
         let prompt = match pending_message {
             Some(_) => self.pending_editor.prompt_with_scroll_key(
