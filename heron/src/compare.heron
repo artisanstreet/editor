@@ -1,0 +1,48 @@
+gives Difference ⊎, differences, explained_difference
+
+use std/data/array (array_of)
+use std/data/list (flat_map)
+use std/format/json (Json, read_json)
+use std/text/text (lines)
+use claude/decoder (Decoder, fresh)
+use claude/steps
+use json (at, written)
+
+Difference = Difference {line : ℤ, step : Json, field : Text, expected : Json, found : Json}
+           ⊎ BadLine ℤ
+
+fields = ["events", "failed", "result", "replies", "standing"]
+
+differences : Text × Text → List Difference
+  expected, transcript ↦ fold (lines expected) (Run fresh 1 []) (Run decoder at found, line ↦
+          line_compared decoder at line (array_of (lines transcript)) ▷ (after, new ↦
+          Run after (at + 1) (found ⧺ new)))
+      ▷ (Run _ _ found ↦ found)
+
+Run = Run Decoder ℤ (List Difference)
+
+line_compared : Decoder × ℤ × Text × Array Text → Decoder × List Difference
+  decoder, place, line, transcript ↦ expected_from line ▷ (
+      None               ↦ (decoder, [BadLine place]);
+      Some (step, value) ↦ played decoder step transcript ▷ (after, found ↦ (
+          after,
+          flat_map fields (field ↦ at value field = at found field ▷ (
+              True  ↦ [];
+              False ↦ [Difference {
+                  line = place,
+                  step = at value "step",
+                  field,
+                  expected = at value field,
+                  found = at found field}])))))
+
+expected_from : Text → Maybe (Step × Json)
+  line ↦ read_json line ▷ (
+      value ↦ step_from (at value "step") ▷ (step ↦ Some (step, value); ✗ _ ↦ None);
+      ✗ _   ↦ None)
+
+explained_difference : Text × Difference → Text
+  name, BadLine place                               ↦
+      name ⧺ ":" ⧺ decimal place ⧺ " is not a step with what was said\n"
+  name, Difference place step field expected found  ↦
+      name ⧺ ":" ⧺ decimal place ⧺ " " ⧺ field ⧺ " after " ⧺ written step ⧺ "\n  expected "
+          ⧺ written expected ⧺ "\n  found    " ⧺ written found ⧺ "\n"

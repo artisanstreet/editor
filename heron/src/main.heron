@@ -1,0 +1,55 @@
+use std/text/text (ends_with)
+use claude/decoder (Decoder, fresh)
+use claude/steps
+use compare
+use json as json
+
+main : List Text → Task ℤ ✗ Text needs line, folder, read, print
+  ["decode"] ⇒
+    ⇒ decode fresh
+  ["compare", expected] ⇒
+    ⇒ compare_all expected None
+  ["compare", expected, transcripts] ⇒
+    ⇒ compare_all expected (Some transcripts)
+  _ ⇒ ✗ "Give decode, or compare EXPECTED [TRANSCRIPTS]."
+
+decode : Decoder → Task ℤ ✗ Text needs line, print
+  decoder ⇒
+    asked ← () @ line ▷ (✗ e ✗ explained e)
+    ⇒ told decoder asked
+
+told : Decoder × Maybe Text → Task ℤ ✗ Text needs line, print
+  _, None               ⇒ ! 0
+  decoder, Some source  ⇒
+    (after, said) = played decoder (step_in source) []
+    ← json.written said ⧺ "\n" @ print
+    ⇒ decode after
+
+step_in : Text → Step ✗ Text
+  source ↦ json.read source ▷ (
+      step ↦ step_from step ▷ (✗ _ ✗ "no such step: " ⧺ source);
+      ✗ _  ✗ "a step is not JSON: " ⧺ source)
+
+compare_all : Text × Maybe Text → Task ℤ ✗ Text needs folder, read, print
+  expected, transcripts ⇒
+    names ← expected @ folder ▷ (✗ e ✗ explained e)
+    ⇒ compare_each expected transcripts
+        (keep names (name ↦ ¬ ends_with name "/" ∧ ¬ ends_with name ".steps")) 0 0
+
+compare_each : Text × Maybe Text × List Text × ℤ × ℤ → Task ℤ ✗ Text needs read, print
+  _, _, [], same, wrong ⇒
+    ← decimal same ⧺ " sessions are the same, " ⧺ decimal wrong ⧺ " differ\n" @ print
+    ! wrong = 0 ∧ same > 0 ▷ (True ↦ 0; False ↦ 1)
+  expected, transcripts, name ∷ names, same, wrong ⇒
+    said       ← expected ⧺ "/" ⧺ name @ read ▷ (✗ e ✗ explained e)
+    transcript ← transcript_of transcripts name
+    found      = differences said transcript
+    ← join (map found (difference ↦ explained_difference name difference)) "" @ print
+    ⇒ found ▷ (
+        [] ↦ compare_each expected transcripts names (same + 1) wrong;
+        _  ↦ compare_each expected transcripts names same (wrong + 1))
+
+transcript_of : Maybe Text × Text → Task Text ✗ Text needs read
+  None, _          ⇒ ! ""
+  Some path, name  ⇒
+    ⇒ path ⧺ "/" ⧺ name @ read ▷ (✗ e ✗ explained e)
