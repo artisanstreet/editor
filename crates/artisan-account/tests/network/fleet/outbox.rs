@@ -103,7 +103,7 @@ fn theme_and_toggles() -> Preferences {
     preferences(&[
         ("theme", json!("dark")),
         ("suggestions", json!(false)),
-        ("notifications", json!(false)),
+        ("share_crashes", json!(false)),
     ])
 }
 

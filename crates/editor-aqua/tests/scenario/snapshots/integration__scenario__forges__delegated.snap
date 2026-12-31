@@ -47,6 +47,7 @@ Group "Artisan Editor" [focused]
   ScrollView
     MultilineTextInput "Message"
   Group "Composer actions"
+    Button "Stash draft" [disabled]
     Button "Send message" [disabled]
   Group "Project: Project"
     Label "Project"

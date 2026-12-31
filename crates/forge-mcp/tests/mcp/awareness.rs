@@ -124,7 +124,7 @@ async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_or
         crate::transcript::render(store, std::slice::from_ref(&plan), &options, String::new())
             .await
             .unwrap();
-    assert!(preview.contains("Step 49 🦊\n_207 more steps"));
+    assert!(preview.contains("Step 49 🦊\n") && preview.contains("_207 more steps._"));
     assert!(!preview.contains("Step 50 🦊"));
     assert_eq!(store.read_count() - before, 1);
 
@@ -141,7 +141,11 @@ async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_or
     )
     .await
     .unwrap();
-    assert_eq!(store.read_count() - before, 2);
+    assert_eq!(
+        store.read_count() - before,
+        3,
+        "the item and its steps in bounded batches"
+    );
     let visible = full.text.as_str();
     assert_eq!(
         full.total_bytes,

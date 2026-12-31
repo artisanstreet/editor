@@ -413,6 +413,7 @@ async fn reading_a_long_agent_reply_does_not_publish_it_again() {
         .await
         .unwrap();
     assert_eq!(waited[0].result, status.result);
+    fixture.quiescent().await;
     assert_eq!(store.commits() - before, 0);
     let replacement = "b".repeat(first.len());
     store.upsert_item(answer(&replacement)).await.unwrap();

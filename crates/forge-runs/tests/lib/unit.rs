@@ -1035,13 +1035,13 @@ async fn only_potential_thread_mentions_read_titles_for_the_engine() {
     let store = hub.store();
     let images = images::ThreadImages::of(hub.cache_dir(), &fixture.thread_id);
     let newest = second_thread(&fixture).await;
-    let crowded = format!("{}@Full access work!", "@other\n".repeat(160));
+    let crowded = format!("{}@Other work!", "@other\n".repeat(160));
     for (typed, mentioned) in [
-        ("Contact mail@example.org or name@Full access work", false),
+        ("Contact mail@example.org or name@Other work", false),
         (crowded.as_str(), true),
         ("Here @ or here @", false),
-        ("@Full access work!", true),
-        ("mail@example.org\u{2003}@Full access work", true),
+        ("@Other work!", true),
+        ("mail@example.org\u{2003}@Other work", true),
     ] {
         let (item, _, engine) = store
             .send_message(
@@ -4956,7 +4956,7 @@ async fn a_turn_failed_at_capacity_is_retried_until_it_goes_through() {
     let (prompt, session) = &asked[2];
     assert_eq!(session.as_deref(), Some("session"));
     assert!(
-        prompt.starts_with("The provider turned requests away"),
+        prompt.starts_with("The provider was overloaded or stopped answering"),
         "{prompt}"
     );
     assert_eq!(fixture.thread().await.parked_until, None);

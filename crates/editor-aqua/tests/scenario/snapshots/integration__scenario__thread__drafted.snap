@@ -36,4 +36,5 @@ Group "Artisan Editor"
   ScrollView
     MultilineTextInput "Message" value="Say hello" [focused]
   Group "Composer actions"
+    Button "Stash draft"
     Button "Send message"

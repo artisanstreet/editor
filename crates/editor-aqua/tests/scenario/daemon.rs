@@ -30,10 +30,20 @@ fn returning_to_daemon_restores_the_project_draft_and_keeps_old_history_separate
             editor.click(Role::MultilineTextInput, "Message");
             editor.type_text("A draft for this project");
         }
-        editor.shows("A draft for this project");
+        editor.settle("the project's own composer to hold its draft", |view| {
+            view.part(Role::MultilineTextInput, Some("Message"))
+                .is_some_and(|composer| composer.contains("A draft for this project"))
+        });
         toggle_daemon(&mut editor);
-        let previous = editor.shows("Original answer");
-        assert!(!previous.contains("A draft for this project"));
+        editor.settle(
+            "the old thread's composer without the project's draft",
+            |view| {
+                view.shows("Original answer")
+                    && view
+                        .part(Role::MultilineTextInput, Some("Message"))
+                        .is_some_and(|composer| !composer.contains("A draft for this project"))
+            },
+        );
     }
 }
 
@@ -326,7 +336,7 @@ fn turning_daemon_off_while_a_computer_is_away_sticks_when_it_reconnects() {
         view.shows("Message Bev") && !view.shows("Preparing conversations…")
     });
     editor.stop_forge();
-    editor.shows("Forge on Forge is unavailable");
+    editor.shows("Forge is unavailable");
     toggle_daemon(&mut editor);
     editor.shows("Studio work");
     editor.start_forge_again();
