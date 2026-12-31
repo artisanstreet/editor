@@ -288,11 +288,6 @@ pub(super) fn choices(
                     .exclude_from_hit_testing(),
             );
         }
-        let color = if option.selected {
-            palette.ink
-        } else {
-            palette.ink_dim
-        };
         let action = Rc::clone(dispatch);
         let chosen = target.clone();
         rows.push(live::track(
@@ -300,7 +295,7 @@ pub(super) fn choices(
                 .style(row_style())
                 .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, false))
                 .child(
-                    fading_text(theme, option.label.clone(), color)
+                    fading_text(theme, option.label.clone(), palette.ink)
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
                         .build(),
                 )
