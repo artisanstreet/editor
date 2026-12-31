@@ -38,7 +38,7 @@ futures.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "std", "thread"] }
 tokio = { workspace = true, features = ["net"] }
-zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "=5.19.2", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "=0.3.1"
