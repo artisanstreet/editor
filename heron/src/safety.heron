@@ -1,24 +1,19 @@
-gives Policy ⊎, refusal, rerouted
+gives refusal, rerouted
 
 use std/data/list (any, find_first, first, numbered)
 use std/number/integer (whole)
-use std/text/text (characters, ends_with, replace, split)
+use std/text/text (characters, replace, split)
 use std/text/unicode as unicode
 use item (Kind, NoticeKind)
 use text/spacing (is_blank, trimmed)
 
-Policy  = Cyber ⊎ AnyOther
 Lineage = Lineage {names : List Text, version : List ℤ}
 Named   = Version ℤ ⊎ Date ⊎ Name Text
 
 largest_version = 2^32 - 1
 
-refusal : Policy × Maybe Text → Text
-  policy, reason ↦ policy
-      ▷ (
-          Cyber    ↦ "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.";
-          AnyOther ↦ "The model’s safeguards flagged this request.")
-      ▷ (summary ↦ explained_after summary "\n\n" reason)
+refusal : Maybe Text → Text
+  reason ↦ explained_after "The model’s safeguards flagged this request." "\n\n" reason
 
 explained_after : Text × Text × Maybe Text → Text
   summary, gap, Some reason  ↦ summary ⧺ gap ⧺ trimmed reason   when ¬ is_blank reason
@@ -78,9 +73,11 @@ law is_downgrade
   ∀ from, to. is_downgrade from to ⊃ from ≠ to
 
 law refusal
-  ∀ policy : Policy, reason : Text. refusal policy (Some reason) = refusal policy None
+  ∀ reason : Text. refusal (Some reason) = "The model’s safeguards flagged this request."
       when is_blank reason
-  ∀ policy : Policy, reason : Text. ends_with (refusal policy (Some reason)) (trimmed reason)
+  ∀ reason : Text.
+      refusal (Some reason) = "The model’s safeguards flagged this request.\n\n" ⧺ trimmed reason
+      when ¬ is_blank reason
 
 downgraded : List (Text × Text) → List Bool
   pairs ↦ map pairs is_downgrade

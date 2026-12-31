@@ -8,7 +8,6 @@ use std/text/text (holds, lower, starts_with, without_start)
 use event (Issue)
 use item (ErrorKind, Kind, Progress, Status)
 use json as json
-use safety (Policy)
 use claude/reports
 use claude/tools (agent_kind)
 use text/spacing (is_blank, trimmed)
@@ -79,7 +78,7 @@ Block = TextBlock Text
       ⊎ ToolBlock {id : Text, name : Text, input : Json}
       ⊎ OtherBlock
 
-Stop = NoStop ⊎ TurnEnd ⊎ RefusedStop {policy : Policy, reason : Maybe Text} ⊎ OtherStop
+Stop = NoStop ⊎ TurnEnd ⊎ RefusedStop {reason : Maybe Text} ⊎ OtherStop
 
 ToolResult = ToolResult {tool : Text, is_failed : Bool, text : Text}
 
@@ -258,9 +257,7 @@ stop_in : Json → Stop
   delta ↦ json.text_at delta "stop_reason" ▷ (
       None            ↦ NoStop;
       Some "end_turn" ↦ TurnEnd;
-      Some "refusal"  ↦ RefusedStop {
-          policy = named details "category" = "cyber" ▷ (True ↦ Cyber; False ↦ AnyOther),
-          reason = json.text_at details "explanation"}
+      Some "refusal"  ↦ RefusedStop {reason = json.text_at details "explanation"}
           where details = json.at delta "stop_details";
       _               ↦ OtherStop)
 

@@ -19,7 +19,7 @@ use final_reply as final
 use item
 use reasoning
 use content (Content)
-use safety (Policy, rerouted)
+use safety (rerouted)
 use text/spacing (is_blank)
 
 Decoder = Decoder {
@@ -618,7 +618,7 @@ frame_of : ℤ → Frame
   12  ↦ TextOpened 0
   13  ↦ TextGrew 0 "a"
   14  ↦ MessageStopped TurnEnd (Some 5)
-  15  ↦ MessageStopped (RefusedStop Cyber None) None
+  15  ↦ MessageStopped (RefusedStop None) None
   16  ↦ FellBack "opus" "sonnet" "" None
   17  ↦ Compacting
   18  ↦ Compacted (Some 9) (Some 1)
